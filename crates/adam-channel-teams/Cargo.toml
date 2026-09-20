@@ -1,0 +1,39 @@
+[package]
+name = "adam-channel-teams"
+description = "Microsoft Teams / Bot Framework channel: activity ingestion, JWT verification against Bot Framework OpenID metadata + JWKS, client-credentials token provider, conversation references, Adaptive Cards for messages and HITL, proactive messaging, attachments, and audience/turn policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-catalog.workspace = true
+adam-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+http = "1"
+url = "2"
+sha2.workspace = true
+hex.workspace = true
+bytes.workspace = true
+jsonwebtoken = "9"
+percent-encoding = "2"
+htmd = "0.1"
+futures.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+insta.workspace = true
