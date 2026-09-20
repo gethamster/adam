@@ -1,0 +1,202 @@
+//! Approval policies shared by authored tools and connections (`approval/definition.ts`).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use adam_protocol::{JsonValue, SessionAuthContext, SessionParent, SessionTurn};
+use serde::{Deserialize, Serialize};
+
+use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
+use crate::context::{CancelToken, SessionContext};
+use crate::{BoxError, BoxFuture};
+
+/// Request-time approval decision, normalized from eve's loose `ApprovalStatus` union.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ApprovalStatus {
+    NotApplicable,
+    Approved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Denied {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    UserApproval,
+}
+
+impl ApprovalStatus {
+    /// Normalizes the loose JS shapes: `undefined`/`false` → not applicable, `true` → user approval,
+    /// bare strings, or the typed object form.
+    pub fn from_loose(value: &JsonValue) -> Option<ApprovalStatus> {
+        match value {
+            JsonValue::Null => Some(ApprovalStatus::NotApplicable),
+            JsonValue::Bool(false) => Some(ApprovalStatus::NotApplicable),
+            JsonValue::Bool(true) => Some(ApprovalStatus::UserApproval),
+            JsonValue::String(s) => match s.as_str() {
+                "not-applicable" => Some(ApprovalStatus::NotApplicable),
+                "approved" => Some(ApprovalStatus::Approved { reason: None }),
+                "denied" => Some(ApprovalStatus::Denied { reason: None }),
+                "user-approval" => Some(ApprovalStatus::UserApproval),
+                _ => None,
+            },
+            JsonValue::Object(_) => serde_json::from_value(value.clone()).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// Context passed to an approval policy.
+pub struct ApprovalContext {
+    pub session: Arc<dyn SessionContext>,
+    /// Cancels policy work when the active model generation is cancelled.
+    pub abort: CancelToken,
+    pub approved_tools: HashSet<String>,
+    pub call_id: String,
+    pub tool_input: Option<JsonValue>,
+    pub tool_name: String,
+}
+
+/// Request-time approval policy.
+pub type ApprovalPolicy = Arc<
+    dyn Fn(ApprovalContext) -> BoxFuture<'static, Result<ApprovalStatus, BoxError>> + Send + Sync,
+>;
+
+/// Stable tool request passed to a response authorizer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovalRequest {
+    pub call_id: String,
+    pub request_id: String,
+    pub tool_input: Option<JsonValue>,
+    pub tool_name: String,
+}
+
+/// Read-only session identity and lineage available to a response authorizer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalResponseSession {
+    pub id: String,
+    pub initiator: Option<SessionAuthContext>,
+    pub parent: Option<SessionParent>,
+    pub turn: SessionTurn,
+}
+
+/// Narrow authorization capability available while validating a responder.
+pub trait ApprovalResponseAuth: Send + Sync {
+    fn get_token(
+        &self,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>>;
+    /// Returns the error that signals the caller must authorize before proceeding.
+    fn require_auth(
+        &self,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
+    ) -> ConnectionAuthError;
+}
+
+/// Submitted decision passed to an approval response policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalResponseKind {
+    Approve,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalResponse {
+    pub decision: ApprovalResponseKind,
+}
+
+/// Context passed to an approval response policy.
+pub struct ApprovalResponseContext {
+    pub auth: Arc<dyn ApprovalResponseAuth>,
+    pub request: ApprovalRequest,
+    pub response: ApprovalResponse,
+    pub responder: SessionAuthContext,
+    pub session: ApprovalResponseSession,
+}
+
+/// Response policy decision. Rejection keeps the shared request pending.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum ApprovalResponseDecision {
+    Allowed,
+    Rejected { reason: String },
+}
+
+/// Decides whether an authenticated responder may approve one request.
+pub type ApprovalResponsePolicy = Arc<
+    dyn Fn(
+            ApprovalResponseContext,
+        ) -> BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+        + Send
+        + Sync,
+>;
+
+/// Shared approval definition used by authored tools and connections.
+#[derive(Clone)]
+pub enum Approval {
+    Policy(ApprovalPolicy),
+    Configured {
+        request: ApprovalPolicy,
+        response: Option<ApprovalResponsePolicy>,
+    },
+}
+
+impl Approval {
+    /// Returns the request-time policy from either authoring shape (`resolveApprovalPolicy`).
+    pub fn request_policy(&self) -> &ApprovalPolicy {
+        match self {
+            Approval::Policy(p) => p,
+            Approval::Configured { request, .. } => request,
+        }
+    }
+    pub fn response_policy(&self) -> Option<&ApprovalResponsePolicy> {
+        match self {
+            Approval::Policy(_) => None,
+            Approval::Configured { response, .. } => response.as_ref(),
+        }
+    }
+
+    fn constant(status: ApprovalStatus) -> Approval {
+        Approval::Policy(Arc::new(move |_ctx| {
+            let status = status.clone();
+            Box::pin(async move { Ok(status) })
+        }))
+    }
+
+    /// Always require approval.
+    pub fn always() -> Approval {
+        Self::constant(ApprovalStatus::UserApproval)
+    }
+    /// Never require approval.
+    pub fn never() -> Approval {
+        Self::constant(ApprovalStatus::NotApplicable)
+    }
+    /// Require approval only the first time per session.
+    pub fn once() -> Approval {
+        Approval::Policy(Arc::new(|ctx| {
+            let approved = ctx.approved_tools.contains(&ctx.tool_name);
+            Box::pin(async move {
+                Ok(if approved {
+                    ApprovalStatus::Approved { reason: None }
+                } else {
+                    ApprovalStatus::UserApproval
+                })
+            })
+        }))
+    }
+}
+
+impl std::fmt::Debug for Approval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Approval::Policy(_) => f.write_str("Approval::Policy(<fn>)"),
+            Approval::Configured { response, .. } => f
+                .debug_struct("Approval::Configured")
+                .field("has_response", &response.is_some())
+                .finish(),
+        }
+    }
+}

@@ -17,7 +17,13 @@ const PURE_CRATES: &[&str] = &[
     "adam-protocol",
     "adam-catalog",
 ];
-const PURE_FORBIDDEN: &[&str] = &["tokio", "adam-runtime", "adam-host", "adam-session", "adam-workflow"];
+const PURE_FORBIDDEN: &[&str] = &[
+    "tokio",
+    "adam-runtime",
+    "adam-host",
+    "adam-session",
+    "adam-workflow",
+];
 
 /// `adam-tasks` may only depend on `adam-protocol` among adam crates.
 const TASKS_ALLOWED: &[&str] = &["adam-protocol"];
@@ -66,7 +72,9 @@ fn check_deps() -> Result<()> {
         if *name == "adam-tasks" {
             for d in &deps {
                 if d.starts_with("adam-") && !TASKS_ALLOWED.contains(d) {
-                    errors.push(format!("adam-tasks may only depend on {TASKS_ALLOWED:?}, found {d}"));
+                    errors.push(format!(
+                        "adam-tasks may only depend on {TASKS_ALLOWED:?}, found {d}"
+                    ));
                 }
             }
         }
@@ -83,14 +91,23 @@ fn check_deps() -> Result<()> {
                 *n,
                 p.dependencies
                     .iter()
-                    .filter(|d| d.name.starts_with("adam-") && d.kind == cargo_metadata::DependencyKind::Normal)
+                    .filter(|d| {
+                        d.name.starts_with("adam-")
+                            && d.kind == cargo_metadata::DependencyKind::Normal
+                    })
                     .map(|d| d.name.as_str())
                     .collect(),
             )
         })
         .collect();
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
-    fn visit<'a>(n: &'a str, edges: &BTreeMap<&'a str, Vec<&'a str>>, state: &mut BTreeMap<&'a str, u8>, path: &mut Vec<&'a str>, errors: &mut Vec<String>) {
+    fn visit<'a>(
+        n: &'a str,
+        edges: &BTreeMap<&'a str, Vec<&'a str>>,
+        state: &mut BTreeMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
+        errors: &mut Vec<String>,
+    ) {
         match state.get(n) {
             Some(1) => {
                 path.push(n);

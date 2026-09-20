@@ -29,6 +29,7 @@ pub mod instrumentation;
 pub mod json;
 pub mod message;
 pub mod message_version;
+pub mod model_message;
 pub mod ndjson;
 pub mod routes;
 pub mod run_mode;
@@ -46,18 +47,21 @@ pub use agent_turn_outcome::*;
 pub use channel_audience::*;
 pub use command_results::*;
 pub use connection::*;
+pub use conversation::*;
 pub use event_dedupe::*;
 pub use event_id::*;
 pub use input::*;
 pub use json::*;
 pub use message::*;
 pub use message_version::*;
+pub use model_message::*;
 pub use run_mode::*;
 pub use session::*;
 pub use stream_version::*;
 pub use task::*;
 pub use token_usage::*;
 pub use user_content::*;
+pub use workflow_tool::*;
 
 /// Generates a unit struct that (de)serializes as one fixed string literal.
 ///

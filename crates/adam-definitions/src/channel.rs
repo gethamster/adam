@@ -1,0 +1,343 @@
+//! Channel descriptors and CORS normalization (`public/definitions/channel.ts`, `channel/cors.ts`).
+//!
+//! Full channel behavior (route handlers, adapters) lives in `adam-channel`, which depends on HTTP
+//! types. This crate only knows the serializable descriptor the compiler freezes and the
+//! type-erased [`ChannelExport`] the runtime downcasts.
+
+use std::any::Any;
+
+use serde::{Deserialize, Serialize};
+
+/// HTTP method a route handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ChannelMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+}
+
+/// Method-like discriminator used by compiled channel route entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ChannelRouteMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+    Websocket,
+}
+
+impl From<ChannelMethod> for ChannelRouteMethod {
+    fn from(value: ChannelMethod) -> Self {
+        match value {
+            ChannelMethod::Get => ChannelRouteMethod::Get,
+            ChannelMethod::Head => ChannelRouteMethod::Head,
+            ChannelMethod::Post => ChannelRouteMethod::Post,
+            ChannelMethod::Put => ChannelRouteMethod::Put,
+            ChannelMethod::Patch => ChannelRouteMethod::Patch,
+            ChannelMethod::Delete => ChannelRouteMethod::Delete,
+            ChannelMethod::Options => ChannelRouteMethod::Options,
+        }
+    }
+}
+
+impl ChannelRouteMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChannelRouteMethod::Get => "GET",
+            ChannelRouteMethod::Head => "HEAD",
+            ChannelRouteMethod::Post => "POST",
+            ChannelRouteMethod::Put => "PUT",
+            ChannelRouteMethod::Patch => "PATCH",
+            ChannelRouteMethod::Delete => "DELETE",
+            ChannelRouteMethod::Options => "OPTIONS",
+            ChannelRouteMethod::Websocket => "WEBSOCKET",
+        }
+    }
+}
+
+/// Serializable route entry: method + verbatim app path.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RouteDescriptor {
+    pub method: ChannelRouteMethod,
+    pub path: String,
+}
+
+/// `"*"` or an explicit list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WildcardOrList {
+    Wildcard(Star),
+    List(Vec<String>),
+}
+
+adam_protocol::literal_marker!(Star = "*");
+
+/// Allowed origins: `"*"`, the literal `null` origin, or exact origins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CorsOrigin {
+    Any(Star),
+    Null(NullOrigin),
+    List(Vec<String>),
+}
+
+adam_protocol::literal_marker!(NullOrigin = "null");
+
+/// Serializable subset of CORS options supported by channel routes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelCorsOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<CorsOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_headers: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_headers: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<CorsMaxAge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<CorsPreflight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CorsMaxAge {
+    Seconds(u64),
+    Text(String),
+    Off(adam_protocol::False),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorsPreflight {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+}
+
+/// `true` (permissive), `false` (untouched), or explicit options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelCors {
+    Enabled(bool),
+    Options(ChannelCorsOptions),
+}
+
+/// The normalized CORS options stored in the compiled manifest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedChannelCorsOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<CorsOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_headers: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_headers: Option<WildcardOrList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<bool>,
+    /// Seconds as a string, or `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<NormalizedMaxAge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<CorsPreflight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NormalizedMaxAge {
+    Text(String),
+    Off(adam_protocol::False),
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{0}")]
+pub struct CorsError(pub String);
+
+/// Normalizes an authored CORS policy (`normalizeChannelCors`). `false`/absent → `None`; `true` → `{}`.
+pub fn normalize_channel_cors(
+    cors: Option<&ChannelCors>,
+) -> Result<Option<NormalizedChannelCorsOptions>, CorsError> {
+    let options = match cors {
+        None | Some(ChannelCors::Enabled(false)) => return Ok(None),
+        Some(ChannelCors::Enabled(true)) => {
+            return Ok(Some(NormalizedChannelCorsOptions::default()));
+        }
+        Some(ChannelCors::Options(options)) => options,
+    };
+    let mut normalized = NormalizedChannelCorsOptions::default();
+    if let Some(origin) = &options.origin {
+        if let CorsOrigin::List(entries) = origin
+            && entries.iter().any(String::is_empty)
+        {
+            return Err(CorsError(
+                "Expected channel cors.origin entries to be non-empty strings.".into(),
+            ));
+        }
+        normalized.origin = Some(origin.clone());
+    }
+    for (label, value, slot) in [
+        ("methods", &options.methods, &mut normalized.methods),
+        (
+            "allowHeaders",
+            &options.allow_headers,
+            &mut normalized.allow_headers,
+        ),
+        (
+            "exposeHeaders",
+            &options.expose_headers,
+            &mut normalized.expose_headers,
+        ),
+    ] {
+        if let Some(value) = value {
+            if let WildcardOrList::List(entries) = value
+                && entries.iter().any(String::is_empty)
+            {
+                return Err(CorsError(format!(
+                    "Expected channel cors.{label} entries to be non-empty strings."
+                )));
+            }
+            *slot = Some(value.clone());
+        }
+    }
+    normalized.credentials = options.credentials;
+    normalized.max_age = match &options.max_age {
+        None => None,
+        Some(CorsMaxAge::Off(_)) => Some(NormalizedMaxAge::Off(adam_protocol::False)),
+        Some(CorsMaxAge::Seconds(seconds)) => Some(NormalizedMaxAge::Text(seconds.to_string())),
+        Some(CorsMaxAge::Text(text)) => {
+            if text.is_empty() {
+                return Err(CorsError(
+                    "Expected channel cors.maxAge to be false, a string, or a number.".into(),
+                ));
+            }
+            Some(NormalizedMaxAge::Text(text.clone()))
+        }
+    };
+    if let Some(preflight) = &options.preflight {
+        if let Some(status) = preflight.status_code
+            && !(100..=599).contains(&status)
+        {
+            return Err(CorsError(
+                "Expected channel cors.preflight.statusCode to be an HTTP status code.".into(),
+            ));
+        }
+        normalized.preflight = Some(preflight.clone());
+    }
+    Ok(Some(normalized))
+}
+
+/// Adapter kind assigned to stateless channels defined without a hint.
+pub const HTTP_ADAPTER_KIND: &str = "http";
+/// Adapter kind assigned to stateful `define_channel` channels without a hint.
+pub const DEFINE_CHANNEL_ADAPTER_KIND: &str = "defineChannel";
+/// Sentinel kind written by `define_channel` (`eve:channel`).
+pub const CHANNEL_SENTINEL: &str = "eve:channel";
+
+/// Session lifecycle events a channel definition may handle (22, `ChannelEvents`).
+pub const CHANNEL_EVENT_TYPES: [&str; 22] = [
+    "approval.candidate",
+    "approval.settled",
+    "context.cleared",
+    "compaction.requested",
+    "compaction.completed",
+    "turn.started",
+    "actions.requested",
+    "action.partial",
+    "action.result",
+    "message.completed",
+    "message.appended",
+    "reasoning.appended",
+    "reasoning.completed",
+    "input.requested",
+    "turn.failed",
+    "turn.completed",
+    "turn.cancelled",
+    "session.failed",
+    "session.completed",
+    "session.waiting",
+    "authorization.required",
+    "authorization.completed",
+];
+
+/// Everything the compiler needs to know about a channel without running it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDescriptor {
+    pub routes: Vec<RouteDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cors: Option<NormalizedChannelCorsOptions>,
+    /// `http`, `defineChannel`, or the wrapper's kind hint (`slack`, ...).
+    pub adapter_kind: String,
+    pub has_receive: bool,
+    pub has_state: bool,
+    pub turn_policy: Option<adam_protocol::TurnPolicy>,
+    /// Event handler names the channel declares, for instrumentation and diagnostics.
+    #[serde(default)]
+    pub event_names: Vec<String>,
+}
+
+/// Type-erased channel value produced by `define_channel`; `adam-channel` downcasts it.
+pub trait ChannelExport: Send + Sync + Any {
+    fn describe(&self) -> ChannelDescriptor;
+    fn as_any(&self) -> &dyn Any;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_cors() {
+        assert_eq!(normalize_channel_cors(None).unwrap(), None);
+        assert_eq!(
+            normalize_channel_cors(Some(&ChannelCors::Enabled(false))).unwrap(),
+            None
+        );
+        assert_eq!(
+            normalize_channel_cors(Some(&ChannelCors::Enabled(true))).unwrap(),
+            Some(NormalizedChannelCorsOptions::default())
+        );
+        let options = ChannelCorsOptions {
+            origin: Some(CorsOrigin::List(vec!["https://a".into()])),
+            methods: Some(WildcardOrList::Wildcard(Star)),
+            max_age: Some(CorsMaxAge::Seconds(600)),
+            preflight: Some(CorsPreflight {
+                status_code: Some(204),
+            }),
+            ..Default::default()
+        };
+        let normalized = normalize_channel_cors(Some(&ChannelCors::Options(options)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            normalized.max_age,
+            Some(NormalizedMaxAge::Text("600".into()))
+        );
+        assert_eq!(serde_json::to_value(&normalized).unwrap()["methods"], "*");
+        let bad = ChannelCorsOptions {
+            origin: Some(CorsOrigin::List(vec![String::new()])),
+            ..Default::default()
+        };
+        assert!(normalize_channel_cors(Some(&ChannelCors::Options(bad))).is_err());
+        let bad_status = ChannelCorsOptions {
+            preflight: Some(CorsPreflight {
+                status_code: Some(42),
+            }),
+            ..Default::default()
+        };
+        assert!(normalize_channel_cors(Some(&ChannelCors::Options(bad_status))).is_err());
+    }
+}

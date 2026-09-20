@@ -1,0 +1,21 @@
+[package]
+name = "adam-definitions"
+description = "Authored definition types shared by the adam macros, compiler, and runtime: agents, tools, channels, skills, schedules, connections, memory, sandboxes, extensions, and the linked manifest."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+futures-core = "0.3"
+bytes.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+
+[dev-dependencies]
+futures = "0.3"
