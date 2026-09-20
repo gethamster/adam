@@ -48,6 +48,7 @@ pub mod schedule_auth;
 pub mod send_input;
 pub mod session;
 pub mod session_callback;
+pub mod upload_policy;
 pub mod websocket_upgrade;
 
 pub use activity_renderer::*;
@@ -78,6 +79,7 @@ pub use schedule_auth::*;
 pub use send_input::*;
 pub use session::*;
 pub use session_callback::*;
+pub use upload_policy::*;
 pub use websocket_upgrade::*;
 
 pub use adam_definitions::channel::{

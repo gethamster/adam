@@ -1,0 +1,36 @@
+[package]
+name = "adam-channel-auth"
+description = "Route-level HTTP authentication: HTTP Basic, HMAC and ECDSA JWTs, OIDC discovery + JWKS, Vercel OIDC, the ordered route-auth walk with www-authenticate challenges, and IP allow lists."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+http = "1"
+url = "2"
+base64 = "0.22"
+sha2.workspace = true
+subtle = "2"
+unicode-normalization = "0.1"
+jsonwebtoken = "9"
+p521 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+ecdsa = { version = "0.16", features = ["verifying"] }
+
+[dev-dependencies]
+tokio.workspace = true
+pretty_assertions.workspace = true
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
