@@ -1,0 +1,233 @@
+//! The session entry workflow (`execution/session/entry.ts`).
+//!
+//! One long-lived durable run per session: `session_id == run_id`. Boot claims the session's
+//! hooks (its stable command inbox plus any continuation alias), creates the session checkpoint,
+//! and hands both to the session loop, which executes every turn inline.
+
+use std::sync::Arc;
+
+use adam_context::keys::{CAPABILITIES_KEY, MODE_KEY};
+use adam_context::{ContextReaderExt, deserialize_context};
+use adam_protocol::inbox::{SESSION_INBOX_CONTEXT_KEY, session_command_hook_token};
+use adam_protocol::{
+    ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, JsonObject, JsonValue,
+    RunMode,
+};
+use adam_workflow::{JsonValue as WorkflowJson, WorkflowCtx, WorkflowError};
+
+use crate::child_session_runtime::{ChildSessionRuntime, child_session_runtime};
+use crate::create_session_step::{CreateSessionStepInput, create_session_step};
+use crate::error::SessionResult;
+use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_id};
+use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryResult};
+use crate::session::hook_tokens::session_hook_tokens;
+use crate::session::program::{SessionBoot, fail_session, run_prepared_session};
+use crate::session::timeout::{DEFAULT_SESSION_TIMEOUT_MS, session_timeout_deadline};
+use crate::session::turn_step::TurnStepDependencies;
+use crate::session_inbox::SessionInbox;
+
+/// The long-lived workflow entrypoint of one session.
+pub async fn workflow_entry(
+    ctx: WorkflowCtx,
+    input: WorkflowJson,
+) -> Result<WorkflowJson, WorkflowError> {
+    let input: WorkflowEntryInput = serde_json::from_value(input)
+        .map_err(|error| WorkflowError::failed(format!("invalid session entry input: {error}")))?;
+    let result = run_session_entry(ctx, input)
+        .await
+        .map_err(|error| WorkflowError::failed(error.to_string()))?;
+    serde_json::to_value(result)
+        .map_err(|error| WorkflowError::failed(format!("invalid session result: {error}")))
+}
+
+async fn run_session_entry(
+    ctx: WorkflowCtx,
+    input: WorkflowEntryInput,
+) -> SessionResult<WorkflowEntryResult> {
+    let session_id = ctx.run_id();
+    let serialized_context = stamp_session_identity(&input.serialized_context, &session_id);
+    let session_writable = ctx.writable(None);
+    let inbox = SessionInbox::new(ctx.clone(), &session_id);
+
+    let container = deserialize_context(serialized_context.clone()).await?;
+    let mode = container
+        .get(&MODE_KEY)
+        .copied()
+        .unwrap_or(RunMode::Conversation);
+    let capabilities = container.get(&CAPABILITIES_KEY).copied();
+    let children: Arc<dyn ChildSessionRuntime> = child_session_runtime(&container);
+    let continuation_token = container
+        .get(&adam_context::keys::CONTINUATION_TOKEN_KEY)
+        .cloned()
+        .unwrap_or_default();
+    drop(container);
+
+    if input.input.message.is_none() && mode != RunMode::Conversation {
+        inbox.dispose();
+        return Err(fail_session(
+            &serialized_context,
+            None,
+            &session_writable,
+            mode,
+            children.as_ref(),
+            "A message-free session must use conversation mode.".to_string(),
+        )
+        .await);
+    }
+
+    // The stable inbox is claimed first: a continuation-token conflict must not leave the
+    // session unaddressable.
+    if let Err(error) = inbox
+        .claim_session_hook(&session_command_hook_token(&session_id))
+        .await
+    {
+        inbox.dispose();
+        return Err(fail_session(
+            &serialized_context,
+            None,
+            &session_writable,
+            mode,
+            children.as_ref(),
+            error.to_string(),
+        )
+        .await);
+    }
+    if !continuation_token.is_empty()
+        && let Err(error) = inbox.claim_session_hook(&continuation_token).await
+    {
+        inbox.dispose();
+        if error.is_hook_conflict() {
+            // Another run already owns this address; that run is the session.
+            crate::continuation_conflict_step::settle_continuation_conflict(
+                &ctx,
+                &continuation_token,
+                input.continuation_conflict_command.as_ref(),
+                input.activity_collector_run_id.as_deref(),
+            )
+            .await?;
+            return Ok(WorkflowEntryResult::default());
+        }
+        return Err(fail_session(
+            &serialized_context,
+            None,
+            &session_writable,
+            mode,
+            children.as_ref(),
+            error.to_string(),
+        )
+        .await);
+    }
+
+    let created = match create_session_step(
+        &ctx,
+        CreateSessionStepInput {
+            continuation_token: continuation_token.clone(),
+            limits: input.limits,
+            root_session_id: read_root_session_id(&serialized_context),
+            serialized_context: serialized_context.clone(),
+            session_id: session_id.clone(),
+            output_schema: input.input.output_schema.clone(),
+            task_id: input.task_id.clone(),
+        },
+    )
+    .await
+    {
+        Ok(created) => created,
+        Err(error) => {
+            inbox.dispose();
+            return Err(fail_session(
+                &serialized_context,
+                None,
+                &session_writable,
+                mode,
+                children.as_ref(),
+                error.to_string(),
+            )
+            .await);
+        }
+    };
+
+    // Every address the created state names must be claimed before the first step runs.
+    if let Err(error) = inbox
+        .claim_session_hooks(&session_hook_tokens(&serialized_context, &created))
+        .await
+    {
+        inbox.dispose();
+        return Err(fail_session(
+            &serialized_context,
+            Some(&created),
+            &session_writable,
+            mode,
+            children.as_ref(),
+            error.to_string(),
+        )
+        .await);
+    }
+
+    let caller = children
+        .resolve_initial_turn_caller(&serialized_context)
+        .await?;
+    let timeout_ms = input
+        .session_timeout_ms
+        .or(Some(DEFAULT_SESSION_TIMEOUT_MS));
+    let boot = SessionBoot {
+        caller,
+        capabilities,
+        initial_input: create_initial_delivery(&input, &serialized_context),
+        await_first_message: input.input.message.is_none(),
+        mode,
+        serialized_context,
+        session_id,
+        session_state: created,
+        session_timeout_deadline: session_timeout_deadline(timeout_ms, ctx.metadata().started_at),
+        session_writable: session_writable.clone(),
+        children,
+        deps: TurnStepDependencies::new(session_writable),
+    };
+    run_prepared_session(&ctx, boot, inbox).await
+}
+
+/// Stamps the session's own identity onto the serialized context.
+fn stamp_session_identity(serialized_context: &JsonObject, session_id: &str) -> JsonObject {
+    let mut next = serialized_context.clone();
+    next.insert(
+        "eve.sessionId".into(),
+        JsonValue::String(session_id.to_string()),
+    );
+    next.insert(
+        SESSION_INBOX_CONTEXT_KEY.into(),
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    next
+}
+
+/// The first turn's delivery, built from the run input.
+fn create_initial_delivery(
+    input: &WorkflowEntryInput,
+    serialized_context: &JsonObject,
+) -> Option<DeliverHookPayload> {
+    let message = input.input.message.clone()?;
+    let mut payload = DeliverPayload {
+        message: Some(message),
+        context: input.input.context.clone(),
+        output_schema: input.input.output_schema.clone(),
+        ..Default::default()
+    };
+    adam_protocol::attach_client_context(&mut payload.extra, input.input.client_context.as_deref());
+    let delivery_metadata = serialized_context
+        .get("eve.channelDelivery")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .map(|metadata| {
+            vec![ChannelDeliveryMetadataEntry {
+                metadata,
+                payload_index: 0,
+            }]
+        });
+    Some(DeliverHookPayload {
+        delivery_metadata,
+        kind: Default::default(),
+        payloads: vec![payload],
+        request_id: read_channel_request_id(serialized_context),
+        ..Default::default()
+    })
+}

@@ -1,0 +1,285 @@
+//! Matching authorization callbacks out of a delivery
+//! (`execution/authorization-callback-match.ts`).
+//!
+//! A callback is an answer to an open challenge, never model input: it is taken out of the
+//! delivery before the adapter sees it, clears its attempt from the pending state, and is
+//! announced with an `authorization.completed` event on the first model call of the turn.
+
+use adam_context::ContextContainer;
+use adam_context::emission_state::HarnessEmissionState;
+use adam_definitions::authorization::AuthorizationChallenge;
+use adam_harness::authorization::{
+    AuthorizationResult, NamedAuthorizationResult, PENDING_AUTHORIZATION_RESULT_KEY,
+    clear_pending_authorization, get_pending_authorization,
+};
+use adam_harness::types::HarnessEmitFn;
+use adam_protocol::{
+    AuthorizationCompletedData, DeliverHookPayload, DeliverPayload, JsonValue, StreamEventBody,
+};
+
+use crate::durable_session_store::DurableSession;
+use crate::error::SessionResult;
+
+/// One callback matched to exactly one pending attempt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchedAuthorizationCallback {
+    pub challenge: AuthorizationChallenge,
+    pub attempt_id: String,
+    pub name: String,
+    /// The strategy-specific callback payload the channel delivered.
+    pub callback: adam_definitions::connection::AuthorizationCallback,
+}
+
+/// The result of taking callbacks out of a delivery.
+pub struct TakenAuthorizationCallbacks {
+    pub matches: Vec<MatchedAuthorizationCallback>,
+    pub session: DurableSession,
+}
+
+/// Matches each callback payload to exactly one pending authorization attempt.
+pub fn match_authorization_callbacks(
+    pending: &adam_harness::authorization::PendingAuthorizationState,
+    payloads: &[DeliverPayload],
+) -> (Vec<MatchedAuthorizationCallback>, Vec<DeliverPayload>) {
+    let mut matches: Vec<MatchedAuthorizationCallback> = Vec::new();
+    let mut remaining: Vec<DeliverPayload> = Vec::new();
+    for payload in payloads {
+        let Some(callback) = payload.extra.get("authorizationCallback") else {
+            remaining.push(payload.clone());
+            continue;
+        };
+        let attempt_id = callback.get("attemptId").and_then(JsonValue::as_str);
+        let connection_name = callback.get("connectionName").and_then(JsonValue::as_str);
+        let Some(challenge) = pending.challenges.iter().find(|candidate| {
+            Some(candidate.name.as_str()) == connection_name
+                && candidate.attempt_id.as_deref() == attempt_id
+                && attempt_id.is_some()
+        }) else {
+            // A stale callback for an attempt that is no longer open is dropped, never queued.
+            continue;
+        };
+        let attempt_id = challenge.attempt_id.clone().unwrap_or_default();
+        if challenge.principal.is_none()
+            || matches
+                .iter()
+                .any(|matched| matched.attempt_id == attempt_id)
+        {
+            continue;
+        }
+        let Some(callback) = callback
+            .get("callback")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+        else {
+            continue;
+        };
+        matches.push(MatchedAuthorizationCallback {
+            challenge: challenge.clone(),
+            attempt_id,
+            name: challenge.name.clone(),
+            callback,
+        });
+    }
+    (matches, remaining)
+}
+
+/// Takes every authorization callback out of `delivery`, clearing the attempts it answered.
+pub fn take_authorization_callbacks(
+    ctx: &mut ContextContainer,
+    session: &DurableSession,
+    delivery: &mut Option<DeliverHookPayload>,
+) -> SessionResult<TakenAuthorizationCallbacks> {
+    let Some(pending) = get_pending_authorization(session.state.as_ref()) else {
+        return Ok(TakenAuthorizationCallbacks {
+            matches: Vec::new(),
+            session: session.clone(),
+        });
+    };
+    let Some(payload) = delivery.as_mut() else {
+        return Ok(TakenAuthorizationCallbacks {
+            matches: Vec::new(),
+            session: session.clone(),
+        });
+    };
+    let (matches, remaining) = match_authorization_callbacks(&pending, &payload.payloads);
+    payload.payloads = remaining;
+    if matches.is_empty() {
+        return Ok(TakenAuthorizationCallbacks {
+            matches,
+            session: session.clone(),
+        });
+    }
+    let attempt_ids: Vec<String> = matches
+        .iter()
+        .map(|matched| matched.attempt_id.clone())
+        .collect();
+    let results: Vec<NamedAuthorizationResult> = matches
+        .iter()
+        .map(|matched| NamedAuthorizationResult {
+            name: matched.name.clone(),
+            result: AuthorizationResult {
+                attempt_id: Some(matched.attempt_id.clone()),
+                instance_id: matched.challenge.instance_id.clone(),
+                resume: matched.challenge.resume.clone(),
+                callback: matched.callback.clone(),
+                hook_url: matched.challenge.hook_url.clone(),
+                principal: matched.challenge.principal.clone(),
+            },
+        })
+        .collect();
+    ctx.set_virtual_context(&PENDING_AUTHORIZATION_RESULT_KEY, results);
+    let next = DurableSession {
+        state: clear_pending_authorization(session.state.as_ref(), Some(&attempt_ids)),
+        ..session.clone()
+    };
+    if payload.payloads.is_empty() {
+        *delivery = None;
+    }
+    Ok(TakenAuthorizationCallbacks {
+        matches,
+        session: next,
+    })
+}
+
+/// Announces the completed authorizations on the first model call of the turn.
+pub async fn emit_authorization_completions(
+    emit: &HarnessEmitFn,
+    matches: &[MatchedAuthorizationCallback],
+    state: &HarnessEmissionState,
+) -> SessionResult<()> {
+    for matched in matches {
+        emit(
+            StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                attempt_id: Some(matched.attempt_id.clone()),
+                authorization: Some(matched.challenge.challenge.clone()),
+                candidate_id: matched.challenge.candidate_id.clone(),
+                name: matched.name.clone(),
+                outcome: adam_protocol::AuthorizationOutcome::Authorized,
+                reason: None,
+                sequence: state.sequence,
+                step_index: state.step_index,
+                turn_id: state.turn_id.clone(),
+            }),
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_definitions::authorization::AuthorizationChallenge;
+    use adam_definitions::connection::ConnectionPrincipal;
+    use serde_json::json;
+
+    fn challenge(name: &str, attempt_id: &str) -> AuthorizationChallenge {
+        AuthorizationChallenge {
+            attempt_id: Some(attempt_id.into()),
+            candidate_id: None,
+            instance_id: None,
+            name: name.into(),
+            challenge: serde_json::from_value(json!({
+                "kind": "redirect",
+                "url": "https://example.test/authorize"
+            }))
+            .expect("challenge"),
+            hook_url: "https://example.test/hook".into(),
+            principal: Some(ConnectionPrincipal::App),
+            resume: None,
+        }
+    }
+
+    fn pending(
+        challenges: Vec<AuthorizationChallenge>,
+    ) -> adam_harness::authorization::PendingAuthorizationState {
+        adam_harness::authorization::PendingAuthorizationState {
+            activity_root_turn_ids: None,
+            challenges,
+        }
+    }
+
+    fn callback_payload(connection: &str, attempt_id: &str) -> DeliverPayload {
+        DeliverPayload {
+            extra: serde_json::from_value(json!({
+                "authorizationCallback": {
+                    "attemptId": attempt_id,
+                    "connectionName": connection,
+                    "callback": { "params": {}, "method": "GET" },
+                }
+            }))
+            .expect("payload"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn matches_one_callback_per_open_attempt() {
+        let pending = pending(vec![challenge("github", "a1")]);
+        let (matches, remaining) = match_authorization_callbacks(
+            &pending,
+            &[
+                callback_payload("github", "a1"),
+                DeliverPayload {
+                    message: Some(adam_protocol::UserContent::text("hi")),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].attempt_id, "a1");
+        assert_eq!(remaining.len(), 1, "the ordinary message is kept");
+    }
+
+    #[test]
+    fn a_repeated_callback_for_one_attempt_is_dropped() {
+        let pending = pending(vec![challenge("github", "a1")]);
+        let (matches, remaining) = match_authorization_callbacks(
+            &pending,
+            &[
+                callback_payload("github", "a1"),
+                callback_payload("github", "a1"),
+            ],
+        );
+        assert_eq!(matches.len(), 1);
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn a_stale_callback_matches_nothing() {
+        let pending = pending(vec![challenge("github", "a1")]);
+        let (matches, remaining) =
+            match_authorization_callbacks(&pending, &[callback_payload("github", "old")]);
+        assert!(matches.is_empty());
+        assert!(remaining.is_empty(), "a callback is never model input");
+        let (matches, _) =
+            match_authorization_callbacks(&pending, &[callback_payload("other", "a1")]);
+        assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn a_matched_delivery_without_payloads_is_consumed_entirely() {
+        let mut ctx = ContextContainer::new();
+        let mut state = adam_protocol::JsonObject::new();
+        state.insert(
+            adam_harness::authorization::PENDING_AUTHORIZATION_KEY.into(),
+            serde_json::to_value(pending(vec![challenge("github", "a1")])).expect("state"),
+        );
+        let session = DurableSession {
+            state: Some(state),
+            ..Default::default()
+        };
+        let mut delivery = Some(DeliverHookPayload {
+            payloads: vec![callback_payload("github", "a1")],
+            ..Default::default()
+        });
+        let taken = take_authorization_callbacks(&mut ctx, &session, &mut delivery).unwrap();
+        assert_eq!(taken.matches.len(), 1);
+        assert!(delivery.is_none());
+        assert!(
+            adam_harness::authorization::get_pending_authorization(taken.session.state.as_ref())
+                .is_none(),
+            "the answered attempt is cleared"
+        );
+    }
+}

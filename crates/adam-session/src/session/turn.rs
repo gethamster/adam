@@ -1,0 +1,665 @@
+//! Executing conversational turns inside the owning session workflow
+//! (`execution/session/turn.ts`).
+//!
+//! `SessionExecution` runs `turn_step` in a loop, services the inbox at committed boundaries,
+//! coordinates waits on dispatched work, and settles locally. There is no child run and no
+//! transport protocol: the turn happens inside the session's own durable run.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use adam_definitions::context::CancelToken;
+use adam_harness::active_turn_id::active_turn_id;
+use adam_harness::messages::coalesce_deliveries;
+use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
+use adam_protocol::{
+    DeliverHookPayload, RuntimeActionResult, SessionCapabilities, WorkflowToolRunOwner,
+};
+use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_tool_run;
+use adam_workflow::WorkflowCtx;
+use parking_lot::Mutex;
+
+use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery, SessionStateTransition};
+use crate::coordination_dispatch_step::dispatch_coordination;
+use crate::error::{SessionError, SessionResult};
+use crate::session::admission::{
+    AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
+    cancels_turn,
+};
+use crate::session::input_queue::{SessionInputQueue, is_steering_delivery};
+use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
+use crate::session::state_cursor::SessionStateCursor;
+use crate::session::turn_step::{TurnStepDependencies, run_session_step};
+use crate::session::turn_step_types::{
+    DurableStepAction, DurableStepResult, RuntimeActionResultStepInput, TurnOutcome, TurnStepInput,
+    TurnStepJournalInput, TurnStepPayload,
+};
+use crate::session_inbox::SessionInbox;
+use crate::session_inbox::inbox::{InboxSubscription, SessionInboxPayload, payload_kind};
+use crate::session_workflow_tool_run::handle_workflow_tool_run_message;
+use crate::tools::workflow::messages::WorkflowToolRunMessage;
+
+const TASK_MODE_WAIT_ERROR_MESSAGE: &str =
+    "Task mode cannot wait for follow-up input (`next: null`).";
+
+/// What an in-flight wait observed.
+enum RuntimeEvent {
+    RuntimeActionResult(Vec<RuntimeActionResult>),
+    Workflow(WorkflowToolRunMessage),
+    Cancelled,
+}
+
+/// Everything one session's turn executor needs.
+pub struct SessionExecution {
+    pub capabilities: Option<SessionCapabilities>,
+    pub ctx: WorkflowCtx,
+    pub inbox: SessionInbox,
+    pub mode: adam_protocol::RunMode,
+    pub session_id: String,
+    pub children: Arc<dyn ChildSessionRuntime>,
+    pub deps: TurnStepDependencies,
+}
+
+impl SessionExecution {
+    /// Runs one turn to its settlement.
+    pub async fn run_turn(
+        &self,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+        payload: Option<TurnStepPayload>,
+    ) -> SessionResult<TurnOutcome> {
+        let caller_call_id = payload
+            .as_ref()
+            .and_then(|payload| payload.delivery.as_ref())
+            .and_then(|delivery| delivery.caller.as_ref())
+            .map(|caller| caller.call_id.clone());
+        let turn = ActiveTurn::new(&self.inbox, cursor, caller_call_id);
+        self.run_turn_steps(&turn, cursor, queue, payload).await
+    }
+
+    async fn run_turn_steps(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+        payload: Option<TurnStepPayload>,
+    ) -> SessionResult<TurnOutcome> {
+        let mut next_step_input = payload;
+        loop {
+            let before_step_context = cursor.serialized_context().clone();
+            let step_input = cursor.create_step_input(
+                next_step_input.clone(),
+                Some(turn.abort.clone()),
+                Some(turn.steering.lock().clone()),
+            );
+            let result: DurableStepResult = self.run_turn_step(step_input).await?;
+
+            let pending_call_ids = result.pending_coordination_call_ids().cloned();
+            let has_background_tasks = result.has_background_tasks();
+            let settled = result.settled().is_some();
+
+            if has_background_tasks {
+                let Some(background_state) = result.fields.background_task_state.clone() else {
+                    return Err(SessionError::message(
+                        "Background tasks were returned without their committed session state.",
+                    ));
+                };
+                cursor
+                    .apply(&SessionStateTransition {
+                        serialized_context: Some(
+                            result
+                                .fields
+                                .background_task_context
+                                .clone()
+                                .unwrap_or(before_step_context),
+                        ),
+                        session_state: Some(background_state),
+                    })
+                    .await?;
+            }
+
+            let aborted = turn.abort.is_cancelled();
+            let session_state =
+                if matches!(result.action, DurableStepAction::Cancelled) || (!settled && aborted) {
+                    result
+                        .fields
+                        .background_task_state
+                        .clone()
+                        .unwrap_or_else(|| result.fields.session_state.clone())
+                } else {
+                    result.fields.session_state.clone()
+                };
+            cursor
+                .apply(&SessionStateTransition {
+                    serialized_context: Some(result.fields.serialized_context.clone()),
+                    session_state: Some(session_state),
+                })
+                .await?;
+            self.admit_boundary(turn, cursor, queue).await?;
+            turn.reset_steering(&self.inbox);
+
+            if matches!(result.action, DurableStepAction::Cancelled) {
+                return self.finish_cancelled_turn(cursor).await;
+            }
+            if !settled
+                && turn.abort.is_cancelled()
+                && (pending_call_ids.is_none() || has_background_tasks)
+            {
+                return self.finish_cancelled_turn(cursor).await;
+            }
+
+            match &result.action {
+                DurableStepAction::Done {
+                    output,
+                    is_error,
+                    usage,
+                    usage_delta,
+                } => {
+                    return Ok(TurnOutcome::Done {
+                        output: output.clone().unwrap_or_else(|| "".into()),
+                        is_error: *is_error,
+                        usage: usage.clone(),
+                        usage_delta: usage_delta.clone(),
+                    });
+                }
+                DurableStepAction::Park { pending, settled } => {
+                    if let Some(pending_call_ids) = pending_call_ids {
+                        let runtime_results = self
+                            .dispatch_and_wait(turn, cursor, queue, &pending_call_ids)
+                            .await?;
+                        let Some(runtime_results) = runtime_results else {
+                            return self.finish_cancelled_turn(cursor).await;
+                        };
+                        // Steering accepted during the wait is appended ahead of the result in
+                        // the same step, so the model sees it before the blocking action
+                        // resolves.
+                        next_step_input = Some(TurnStepPayload {
+                            control: None,
+                            delivery: self.take_steering(turn, cursor, queue).await?,
+                            runtime_results: Some(runtime_results),
+                        });
+                        continue;
+                    }
+                    let can_park = pending.has_pending_authorization
+                        || (pending.has_pending_input_batch
+                            && self
+                                .capabilities
+                                .as_ref()
+                                .is_some_and(SessionCapabilities::can_request_input))
+                        || self.mode == adam_protocol::RunMode::Conversation;
+                    if !can_park {
+                        return Err(SessionError::message(TASK_MODE_WAIT_ERROR_MESSAGE));
+                    }
+                    return Ok(TurnOutcome::Park {
+                        authorization_attempt_ids: pending.authorization_attempt_ids.clone(),
+                        cancelled: None,
+                        settled: settled.clone(),
+                    });
+                }
+                DurableStepAction::Continue | DurableStepAction::Steered => {
+                    let steering = self.take_steering(turn, cursor, queue).await?;
+                    next_step_input = steering.map(TurnStepPayload::delivery);
+                }
+                DurableStepAction::Cancelled => unreachable!("handled above"),
+            }
+        }
+    }
+
+    /// Runs one durable turn step.
+    ///
+    /// The step is journaled: its serializable half (the payload, the serialized context and the
+    /// session checkpoint) is the step input, and the durable result is memoized, so a worker
+    /// that dies mid-turn replays the committed result instead of re-running the model call. The
+    /// abort and steering signals stay process-local and are re-attached on each attempt.
+    async fn run_turn_step(&self, input: TurnStepInput) -> SessionResult<DurableStepResult> {
+        let journal = TurnStepJournalInput::from(&input);
+        let payload = serde_json::to_value(&journal)?;
+        let deps = self.deps.clone();
+        let abort = input.abort.clone();
+        let steering = input.steering.clone();
+        let value = self
+            .inbox
+            .with_pump(self.ctx.step("turnStep", payload, move |_step, payload| {
+                let deps = deps.clone();
+                let abort = abort.clone();
+                let steering = steering.clone();
+                async move {
+                    let journal: TurnStepJournalInput = serde_json::from_value(payload)
+                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let input = TurnStepInput {
+                        abort,
+                        steering,
+                        input: journal.input,
+                        serialized_context: journal.serialized_context,
+                        session_state: journal.session_state,
+                    };
+                    let result = Box::pin(run_session_step(&input, &deps))
+                        .await
+                        .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    serde_json::to_value(result)
+                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))
+                }
+            }))
+            .await?;
+        Ok(serde_json::from_value(value)?)
+    }
+
+    /// Handles one workflow-tool-run message addressed to this session.
+    pub async fn handle_workflow_message(
+        &self,
+        cursor: &mut SessionStateCursor,
+        message: &WorkflowToolRunMessage,
+    ) -> SessionResult<Option<RuntimeActionResult>> {
+        handle_workflow_tool_run_message(cursor, self.children.as_ref(), message).await
+    }
+
+    async fn finish_cancelled_turn(
+        &self,
+        cursor: &mut SessionStateCursor,
+    ) -> SessionResult<TurnOutcome> {
+        self.children
+            .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
+            .await?;
+        Ok(TurnOutcome::Park {
+            authorization_attempt_ids: None,
+            cancelled: Some(true),
+            settled: None,
+        })
+    }
+
+    /// Dispatches the coordination batch and waits for every pending call to report.
+    async fn dispatch_and_wait(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+        pending_call_ids: &[String],
+    ) -> SessionResult<Option<RuntimeActionResultStepInput>> {
+        let owner = WorkflowToolRunOwner {
+            inbox: session_inbox_hook_token(&session_command_hook_token(&self.session_id)),
+        };
+        let dispatched = dispatch_coordination(
+            &self.ctx,
+            cursor,
+            self.children.as_ref(),
+            &owner,
+            &self.deps,
+        )
+        .await?;
+        let mut results = dispatched;
+        let mut accepted_at_ms_by_call_id = std::collections::BTreeMap::new();
+        let now_ms = self.ctx.now().timestamp_millis();
+        for result in &results {
+            accepted_at_ms_by_call_id.insert(result.call_id().to_string(), now_ms);
+        }
+
+        loop {
+            if let Some(ready) =
+                resolve_runtime_action_results_for_call_ids(pending_call_ids, &results)
+            {
+                return Ok(Some(RuntimeActionResultStepInput {
+                    accepted_at_ms_by_call_id: Some(
+                        ready
+                            .iter()
+                            .map(|result| {
+                                (
+                                    result.call_id().to_string(),
+                                    accepted_at_ms_by_call_id
+                                        .get(result.call_id())
+                                        .copied()
+                                        .unwrap_or(now_ms),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    results: ready,
+                }));
+            }
+            match self.next_runtime_event(turn, cursor, queue).await? {
+                RuntimeEvent::Cancelled => return Ok(None),
+                RuntimeEvent::RuntimeActionResult(incoming) => {
+                    let snapshot = cursor.session_state().clone();
+                    let accepted: Vec<RuntimeActionResult> = incoming
+                        .into_iter()
+                        .filter(|result| match result {
+                            RuntimeActionResult::ToolResult(tool_result) => {
+                                is_inbox_tool_result_from_recorded_workflow_tool_run(
+                                    snapshot.session_state(),
+                                    tool_result,
+                                )
+                                .unwrap_or(false)
+                            }
+                            RuntimeActionResult::SubagentResult(_) => {
+                                self.children.accepts_subagent_result(&snapshot, result)
+                            }
+                            _ => false,
+                        })
+                        .collect();
+                    let accepted_at = self.ctx.now().timestamp_millis();
+                    for result in &accepted {
+                        accepted_at_ms_by_call_id.insert(result.call_id().to_string(), accepted_at);
+                    }
+                    results.extend(accepted);
+                }
+                RuntimeEvent::Workflow(message) => {
+                    if let Some(result) = self.handle_workflow_message(cursor, &message).await? {
+                        accepted_at_ms_by_call_id.insert(
+                            result.call_id().to_string(),
+                            self.ctx.now().timestamp_millis(),
+                        );
+                        results.push(result);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next runtime result or workflow message, admitting inbox traffic while waiting.
+    async fn next_runtime_event(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+    ) -> SessionResult<RuntimeEvent> {
+        loop {
+            if turn.abort.is_cancelled() {
+                return Ok(RuntimeEvent::Cancelled);
+            }
+            if let Some(event) = turn.runtime_events.lock().pop() {
+                return Ok(event);
+            }
+            let Some(payload) = self.inbox.next().await? else {
+                return Err(SessionError::message(
+                    "Session inbox closed before runtime actions completed.",
+                ));
+            };
+            self.admit(turn, cursor, queue, &payload).await?;
+            self.route_admitted_to_children(turn, cursor, queue).await?;
+        }
+    }
+
+    /// Admits everything the pump accepted while the last step ran.
+    async fn admit_boundary(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+    ) -> SessionResult<()> {
+        for payload in self.inbox.drain() {
+            self.admit(turn, cursor, queue, &payload).await?;
+        }
+        Ok(())
+    }
+
+    async fn admit(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+        payload: &SessionInboxPayload,
+    ) -> SessionResult<()> {
+        let owner_run_id = self.ctx.run_id();
+        let mut input = AdmissionInput {
+            cursor,
+            queue,
+            children: self.children.as_ref(),
+            owner_run_id: &owner_run_id,
+        };
+        let admitted = admit_session_inbox_payload(payload, &mut input).await?;
+        match admitted {
+            SessionAdmission::Delivery(admission) => {
+                turn.admitted.lock().insert(admission.sequence);
+            }
+            SessionAdmission::RuntimeActionResult(hook) => {
+                turn.runtime_events
+                    .lock()
+                    .insert(0, RuntimeEvent::RuntimeActionResult(hook.results));
+            }
+            SessionAdmission::Workflow(message) => {
+                turn.runtime_events
+                    .lock()
+                    .insert(0, RuntimeEvent::Workflow(message));
+            }
+            SessionAdmission::Cancel(command) => {
+                if cancels_turn(payload, &turn.expected_turn_id) {
+                    apply_session_cancellation(&command, &mut input).await?;
+                    turn.abort.cancel();
+                }
+            }
+            SessionAdmission::Consumed => {}
+        }
+        Ok(())
+    }
+
+    /// Steering admitted during this turn, routed to children first and coalesced.
+    async fn take_steering(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+    ) -> SessionResult<Option<DeliverHookPayload>> {
+        let mut steering: Vec<DeliverHookPayload> = Vec::new();
+        loop {
+            let admitted = turn.admitted.lock().clone();
+            let Some(selection) = queue.take_steering(&admitted, turn.caller_call_id.as_deref())?
+            else {
+                break;
+            };
+            {
+                let mut guard = turn.admitted.lock();
+                for sequence in &selection.sequences {
+                    guard.remove(sequence);
+                }
+            }
+            match route_selected_delivery(selection, cursor, self.children.as_ref()).await? {
+                RoutedTurnSelection::CancelTurn => {
+                    turn.abort.cancel();
+                    break;
+                }
+                RoutedTurnSelection::Consumed => continue,
+                RoutedTurnSelection::Turn(selection) => steering.push(selection.delivery),
+            }
+        }
+        Ok(match steering.len() {
+            0 => None,
+            1 => Some(steering.remove(0)),
+            _ => Some(coalesce_deliveries(&steering)?),
+        })
+    }
+
+    /// During a runtime wait, descendant-bound answers cannot wait for the boundary.
+    async fn route_admitted_to_children(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+    ) -> SessionResult<()> {
+        let sequences: Vec<u64> = turn.admitted.lock().iter().copied().collect();
+        for sequence in sequences {
+            if turn.routed_to_children.lock().contains(&sequence) {
+                continue;
+            }
+            let Some(delivery) = queue.delivery(sequence).cloned() else {
+                turn.admitted.lock().remove(&sequence);
+                continue;
+            };
+            turn.routed_to_children.lock().insert(sequence);
+            let routed = self
+                .children
+                .route_deliver_to_children(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    delivery,
+                )
+                .await?;
+            cursor.apply(routed.transition()).await?;
+            match routed {
+                RoutedDelivery::CancelTurn { .. } => {
+                    queue.replace_delivery(sequence, None);
+                    turn.admitted.lock().remove(&sequence);
+                    turn.abort.cancel();
+                    return Ok(());
+                }
+                RoutedDelivery::Remainder { remainder, .. } => {
+                    let consumed = remainder.is_none();
+                    queue.replace_delivery(sequence, remainder);
+                    if consumed {
+                        turn.admitted.lock().remove(&sequence);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns every pending result once all of them have reported
+/// (`runtime/actions/results.ts` `resolveRuntimeActionResultsForCallIds`).
+pub fn resolve_runtime_action_results_for_call_ids(
+    pending_call_ids: &[String],
+    results: &[RuntimeActionResult],
+) -> Option<Vec<RuntimeActionResult>> {
+    let mut ready = Vec::with_capacity(pending_call_ids.len());
+    for call_id in pending_call_ids {
+        let result = results
+            .iter()
+            .find(|result| result.call_id() == call_id)?
+            .clone();
+        ready.push(result);
+    }
+    Some(ready)
+}
+
+/// Admission policy, cancellation and steering for one active turn.
+///
+/// Deliveries admitted while a model step runs stay in the shared queue until the turn reaches a
+/// committed boundary; a runtime-action wait routes them eagerly so a proxied child can receive
+/// the answer it is blocked on. The pump signals cancellation and eligible steering immediately:
+/// cancellation aborts the turn, while steering only interrupts generation before assistant
+/// output or local tool execution.
+struct ActiveTurn {
+    abort: CancelToken,
+    steering: Mutex<CancelToken>,
+    admitted: Mutex<BTreeSet<u64>>,
+    routed_to_children: Mutex<BTreeSet<u64>>,
+    runtime_events: Mutex<Vec<RuntimeEvent>>,
+    expected_turn_id: String,
+    caller_call_id: Option<String>,
+    has_proxy_input_requests: bool,
+    _interrupts: InboxSubscription,
+    _deliveries: Mutex<Option<InboxSubscription>>,
+}
+
+impl ActiveTurn {
+    fn new(
+        inbox: &SessionInbox,
+        cursor: &SessionStateCursor,
+        caller_call_id: Option<String>,
+    ) -> Self {
+        let abort = CancelToken::new();
+        let steering = CancelToken::new();
+        let expected_turn_id = active_turn_id(&cursor.session_state().emission_state);
+        let interrupt_abort = abort.clone();
+        let interrupt_turn_id = expected_turn_id.clone();
+        let interrupts = inbox.on_interrupt(Arc::new(move |payload| {
+            if cancels_turn_payload(payload, &interrupt_turn_id) {
+                interrupt_abort.cancel();
+            }
+        }));
+        let turn = ActiveTurn {
+            abort,
+            steering: Mutex::new(steering.clone()),
+            admitted: Mutex::new(BTreeSet::new()),
+            routed_to_children: Mutex::new(BTreeSet::new()),
+            runtime_events: Mutex::new(Vec::new()),
+            expected_turn_id,
+            caller_call_id: caller_call_id.clone(),
+            has_proxy_input_requests: cursor.session_state().has_proxy_input_requests,
+            _interrupts: interrupts,
+            _deliveries: Mutex::new(None),
+        };
+        let subscription = turn.subscribe_deliveries(inbox, steering);
+        *turn._deliveries.lock() = Some(subscription);
+        turn
+    }
+
+    fn subscribe_deliveries(
+        &self,
+        inbox: &SessionInbox,
+        steering: CancelToken,
+    ) -> InboxSubscription {
+        let caller_call_id = self.caller_call_id.clone();
+        let has_proxy_input_requests = self.has_proxy_input_requests;
+        inbox.on_delivery(Arc::new(move |payload| {
+            if has_proxy_input_requests {
+                return;
+            }
+            let Ok(decoded) = adam_protocol::decode_session_inbox_payload(payload) else {
+                return;
+            };
+            let adam_protocol::DecodedSessionInbox::Deliver(delivery) = decoded else {
+                return;
+            };
+            if is_steering_delivery(&delivery, caller_call_id.as_deref())
+                && delivery.payloads.iter().any(|payload| {
+                    payload.message.is_some()
+                        && payload.input_responses.is_none()
+                        && payload.task.is_none()
+                })
+            {
+                steering.cancel();
+            }
+        }))
+    }
+
+    /// Re-arms steering after a step consumed the interrupt.
+    fn reset_steering(&self, inbox: &SessionInbox) {
+        if !self.steering.lock().is_cancelled() {
+            return;
+        }
+        let next = CancelToken::new();
+        *self.steering.lock() = next.clone();
+        // Admission can yield while new deliveries are pumped; replaying the unread inbox keeps
+        // those arrivals attached to the next generation.
+        *self._deliveries.lock() = Some(self.subscribe_deliveries(inbox, next));
+    }
+}
+
+fn cancels_turn_payload(payload: &SessionInboxPayload, expected_turn_id: &str) -> bool {
+    match payload_kind(payload) {
+        "reset" | "session-timeout" => true,
+        _ => cancels_turn(payload, expected_turn_id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::{ToolResultActionResult, ToolResultKind};
+
+    fn tool_result(call_id: &str) -> RuntimeActionResult {
+        RuntimeActionResult::ToolResult(ToolResultActionResult {
+            call_id: call_id.into(),
+            is_error: None,
+            kind: ToolResultKind,
+            output: serde_json::json!("ok"),
+            tool_name: "t".into(),
+        })
+    }
+
+    #[test]
+    fn a_batch_resolves_only_once_every_call_reported() {
+        let pending = vec!["a".to_string(), "b".to_string()];
+        assert!(
+            resolve_runtime_action_results_for_call_ids(&pending, &[tool_result("a")]).is_none()
+        );
+        let ready = resolve_runtime_action_results_for_call_ids(
+            &pending,
+            &[tool_result("b"), tool_result("a")],
+        )
+        .unwrap();
+        // Results come back in the order the batch requested them.
+        assert_eq!(ready[0].call_id(), "a");
+        assert_eq!(ready[1].call_id(), "b");
+    }
+}

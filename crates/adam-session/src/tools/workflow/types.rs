@@ -1,0 +1,52 @@
+//! The durable input of one workflow tool run (`execution/tools/workflow/types.ts`).
+
+use adam_protocol::{
+    JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn, WorkflowToolExecution,
+    WorkflowToolRunOwner,
+};
+use serde::{Deserialize, Serialize};
+
+/// Session identity a workflow body sees (`SessionContext["session"]`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowToolRunSession {
+    pub auth: SessionAuth,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionParent>,
+    pub turn: SessionTurn,
+}
+
+/// The serializable input of the workflow-tool-run workflow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowToolRunInput {
+    pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execute_input: Option<JsonValue>,
+    /// Hook token the owner resumes to cancel this run.
+    pub hook_token: String,
+    pub input: JsonObject,
+    pub owner: WorkflowToolRunOwner,
+    pub session: WorkflowToolRunSession,
+    pub step_index: u64,
+    pub tool_name: String,
+    pub workflow_id: String,
+    #[serde(default = "blocking")]
+    pub execution: WorkflowToolExecution,
+    /// Task this run executes when its lifetime is the session's (background).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+fn blocking() -> WorkflowToolExecution {
+    WorkflowToolExecution::Blocking
+}
+
+/// The address a started run is recorded under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowToolRunAddress {
+    pub hook_token: String,
+    pub run_id: String,
+}

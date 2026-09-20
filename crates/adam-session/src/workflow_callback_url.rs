@@ -1,0 +1,77 @@
+//! Framework-owned callback URLs (`execution/workflow-callback-url.ts`).
+//!
+//! adam has no Vercel deployment URLs or protection-bypass secrets: the base URL is the public
+//! origin the host serves, optionally carrying a mount prefix for a named multi-agent mount.
+
+/// Environment variable carrying the public origin of this deployment.
+pub const PUBLIC_URL_ENV: &str = "ADAM_PUBLIC_URL";
+/// Environment variable carrying the public route prefix of a named mount.
+pub const PUBLIC_ROUTE_PREFIX_ENV: &str = "EVE_PUBLIC_ROUTE_PREFIX";
+
+/// Resolves the base URL used for framework-owned workflow callbacks.
+pub fn resolve_workflow_callback_base_url(metadata_url: &str) -> String {
+    let configured = std::env::var(PUBLIC_URL_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let resolved = configured.unwrap_or_else(|| metadata_url.to_string());
+    let base = resolved.trim_end_matches('/').to_string();
+    match normalize_public_route_prefix(std::env::var(PUBLIC_ROUTE_PREFIX_ENV).ok().as_deref()) {
+        None => base,
+        Some(prefix) => format!("{base}{prefix}"),
+    }
+}
+
+/// Builds a framework-owned callback URL from a resolved base URL.
+///
+/// `callback_path` is appended to the full base URL rather than resolved against it: the base may
+/// carry a public route prefix path, which URL resolution would drop for absolute paths.
+pub fn create_workflow_callback_url(base_url: &str, callback_path: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let path = callback_path.trim_start_matches('/');
+    format!("{base}/{path}")
+}
+
+/// Normalizes a configured mount prefix into `/prefix` form, or `None` when unset.
+pub fn normalize_public_route_prefix(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().trim_end_matches('/');
+    if value.is_empty() || value == "/" {
+        return None;
+    }
+    Some(match value.strip_prefix('/') {
+        Some(rest) => format!("/{rest}"),
+        None => format!("/{value}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joins_a_callback_path_onto_the_base_url() {
+        assert_eq!(
+            create_workflow_callback_url("http://localhost:3000/", "/eve/v1/callback/abc"),
+            "http://localhost:3000/eve/v1/callback/abc"
+        );
+        assert_eq!(
+            create_workflow_callback_url("http://localhost:3000/agents/one", "eve/v1/activity/t"),
+            "http://localhost:3000/agents/one/eve/v1/activity/t"
+        );
+    }
+
+    #[test]
+    fn normalizes_mount_prefixes() {
+        assert_eq!(normalize_public_route_prefix(None), None);
+        assert_eq!(normalize_public_route_prefix(Some("  ")), None);
+        assert_eq!(normalize_public_route_prefix(Some("/")), None);
+        assert_eq!(
+            normalize_public_route_prefix(Some("agents/one/")),
+            Some("/agents/one".to_string())
+        );
+        assert_eq!(
+            normalize_public_route_prefix(Some("/agents/one")),
+            Some("/agents/one".to_string())
+        );
+    }
+}

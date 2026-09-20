@@ -1,0 +1,119 @@
+//! Starting one durable workflow tool run (`execution/tools/workflow/start.ts`).
+
+use adam_harness::coordination::PendingCoordinationEventMetadata;
+use adam_protocol::stable_workflow_names::stable_workflow_id;
+use adam_protocol::{
+    JsonValue, SessionAuth, SessionTurn, ToolResultActionResult, WorkflowTaskRequest,
+    WorkflowToolExecution, WorkflowToolRunOwner,
+};
+use adam_tasks::workflow_tool_runs::{
+    BlockingWorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
+    register_workflow_tool_run,
+};
+use adam_workflow::{StartOptions, WorkflowCtx};
+
+use crate::child_session_runtime::SessionStateTransition;
+use crate::durable_session_store::replace_durable_session_snapshot;
+use crate::error::SessionResult;
+use crate::session::state_cursor::SessionStateCursor;
+use crate::tools::workflow::types::{WorkflowToolRunInput, WorkflowToolRunSession};
+
+/// The workflow that owns one authored workflow-tool call.
+pub fn workflow_tool_run_workflow_id() -> String {
+    stable_workflow_id(adam_protocol::stable_workflow_names::WORKFLOW_TOOL_RUN_WORKFLOW_NAME)
+}
+
+/// Inputs for [`start_workflow_task`].
+pub struct StartWorkflowTaskInput {
+    pub owner: WorkflowToolRunOwner,
+    pub task: WorkflowTaskRequest,
+    pub event: PendingCoordinationEventMetadata,
+}
+
+/// Starts one durable workflow task and records it on the owning session.
+///
+/// Returns a tool result only when the start itself failed: the run reports its own outcome
+/// through the owner inbox.
+pub async fn start_workflow_task(
+    ctx: &WorkflowCtx,
+    cursor: &mut SessionStateCursor,
+    input: StartWorkflowTaskInput,
+) -> SessionResult<Option<ToolResultActionResult>> {
+    let session = cursor.session_state().session().clone();
+    let hook_token = ctx.random_id("wtr");
+    let run_input = WorkflowToolRunInput {
+        call_id: input.task.call_id.clone(),
+        execute_input: input.task.execute_input.clone(),
+        hook_token: hook_token.clone(),
+        input: input.task.input.clone(),
+        owner: input.owner.clone(),
+        session: WorkflowToolRunSession {
+            auth: SessionAuth::default(),
+            id: session.session_id.clone(),
+            parent: None,
+            turn: SessionTurn {
+                id: input.event.turn_id.clone(),
+                sequence: input.event.sequence,
+            },
+        },
+        step_index: input.event.step_index,
+        tool_name: input.task.tool_name.clone(),
+        workflow_id: input.task.workflow_id.clone(),
+        execution: WorkflowToolExecution::Blocking,
+        task_id: None,
+    };
+    let payload = serde_json::to_value(&run_input)?;
+    let started = ctx
+        .step("startWorkflowToolRun", payload, |step, input| async move {
+            let handle = step
+                .engine()
+                .start(
+                    &crate::tools::workflow::start::workflow_tool_run_workflow_id(),
+                    input,
+                    StartOptions::default(),
+                )
+                .await
+                .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+            Ok(JsonValue::String(handle.run_id().to_string()))
+        })
+        .await;
+    let run_id = match started {
+        Ok(value) => value.as_str().unwrap_or_default().to_string(),
+        Err(error) => {
+            return Ok(Some(ToolResultActionResult {
+                call_id: input.task.call_id.clone(),
+                is_error: Some(true),
+                kind: Default::default(),
+                output: crate::workflow_errors::normalize_serializable_error(&error),
+                tool_name: input.task.tool_name.clone(),
+            }));
+        }
+    };
+    let next_state = register_workflow_tool_run(
+        session.state.as_ref(),
+        BlockingWorkflowToolRun {
+            call_id: input.task.call_id.clone(),
+            tool_name: input.task.tool_name.clone(),
+            origin: WorkflowToolRunOrigin {
+                turn_id: input.event.turn_id.clone(),
+                step_index: input.event.step_index,
+            },
+            address: WorkflowToolRunAddress { run_id, hook_token },
+            extra: Default::default(),
+        }
+        .into(),
+    )
+    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+    let next_session = crate::durable_session_store::DurableSession {
+        state: next_state,
+        ..session
+    };
+    let next = replace_durable_session_snapshot(cursor.session_state(), &next_session);
+    cursor
+        .apply(&SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(next),
+        })
+        .await?;
+    Ok(None)
+}

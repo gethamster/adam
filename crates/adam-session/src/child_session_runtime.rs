@@ -1,0 +1,286 @@
+//! The parent-side boundary to delegated child sessions (`subagents/*` as the session tier sees
+//! it). `adam-subagents` installs an implementation; without one, a root session runs end to end
+//! and every child-facing step is a no-op.
+//!
+//! eve reaches its subagent tier directly from `execution/*` (`route-child-delivery.ts`,
+//! `cancel-descendant-turns-step.ts`, `terminate-child-sessions-step.ts`,
+//! `subagents/parent-notification.ts`, `subagents/event-proxy-step.ts`). adam cannot: the
+//! subagent crate sits *above* the session crate, because a child session is started through the
+//! same [`adam_channel::Runtime`] this crate implements. The indirection is this trait, installed
+//! on the durable context under [`CHILD_SESSION_RUNTIME_KEY`] (a transient key: the
+//! implementation is re-installed by the host on every step, never serialized).
+
+use std::sync::Arc;
+
+use adam_context::{ContextContainer, context_key};
+use adam_definitions::BoxFuture;
+use adam_harness::types::SettledTurn;
+use adam_protocol::{
+    DeliverHookPayload, JsonObject, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
+    SubagentInputRequestHookPayload, TokenUsage, TurnCaller,
+};
+
+use crate::durable_session_store::DurableSessionState;
+use crate::error::SessionResult;
+
+/// One state transition produced by a child-facing step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionStateTransition {
+    pub serialized_context: Option<JsonObject>,
+    pub session_state: Option<DurableSessionState>,
+}
+
+/// What routing a delivery to descendants left for the parent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoutedDelivery {
+    /// The delivery cancelled the parent's active turn.
+    CancelTurn { transition: SessionStateTransition },
+    /// The part of the delivery the parent still has to act on; `None` when fully consumed.
+    Remainder {
+        transition: SessionStateTransition,
+        remainder: Option<DeliverHookPayload>,
+    },
+}
+
+impl RoutedDelivery {
+    /// The identity routing: nothing is addressed to a child.
+    pub fn passthrough(delivery: DeliverHookPayload) -> Self {
+        RoutedDelivery::Remainder {
+            transition: SessionStateTransition::default(),
+            remainder: Some(delivery),
+        }
+    }
+    pub fn transition(&self) -> &SessionStateTransition {
+        match self {
+            RoutedDelivery::CancelTurn { transition } => transition,
+            RoutedDelivery::Remainder { transition, .. } => transition,
+        }
+    }
+}
+
+/// Where a settled answer is in the caller's lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallerLifecycle {
+    /// The turn settled and the session parked; more turns may follow.
+    Parked,
+    /// The session itself ended.
+    Terminal,
+}
+
+/// Input to [`ChildSessionRuntime::notify_turn_caller`].
+#[derive(Clone, Debug)]
+pub struct NotifyTurnCallerInput {
+    pub caller: TurnCaller,
+    pub lifecycle: CallerLifecycle,
+    pub session_id: String,
+    pub settled: SettledTurn,
+}
+
+/// The parent-side steps a session needs from the subagent tier.
+///
+/// Every method has a default that keeps a root session correct: no descendants exist, so
+/// routing is the identity, cancellation and termination are no-ops, and there is no caller to
+/// notify.
+pub trait ChildSessionRuntime: Send + Sync {
+    /// Routes a delivery to the descendants it addresses (`route-child-delivery.ts`).
+    fn route_deliver_to_children<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        delivery: DeliverHookPayload,
+    ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
+        Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) })
+    }
+
+    /// Cancels every descendant turn owned by this session (`cancel-descendant-turns-step.ts`).
+    fn cancel_descendant_turns<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Terminates every child session this session owns (`terminate-child-sessions-step.ts`).
+    fn terminate_child_sessions<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Cancels every nonterminal task indexed on this session
+    /// (`cancel-indexed-session-tasks-step.ts`).
+    fn cancel_indexed_session_tasks<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Resolves the caller recorded on the run context at boot
+    /// (`subagents/parent-notification.ts` `resolveInitialTurnCallerStep`).
+    fn resolve_initial_turn_caller<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+    ) -> BoxFuture<'a, SessionResult<Option<TurnCaller>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Binds the caller of the turn about to run onto the durable context
+    /// (`bindTurnCallerContextStep`).
+    fn bind_turn_caller_context<'a>(
+        &'a self,
+        _caller: &'a TurnCaller,
+        serialized_context: JsonObject,
+    ) -> BoxFuture<'a, SessionResult<JsonObject>> {
+        Box::pin(async move { Ok(serialized_context) })
+    }
+
+    /// Delivers a settled answer back to a delegating caller (`notifyTurnCallerStep`).
+    fn notify_turn_caller<'a>(
+        &'a self,
+        _input: NotifyTurnCallerInput,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Reports a cancelled turn to a task caller (`notifyCancelledTaskCallerStep`).
+    fn notify_cancelled_task_caller<'a>(
+        &'a self,
+        _caller: Option<TurnCaller>,
+        _session_id: &'a str,
+        _usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Settles the session's own callback and delegating parent at the end of a task run
+    /// (`fireSessionCallbackStep` + `notifyDelegatedParentStep`).
+    fn finalize_delegated_session<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _output: adam_protocol::JsonValue,
+        _is_error: bool,
+        _usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Proxies a child's input request onto the parent stream (`subagents/event-proxy-step.ts`).
+    fn proxy_subagent_input_request<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _payload: &'a SubagentInputRequestHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Proxies a child's authorization event onto the parent stream.
+    fn proxy_subagent_authorization_event<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _payload: &'a SubagentAuthorizationEventHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Dispatches the agent-delegation half of a coordination batch
+    /// (`coordination-dispatch-step.ts`). Returns the results that settled synchronously.
+    fn dispatch_agent_coordination<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _requests: &'a [adam_protocol::RuntimeActionRequest],
+    ) -> BoxFuture<'a, SessionResult<(SessionStateTransition, Vec<RuntimeActionResult>)>> {
+        Box::pin(async { Ok((SessionStateTransition::default(), Vec::new())) })
+    }
+
+    /// Whether an inbox `subagent-result` belongs to a handle this session is still waiting on
+    /// (`subagents/handles/query.ts` `isInboxSubagentResultFromRunningHandle`).
+    fn accepts_subagent_result(
+        &self,
+        _session_state: &DurableSessionState,
+        _result: &RuntimeActionResult,
+    ) -> bool {
+        false
+    }
+
+    /// Whether the proxy payload addresses a handle this session is still running.
+    fn accepts_proxy_payload(
+        &self,
+        _session_state: &DurableSessionState,
+        _call_id: &str,
+        _subagent_name: &str,
+        _child_session_id: &str,
+    ) -> bool {
+        false
+    }
+}
+
+/// The root-only implementation: every child-facing step is a no-op.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootOnlyChildSessionRuntime;
+
+impl ChildSessionRuntime for RootOnlyChildSessionRuntime {}
+
+context_key!(
+    transient
+    /// The installed child-session runtime; absent on a deployment without `adam-subagents`.
+    pub static CHILD_SESSION_RUNTIME_KEY: Arc<dyn ChildSessionRuntime> =
+        "eve.internal.childSessionRuntime"
+);
+
+/// Reads the installed child-session runtime, falling back to the root-only implementation.
+pub fn child_session_runtime(ctx: &ContextContainer) -> Arc<dyn ChildSessionRuntime> {
+    use adam_context::ContextReaderExt;
+    ctx.get(&CHILD_SESSION_RUNTIME_KEY)
+        .cloned()
+        .unwrap_or_else(|| Arc::new(RootOnlyChildSessionRuntime))
+}
+
+/// Installs a child-session runtime on one context container.
+pub fn set_child_session_runtime(
+    ctx: &mut ContextContainer,
+    runtime: Arc<dyn ChildSessionRuntime>,
+) {
+    ctx.set_virtual_context(&CHILD_SESSION_RUNTIME_KEY, runtime);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_root_only_runtime_routes_nothing_to_children() {
+        let runtime = RootOnlyChildSessionRuntime;
+        let delivery = DeliverHookPayload::default();
+        let state = crate::durable_session_store::create_durable_session_state(
+            &adam_harness::types::HarnessSession::default(),
+        );
+        let routed = runtime
+            .route_deliver_to_children(&JsonObject::new(), &state, delivery.clone())
+            .await
+            .unwrap();
+        assert_eq!(routed, RoutedDelivery::passthrough(delivery));
+        assert!(!runtime.accepts_proxy_payload(&state, "c1", "child", "sess_2"));
+    }
+
+    #[tokio::test]
+    async fn an_installed_runtime_is_read_back_from_the_context() {
+        let mut ctx = ContextContainer::new();
+        set_child_session_runtime(&mut ctx, Arc::new(RootOnlyChildSessionRuntime));
+        let runtime = child_session_runtime(&ctx);
+        assert!(
+            runtime
+                .resolve_initial_turn_caller(&JsonObject::new())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

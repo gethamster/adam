@@ -1,0 +1,281 @@
+//! Executing one registered workflow body (`execution/tools/workflow/body.ts`).
+//!
+//! The body runs inside its own durable run, so its only channels to the world are the journaled
+//! `WorkflowCtx` operations and the owner inbox it resumes with reports, requests and its final
+//! outcome.
+
+use std::sync::Arc;
+
+use adam_definitions::connection::{
+    ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider,
+};
+use adam_definitions::context::{CancelToken, SessionContext, SessionInfo};
+use adam_definitions::sandbox::RuntimeSandboxSession;
+use adam_definitions::skill::SkillHandle;
+use adam_definitions::tool::{
+    AgentInput, ToolContext, ToolError, ToolInputRequest, ToolInputResponse, ToolOutcome,
+    WorkflowAgentMetadata, WorkflowToolContext,
+};
+use adam_definitions::{BoxError, BoxFuture};
+use adam_protocol::{
+    JsonValue, RequestCoordinates, WorkflowToolRequest, WorkflowToolRunOutcome, WorkflowToolRunRef,
+    WorkflowToolRunRequestMessage,
+};
+use adam_workflow::WorkflowCtx;
+use futures::StreamExt;
+
+use crate::tools::registry::read_registered_workflow;
+use crate::tools::workflow::types::WorkflowToolRunInput;
+use crate::workflow_errors::normalize_serializable_error;
+
+/// What one body produced.
+pub struct WorkflowBodyResult {
+    pub outcome: WorkflowToolRunOutcome,
+    pub report_count: u64,
+}
+
+/// The run's identity, stamped on every message it sends.
+pub fn create_workflow_body_ref(input: &WorkflowToolRunInput, run_id: &str) -> WorkflowToolRunRef {
+    WorkflowToolRunRef {
+        call_id: input.call_id.clone(),
+        execution: input.execution,
+        input: input.input.clone(),
+        run_id: run_id.to_string(),
+        sequence: input.session.turn.sequence,
+        step_index: input.step_index,
+        tool_name: input.tool_name.clone(),
+        turn_id: input.session.turn.id.clone(),
+    }
+}
+
+/// Executes one registered workflow body, reporting progress to its owner.
+pub async fn execute_workflow_body(
+    ctx: &WorkflowCtx,
+    input: &WorkflowToolRunInput,
+    abort: CancelToken,
+) -> WorkflowBodyResult {
+    let from = create_workflow_body_ref(input, &ctx.run_id());
+    let Some(execute) = read_registered_workflow(&input.workflow_id) else {
+        return WorkflowBodyResult {
+            outcome: WorkflowToolRunOutcome::Failed {
+                error: normalize_serializable_error(&format!(
+                    "Tool \"{}\" is not registered as a workflow in this deployment ({}). The tool was renamed or removed after this run started.",
+                    input.tool_name, input.workflow_id
+                )),
+            },
+            report_count: 0,
+        };
+    };
+    let tool_ctx: Arc<dyn WorkflowToolContext> = Arc::new(WorkflowBodyContext {
+        ctx: ctx.clone(),
+        abort: abort.clone(),
+        from: from.clone(),
+        owner_inbox: input.owner.inbox.clone(),
+        reply_to: input.hook_token.clone(),
+        session: SessionInfo {
+            id: input.session.id.clone(),
+            auth: input.session.auth.clone(),
+            turn: input.session.turn.clone(),
+            parent: input.session.parent.clone(),
+        },
+        tool_name: input.tool_name.clone(),
+        call_id: input.call_id.clone(),
+    });
+    let body_input = input
+        .execute_input
+        .clone()
+        .unwrap_or_else(|| JsonValue::Object(input.input.clone()));
+    let mut report_count = 0;
+    let outcome = match execute(body_input, tool_ctx).await {
+        Ok(ToolOutcome::Value(output)) => WorkflowToolRunOutcome::Completed { output },
+        Ok(ToolOutcome::Stream(mut stream)) => {
+            let mut last: Option<JsonValue> = None;
+            let mut failure: Option<ToolError> = None;
+            while let Some(next) = stream.next().await {
+                match next {
+                    Ok(value) => {
+                        if let Err(error) = crate::tools::workflow::workflow::send_owner_message(
+                            ctx,
+                            &input.owner.inbox,
+                            serde_json::json!({
+                                "kind": "report",
+                                "from": from,
+                                "update": value,
+                            }),
+                        )
+                        .await
+                        {
+                            failure = Some(ToolError::message(error.to_string()));
+                            break;
+                        }
+                        report_count += 1;
+                        last = Some(value);
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            match failure {
+                Some(error) => WorkflowToolRunOutcome::Failed {
+                    error: normalize_serializable_error(&error),
+                },
+                None => WorkflowToolRunOutcome::Completed {
+                    output: last.unwrap_or(JsonValue::Null),
+                },
+            }
+        }
+        Ok(ToolOutcome::Authorization(_)) => WorkflowToolRunOutcome::Failed {
+            error: normalize_serializable_error(
+                &"A workflow tool body cannot request authorization inline.",
+            ),
+        },
+        Err(error) => {
+            if abort.is_cancelled() {
+                WorkflowToolRunOutcome::Cancelled {
+                    reason: Some(error.to_string()),
+                }
+            } else {
+                WorkflowToolRunOutcome::Failed {
+                    error: normalize_serializable_error(&error),
+                }
+            }
+        }
+    };
+    WorkflowBodyResult {
+        outcome,
+        report_count,
+    }
+}
+
+/// The context a workflow body receives. Everything that needs the session (the sandbox, skills,
+/// credentials) is unavailable: the body replays deterministically and the session belongs to the
+/// turn that started it.
+struct WorkflowBodyContext {
+    ctx: WorkflowCtx,
+    abort: CancelToken,
+    from: WorkflowToolRunRef,
+    owner_inbox: String,
+    reply_to: String,
+    session: SessionInfo,
+    tool_name: String,
+    call_id: String,
+}
+
+impl WorkflowBodyContext {
+    fn unavailable(&self, member: &str, hint: &str) -> BoxError {
+        format!(
+            "ctx.{member} is not available inside a workflow tool; {hint}. Tool \"{}\" runs as a durable workflow body, which only replays deterministic code.",
+            self.tool_name
+        )
+        .into()
+    }
+}
+
+impl SessionContext for WorkflowBodyContext {
+    fn session(&self) -> &SessionInfo {
+        &self.session
+    }
+    fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>> {
+        Box::pin(async move {
+            Err(self.unavailable("getSandbox()", "the session sandbox belongs to the turn"))
+        })
+    }
+    fn get_skill(&self, _identifier: &str) -> Result<Box<dyn SkillHandle>, BoxError> {
+        Err(self.unavailable("getSkill()", "skills are read through the session sandbox"))
+    }
+}
+
+impl ToolContext for WorkflowBodyContext {
+    fn abort(&self) -> &CancelToken {
+        &self.abort
+    }
+    fn call_id(&self) -> &str {
+        &self.call_id
+    }
+    fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+    fn get_token(
+        &self,
+        _provider: ToolAuthProvider,
+        _options: Option<ToolAuthOptions>,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        Box::pin(async move {
+            Err(ConnectionAuthError::Other(
+                self.unavailable("getToken()", "resolve credentials in a step helper instead")
+                    .to_string(),
+            ))
+        })
+    }
+    fn require_auth(
+        &self,
+        _provider: ToolAuthProvider,
+        _options: Option<ToolAuthOptions>,
+    ) -> ToolError {
+        ToolError::Other(self.unavailable(
+            "requireAuth()",
+            "request authorization in a step helper instead",
+        ))
+    }
+}
+
+impl WorkflowToolContext for WorkflowBodyContext {
+    fn agent(
+        &self,
+        _target: &str,
+        _input: AgentInput,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        Box::pin(async move {
+            Err(ToolError::message(
+                "Agent delegation from a workflow tool requires the subagent runtime (adam-subagents).",
+            ))
+        })
+    }
+    fn agents(&self) -> std::collections::BTreeMap<String, WorkflowAgentMetadata> {
+        std::collections::BTreeMap::new()
+    }
+    fn ask(
+        &self,
+        request: ToolInputRequest,
+    ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
+        Box::pin(async move {
+            let message = WorkflowToolRunRequestMessage {
+                from: self.from.clone(),
+                reply_to: self.reply_to.clone(),
+                request: WorkflowToolRequest::Ask { request },
+                request_coordinates: Some(RequestCoordinates {
+                    sequence: self.from.sequence,
+                    step_index: self.from.step_index,
+                    turn_id: self.from.turn_id.clone(),
+                }),
+            };
+            let payload = serde_json::json!({
+                "kind": "request",
+                "from": message.from,
+                "replyTo": message.reply_to,
+                "request": message.request,
+                "requestCoordinates": message.request_coordinates,
+            });
+            crate::tools::workflow::workflow::send_owner_message(
+                &self.ctx,
+                &self.owner_inbox,
+                payload,
+            )
+            .await
+            .map_err(|error| ToolError::message(error.to_string()))?;
+            Err(ToolError::message(
+                "Awaiting a human answer inside a workflow tool requires the input-proxy runtime (adam-subagents).",
+            ))
+        })
+    }
+    fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async move {
+            self.ctx
+                .sleep(chrono::Duration::milliseconds(ms as i64))
+                .await
+                .map_err(|error| ToolError::message(error.to_string()))
+        })
+    }
+}

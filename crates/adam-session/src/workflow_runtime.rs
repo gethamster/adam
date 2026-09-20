@@ -1,0 +1,292 @@
+//! The runtime ingress (`execution/workflow-runtime.ts`).
+//!
+//! [`SessionRuntime`] is the one object routes and the subagent tool wrapper talk to. Creating a
+//! session starts the entry workflow; every command is a hook resume into the session's inbox;
+//! the event stream is the run's own append-only stream.
+
+use std::sync::Arc;
+
+use adam_channel::BoxError;
+use adam_channel::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
+use adam_context::serialize_context;
+use adam_protocol::stable_workflow_names::workflow_entry_workflow_id;
+use adam_protocol::{
+    CancelTurnResult, GetEventStreamOptions, ResetSessionResult, SessionCommand,
+    SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult,
+};
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle;
+use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions};
+
+use crate::error::{SessionError, SessionResult};
+use crate::eve_workflow_attributes::{
+    build_session_attributes, build_subagent_root_attributes, read_parent_lineage,
+};
+use crate::ndjson_stream::parse_ndjson_event_stream;
+use crate::runtime_context::build_run_context;
+use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
+use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
+use crate::session_inbox::resume::{SessionAddress, resolve_session_inbox, resume_session_inbox};
+
+/// How a [`SessionRuntime`] finds the compiled artifacts of the agent it runs.
+#[derive(Clone, Debug)]
+pub struct SessionRuntimeConfig {
+    pub compiled_artifacts_source: RuntimeCompiledArtifactsSource,
+    /// Graph node this runtime starts sessions for; `None` for the root agent.
+    pub node_id: Option<String>,
+    /// Session lifetime in milliseconds; `None` uses the 30-day default, `Some(None)` disables
+    /// the deadline entirely.
+    pub session_timeout_ms: Option<Option<i64>>,
+    /// Model calls one durable step may run before committing.
+    pub model_calls_per_step: u32,
+}
+
+impl Default for SessionRuntimeConfig {
+    fn default() -> Self {
+        SessionRuntimeConfig {
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+            node_id: None,
+            session_timeout_ms: None,
+            model_calls_per_step: 1,
+        }
+    }
+}
+
+/// The workflow-backed runtime: one durable run per session.
+pub struct SessionRuntime {
+    engine: Arc<Engine>,
+    config: SessionRuntimeConfig,
+}
+
+impl std::fmt::Debug for SessionRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionRuntime")
+            .field("deployment_id", &self.engine.deployment_id())
+            .field("node_id", &self.config.node_id)
+            .finish()
+    }
+}
+
+impl SessionRuntime {
+    /// Creates a runtime over `engine`. The caller must have registered the session workflows
+    /// (see [`crate::workflow_registry::register_session_workflows`]) on the engine's registry.
+    pub fn new(engine: Arc<Engine>, config: SessionRuntimeConfig) -> Arc<Self> {
+        Arc::new(SessionRuntime { engine, config })
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
+    pub fn config(&self) -> &SessionRuntimeConfig {
+        &self.config
+    }
+
+    /// The session timeout this runtime arms, in milliseconds.
+    fn session_timeout_ms(&self) -> Option<i64> {
+        match self.config.session_timeout_ms {
+            None => Some(DEFAULT_SESSION_TIMEOUT_MS),
+            Some(value) => value,
+        }
+    }
+
+    async fn start_session(&self, input: RunInput) -> SessionResult<String> {
+        let bundle = get_compiled_runtime_agent_bundle(
+            &self.config.compiled_artifacts_source,
+            self.config.node_id.as_deref(),
+        )
+        .await
+        .map_err(SessionError::from_box)?;
+        let ctx = build_run_context(bundle, &input)?;
+        let serialized_context = serialize_context(&ctx)?;
+        let lineage = read_parent_lineage(&serialized_context);
+        let run_id = adam_workflow::create_run_id();
+        let attributes = if lineage.session_id.is_none() {
+            build_session_attributes(&run_id, &serialized_context)
+        } else {
+            build_subagent_root_attributes(&run_id, &lineage, &serialized_context)
+        };
+        let task_id = input
+            .task_id
+            .clone()
+            .or_else(|| input.callback.as_ref().and_then(|c| c.task_id.clone()));
+        let entry_input = WorkflowEntryInput {
+            activity_collector_run_id: None,
+            continuation_conflict_command: input.continuation_conflict_command.clone(),
+            input: WorkflowEntryMessage {
+                message: input.input.message.clone(),
+                context: input.input.context.clone(),
+                output_schema: input.input.output_schema.clone(),
+                client_context: input.input.client_context.clone(),
+            },
+            limits: input.limits,
+            owner_deployment_id: self.engine.deployment_id().to_string(),
+            session_timeout_ms: self.session_timeout_ms(),
+            serialized_context,
+            task_id,
+        };
+        let handle = self
+            .engine
+            .start(
+                &workflow_entry_workflow_id(),
+                serde_json::to_value(entry_input)?,
+                StartOptions {
+                    attributes,
+                    allow_reserved_attributes: true,
+                    run_id: Some(run_id),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(handle.run_id().to_string())
+    }
+
+    async fn dispatch(
+        &self,
+        address: SessionAddress,
+        command: SessionCommand,
+    ) -> SessionResult<SessionCommandResult> {
+        let payload = serde_json::to_value(&command)?;
+        match resume_session_inbox(&self.engine, &address, payload).await {
+            Ok(resumed) => Ok(active_command_result(&command, &resumed.session_id)),
+            Err(error) if error.is_inactive_command_target() => {
+                // A session whose run is still starting has no inbox yet; a send is retryable.
+                if let (SessionCommand::Send(_), Some(session_id)) =
+                    (&command, address.session_id())
+                    && let Ok(status) = self.engine.get_run(session_id).status().await
+                    && matches!(status, RunStatus::Pending | RunStatus::Running)
+                {
+                    return Ok(SessionCommandResult::Send(
+                        SessionSendCommandResult::SessionNotActive {
+                            retryable: Some(true),
+                        },
+                    ));
+                }
+                Ok(inactive_command_result(&command))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn active_command_result(command: &SessionCommand, session_id: &str) -> SessionCommandResult {
+    match command {
+        SessionCommand::Send(send) => {
+            SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                session_id: session_id.to_string(),
+                delivery_id: send
+                    .delivery
+                    .as_ref()
+                    .map(|delivery| delivery.delivery_id.clone()),
+            })
+        }
+        SessionCommand::Cancel(_) => SessionCommandResult::Cancel(CancelTurnResult::Accepted {
+            session_id: session_id.to_string(),
+        }),
+        SessionCommand::Compact => {
+            SessionCommandResult::Compact(SessionMaintenanceResult::Accepted {
+                session_id: session_id.to_string(),
+            })
+        }
+        SessionCommand::Clear => SessionCommandResult::Clear(SessionMaintenanceResult::Accepted {
+            session_id: session_id.to_string(),
+        }),
+        SessionCommand::Reset(_) => SessionCommandResult::Reset(ResetSessionResult::Reset {
+            previous_session_id: session_id.to_string(),
+        }),
+    }
+}
+
+fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
+    match command {
+        SessionCommand::Send(_) => {
+            SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive {
+                retryable: None,
+            })
+        }
+        SessionCommand::Cancel(_) => SessionCommandResult::Cancel(CancelTurnResult::NoActiveTurn),
+        SessionCommand::Compact => {
+            SessionCommandResult::Compact(SessionMaintenanceResult::NoActiveSession)
+        }
+        SessionCommand::Clear => {
+            SessionCommandResult::Clear(SessionMaintenanceResult::NoActiveSession)
+        }
+        SessionCommand::Reset(_) => {
+            SessionCommandResult::Reset(ResetSessionResult::NoActiveSession)
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Runtime for SessionRuntime {
+    async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        let session_id = self.start_session(input).await?;
+        let events = parse_ndjson_event_stream(
+            self.engine
+                .readable(&session_id, RunReadableOptions::default()),
+        );
+        Ok(RunHandle { session_id, events })
+    }
+
+    async fn dispatch_continuation(
+        &self,
+        continuation_token: &str,
+        command: SessionCommand,
+    ) -> Result<SessionCommandResult, BoxError> {
+        Ok(self
+            .dispatch(
+                SessionAddress::Token(continuation_token.to_string()),
+                command,
+            )
+            .await?)
+    }
+
+    async fn dispatch_session(
+        &self,
+        session_id: &str,
+        command: SessionCommand,
+    ) -> Result<SessionCommandResult, BoxError> {
+        Ok(self
+            .dispatch(SessionAddress::session(session_id), command)
+            .await?)
+    }
+
+    async fn resolve_continuation(
+        &self,
+        continuation_token: &str,
+    ) -> Result<Option<ResolvedContinuation>, BoxError> {
+        match resolve_session_inbox(&self.engine, continuation_token).await {
+            Ok(address) => Ok(Some(ResolvedContinuation {
+                session_id: address.session_id,
+            })),
+            Err(error) if error.is_inactive_command_target() => Ok(None),
+            Err(error) => Err(Box::new(error)),
+        }
+    }
+
+    async fn get_event_stream(
+        &self,
+        session_id: &str,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        Ok(parse_ndjson_event_stream(self.engine.readable(
+            session_id,
+            RunReadableOptions {
+                start_index: options.start_index,
+                ..Default::default()
+            },
+        )))
+    }
+
+    async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError> {
+        // The readable is never consumed; its tail index comes straight from the store, so the
+        // reader itself is dropped before the await that async_trait boxes.
+        let name = adam_workflow::stream_name(None);
+        Ok(self
+            .engine
+            .store()
+            .stream_info(session_id, &name)
+            .await?
+            .tail_index)
+    }
+}

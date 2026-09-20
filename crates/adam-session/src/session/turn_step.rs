@@ -1,0 +1,445 @@
+//! One atomic, session-owner-executed turn step (`execution/session/turn-step.ts`).
+//!
+//! `turn_step` is the durable boundary: everything between two of its invocations — deserializing
+//! the context, running the channel adapter's `deliver` hook, hydrating the session from its
+//! checkpoint, a bounded batch of harness model calls, and the projection back onto the durable
+//! step contract — happens inside one journaled step and is replayed from its recorded result.
+
+use std::sync::Arc;
+
+use adam_channel::adapter::default_deliver_result;
+use adam_context::keys::{
+    AUTH_KEY, CAPABILITIES_KEY, CHANNEL_DELIVERY_KEY, INITIATOR_AUTH_KEY, MODE_KEY,
+    PARENT_SESSION_KEY, SESSION_TITLE_KEY, STATIC_MODEL_REFERENCE_KEY, TURN_DELIVERY_IDS_KEY,
+};
+use adam_context::{ContextReaderExt, deserialize_context, scoped, serialize_context, share};
+use adam_harness::active_turn_id::active_turn_id;
+use adam_harness::emission_state::is_harness_between_turns;
+use adam_harness::messages::coalesce_turn_inputs;
+use adam_harness::turn_cancellation::throw_if_turn_aborted;
+use adam_harness::types::{HarnessSession, StepInput, StepResult};
+use adam_protocol::{RunMode, UserContent};
+use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
+
+use crate::cancelled_model_call_batch::{
+    CompletedModelCallCheckpoint, create_cancelled_model_call_batch_result,
+};
+use crate::channel_context::set_channel_context;
+use crate::durable_session_store::create_durable_session_state;
+use crate::durable_session_store::read_durable_session;
+use crate::effective_agent_config::resolve_effective_agent_runtime;
+use crate::effective_output_schema::resolve_effective_output_schema;
+use crate::error::{SessionError, SessionResult};
+use crate::eve_workflow_attributes::derive_session_title;
+use crate::history_view::ExecutionHistoryView;
+use crate::model_call_batching::run_model_call_batch;
+use crate::node_step::{
+    CreateExecutionNodeStepInput, create_execution_node_step, model_resolver_from_context,
+};
+use crate::reconcile_session_continuation_token::reconcile_session_continuation_token;
+use crate::session::event_sink::{
+    NoSessionEventSinkExtensions, SessionEventSinkExtensions, SessionEventSinkInput,
+    create_session_event_sink,
+};
+use crate::session::pending_turn_state::derive_pending_state;
+use crate::session::turn_step_result::resolve_session_step_result;
+use crate::session::turn_step_types::{
+    DurableStepAction, DurableStepResult, DurableStepResultFields, TurnStepControl, TurnStepInput,
+};
+
+/// Extra wiring one turn step needs that never crosses the durable boundary.
+#[derive(Clone)]
+pub struct TurnStepDependencies {
+    /// Model calls this step may run before committing
+    /// (`experimental.workflow.modelCallsPerStep`).
+    pub model_calls_per_step: u32,
+    pub extensions: Arc<dyn SessionEventSinkExtensions>,
+    pub session_writable: adam_workflow::RunWritable,
+}
+
+impl TurnStepDependencies {
+    pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
+        TurnStepDependencies {
+            model_calls_per_step: 1,
+            extensions: Arc::new(NoSessionEventSinkExtensions),
+            session_writable,
+        }
+    }
+}
+
+/// Runs a bounded batch of harness model calls inside one durable step boundary.
+pub async fn run_session_step(
+    input: &TurnStepInput,
+    deps: &TurnStepDependencies,
+) -> SessionResult<DurableStepResult> {
+    // The delivery as accepted, before authorization callbacks are matched out of it.
+    let raw_delivery = input
+        .input
+        .as_ref()
+        .and_then(|input| input.delivery.clone());
+    let mut delivery = raw_delivery.clone();
+    let runtime_results = input
+        .input
+        .as_ref()
+        .and_then(|input| input.runtime_results.clone());
+
+    let durable_session = read_durable_session(&input.session_state)?;
+    let mut container = deserialize_context(input.serialized_context.clone()).await?;
+    let adapter = container
+        .get(&CHANNEL_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its channel."))?;
+    let bundle = container
+        .get(&BUNDLE_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
+    let effective_agent = resolve_effective_agent_runtime(&bundle, &container)?;
+    let mode = container
+        .get(&MODE_KEY)
+        .copied()
+        .unwrap_or(RunMode::Conversation);
+    let capabilities = container.get(&CAPABILITIES_KEY).copied();
+
+    // Authorization callbacks are matched out of the delivery before anything else sees it: a
+    // callback is an answer to a challenge, never model input.
+    let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
+        &mut container,
+        &durable_session,
+        &mut delivery,
+    )?;
+    let durable_session = completed_auths.session;
+    let completed_auths = completed_auths.matches;
+
+    let previous_auth = container.get(&AUTH_KEY).cloned();
+    // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
+    // seeded by `build_run_context`.
+    if let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone()) {
+        container.set(&AUTH_KEY, auth.clone());
+        if !container.has(&INITIATOR_AUTH_KEY) {
+            container.set(&INITIATOR_AUTH_KEY, auth);
+        }
+    }
+
+    let initial_session = hydrate(&durable_session, &effective_agent)?;
+    let history = ExecutionHistoryView::new(&initial_session);
+    let initial_emission_state = input.session_state.emission_state.clone();
+
+    if !initial_emission_state.session_started
+        && !container.has(&SESSION_TITLE_KEY)
+        && !container.has(&PARENT_SESSION_KEY)
+    {
+        let message: Option<UserContent> = raw_delivery.as_ref().and_then(|delivery| {
+            delivery
+                .payloads
+                .iter()
+                .find_map(|payload| payload.message.clone())
+        });
+        let title = raw_delivery
+            .as_ref()
+            .and_then(|delivery| delivery.title.clone())
+            .or_else(|| message.as_ref().and_then(derive_session_title));
+        if let Some(title) = title {
+            container.set(&SESSION_TITLE_KEY, title);
+        }
+    }
+
+    let ctx = share(container);
+    let sink = create_session_event_sink(SessionEventSinkInput {
+        adapter: adapter.clone(),
+        ctx: ctx.clone(),
+        agent_id: effective_agent.turn_agent.id.clone(),
+        agent_name: bundle
+            .resolved_agent()
+            .config
+            .as_ref()
+            .map(|config| config.name.clone()),
+        hook_registry: Arc::new(bundle.hook_registry().clone()),
+        session_writable: deps.session_writable.clone(),
+        session_id: initial_session.session_id.clone(),
+        extensions: deps.extensions.clone(),
+    });
+
+    // Run the adapter's deliver hook for each queued payload and coalesce the resulting step
+    // inputs; runtime results ride the same input.
+    let previous_adapter_state = match (&delivery, is_harness_between_turns(&initial_session)) {
+        (Some(_), false) => Some(sink.adapter_ctx.state_snapshot()),
+        _ => None,
+    };
+    let mut resolved: Option<StepInput> = None;
+    if let Some(delivery) = &delivery {
+        let mut results: Vec<StepInput> = Vec::new();
+        for payload in &delivery.payloads {
+            let outcome = if adapter.behavior.has_deliver() {
+                scoped(
+                    ctx.clone(),
+                    adapter.behavior.deliver(payload, &sink.adapter_ctx),
+                )
+                .await
+                .map_err(SessionError::from_box)?
+            } else {
+                default_deliver_result(payload)
+            };
+            if let Some(result) = outcome {
+                results.push(result);
+            }
+        }
+        resolved = results
+            .into_iter()
+            .reduce(|left, right| coalesce_turn_inputs(&left, &right));
+    }
+
+    let ignored_active_delivery =
+        delivery.is_some() && resolved.is_none() && !is_harness_between_turns(&initial_session);
+    {
+        let mut guard = ctx.lock();
+        if ignored_active_delivery {
+            // The adapter sees the incoming caller, but an ignored correction must not change
+            // the identity or reply destination of the interrupted work.
+            match previous_auth {
+                None => {
+                    guard.delete(&AUTH_KEY);
+                }
+                Some(auth) => {
+                    guard.set(&AUTH_KEY, auth);
+                }
+            }
+            if let Some(state) = previous_adapter_state {
+                *sink.adapter_ctx.state.lock() = state;
+            }
+        } else if let Some(raw_delivery) = &raw_delivery {
+            let has_message = raw_delivery
+                .payloads
+                .iter()
+                .any(|payload| payload.message.is_some());
+            if has_message {
+                let ids: Vec<String> = raw_delivery
+                    .delivery_metadata
+                    .iter()
+                    .flatten()
+                    .map(|entry| entry.metadata.delivery_id.clone())
+                    .collect();
+                let next = if initial_emission_state.turn_id.is_empty() {
+                    ids
+                } else {
+                    let mut merged = guard
+                        .get(&TURN_DELIVERY_IDS_KEY)
+                        .cloned()
+                        .unwrap_or_default();
+                    for id in ids {
+                        if !merged.contains(&id) {
+                            merged.push(id);
+                        }
+                    }
+                    merged
+                };
+                guard.set(&TURN_DELIVERY_IDS_KEY, next);
+            } else if !initial_emission_state.session_started
+                && let Some(delivery) = guard.get(&CHANNEL_DELIVERY_KEY).cloned()
+            {
+                guard.set(&TURN_DELIVERY_IDS_KEY, vec![delivery.delivery_id]);
+            }
+        }
+        if raw_delivery.is_some() {
+            let state = sink.adapter_ctx.state_snapshot();
+            set_channel_context(&mut guard, adapter.with_state(state));
+        }
+    }
+
+    if let Some(runtime_results) = &runtime_results {
+        let mut next = resolved.unwrap_or_default();
+        next.runtime_action_results = Some(runtime_results.results.clone());
+        resolved = Some(next);
+    }
+
+    // A delivery the adapter fully consumed while the session is parked never starts a turn.
+    if delivery.is_some() && resolved.is_none() && is_harness_between_turns(&initial_session) {
+        let aliased = {
+            let guard = ctx.lock();
+            reconcile_session_continuation_token(&*guard, &initial_session)
+        };
+        let next_state = if aliased == initial_session {
+            input.session_state.clone()
+        } else {
+            create_durable_session_state(&aliased)
+        };
+        let serialized = serialize_context(&ctx.lock())?;
+        return Ok(DurableStepResult {
+            action: DurableStepAction::Park {
+                pending: derive_pending_state(&aliased),
+                settled: None,
+            },
+            fields: DurableStepResultFields {
+                background_task_context: None,
+                background_task_state: None,
+                background_tasks: None,
+                serialized_context: serialized,
+                session_state: next_state,
+            },
+        });
+    }
+
+    {
+        let mut guard = ctx.lock();
+        let static_model = match &effective_agent.turn_agent.model {
+            adam_runtime::bootstrap::RuntimeTurnAgentModel::Static(model) => {
+                Some(adam_context::keys::RuntimeModelReference {
+                    model: model.clone(),
+                    reasoning: effective_agent.turn_agent.reasoning,
+                })
+            }
+            _ => None,
+        };
+        guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
+    }
+
+    let model_resolver = model_resolver_from_context(&*ctx.lock())?;
+    let control = input.input.as_ref().and_then(|input| input.control);
+    let history_projector = history.projector();
+    let harness = create_execution_node_step(CreateExecutionNodeStepInput {
+        steering: input.steering.clone(),
+        abort: input.abort.clone(),
+        capabilities,
+        clear_only: control == Some(TurnStepControl::Clear),
+        compact_only: control == Some(TurnStepControl::Compact),
+        handle_event: Some(sink.handle_event.clone()),
+        history_projector: Some(history_projector),
+        history_view: Some(history.initial().clone()),
+        instrumentation: None,
+        mode,
+        model_resolver,
+        model_resolution_scope: adam_runtime::model::RuntimeModelResolutionScope {
+            module_map: bundle.module_map.clone(),
+            node_id: bundle.node_id.clone(),
+        },
+        node: bundle.node.clone(),
+        turn_agent: effective_agent.turn_agent.clone(),
+        tasks_enabled: None,
+    });
+
+    let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
+    let emit = sink.handle_event.clone();
+    // The checkpoint of the last model call that committed inside the batch: cancellation
+    // commits it rather than discarding the work it already did.
+    let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
+        Arc::new(parking_lot::Mutex::new(None));
+    let outcome = {
+        // A signal already aborted at entry (cancellation during an in-line runtime-action wait)
+        // must settle before the park-resume stages run, or the pending batch would re-park and
+        // later re-dispatch.
+        throw_if_turn_aborted(input.abort.as_ref())?;
+        let resolved_for_batch = resolved.clone();
+        run_model_call_batch(
+            input.steering.as_ref(),
+            resolved.clone(),
+            initial_session.clone(),
+            deps.model_calls_per_step,
+            |batch| {
+                let harness = &harness;
+                let ctx = ctx.clone();
+                let agent_output_schema = agent_output_schema.clone();
+                let resolved_for_batch = resolved_for_batch.clone();
+                let completed_auths = completed_auths.clone();
+                let emit = emit.clone();
+                let completed_model_call = completed_model_call.clone();
+                async move {
+                    let session = if batch.first_call {
+                        resolve_effective_output_schema(
+                            agent_output_schema.as_ref(),
+                            resolved_for_batch.as_ref(),
+                            mode,
+                            &batch.session,
+                        )
+                    } else {
+                        batch.session
+                    };
+                    if batch.first_call && !completed_auths.is_empty() {
+                        crate::authorization_callback_match::emit_authorization_completions(
+                            &emit,
+                            &completed_auths,
+                            &input.session_state.emission_state,
+                        )
+                        .await?;
+                    }
+                    let result: SessionResult<StepResult> = scoped(
+                        ctx.clone(),
+                        Box::pin(harness.run_step(session, batch.step_input)),
+                    )
+                    .await
+                    .map_err(SessionError::from);
+                    let result = result?;
+                    // The waiting boundary may reach the client before this step returns; its
+                    // settled result wins over a cancellation of that completed turn.
+                    if result.settled_turn.is_none() {
+                        throw_if_turn_aborted(input.abort.as_ref())?;
+                    }
+                    *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
+                        serialized_context: serialize_context(&ctx.lock())?,
+                    });
+                    Ok(result)
+                }
+            },
+        )
+        .await
+    };
+
+    let step_result = match outcome {
+        Ok(result) => result,
+        Err(error) => {
+            if !error.is_turn_cancellation()
+                && !input
+                    .abort
+                    .as_ref()
+                    .is_some_and(|abort| abort.is_cancelled())
+            {
+                return Err(error);
+            }
+            let checkpoint = completed_model_call.lock().clone();
+            return create_cancelled_model_call_batch_result(
+                &input.serialized_context,
+                checkpoint.as_ref(),
+                &ctx,
+                &initial_session,
+                resolved.as_ref(),
+            )
+            .await;
+        }
+    };
+
+    let aliased = {
+        let guard = ctx.lock();
+        reconcile_session_continuation_token(&*guard, &step_result.session)
+    };
+    let next_serialized_context = serialize_context(&ctx.lock())?;
+    let step_result = StepResult {
+        session: aliased,
+        ..step_result
+    };
+    let durable = resolve_session_step_result(
+        &step_result,
+        next_serialized_context,
+        mode,
+        &input.serialized_context,
+    )?;
+    if matches!(durable.action, DurableStepAction::Done { .. }) {
+        sink.close().await?;
+    }
+    Ok(durable)
+}
+
+/// Rehydrates the durable checkpoint against the effective turn agent.
+fn hydrate(
+    durable: &crate::durable_session_store::DurableSession,
+    effective_agent: &crate::effective_agent_config::EffectiveAgentRuntime,
+) -> SessionResult<HarnessSession> {
+    crate::session::hydrate_durable_session(
+        durable,
+        &effective_agent.turn_agent,
+        effective_agent.threshold_percent,
+    )
+}
+
+/// The active turn id of one emission state, for callers that need it without hydrating the
+/// session (`harness/active-turn-id.ts`).
+pub fn step_turn_id(state: &adam_context::emission_state::HarnessEmissionState) -> String {
+    active_turn_id(state)
+}

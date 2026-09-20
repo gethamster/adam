@@ -1,0 +1,39 @@
+[package]
+name = "adam-session"
+description = "The durable session tier: the session entry workflow, its inbox, input admission and steering, the turn loop and turn step, durable session state, timeouts, workflow-tool runs, and the `Runtime` ingress implemented over the adam workflow engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-compiler.workspace = true
+adam-context.workspace = true
+adam-tasks.workspace = true
+adam-model.workspace = true
+adam-channel.workspace = true
+adam-harness.workspace = true
+adam-runtime.workspace = true
+adam-tools.workspace = true
+adam-workflow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+hex.workspace = true
+async-trait.workspace = true
+url = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }

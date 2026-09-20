@@ -1,0 +1,181 @@
+//! Ending one session (`execution/session/finalization.ts`).
+//!
+//! Terminates descendants, emits the terminal protocol event when the turn has not already done
+//! so, then settles whoever is waiting on this session: the task callback and delegated parent in
+//! task mode, or the parked caller in conversation mode.
+
+use adam_protocol::{JsonValue, RunMode, TokenUsage, TurnCaller};
+
+use crate::child_session_runtime::{CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput};
+use crate::durable_session_store::DurableSessionState;
+use crate::error::SessionResult;
+use crate::session::entry_input::WorkflowEntryResult;
+use crate::session::turn_step_types::TurnOutcome;
+use crate::terminal_session_event::{
+    emit_terminal_session_completion, emit_terminal_session_failure,
+};
+use crate::workflow_errors::normalize_serializable_error;
+
+/// The three ways a session ends. `Done` already emitted its terminal event inside the turn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionTerminalOutcome {
+    Done(TurnOutcome),
+    Expired,
+    Failed {
+        error: JsonValue,
+        turn_id: Option<String>,
+    },
+}
+
+/// Everything finalization needs from the owner.
+pub struct SessionFinalizationContext<'a> {
+    pub caller: Option<TurnCaller>,
+    pub serialized_context: &'a adam_protocol::JsonObject,
+    pub session_state: Option<&'a DurableSessionState>,
+    pub mode: RunMode,
+    pub session_writable: &'a adam_workflow::RunWritable,
+    pub children: &'a dyn ChildSessionRuntime,
+}
+
+struct Settled {
+    is_error: bool,
+    output: JsonValue,
+    session_usage: Option<TokenUsage>,
+    turn_usage: Option<TokenUsage>,
+}
+
+/// Runs the terminal path of one session.
+pub async fn finalize_session(
+    outcome: &SessionTerminalOutcome,
+    context: SessionFinalizationContext<'_>,
+) -> SessionResult<WorkflowEntryResult> {
+    if let Some(session_state) = context.session_state {
+        context
+            .children
+            .terminate_child_sessions(context.serialized_context, session_state)
+            .await?;
+    }
+    match outcome {
+        SessionTerminalOutcome::Expired => {
+            emit_terminal_session_completion(context.serialized_context, context.session_writable)
+                .await?;
+        }
+        SessionTerminalOutcome::Failed { error, turn_id } => {
+            emit_terminal_session_failure(
+                context.serialized_context,
+                context.session_writable,
+                error,
+                turn_id.as_deref(),
+            )
+            .await?;
+        }
+        SessionTerminalOutcome::Done(_) => {}
+    }
+
+    let settled = settled_result(outcome);
+    if context.mode == RunMode::Task {
+        context
+            .children
+            .finalize_delegated_session(
+                context.serialized_context,
+                settled.output.clone(),
+                settled.is_error,
+                settled.session_usage.clone(),
+            )
+            .await?;
+    } else if let Some(caller) = context.caller.clone() {
+        let session_id = context
+            .session_state
+            .map(|state| state.session_id.clone())
+            .or_else(|| {
+                context
+                    .serialized_context
+                    .get("eve.sessionId")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        context
+            .children
+            .notify_turn_caller(NotifyTurnCallerInput {
+                caller,
+                lifecycle: CallerLifecycle::Terminal,
+                session_id,
+                settled: adam_harness::types::SettledTurn {
+                    output: settled.output.clone(),
+                    is_error: settled.is_error.then_some(true),
+                    usage: settled.turn_usage.clone(),
+                },
+            })
+            .await?;
+    }
+
+    Ok(match outcome {
+        SessionTerminalOutcome::Done(TurnOutcome::Done {
+            output,
+            is_error,
+            usage,
+            usage_delta,
+        }) => WorkflowEntryResult {
+            is_error: *is_error,
+            output: output.clone(),
+            usage: usage.clone(),
+            usage_delta: usage_delta.clone(),
+        },
+        _ => WorkflowEntryResult {
+            is_error: settled.is_error.then_some(true),
+            output: settled.output,
+            usage: None,
+            usage_delta: None,
+        },
+    })
+}
+
+fn settled_result(outcome: &SessionTerminalOutcome) -> Settled {
+    match outcome {
+        SessionTerminalOutcome::Done(TurnOutcome::Done {
+            output,
+            is_error,
+            usage,
+            usage_delta,
+        }) => Settled {
+            is_error: *is_error == Some(true),
+            output: output.clone(),
+            session_usage: usage.clone(),
+            turn_usage: usage_delta.clone(),
+        },
+        SessionTerminalOutcome::Done(TurnOutcome::Park { settled, .. }) => Settled {
+            is_error: settled.as_ref().and_then(|s| s.is_error) == Some(true),
+            output: settled
+                .as_ref()
+                .map(|s| s.output.clone())
+                .unwrap_or_else(|| JsonValue::String(String::new())),
+            session_usage: None,
+            turn_usage: settled.as_ref().and_then(|s| s.usage.clone()),
+        },
+        SessionTerminalOutcome::Expired => Settled {
+            is_error: false,
+            output: JsonValue::String(String::new()),
+            session_usage: None,
+            turn_usage: None,
+        },
+        SessionTerminalOutcome::Failed { error, .. } => Settled {
+            is_error: true,
+            output: error.clone(),
+            session_usage: None,
+            turn_usage: None,
+        },
+    }
+}
+
+/// The outer failure the run itself reports; internals stay in the terminal event.
+pub fn safe_outer_workflow_error() -> crate::error::SessionError {
+    crate::error::SessionError::message(
+        "Agent workflow failed. Inspect the private session trace for details.",
+    )
+}
+
+/// Normalizes any error for the terminal event payload.
+pub fn terminal_error_payload(error: &dyn std::fmt::Display) -> JsonValue {
+    normalize_serializable_error(error)
+}

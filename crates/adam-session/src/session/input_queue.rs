@@ -1,0 +1,816 @@
+//! Ordered, admitted session input (`execution/session/input-queue.ts`).
+//!
+//! Entries are private; callers receive typed admission and selection values. Everything here is
+//! rebuilt deterministically on replay.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use adam_harness::messages::coalesce_deliveries;
+use adam_protocol::{DeliverHookPayload, DeliverPayload, JsonValue, TurnPolicy};
+
+use crate::error::SessionResult;
+
+/// Control inputs that do not start a model turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionControl {
+    Clear,
+    Compact,
+    Expired,
+    Reset,
+}
+
+/// Task cohort index (`taskId -> cohortId`).
+pub type TaskCohorts = BTreeMap<String, String>;
+
+/// One admitted delivery.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeliveryAdmission {
+    pub delivery: DeliverHookPayload,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug)]
+enum QueuedSessionInput {
+    Delivery {
+        delivery: DeliverHookPayload,
+        sequence: u64,
+    },
+    Control {
+        control: SessionControl,
+        sequence: u64,
+    },
+    Authorization {
+        attempt_id: String,
+        payload: DeliverPayload,
+        sequence: u64,
+    },
+}
+
+impl QueuedSessionInput {
+    fn sequence(&self) -> u64 {
+        match self {
+            QueuedSessionInput::Delivery { sequence, .. }
+            | QueuedSessionInput::Control { sequence, .. }
+            | QueuedSessionInput::Authorization { sequence, .. } => *sequence,
+        }
+    }
+    fn as_delivery(&self) -> Option<(&DeliverHookPayload, u64)> {
+        match self {
+            QueuedSessionInput::Delivery { delivery, sequence } => Some((delivery, *sequence)),
+            _ => None,
+        }
+    }
+}
+
+/// One selected turn: the (possibly coalesced) delivery plus the admissions folded into it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnSelection {
+    pub delivery: DeliverHookPayload,
+    /// True only for a lone, callerless conversational delivery that arrived while nothing else
+    /// was pending.
+    pub handoff_eligible: bool,
+    /// Sequences of every admission folded into this turn.
+    pub sequences: Vec<u64>,
+}
+
+/// What the queue hands the owner next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionInputSelection {
+    Turn(TurnSelection),
+    Control(SessionControl),
+    AuthorizationResume { payloads: Vec<DeliverPayload> },
+}
+
+/// Options for [`SessionInputQueue::take_next`].
+#[derive(Clone, Debug, Default)]
+pub struct TakeNextOptions {
+    pub defer_deliveries: bool,
+    /// Attempt ids of the open authorization challenge.
+    pub expected_attempt_ids: BTreeSet<String>,
+    /// Sequence of a delivery admitted while nothing else was pending.
+    pub fresh_sequence: Option<u64>,
+}
+
+/// The owner's ordered input queue.
+#[derive(Debug, Default)]
+pub struct SessionInputQueue {
+    entries: Vec<QueuedSessionInput>,
+    cancelled_task_ids: BTreeSet<String>,
+    seen_task_delivery_ids: BTreeSet<String>,
+    next_sequence: u64,
+}
+
+impl SessionInputQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Admits a delivery unless it repeats or belongs to a cancelled task.
+    pub fn enqueue_delivery(&mut self, delivery: DeliverHookPayload) -> Option<DeliveryAdmission> {
+        if let Some(delivery_id) = task_delivery_id(&delivery) {
+            let deduplication_id = match terminal_task_id(&delivery) {
+                Some(terminal) => format!("{terminal}:ready"),
+                None => delivery_id.clone(),
+            };
+            if self.seen_task_delivery_ids.contains(&deduplication_id)
+                || self.is_cancelled_task_delivery(&delivery_id)
+            {
+                return None;
+            }
+            self.seen_task_delivery_ids.insert(deduplication_id);
+        }
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.entries.push(QueuedSessionInput::Delivery {
+            delivery: delivery.clone(),
+            sequence,
+        });
+        Some(DeliveryAdmission { delivery, sequence })
+    }
+
+    /// A caller's own task id counts as seen so its echo is not admitted twice.
+    pub fn remember_task(&mut self, task_id: &str) {
+        self.seen_task_delivery_ids.insert(task_id.to_string());
+    }
+
+    pub fn is_task_cancelled(&self, task_id: &str) -> bool {
+        self.cancelled_task_ids.contains(task_id)
+    }
+
+    pub fn enqueue_control(&mut self, control: SessionControl) {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.entries
+            .push(QueuedSessionInput::Control { control, sequence });
+    }
+
+    /// Keeps one payload per authorization attempt; a repeated callback is dropped.
+    pub fn enqueue_authorization(&mut self, payloads: &[DeliverPayload]) {
+        for payload in payloads {
+            let Some(attempt_id) = authorization_attempt_id(payload) else {
+                continue;
+            };
+            if self.entries.iter().any(|entry| {
+                matches!(entry, QueuedSessionInput::Authorization { attempt_id: existing, .. } if *existing == attempt_id)
+            }) {
+                continue;
+            }
+            let sequence = self.next_sequence;
+            self.next_sequence += 1;
+            self.entries.push(QueuedSessionInput::Authorization {
+                attempt_id,
+                payload: payload.clone(),
+                sequence,
+            });
+        }
+    }
+
+    pub fn delivery(&self, sequence: u64) -> Option<&DeliverHookPayload> {
+        self.entries.iter().find_map(|entry| match entry {
+            QueuedSessionInput::Delivery {
+                delivery,
+                sequence: candidate,
+            } if *candidate == sequence => Some(delivery),
+            _ => None,
+        })
+    }
+
+    /// Task lifecycle effects must be applied even while their cohort report is held.
+    pub fn task_deliveries(&self) -> Vec<DeliveryAdmission> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let (delivery, sequence) = entry.as_delivery()?;
+                delivery
+                    .payloads
+                    .iter()
+                    .any(|payload| payload.task.is_some())
+                    .then(|| DeliveryAdmission {
+                        delivery: delivery.clone(),
+                        sequence,
+                    })
+            })
+            .collect()
+    }
+
+    pub fn replace_delivery(&mut self, sequence: u64, delivery: Option<DeliverHookPayload>) {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| matches!(entry.as_delivery(), Some((_, s)) if s == sequence))
+        else {
+            return;
+        };
+        match delivery {
+            None => {
+                self.entries.remove(index);
+            }
+            Some(delivery) => {
+                self.entries[index] = QueuedSessionInput::Delivery { delivery, sequence };
+            }
+        }
+    }
+
+    /// Drops queued notifications from a cancelled task and refuses later ones.
+    pub fn cancel_task(&mut self, task_id: &str) {
+        self.cancelled_task_ids.insert(task_id.to_string());
+        let prefix = format!("{task_id}:");
+        self.entries.retain(|entry| match entry.as_delivery() {
+            None => true,
+            Some((delivery, _)) => match task_delivery_id(delivery) {
+                None => true,
+                Some(id) => id != task_id && !id.starts_with(&prefix),
+            },
+        });
+    }
+
+    /// Takes every admitted steering delivery, coalesced into one turn.
+    pub fn take_steering(
+        &mut self,
+        admitted: &BTreeSet<u64>,
+        caller_call_id: Option<&str>,
+    ) -> SessionResult<Option<TurnSelection>> {
+        let steering: Vec<(DeliverHookPayload, u64)> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let (delivery, sequence) = entry.as_delivery()?;
+                (admitted.contains(&sequence) && is_steering_delivery(delivery, caller_call_id))
+                    .then(|| (delivery.clone(), sequence))
+            })
+            .collect();
+        if steering.is_empty() {
+            return Ok(None);
+        }
+        let sequences: Vec<u64> = steering.iter().map(|(_, sequence)| *sequence).collect();
+        self.entries
+            .retain(|entry| !sequences.contains(&entry.sequence()));
+        Ok(Some(TurnSelection {
+            delivery: combine(&steering.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>())?,
+            handoff_eligible: false,
+            sequences,
+        }))
+    }
+
+    /// Selects the next actionable input, honoring cohort batching and the open authorization
+    /// challenge.
+    pub fn take_next(
+        &mut self,
+        cohorts: &TaskCohorts,
+        options: &TakeNextOptions,
+    ) -> SessionResult<Option<SessionInputSelection>> {
+        let expected = &options.expected_attempt_ids;
+        self.entries.retain(|entry| match entry {
+            QueuedSessionInput::Authorization { attempt_id, .. } => expected.contains(attempt_id),
+            _ => true,
+        });
+        if !expected.is_empty() {
+            let collected: BTreeMap<&str, &DeliverPayload> = self
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    QueuedSessionInput::Authorization {
+                        attempt_id,
+                        payload,
+                        ..
+                    } => Some((attempt_id.as_str(), payload)),
+                    _ => None,
+                })
+                .collect();
+            if expected
+                .iter()
+                .all(|attempt_id| collected.contains_key(attempt_id.as_str()))
+            {
+                let payloads: Vec<DeliverPayload> = expected
+                    .iter()
+                    .map(|attempt_id| collected[attempt_id.as_str()].clone())
+                    .collect();
+                self.entries
+                    .retain(|entry| !matches!(entry, QueuedSessionInput::Authorization { .. }));
+                return Ok(Some(SessionInputSelection::AuthorizationResume {
+                    payloads,
+                }));
+            }
+        }
+        let Some(index) = self.next_actionable_index(cohorts, options.defer_deliveries) else {
+            return Ok(None);
+        };
+        self.take_selection_at(index, cohorts, options.fresh_sequence)
+            .map(Some)
+    }
+
+    fn next_actionable_index(
+        &self,
+        cohorts: &TaskCohorts,
+        defer_deliveries: bool,
+    ) -> Option<usize> {
+        let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
+        for (task_id, cohort_id) in cohorts {
+            // A control step can record cancellation before its notification is admitted; wait
+            // for that notification too, so it cannot trigger a second cohort report.
+            if !self
+                .seen_task_delivery_ids
+                .contains(&format!("{task_id}:ready"))
+                && !self.cancelled_task_ids.contains(task_id)
+            {
+                pending_cohorts.insert(cohort_id.as_str());
+            }
+        }
+        self.entries.iter().position(|entry| match entry {
+            QueuedSessionInput::Control { .. } => true,
+            QueuedSessionInput::Authorization { .. } => false,
+            QueuedSessionInput::Delivery { delivery, .. } => {
+                if defer_deliveries {
+                    return false;
+                }
+                match terminal_cohort(delivery, cohorts) {
+                    None => true,
+                    Some(cohort) => !pending_cohorts.contains(cohort.as_str()),
+                }
+            }
+        })
+    }
+
+    fn take_selection_at(
+        &mut self,
+        index: usize,
+        cohorts: &TaskCohorts,
+        fresh_sequence: Option<u64>,
+    ) -> SessionResult<SessionInputSelection> {
+        match &self.entries[index] {
+            QueuedSessionInput::Control { control, .. } => {
+                let control = *control;
+                self.entries.remove(index);
+                return Ok(SessionInputSelection::Control(control));
+            }
+            QueuedSessionInput::Authorization { payload, .. } => {
+                let payload = payload.clone();
+                self.entries.remove(index);
+                return Ok(SessionInputSelection::AuthorizationResume {
+                    payloads: vec![payload],
+                });
+            }
+            QueuedSessionInput::Delivery { delivery, .. } => {
+                // A ready cohort report must not jump ahead of unrelated input queued between
+                // its members.
+                if let Some(ready_cohort) = terminal_cohort(delivery, cohorts) {
+                    let last_sibling = self.entries.iter().rposition(|entry| {
+                        entry.as_delivery().is_some_and(|(candidate, _)| {
+                            terminal_cohort(candidate, cohorts).as_deref()
+                                == Some(ready_cohort.as_str())
+                        })
+                    });
+                    if let Some(last_sibling) = last_sibling {
+                        let boundary = self.entries.iter().position(|entry| {
+                            let position = entry.sequence();
+                            let _ = position;
+                            false
+                        });
+                        let _ = boundary;
+                        let boundary = (index + 1..last_sibling).find(|position| {
+                            match self.entries[*position].as_delivery() {
+                                None => true,
+                                Some((candidate, _)) => {
+                                    terminal_cohort(candidate, cohorts).is_none()
+                                }
+                            }
+                        });
+                        if let Some(boundary) = boundary {
+                            return self.take_selection_at(boundary, cohorts, fresh_sequence);
+                        }
+                    }
+                }
+            }
+        }
+
+        let QueuedSessionInput::Delivery {
+            delivery: first,
+            sequence: first_sequence,
+        } = self.entries.remove(index)
+        else {
+            return Err(crate::error::SessionError::message(
+                "Selected a non-delivery entry as a turn.",
+            ));
+        };
+        let mut turn_entries = vec![(first.clone(), first_sequence)];
+        match terminal_cohort(&first, cohorts) {
+            Some(cohort) => {
+                let mut siblings = Vec::new();
+                self.entries.retain(|entry| match entry.as_delivery() {
+                    Some((delivery, sequence))
+                        if terminal_cohort(delivery, cohorts).as_deref()
+                            == Some(cohort.as_str()) =>
+                    {
+                        siblings.push((delivery.clone(), sequence));
+                        false
+                    }
+                    _ => true,
+                });
+                turn_entries.extend(siblings);
+            }
+            None => {
+                let authenticated = first
+                    .auth
+                    .as_ref()
+                    .and_then(|auth| auth.as_ref())
+                    .is_some_and(|auth| auth.principal_type != "anonymous");
+                let mut caller = first.caller.clone();
+                while self.entries.len() > index {
+                    let Some((next, next_sequence)) = self.entries[index].as_delivery() else {
+                        break;
+                    };
+                    if first.task_delivery_id.is_some()
+                        || next.task_delivery_id.is_some()
+                        || !authenticated
+                        || first.auth != next.auth
+                        || (caller.is_some() && next.caller.is_some())
+                    {
+                        break;
+                    }
+                    let next = next.clone();
+                    self.entries.remove(index);
+                    if caller.is_none() {
+                        caller = next.caller.clone();
+                    }
+                    turn_entries.push((next, next_sequence));
+                }
+            }
+        }
+
+        let sequences: Vec<u64> = turn_entries.iter().map(|(_, sequence)| *sequence).collect();
+        let combined = combine(
+            &turn_entries
+                .iter()
+                .map(|(delivery, _)| delivery.clone())
+                .collect::<Vec<_>>(),
+        )?;
+        Ok(SessionInputSelection::Turn(TurnSelection {
+            handoff_eligible: sequences.len() == 1
+                && Some(sequences[0]) == fresh_sequence
+                && combined.caller.is_none()
+                && task_delivery_id(&combined).is_none()
+                && self.entries.is_empty(),
+            delivery: combined,
+            sequences,
+        }))
+    }
+
+    fn is_cancelled_task_delivery(&self, delivery_id: &str) -> bool {
+        self.cancelled_task_ids.iter().any(|task_id| {
+            delivery_id == task_id || delivery_id.starts_with(&format!("{task_id}:"))
+        })
+    }
+}
+
+/// Whether a delivery may interrupt the generation in flight.
+pub fn is_steering_delivery(delivery: &DeliverHookPayload, caller_call_id: Option<&str>) -> bool {
+    delivery.task_delivery_id.is_none()
+        && delivery.turn_policy.unwrap_or(TurnPolicy::Steer) == TurnPolicy::Steer
+        && match &delivery.caller {
+            None => true,
+            Some(caller) => Some(caller.call_id.as_str()) == caller_call_id,
+        }
+}
+
+fn combine(entries: &[DeliverHookPayload]) -> SessionResult<DeliverHookPayload> {
+    if entries.len() == 1 {
+        return Ok(entries[0].clone());
+    }
+    Ok(coalesce_deliveries(entries)?)
+}
+
+fn authorization_attempt_id(payload: &DeliverPayload) -> Option<String> {
+    payload
+        .extra
+        .get("authorizationCallback")?
+        .get("attemptId")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+}
+
+fn task_delivery_id(delivery: &DeliverHookPayload) -> Option<String> {
+    delivery.task_delivery_id.clone().or_else(|| {
+        delivery
+            .caller
+            .as_ref()
+            .and_then(|caller| caller.task_id.clone())
+    })
+}
+
+fn terminal_cohort(delivery: &DeliverHookPayload, cohorts: &TaskCohorts) -> Option<String> {
+    let task_id = terminal_task_id(delivery)?;
+    cohorts.get(&task_id).cloned()
+}
+
+fn terminal_task_id(delivery: &DeliverHookPayload) -> Option<String> {
+    if delivery.caller.is_some() {
+        return None;
+    }
+    let delivery_id = delivery.task_delivery_id.as_deref()?;
+    for status in ["completed", "failed", "cancelled"] {
+        let suffix = format!(":ready:{status}");
+        if let Some(task_id) = delivery_id.strip_suffix(&suffix) {
+            return Some(task_id.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::{SessionAuthContext, TurnCaller, TurnReplyTo, UserContent};
+
+    fn message(text: &str) -> DeliverHookPayload {
+        DeliverHookPayload {
+            payloads: vec![DeliverPayload {
+                message: Some(UserContent::text(text)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn auth(principal: &str) -> Option<Option<SessionAuthContext>> {
+        Some(Some(SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "jwt".into(),
+            issuer: None,
+            principal_id: principal.into(),
+            principal_type: "user".into(),
+            subject: None,
+        }))
+    }
+
+    fn caller(call_id: &str, task_id: Option<&str>) -> TurnCaller {
+        TurnCaller {
+            activity_observer: None,
+            call_id: call_id.into(),
+            subagent_name: "child".into(),
+            task_id: task_id.map(str::to_string),
+            reply_to: TurnReplyTo::Hook { token: "hk".into() },
+        }
+    }
+
+    #[test]
+    fn admits_deliveries_in_arrival_order() {
+        let mut queue = SessionInputQueue::new();
+        assert_eq!(queue.enqueue_delivery(message("a")).unwrap().sequence, 0);
+        assert_eq!(queue.enqueue_delivery(message("b")).unwrap().sequence, 1);
+        assert_eq!(queue.pending_count(), 2);
+    }
+
+    #[test]
+    fn a_repeated_task_delivery_is_not_admitted_twice() {
+        let mut queue = SessionInputQueue::new();
+        let delivery = DeliverHookPayload {
+            task_delivery_id: Some("task_1:ready:completed".into()),
+            ..message("done")
+        };
+        assert!(queue.enqueue_delivery(delivery.clone()).is_some());
+        assert!(queue.enqueue_delivery(delivery).is_none());
+    }
+
+    #[test]
+    fn cancelling_a_task_drops_its_queued_notifications() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(DeliverHookPayload {
+            task_delivery_id: Some("task_1:ready:completed".into()),
+            ..message("done")
+        });
+        queue.enqueue_delivery(message("user"));
+        queue.cancel_task("task_1");
+        assert_eq!(queue.pending_count(), 1);
+        assert!(queue.is_task_cancelled("task_1"));
+        assert!(
+            queue
+                .enqueue_delivery(DeliverHookPayload {
+                    task_delivery_id: Some("task_1:ready:failed".into()),
+                    ..message("late")
+                })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn controls_are_selected_ahead_of_deferred_deliveries() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(message("a"));
+        queue.enqueue_control(SessionControl::Compact);
+        let selection = queue
+            .take_next(
+                &TaskCohorts::new(),
+                &TakeNextOptions {
+                    defer_deliveries: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            selection,
+            SessionInputSelection::Control(SessionControl::Compact)
+        );
+    }
+
+    #[test]
+    fn an_authorization_challenge_resumes_once_every_attempt_reported() {
+        let mut queue = SessionInputQueue::new();
+        let payload = |attempt: &str| DeliverPayload {
+            extra: serde_json::from_value(
+                serde_json::json!({ "authorizationCallback": { "attemptId": attempt } }),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        queue.enqueue_authorization(&[payload("a1")]);
+        // A repeat for the same attempt is dropped.
+        queue.enqueue_authorization(&[payload("a1")]);
+        let expected: BTreeSet<String> = ["a1".to_string(), "a2".to_string()].into();
+        let options = TakeNextOptions {
+            expected_attempt_ids: expected.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            queue.take_next(&TaskCohorts::new(), &options).unwrap(),
+            None
+        );
+        queue.enqueue_authorization(&[payload("a2")]);
+        let selection = queue
+            .take_next(&TaskCohorts::new(), &options)
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::AuthorizationResume { payloads } => {
+                assert_eq!(payloads.len(), 2)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_authorization_callbacks_are_dropped() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_authorization(&[DeliverPayload {
+            extra: serde_json::from_value(
+                serde_json::json!({ "authorizationCallback": { "attemptId": "old" } }),
+            )
+            .unwrap(),
+            ..Default::default()
+        }]);
+        assert_eq!(
+            queue
+                .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+                .unwrap(),
+            None
+        );
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    #[test]
+    fn consecutive_deliveries_from_one_principal_coalesce_into_a_turn() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(DeliverHookPayload {
+            auth: auth("u1"),
+            ..message("a")
+        });
+        queue.enqueue_delivery(DeliverHookPayload {
+            auth: auth("u1"),
+            ..message("b")
+        });
+        queue.enqueue_delivery(DeliverHookPayload {
+            auth: auth("u2"),
+            ..message("c")
+        });
+        let selection = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => {
+                assert_eq!(turn.sequences, vec![0, 1]);
+                assert_eq!(turn.delivery.payloads.len(), 2);
+                assert!(!turn.handoff_eligible);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(queue.pending_count(), 1);
+    }
+
+    #[test]
+    fn a_lone_fresh_callerless_delivery_is_handoff_eligible() {
+        let mut queue = SessionInputQueue::new();
+        let admission = queue.enqueue_delivery(message("a")).unwrap();
+        let selection = queue
+            .take_next(
+                &TaskCohorts::new(),
+                &TakeNextOptions {
+                    fresh_sequence: Some(admission.sequence),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => assert!(turn.handoff_eligible),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn steering_selects_only_admitted_steerable_deliveries() {
+        let mut queue = SessionInputQueue::new();
+        let a = queue.enqueue_delivery(message("a")).unwrap().sequence;
+        let b = queue
+            .enqueue_delivery(DeliverHookPayload {
+                turn_policy: Some(TurnPolicy::Queue),
+                ..message("b")
+            })
+            .unwrap()
+            .sequence;
+        let admitted: BTreeSet<u64> = [a, b].into();
+        let selection = queue.take_steering(&admitted, None).unwrap().unwrap();
+        assert_eq!(selection.sequences, vec![a]);
+        assert_eq!(queue.pending_count(), 1);
+    }
+
+    #[test]
+    fn a_delivery_from_another_caller_never_steers() {
+        let delivery = DeliverHookPayload {
+            caller: Some(caller("other", None)),
+            ..message("a")
+        };
+        assert!(!is_steering_delivery(&delivery, Some("mine")));
+        assert!(is_steering_delivery(&delivery, Some("other")));
+        assert!(is_steering_delivery(&message("a"), Some("mine")));
+        assert!(!is_steering_delivery(
+            &DeliverHookPayload {
+                task_delivery_id: Some("task_1".into()),
+                ..message("a")
+            },
+            None
+        ));
+    }
+
+    #[test]
+    fn a_ready_cohort_waits_for_its_last_sibling() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts: TaskCohorts = [
+            ("task_1".to_string(), "cohort".to_string()),
+            ("task_2".to_string(), "cohort".to_string()),
+        ]
+        .into();
+        queue.enqueue_delivery(DeliverHookPayload {
+            task_delivery_id: Some("task_1:ready:completed".into()),
+            ..message("one")
+        });
+        // `task_2` has not reported yet, so the cohort is still pending.
+        assert_eq!(
+            queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap(),
+            None
+        );
+        queue.enqueue_delivery(DeliverHookPayload {
+            task_delivery_id: Some("task_2:ready:completed".into()),
+            ..message("two")
+        });
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => assert_eq!(turn.sequences, vec![0, 1]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_callers_own_task_echo_is_remembered() {
+        let mut queue = SessionInputQueue::new();
+        queue.remember_task("task_1");
+        // The caller's own task id dedups its echo: the delivery is addressed by the task id
+        // itself, not by a terminal `:ready:<status>` report.
+        assert!(
+            queue
+                .enqueue_delivery(DeliverHookPayload {
+                    caller: Some(caller("c1", Some("task_1"))),
+                    ..message("echo")
+                })
+                .is_none()
+        );
+        // A terminal cohort report for the same task is a different delivery and is admitted.
+        assert!(
+            queue
+                .enqueue_delivery(DeliverHookPayload {
+                    task_delivery_id: Some("task_1:ready:completed".into()),
+                    ..message("done")
+                })
+                .is_some()
+        );
+    }
+}

@@ -1,0 +1,144 @@
+//! Waiting for the next input a parked owner must act on
+//! (`execution/session/next-input.ts`).
+//!
+//! While an authorization challenge is open, its callbacks collect in the queue and resume the
+//! challenge once every expected attempt has reported; ordinary deliveries keep starting turns in
+//! the meantime. Fully routed descendant deliveries leave nothing for the parent, so the wait
+//! continues.
+
+use std::collections::BTreeSet;
+
+use adam_protocol::DeliverPayload;
+use adam_tasks::cohorts::get_session_task_cohort_map;
+
+use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery};
+use crate::error::SessionResult;
+use crate::session::admission::{
+    AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
+};
+use crate::session::input_queue::{
+    SessionControl, SessionInputQueue, SessionInputSelection, TakeNextOptions, TurnSelection,
+};
+use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
+use crate::session::state_cursor::SessionStateCursor;
+use crate::session_inbox::SessionInbox;
+use crate::tools::workflow::messages::WorkflowToolRunMessage;
+
+/// What the parked owner must do next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NextTurnInstruction {
+    Workflow(WorkflowToolRunMessage),
+    AuthorizationResume { payloads: Vec<DeliverPayload> },
+    Control(SessionControl),
+    Closed,
+    CancelTurn,
+    Turn(TurnSelection),
+}
+
+/// Options for [`next_turn_delivery`].
+#[derive(Clone, Debug, Default)]
+pub struct NextTurnOptions {
+    pub defer_deliveries: bool,
+    pub expected_attempt_ids: BTreeSet<String>,
+}
+
+/// Waits for the next actionable input.
+pub async fn next_turn_delivery(
+    inbox: &SessionInbox,
+    cursor: &mut SessionStateCursor,
+    queue: &mut SessionInputQueue,
+    children: &dyn ChildSessionRuntime,
+    owner_run_id: &str,
+    options: &NextTurnOptions,
+) -> SessionResult<NextTurnInstruction> {
+    // A delivery admitted while the owner was fully idle is the only kind that may move the
+    // session to another deployment.
+    let mut fresh_sequence: Option<u64> = None;
+    loop {
+        for admission in queue.task_deliveries() {
+            let routed = children
+                .route_deliver_to_children(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    admission.delivery.clone(),
+                )
+                .await?;
+            cursor.apply(routed.transition()).await?;
+            match routed {
+                RoutedDelivery::CancelTurn { .. } => {
+                    queue.replace_delivery(admission.sequence, None);
+                    return Ok(NextTurnInstruction::CancelTurn);
+                }
+                RoutedDelivery::Remainder { remainder, .. } => {
+                    queue.replace_delivery(admission.sequence, remainder);
+                }
+            }
+        }
+        let cohorts = get_session_task_cohort_map(cursor.session_state().session_state())
+            .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+            .into_iter()
+            .collect();
+        let selected = queue.take_next(
+            &cohorts,
+            &TakeNextOptions {
+                defer_deliveries: options.defer_deliveries,
+                expected_attempt_ids: options.expected_attempt_ids.clone(),
+                fresh_sequence: if inbox.has_pending() {
+                    None
+                } else {
+                    fresh_sequence
+                },
+            },
+        )?;
+        match selected {
+            Some(SessionInputSelection::Control(control)) => {
+                return Ok(NextTurnInstruction::Control(control));
+            }
+            Some(SessionInputSelection::AuthorizationResume { payloads }) => {
+                return Ok(NextTurnInstruction::AuthorizationResume { payloads });
+            }
+            Some(SessionInputSelection::Turn(selection)) => {
+                match route_selected_delivery(selection, cursor, children).await? {
+                    RoutedTurnSelection::CancelTurn => {
+                        return Ok(NextTurnInstruction::CancelTurn);
+                    }
+                    RoutedTurnSelection::Consumed => continue,
+                    RoutedTurnSelection::Turn(selection) => {
+                        return Ok(NextTurnInstruction::Turn(selection));
+                    }
+                }
+            }
+            None => {}
+        }
+
+        // A delivery may already be pumped by the time the owner exits its committed waiting
+        // step. It is still an idle arrival when no earlier input was admitted; the `has_pending`
+        // check above rejects a burst with later buffered input.
+        let was_idle = queue.pending_count() == 0;
+        let Some(payload) = inbox.next().await? else {
+            return Ok(NextTurnInstruction::Closed);
+        };
+        let mut input = AdmissionInput {
+            cursor,
+            queue,
+            children,
+            owner_run_id,
+        };
+        let admitted = admit_session_inbox_payload(&payload, &mut input).await?;
+        fresh_sequence = match (&admitted, was_idle) {
+            (SessionAdmission::Delivery(admission), true) => Some(admission.sequence),
+            _ => None,
+        };
+        match admitted {
+            SessionAdmission::Workflow(message) => {
+                return Ok(NextTurnInstruction::Workflow(message));
+            }
+            SessionAdmission::Cancel(command) => {
+                apply_session_cancellation(&command, &mut input).await?;
+            }
+            SessionAdmission::Delivery(_)
+            | SessionAdmission::Consumed
+            | SessionAdmission::RuntimeActionResult(_) => {}
+        }
+    }
+}

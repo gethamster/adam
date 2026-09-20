@@ -1,0 +1,84 @@
+//! The one mutable serialized-context / session-state pair owned by a session workflow
+//! (`execution/session/state-cursor.ts`).
+//!
+//! Steps return transitions; the cursor adopts them and claims any continuation address a step
+//! introduced, so every hook the session answers to is registered before the next step runs.
+
+use adam_protocol::JsonObject;
+use adam_workflow::RunWritable;
+
+use crate::child_session_runtime::SessionStateTransition;
+use crate::durable_session_store::DurableSessionState;
+use crate::error::SessionResult;
+use crate::session::hook_tokens::session_hook_tokens;
+use crate::session_inbox::SessionInbox;
+
+/// Owns the live `(serializedContext, sessionState)` pair of one session.
+pub struct SessionStateCursor {
+    inbox: SessionInbox,
+    session_writable: RunWritable,
+    serialized_context: JsonObject,
+    session_state: DurableSessionState,
+}
+
+impl SessionStateCursor {
+    pub fn new(
+        inbox: SessionInbox,
+        session_writable: RunWritable,
+        serialized_context: JsonObject,
+        session_state: DurableSessionState,
+    ) -> Self {
+        SessionStateCursor {
+            inbox,
+            session_writable,
+            serialized_context,
+            session_state,
+        }
+    }
+
+    pub fn serialized_context(&self) -> &JsonObject {
+        &self.serialized_context
+    }
+
+    pub fn session_state(&self) -> &DurableSessionState {
+        &self.session_state
+    }
+
+    pub fn session_writable(&self) -> &RunWritable {
+        &self.session_writable
+    }
+
+    /// Applies a transition after claiming every continuation address it introduced.
+    pub async fn apply(&mut self, transition: &SessionStateTransition) -> SessionResult<()> {
+        let serialized_context = transition
+            .serialized_context
+            .clone()
+            .unwrap_or_else(|| self.serialized_context.clone());
+        let session_state = transition
+            .session_state
+            .clone()
+            .unwrap_or_else(|| self.session_state.clone());
+        self.inbox
+            .claim_session_hooks(&session_hook_tokens(&serialized_context, &session_state))
+            .await?;
+        self.serialized_context = serialized_context;
+        self.session_state = session_state;
+        Ok(())
+    }
+
+    /// Builds the input for one turn step from the current cursor position.
+    pub fn create_step_input(
+        &self,
+        input: Option<super::turn_step_types::TurnStepPayload>,
+        abort: Option<adam_definitions::context::CancelToken>,
+        steering: Option<adam_definitions::context::CancelToken>,
+    ) -> super::turn_step_types::TurnStepInput {
+        super::turn_step_types::TurnStepInput {
+            abort,
+            steering,
+            input,
+            serialized_context: self.serialized_context.clone(),
+            session_state: self.session_state.clone(),
+        }
+    }
+}

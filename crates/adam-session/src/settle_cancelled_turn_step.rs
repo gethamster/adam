@@ -1,0 +1,118 @@
+//! Settling one cancelled turn (`execution/settle-cancelled-turn-step.ts`).
+//!
+//! Emits `turn.cancelled` → `session.waiting`, drops the pending coordination state, and persists
+//! the between-turns session. Runs in the owner, whose wake sources exclude the cancel hook, so a
+//! queued cancel wake cannot re-dispatch it.
+
+use std::sync::Arc;
+
+use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
+use adam_harness::cancelled_turn_emission::emit_cancelled_turn;
+use adam_harness::coordination::{
+    clear_pending_coordination_batch, get_pending_coordination_batch,
+};
+use adam_harness::emission_state::{is_harness_between_turns, set_harness_emission_state};
+use adam_harness::input_requests::clear_pending_session_limit_prompt;
+use adam_harness::proxy_input_requests::{
+    clear_all_proxy_input_requests, has_proxy_input_requests,
+};
+use adam_harness::turn_tag_state::{get_turn_usage_state, to_usage};
+use adam_protocol::{JsonObject, TokenUsage};
+use adam_tasks::workflow_tool_runs::remove_blocking_workflow_tool_runs;
+use adam_workflow::RunWritable;
+
+use crate::child_session_runtime::SessionStateTransition;
+use crate::durable_session_store::{
+    DurableSessionState, create_durable_session_state, read_durable_session,
+};
+use crate::effective_agent_config::resolve_effective_agent_runtime;
+use crate::error::{SessionError, SessionResult};
+use crate::reconcile_session_continuation_token::reconcile_session_continuation_token;
+use crate::session::event_sink::{
+    NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+};
+use crate::session::hydrate_durable_session;
+
+/// What the settlement produced.
+pub struct CancelledTurnSettleResult {
+    pub transition: SessionStateTransition,
+    pub usage: Option<TokenUsage>,
+}
+
+/// Settles the cancelled turn of one session.
+pub async fn settle_cancelled_turn(
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    session_writable: &RunWritable,
+) -> SessionResult<CancelledTurnSettleResult> {
+    let durable_session = read_durable_session(session_state)?;
+    let container = deserialize_context(serialized_context.clone()).await?;
+    let adapter = container
+        .get(&adam_runtime::runtime_context_keys::CHANNEL_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its channel."))?;
+    let bundle = container
+        .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
+    let effective_agent = resolve_effective_agent_runtime(&bundle, &container)?;
+    let mut session = hydrate_durable_session(
+        &durable_session,
+        &effective_agent.turn_agent,
+        effective_agent.threshold_percent,
+    )?;
+    let ctx = share(container);
+
+    let mut emission_state = session_state.emission_state.clone();
+    // A descendant HITL wait already streamed this turn's waiting boundary (the proxy epilogue
+    // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
+    let already_epilogued = is_harness_between_turns(&session)
+        && has_proxy_input_requests(durable_session.state.as_ref());
+    if !already_epilogued {
+        let sink = create_session_event_sink(SessionEventSinkInput {
+            adapter,
+            ctx: ctx.clone(),
+            agent_id: effective_agent.turn_agent.id.clone(),
+            agent_name: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .map(|config| config.name.clone()),
+            hook_registry: Arc::new(bundle.hook_registry().clone()),
+            session_writable: session_writable.clone(),
+            session_id: session.session_id.clone(),
+            extensions: Arc::new(NoSessionEventSinkExtensions),
+        });
+        emission_state = emit_cancelled_turn(
+            &sink.handle_event,
+            &emission_state,
+            &session.continuation_token,
+        )
+        .await?;
+    }
+
+    // The turn that owned the pending batch is the one whose runs are abandoned here.
+    let owning_turn_id = get_pending_coordination_batch(session.state.as_ref())
+        .map(|batch| batch.event.turn_id)
+        .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    session.output_schema = None;
+    session = clear_pending_coordination_batch(&session);
+    session = clear_all_proxy_input_requests(&session);
+    session = clear_pending_session_limit_prompt(&session);
+    let state = remove_blocking_workflow_tool_runs(session.state.as_ref(), &owning_turn_id, None)
+        .map_err(|error| SessionError::message(error.to_string()))?;
+    session = session.with_state(state);
+    let session = {
+        let guard = ctx.lock();
+        reconcile_session_continuation_token(&*guard, &session)
+    };
+    let session = set_harness_emission_state(&session, &emission_state);
+    let usage = get_turn_usage_state(session.state.as_ref()).map(|state| to_usage(&state.session));
+    Ok(CancelledTurnSettleResult {
+        transition: SessionStateTransition {
+            serialized_context: Some(serialize_context(&ctx.lock())?),
+            session_state: Some(create_durable_session_state(&session)),
+        },
+        usage,
+    })
+}

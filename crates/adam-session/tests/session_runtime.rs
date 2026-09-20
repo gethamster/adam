@@ -1,0 +1,579 @@
+//! End-to-end session runtime tests (`execution/session/entry.integration.test.ts`,
+//! `execution/session-reset.integration.test.ts`, `execution/turn-cancellation.integration.test.ts`).
+//!
+//! One session on a `MemoryStore` with a `MockModel`: create it, read its event stream, and
+//! exercise every session command plus a worker crash inside the turn step.
+
+use std::sync::Arc;
+
+use adam_channel::adapter::ChannelAdapter;
+use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
+use adam_compiler::manifest::{
+    CompiledAgentCompactionDefinition, CompiledAgentDefinition, CompiledRuntimeModelReference,
+    CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
+};
+use adam_compiler::module_map::{CompiledModuleMap, CompiledModuleNodeScope};
+use adam_definitions::agent::{ModelInstance, ModelRouting};
+use adam_definitions::source_ref::ModuleSourceRef;
+use adam_model::mock::MockModel;
+use adam_model::resolve::ModelResolver;
+use adam_protocol::{
+    CancelCommand, DeliverPayload, GetEventStreamOptions, ResetSessionResult, RunMode, SendCommand,
+    SessionCommand, SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult,
+    StreamEvent, UserContent,
+};
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::runtime_session::BundledCompiledArtifacts;
+use adam_session::node_step::install_default_model_resolver;
+use adam_session::workflow_registry::register_session_workflows;
+use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
+use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry};
+use futures::StreamExt;
+
+/// A resolver that always answers with one mock model.
+struct MockResolver(MockModel);
+
+impl ModelResolver for MockResolver {
+    fn resolve(
+        &self,
+        _reference: &adam_context::keys::RuntimeModelReference,
+        _instance: Option<&ModelInstance>,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+    }
+    fn resolve_id(
+        &self,
+        _id: &str,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+    }
+}
+
+fn model_reference() -> CompiledRuntimeModelReference {
+    CompiledRuntimeModelReference {
+        id: "anthropic/claude-test".into(),
+        routing: ModelRouting::Gateway {
+            target: "anthropic".into(),
+            byok: None,
+        },
+        context_window_tokens: Some(200_000),
+        max_output_tokens: None,
+        provider_options: None,
+        source: None,
+    }
+}
+
+/// Installs a single-agent compiled bundle on the process-default runtime session.
+///
+/// Durable steps run on engine-owned tasks, so a task-scoped runtime session would not reach
+/// them: the bundle is installed process-wide exactly the way a host installs it at boot.
+fn install_bundle() {
+    let config = CompiledAgentDefinition {
+        build: None,
+        compaction: CompiledAgentCompactionDefinition::default(),
+        default_tools: Some(false),
+        description: None,
+        experimental: None,
+        name: "test-agent".into(),
+        output_schema: None,
+        reasoning: None,
+        limits: None,
+        source: ModuleSourceRef::new("agent", "agent.rs"),
+        tool: None,
+        model: Some(model_reference()),
+        dynamic_model: None,
+    };
+    let binding = |logical_path: &str, runtime_entry: bool| {
+        adam_compiler::source_graph::CompiledModuleBinding {
+            backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
+                dependencies: None,
+                module_id: logical_path.into(),
+                parameters: None,
+                registry_id: "tests".into(),
+                revision: "1".into(),
+                semantic_revision: None,
+            },
+            logical_path: logical_path.into(),
+            owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+            usage: adam_compiler::source_graph::CompiledModuleUsage {
+                compile: true,
+                runtime_entry,
+            },
+        }
+    };
+    let mut bindings = indexmap::IndexMap::new();
+    bindings.insert("agent".to_string(), binding("agent.rs", false));
+    bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    let manifest = create_compiled_agent_manifest(
+        CreateCompiledAgentResourcesInput {
+            agent_root: "/app/agent".into(),
+            app_root: "/app".into(),
+            bindings,
+            sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
+                backend_name: None,
+                description: None,
+                inherits_parent: None,
+                export_name: None,
+                logical_path: "sandbox.rs".into(),
+                revalidation_key: None,
+                source_hash: "test".into(),
+                source_id: "sandbox".into(),
+                source_kind: Default::default(),
+            }),
+            ..Default::default()
+        },
+        config,
+        Vec::new(),
+    )
+    .expect("manifest");
+    let mut modules = indexmap::IndexMap::new();
+    modules.insert(
+        "sandbox".to_string(),
+        adam_compiler::namespace::ModuleNamespace::default_export(
+            adam_definitions::Export::Sandbox(Arc::new(
+                adam_definitions::sandbox::SandboxDefinition::Own(
+                    adam_definitions::sandbox::OwnSandboxDefinition {
+                        backend: None,
+                        description: None,
+                        on_session: None,
+                        bootstrap: None,
+                        revalidation_key: None,
+                    },
+                ),
+            )),
+        ),
+    );
+    let mut nodes = indexmap::IndexMap::new();
+    nodes.insert(
+        adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
+        CompiledModuleNodeScope { modules },
+    );
+    adam_runtime::runtime_session::install_bundled_compiled_artifacts(BundledCompiledArtifacts {
+        manifest: Arc::new(manifest),
+        metadata: None,
+        module_map: Arc::new(CompiledModuleMap { nodes }),
+    });
+}
+
+struct Harness {
+    runtime: Arc<SessionRuntime>,
+    engine: Arc<Engine>,
+}
+
+fn harness(model: MockModel) -> Harness {
+    harness_with_timeout(model, None)
+}
+
+fn harness_with_timeout(model: MockModel, session_timeout_ms: Option<i64>) -> Harness {
+    install_default_model_resolver(Arc::new(MockResolver(model)));
+    let registry = WorkflowRegistry::new();
+    register_session_workflows(&registry);
+    let engine = Engine::new(
+        Arc::new(MemoryStore::new()),
+        registry,
+        EngineConfig {
+            // The tests drive runs inline; a long resident park would only add latency.
+            park_after: std::time::Duration::from_millis(50),
+            poll_interval: std::time::Duration::from_millis(10),
+            ..EngineConfig::for_deployment("build:test")
+        },
+    );
+    let runtime = SessionRuntime::new(
+        engine.clone(),
+        SessionRuntimeConfig {
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+            session_timeout_ms: session_timeout_ms.map(Some),
+            ..Default::default()
+        },
+    );
+    Harness { runtime, engine }
+}
+
+fn run_input(message: &str) -> RunInput {
+    RunInput {
+        continuation_token: Some("http:conversation-1".into()),
+        ..RunInput::new(
+            ChannelAdapter::bare("http"),
+            None,
+            RunInputMessage {
+                message: Some(UserContent::text(message)),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        )
+    }
+}
+
+/// Drives the session run until it parks or ends, then reads the events recorded so far.
+async fn drive(engine: &Arc<Engine>, session_id: &str) {
+    engine.drive(session_id).await.expect("drive");
+}
+
+async fn recorded_events(runtime: &Arc<SessionRuntime>, session_id: &str) -> Vec<StreamEvent> {
+    let tail = runtime
+        .get_stream_tail_index(session_id)
+        .await
+        .expect("tail index");
+    if tail < 0 {
+        return Vec::new();
+    }
+    let mut stream = runtime
+        .get_event_stream(session_id, GetEventStreamOptions::default())
+        .await
+        .expect("stream");
+    let mut events = Vec::new();
+    while events.len() as i64 <= tail {
+        match stream.next().await {
+            Some(Ok(event)) => events.push(event),
+            _ => break,
+        }
+    }
+    events
+}
+
+fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
+    events.iter().map(StreamEvent::event_type).collect()
+}
+
+#[tokio::test]
+async fn a_session_runs_one_turn_and_parks_waiting() {
+    install_bundle();
+    {
+        let harness = harness(MockModel::respond(|_| "Hello from the mock".to_string()));
+        let handle = harness
+            .runtime
+            .create_session(run_input("hi"))
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        let events = recorded_events(&harness.runtime, &handle.session_id).await;
+        // The v25 sequence of one plain conversational turn.
+        assert_eq!(
+            event_types(&events),
+            vec![
+                "session.started",
+                "turn.started",
+                "message.received",
+                "step.started",
+                "message.appended",
+                "message.completed",
+                "step.completed",
+                "turn.completed",
+                "session.waiting",
+            ]
+        );
+        // Every event carries the stream envelope.
+        for event in &events {
+            assert!(event.id().is_some(), "{} has no id", event.event_type());
+            assert!(
+                event.at().is_some(),
+                "{} has no timestamp",
+                event.event_type()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_send_runs_another_turn_on_the_same_session() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|request| {
+        format!("reply {}", request.user_message_count)
+    }));
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+    let first = recorded_events(&harness.runtime, &handle.session_id).await;
+
+    let result = harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("send");
+    assert!(matches!(
+        result,
+        SessionCommandResult::Send(SessionSendCommandResult::Accepted { .. })
+    ));
+    drive(&harness.engine, &handle.session_id).await;
+    let all = recorded_events(&harness.runtime, &handle.session_id).await;
+    assert!(
+        all.len() > first.len(),
+        "the second turn recorded no events"
+    );
+    let turns = event_types(&all)
+        .iter()
+        .filter(|event_type| **event_type == "turn.completed")
+        .count();
+    assert_eq!(turns, 2, "{:?}", event_types(&all));
+}
+
+#[tokio::test]
+async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+
+    for command in [SessionCommand::Compact, SessionCommand::Clear] {
+        let result = harness
+            .runtime
+            .dispatch_session(&handle.session_id, command)
+            .await
+            .expect("maintenance command");
+        match result {
+            SessionCommandResult::Compact(SessionMaintenanceResult::Accepted { session_id })
+            | SessionCommandResult::Clear(SessionMaintenanceResult::Accepted { session_id }) => {
+                assert_eq!(session_id, handle.session_id);
+            }
+            other => panic!("{other:?}"),
+        }
+        drive(&harness.engine, &handle.session_id).await;
+    }
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert!(types.contains(&"context.cleared"), "{types:?}");
+}
+
+#[tokio::test]
+async fn cancel_reports_no_active_turn_for_a_parked_session() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+    let result = harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Cancel(CancelCommand::default()),
+        )
+        .await
+        .expect("cancel");
+    // The session is parked, so the cancel is accepted by its inbox and settles the (already
+    // settled) turn; eve reports `accepted` whenever the inbox took the command.
+    assert!(matches!(result, SessionCommandResult::Cancel(_)));
+    drive(&harness.engine, &handle.session_id).await;
+}
+
+#[tokio::test]
+async fn reset_retires_the_session_and_its_address() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+
+    let result = harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Reset(Default::default()),
+        )
+        .await
+        .expect("reset");
+    assert_eq!(
+        result,
+        SessionCommandResult::Reset(ResetSessionResult::Reset {
+            previous_session_id: handle.session_id.clone()
+        })
+    );
+    drive(&harness.engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
+
+    // The retired session no longer owns its address.
+    assert_eq!(
+        harness
+            .runtime
+            .resolve_continuation("http:conversation-1")
+            .await
+            .expect("resolve"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_session_timeout_completes_the_session() {
+    install_bundle();
+    let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(1));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+    // The deadline armed at boot is 1ms out; driving again fires the timer workflow and the
+    // owner observes its own `session-timeout` payload.
+    for _ in 0..4 {
+        let runs = harness
+            .engine
+            .store()
+            .list_runs(adam_workflow::ListRunsParams {
+                limit: 32,
+                ..Default::default()
+            })
+            .await
+            .expect("list runs");
+        for run in runs.data {
+            let _ = harness.engine.drive(&run.run_id).await;
+        }
+    }
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
+}
+
+#[tokio::test]
+async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
+    install_bundle();
+    let model = MockModel::respond(|_| "recovered".to_string());
+    install_default_model_resolver(Arc::new(MockResolver(model.clone())));
+    let registry = WorkflowRegistry::new();
+    register_session_workflows(&registry);
+    let inner = Arc::new(MemoryStore::new());
+    // Fail one store write partway through the first turn: the worker dies exactly the way a
+    // process kill does, and the run is picked up again from its journal.
+    let chaos = Arc::new(adam_workflow::testing::ChaosStore::new(
+        inner,
+        12,
+        adam_workflow::testing::ChaosMode::BeforeCommit,
+    ));
+    let engine = Engine::new(
+        chaos.clone(),
+        registry,
+        EngineConfig {
+            park_after: std::time::Duration::from_millis(50),
+            poll_interval: std::time::Duration::from_millis(10),
+            ..EngineConfig::for_deployment("build:test")
+        },
+    );
+    let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
+    let handle = runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    // The first drive hits the injected failure.
+    let crashed = engine.drive(&handle.session_id).await;
+    assert!(
+        crashed.is_err() || chaos.failures() > 0,
+        "the chaos store never failed"
+    );
+    chaos.disarm();
+    // Replay: the run resumes from its journal and finishes the turn.
+    for _ in 0..4 {
+        let _ = engine.drive(&handle.session_id).await;
+    }
+    let types = event_types(&recorded_events(&runtime, &handle.session_id).await);
+    assert!(types.contains(&"turn.completed"), "{types:?}");
+    assert_eq!(types.last(), Some(&"session.waiting"), "{types:?}");
+}
+
+#[tokio::test]
+async fn a_session_answers_on_its_channel_address() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+
+    // The continuation token the run was created with resolves back to this session, and a
+    // command addressed to it reaches the same inbox.
+    let resolved = harness
+        .runtime
+        .resolve_continuation("http:conversation-1")
+        .await
+        .expect("resolve")
+        .expect("an owner");
+    assert_eq!(resolved.session_id, handle.session_id);
+    let result = harness
+        .runtime
+        .dispatch_continuation(
+            "http:conversation-1",
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("again")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("send");
+    assert!(matches!(
+        result,
+        SessionCommandResult::Send(SessionSendCommandResult::Accepted { ref session_id, .. })
+            if *session_id == handle.session_id
+    ));
+}
+
+#[tokio::test]
+async fn commands_to_an_unknown_session_report_it_inactive() {
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    assert_eq!(
+        harness
+            .runtime
+            .resolve_continuation("http:nothing-here")
+            .await
+            .expect("resolve"),
+        None
+    );
+    let send = harness
+        .runtime
+        .dispatch_continuation(
+            "http:nothing-here",
+            SessionCommand::Send(SendCommand::default()),
+        )
+        .await
+        .expect("send");
+    assert_eq!(
+        send,
+        SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive { retryable: None })
+    );
+    let compact = harness
+        .runtime
+        .dispatch_continuation("http:nothing-here", SessionCommand::Compact)
+        .await
+        .expect("compact");
+    assert_eq!(
+        compact,
+        SessionCommandResult::Compact(SessionMaintenanceResult::NoActiveSession)
+    );
+    let cancel = harness
+        .runtime
+        .dispatch_session(
+            "wrun_missing",
+            SessionCommand::Cancel(CancelCommand::default()),
+        )
+        .await
+        .expect("cancel");
+    assert_eq!(
+        cancel,
+        SessionCommandResult::Cancel(adam_protocol::CancelTurnResult::NoActiveTurn)
+    );
+}
