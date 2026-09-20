@@ -1,0 +1,31 @@
+[package]
+name = "adam-channel"
+description = "Channel runtime surface: route handlers, adapters with durable state, sessions, continuation addresses, cross-channel delivery, schedules, forwarded principals, and the Runtime ingress trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-compiler.workspace = true
+adam-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+http = "1"
+url = "2"
+ipnet = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio.workspace = true
+pretty_assertions.workspace = true
+serde_json.workspace = true

@@ -27,6 +27,7 @@ adam-build = { path = "crates/adam-build" }
 adam = { path = "crates/adam" }
 adam-source-change = { path = "crates/adam-source-change" }
 adam-cli = { path = "crates/adam-cli" }
+adam-channel = { path = "crates/adam-channel" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }

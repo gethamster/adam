@@ -1,0 +1,247 @@
+//! Schedule dispatch (`channel/schedule.ts`).
+
+use std::sync::Arc;
+
+use adam_context::keys::SCHEDULE_ID_KEY;
+use adam_context::{ContextContainer, scoped, share};
+use adam_definitions::channel::ChannelExport;
+use adam_definitions::schedule::{
+    ProactiveSendOptions, ProactiveSessionHandle, ProactiveTarget, ScheduleBody,
+    ScheduleDefinition, ScheduleHandlerArgs, ScheduleRunFn,
+};
+use adam_protocol::{RunMode, SessionAuthContext, UserContent};
+use parking_lot::Mutex;
+
+use crate::BoxError;
+use crate::BoxFuture;
+use crate::adapter::ChannelAdapter;
+use crate::cross_channel_receive::{
+    CrossChannelSendOptions, CrossChannelTargetHandle, CrossChannelToFn,
+    create_cross_channel_to_fn, to_cross_channel_targets,
+};
+use crate::resolved::ResolvedChannelDefinition;
+use crate::runtime::{RunInput, RunInputMessage, SharedRuntime};
+use crate::schedule_auth::SCHEDULE_APP_AUTH;
+use crate::session::{Session, SessionHandleMetadata, create_session};
+
+/// Durable adapter kind used when a schedule fires without targeting a channel: the markdown
+/// form and the synthesized run the dispatcher builds for it. Framework-owned.
+pub const SCHEDULE_ADAPTER_KIND: &str = "schedule";
+
+/// The bare schedule adapter.
+pub fn schedule_adapter() -> ChannelAdapter {
+    ChannelAdapter::bare(SCHEDULE_ADAPTER_KIND)
+}
+
+/// Loaded shape of one schedule for the dispatcher: either `run` (authored handler) or
+/// `markdown` (fire-and-forget).
+#[derive(Clone)]
+pub struct ScheduleDispatchInput {
+    pub schedule_id: String,
+    pub run: Option<ScheduleRunFn>,
+    pub markdown: Option<String>,
+}
+
+impl ScheduleDispatchInput {
+    pub fn from_definition(
+        schedule_id: impl Into<String>,
+        definition: &ScheduleDefinition,
+    ) -> Self {
+        match &definition.body {
+            ScheduleBody::Markdown(markdown) => Self {
+                schedule_id: schedule_id.into(),
+                run: None,
+                markdown: Some(markdown.clone()),
+            },
+            ScheduleBody::Run(run) => Self {
+                schedule_id: schedule_id.into(),
+                run: Some(run.clone()),
+                markdown: None,
+            },
+        }
+    }
+}
+
+/// Sessions the handler started and the `wait_until` tasks it registered.
+pub struct ScheduleDispatchResult {
+    pub sessions: Vec<Session>,
+    pub wait_until_tasks: Vec<BoxFuture<'static, ()>>,
+}
+
+/// Dispatches scheduled task execution.
+///
+/// For handler schedules: builds the [`ScheduleHandlerArgs`] against the request-scoped channel
+/// bundle and invokes the author's `run`. For markdown schedules: synthesizes a channel-less run
+/// that starts a session with the schedule adapter in task mode and the markdown body as the
+/// message.
+pub struct ScheduleDispatcher {
+    runtime: SharedRuntime,
+    channels: Arc<Vec<ResolvedChannelDefinition>>,
+}
+
+struct DispatcherArgs {
+    to: CrossChannelToFn,
+    sessions: Arc<Mutex<Vec<Session>>>,
+    wait_until_tasks: Arc<Mutex<Vec<BoxFuture<'static, ()>>>>,
+}
+
+struct CollectingTarget {
+    handle: CrossChannelTargetHandle,
+    sessions: Arc<Mutex<Vec<Session>>>,
+}
+
+impl ProactiveTarget for CollectingTarget {
+    fn send(
+        &self,
+        message: UserContent,
+        options: ProactiveSendOptions,
+    ) -> BoxFuture<'_, Result<ProactiveSessionHandle, BoxError>> {
+        Box::pin(async move {
+            let session = self
+                .handle
+                .send(
+                    message,
+                    CrossChannelSendOptions {
+                        auth: options.auth,
+                        turn_policy: options.turn_policy,
+                    },
+                )
+                .await?;
+            let handle = ProactiveSessionHandle {
+                session_id: session.id.clone(),
+            };
+            self.sessions.lock().push(session);
+            Ok(handle)
+        })
+    }
+}
+
+/// Error raised by [`ScheduleHandlerArgs::to`] when the target channel is unknown; surfaces
+/// through the returned target's `send`.
+struct FailedTarget(String);
+
+impl ProactiveTarget for FailedTarget {
+    fn send(
+        &self,
+        _message: UserContent,
+        _options: ProactiveSendOptions,
+    ) -> BoxFuture<'_, Result<ProactiveSessionHandle, BoxError>> {
+        let message = self.0.clone();
+        Box::pin(async move { Err(message.into()) })
+    }
+}
+
+impl ScheduleHandlerArgs for DispatcherArgs {
+    fn to(
+        &self,
+        channel: &dyn ChannelExport,
+        target: serde_json::Value,
+    ) -> Box<dyn ProactiveTarget> {
+        match (self.to)(channel, target) {
+            Ok(handle) => Box::new(CollectingTarget {
+                handle,
+                sessions: self.sessions.clone(),
+            }),
+            Err(error) => Box::new(FailedTarget(error.to_string())),
+        }
+    }
+
+    fn wait_until(&self, task: BoxFuture<'static, ()>) {
+        self.wait_until_tasks.lock().push(task);
+    }
+
+    fn app_auth(&self) -> SessionAuthContext {
+        SCHEDULE_APP_AUTH.clone()
+    }
+}
+
+impl ScheduleDispatcher {
+    pub fn new(runtime: SharedRuntime, channels: Vec<ResolvedChannelDefinition>) -> Self {
+        Self {
+            runtime,
+            channels: Arc::new(channels),
+        }
+    }
+
+    pub async fn trigger(
+        &self,
+        input: ScheduleDispatchInput,
+    ) -> Result<ScheduleDispatchResult, BoxError> {
+        let mut scope = ContextContainer::new();
+        scope.set(&SCHEDULE_ID_KEY, input.schedule_id.clone());
+        scoped(share(scope), self.trigger_in_scope(input)).await
+    }
+
+    async fn trigger_in_scope(
+        &self,
+        input: ScheduleDispatchInput,
+    ) -> Result<ScheduleDispatchResult, BoxError> {
+        let sessions = Arc::new(Mutex::new(Vec::new()));
+        let wait_until_tasks = Arc::new(Mutex::new(Vec::new()));
+        let to = create_cross_channel_to_fn(
+            self.runtime.clone(),
+            to_cross_channel_targets(&self.channels),
+        );
+        let args = DispatcherArgs {
+            to,
+            sessions: sessions.clone(),
+            wait_until_tasks: wait_until_tasks.clone(),
+        };
+
+        if let Some(run) = &input.run {
+            run(Box::new(args)).await?;
+        } else if let Some(markdown) = &input.markdown {
+            let session = self.run_markdown(markdown).await?;
+            sessions.lock().push(session);
+        } else {
+            return Err(format!(
+                "Schedule \"{}\" has neither \"run\" nor \"markdown\" — at least one must be set.",
+                input.schedule_id
+            )
+            .into());
+        }
+
+        Ok(ScheduleDispatchResult {
+            sessions: std::mem::take(&mut *sessions.lock()),
+            wait_until_tasks: std::mem::take(&mut *wait_until_tasks.lock()),
+        })
+    }
+
+    async fn run_markdown(&self, markdown: &str) -> Result<Session, BoxError> {
+        let handle = self
+            .runtime
+            .create_session(RunInput::new(
+                schedule_adapter(),
+                Some(SCHEDULE_APP_AUTH.clone()),
+                RunInputMessage {
+                    message: Some(UserContent::text(markdown)),
+                    context: None,
+                    output_schema: None,
+                },
+                RunMode::Task,
+            ))
+            .await?;
+        Ok(create_session(
+            handle.session_id,
+            self.runtime.clone(),
+            SessionHandleMetadata::default(),
+        ))
+    }
+}
+
+/// Extracts a `run` function from one loaded schedule value, or fails with the file path so
+/// misconfigured modules fail obviously (`expectScheduleRun`).
+pub fn expect_schedule_run(
+    definition: &ScheduleDefinition,
+    logical_path: &str,
+    export_name: Option<&str>,
+) -> Result<ScheduleRunFn, BoxError> {
+    match &definition.body {
+        ScheduleBody::Run(run) => Ok(run.clone()),
+        ScheduleBody::Markdown(_) => Err(format!(
+            "Expected the schedule export \"{}\" from \"{logical_path}\" to export a `run` handler function.",
+            export_name.unwrap_or("default")
+        )
+        .into()),
+    }
+}

@@ -17,6 +17,7 @@ rand = "0.9"
 percent-encoding = "2"
 base64 = "0.22"
 url = { version = "2", features = ["serde"] }
+ipnet = "2"
 
 [dev-dependencies]
 pretty_assertions.workspace = true

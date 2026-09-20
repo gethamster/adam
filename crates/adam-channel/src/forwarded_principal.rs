@@ -1,0 +1,460 @@
+//! Forwarded principal gate (`channel/forwarded-principal.ts`).
+
+use std::sync::Arc;
+
+use adam_protocol::{
+    AuthAttributeValue, AuthAttributes, JsonObject, JsonValue, SessionAuthContext,
+};
+use http::StatusCode;
+
+use crate::BoxError;
+use crate::BoxFuture;
+use crate::http::{ChannelResponse, json_error, json_error_with_id};
+
+/// Attribute key the receiving deployment stamps onto accepted forwarded principal contexts.
+/// Holds the verified transport forwarder's `principalId`, always overwriting any
+/// sender-supplied value. On multi-hop chains the attribute names the most recent hop only.
+pub const FORWARDED_BY_ATTRIBUTE: &str = "eve:forwarded-by";
+
+/// Wire shape of the session-request `forwardedPrincipal` body field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardedPrincipal {
+    pub current: SessionAuthContext,
+    pub initiator: Option<SessionAuthContext>,
+}
+
+/// Authorizes which transport-authenticated forwarders may assert a forwarded principal.
+/// Receives the *verified* route-auth principal (who is asserting), never the forwarded
+/// identity.
+pub type TrustedForwarders =
+    Arc<dyn Fn(&SessionAuthContext) -> BoxFuture<'static, Result<bool, BoxError>> + Send + Sync>;
+
+/// Builds a [`TrustedForwarders`] from an async predicate.
+pub fn trusted_forwarders<F, Fut>(f: F) -> TrustedForwarders
+where
+    F: Fn(SessionAuthContext) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<bool, BoxError>> + Send + 'static,
+{
+    Arc::new(move |forwarder| Box::pin(f(forwarder.clone())))
+}
+
+/// Result of parsing the `forwardedPrincipal` body field.
+#[derive(Debug)]
+pub enum ForwardedPrincipalParseResult {
+    Ok(ForwardedPrincipal),
+    Err { message: String },
+}
+
+/// A session route's effective principals after the forwarded principal gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedForwardedPrincipal {
+    NotForwarded {
+        auth: SessionAuthContext,
+    },
+    Accepted {
+        auth: SessionAuthContext,
+        initiator_auth: SessionAuthContext,
+    },
+}
+
+impl ResolvedForwardedPrincipal {
+    pub fn accepted(&self) -> bool {
+        matches!(self, ResolvedForwardedPrincipal::Accepted { .. })
+    }
+    pub fn auth(&self) -> &SessionAuthContext {
+        match self {
+            ResolvedForwardedPrincipal::NotForwarded { auth }
+            | ResolvedForwardedPrincipal::Accepted { auth, .. } => auth,
+        }
+    }
+    /// The initiator: the forwarded initiator when accepted, otherwise `None`.
+    pub fn initiator_auth(&self) -> Option<&SessionAuthContext> {
+        match self {
+            ResolvedForwardedPrincipal::NotForwarded { .. } => None,
+            ResolvedForwardedPrincipal::Accepted { initiator_auth, .. } => Some(initiator_auth),
+        }
+    }
+}
+
+/// Inputs for [`resolve_forwarded_principal`].
+pub struct ResolveForwardedPrincipalInput<'a> {
+    pub trusted_forwarders: Option<&'a TrustedForwarders>,
+    pub forwarder: &'a SessionAuthContext,
+    pub payload: &'a JsonObject,
+}
+
+/// Gates the `forwardedPrincipal` body field and resolves the effective session principals.
+/// Returns the failure response on rejection: 403 when the channel accepts no forwarded
+/// principal or the predicate refuses the forwarder, 400 on a malformed payload, 500 when the
+/// authored predicate fails. Accepted contexts are stamped with [`FORWARDED_BY_ATTRIBUTE`].
+pub async fn resolve_forwarded_principal(
+    input: ResolveForwardedPrincipalInput<'_>,
+) -> Result<ResolvedForwardedPrincipal, ChannelResponse> {
+    let Some(value) = input.payload.get("forwardedPrincipal") else {
+        return Ok(ResolvedForwardedPrincipal::NotForwarded {
+            auth: input.forwarder.clone(),
+        });
+    };
+    let Some(trusted) = input.trusted_forwarders else {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "This deployment does not accept a forwarded principal.",
+        ));
+    };
+    let parsed = match parse_forwarded_principal(value) {
+        ForwardedPrincipalParseResult::Ok(parsed) => parsed,
+        ForwardedPrincipalParseResult::Err { message } => {
+            return Err(json_error(StatusCode::BAD_REQUEST, message));
+        }
+    };
+    let accepted = match trusted(input.forwarder).await {
+        Ok(accepted) => accepted,
+        Err(error) => {
+            let error_id = uuid::Uuid::new_v4().to_string();
+            tracing::error!(
+                error_id,
+                forwarder = %input.forwarder.principal_id,
+                error = %error,
+                "trustedForwarders handler failed"
+            );
+            return Err(json_error_with_id(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "trustedForwarders handler failed.",
+                error_id,
+            ));
+        }
+    };
+    if !accepted {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Caller is not authorized to assert a forwarded principal.",
+        ));
+    }
+    let current = stamp_forwarded_by(&parsed.current, &input.forwarder.principal_id);
+    let initiator = match &parsed.initiator {
+        None => current.clone(),
+        Some(initiator) => stamp_forwarded_by(initiator, &input.forwarder.principal_id),
+    };
+    Ok(ResolvedForwardedPrincipal::Accepted {
+        auth: current,
+        initiator_auth: initiator,
+    })
+}
+
+/// Parses the `forwardedPrincipal` body field against the strict wire schema: strict keys,
+/// formatted error strings, no exceptions.
+pub fn parse_forwarded_principal(value: &JsonValue) -> ForwardedPrincipalParseResult {
+    let mut issues: Vec<String> = Vec::new();
+    let Some(object) = value.as_object() else {
+        return ForwardedPrincipalParseResult::Err {
+            message: format!(
+                "Invalid forwardedPrincipal metadata: forwardedPrincipal: {}",
+                expected_message("object", value)
+            ),
+        };
+    };
+    for key in object.keys() {
+        if key != "current" && key != "initiator" {
+            issues.push(format!("forwardedPrincipal: Unrecognized key: \"{key}\""));
+        }
+    }
+    let current = match object.get("current") {
+        Some(current) => parse_context(current, "forwardedPrincipal.current", &mut issues),
+        None => {
+            issues.push(
+                "forwardedPrincipal.current: Invalid input: expected object, received undefined"
+                    .into(),
+            );
+            None
+        }
+    };
+    let initiator = object.get("initiator").and_then(|initiator| {
+        parse_context(initiator, "forwardedPrincipal.initiator", &mut issues)
+    });
+    if !issues.is_empty() {
+        return ForwardedPrincipalParseResult::Err {
+            message: format!("Invalid forwardedPrincipal metadata: {}", issues.join("; ")),
+        };
+    }
+    let Some(current) = current else {
+        return ForwardedPrincipalParseResult::Err {
+            message:
+                "Invalid forwardedPrincipal metadata: forwardedPrincipal.current: Invalid input"
+                    .into(),
+        };
+    };
+    ForwardedPrincipalParseResult::Ok(ForwardedPrincipal { current, initiator })
+}
+
+fn expected_message(expected: &str, value: &JsonValue) -> String {
+    format!(
+        "Invalid input: expected {expected}, received {}",
+        json_type_name(value)
+    )
+}
+
+pub(crate) fn json_type_name(value: &JsonValue) -> &'static str {
+    match value {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "boolean",
+        JsonValue::Number(_) => "number",
+        JsonValue::String(_) => "string",
+        JsonValue::Array(_) => "array",
+        JsonValue::Object(_) => "object",
+    }
+}
+
+/// Validates one `SessionAuthContext` object strictly: known keys only, non-empty strings,
+/// attributes of strings or string arrays. `authenticator` / `principalType` values stay open
+/// because forwarded principals originate from arbitrary channel auth on the sending deployment.
+fn parse_context(
+    value: &JsonValue,
+    path: &str,
+    issues: &mut Vec<String>,
+) -> Option<SessionAuthContext> {
+    let Some(object) = value.as_object() else {
+        issues.push(format!("{path}: {}", expected_message("object", value)));
+        return None;
+    };
+    const KNOWN: [&str; 6] = [
+        "attributes",
+        "authenticator",
+        "issuer",
+        "principalId",
+        "principalType",
+        "subject",
+    ];
+    let mut ok = true;
+    for key in object.keys() {
+        if !KNOWN.contains(&key.as_str()) {
+            issues.push(format!("{path}: Unrecognized key: \"{key}\""));
+            ok = false;
+        }
+    }
+    let mut attributes: AuthAttributes = AuthAttributes::new();
+    match object.get("attributes") {
+        Some(JsonValue::Object(entries)) => {
+            for (key, entry) in entries {
+                match entry {
+                    JsonValue::String(s) => {
+                        attributes.insert(key.clone(), AuthAttributeValue::One(s.clone()));
+                    }
+                    JsonValue::Array(items) if items.iter().all(JsonValue::is_string) => {
+                        attributes.insert(
+                            key.clone(),
+                            AuthAttributeValue::Many(
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(str::to_string))
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    other => {
+                        issues.push(format!(
+                            "{path}.attributes.{key}: Invalid input: expected string or array of strings, received {}",
+                            json_type_name(other)
+                        ));
+                        ok = false;
+                    }
+                }
+            }
+        }
+        Some(other) => {
+            issues.push(format!(
+                "{path}.attributes: {}",
+                expected_message("record", other)
+            ));
+            ok = false;
+        }
+        None => {
+            issues.push(format!(
+                "{path}.attributes: Invalid input: expected record, received undefined"
+            ));
+            ok = false;
+        }
+    }
+    let mut required = |key: &str| -> Option<String> {
+        match object.get(key) {
+            Some(JsonValue::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(JsonValue::String(_)) => {
+                issues.push(format!(
+                    "{path}.{key}: Too small: expected string to have >=1 characters"
+                ));
+                ok = false;
+                None
+            }
+            Some(other) => {
+                issues.push(format!(
+                    "{path}.{key}: {}",
+                    expected_message("string", other)
+                ));
+                ok = false;
+                None
+            }
+            None => {
+                issues.push(format!(
+                    "{path}.{key}: Invalid input: expected string, received undefined"
+                ));
+                ok = false;
+                None
+            }
+        }
+    };
+    let authenticator = required("authenticator");
+    let principal_id = required("principalId");
+    let principal_type = required("principalType");
+    let mut optional = |key: &str| -> Option<String> {
+        match object.get(key) {
+            None => None,
+            Some(JsonValue::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(JsonValue::String(_)) => {
+                issues.push(format!(
+                    "{path}.{key}: Too small: expected string to have >=1 characters"
+                ));
+                ok = false;
+                None
+            }
+            Some(other) => {
+                issues.push(format!(
+                    "{path}.{key}: {}",
+                    expected_message("string", other)
+                ));
+                ok = false;
+                None
+            }
+        }
+    };
+    let issuer = optional("issuer");
+    let subject = optional("subject");
+    if !ok {
+        return None;
+    }
+    Some(SessionAuthContext {
+        attributes,
+        authenticator: authenticator?,
+        issuer,
+        principal_id: principal_id?,
+        principal_type: principal_type?,
+        subject,
+    })
+}
+
+/// Returns a copy of `context` with [`FORWARDED_BY_ATTRIBUTE`] set to the verified transport
+/// forwarder's `principalId`, overwriting any sender-supplied value.
+pub fn stamp_forwarded_by(context: &SessionAuthContext, forwarded_by: &str) -> SessionAuthContext {
+    let mut stamped = context.clone();
+    stamped.attributes.insert(
+        FORWARDED_BY_ATTRIBUTE.to_string(),
+        AuthAttributeValue::One(forwarded_by.to_string()),
+    );
+    stamped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forwarder() -> SessionAuthContext {
+        SessionAuthContext {
+            attributes: AuthAttributes::new(),
+            authenticator: "jwt-hmac".into(),
+            issuer: None,
+            principal_id: "svc".into(),
+            principal_type: "service".into(),
+            subject: None,
+        }
+    }
+
+    fn body(value: JsonValue) -> JsonObject {
+        let mut object = JsonObject::new();
+        object.insert("forwardedPrincipal".into(), value);
+        object
+    }
+
+    #[tokio::test]
+    async fn passes_through_without_an_assertion() {
+        let payload = JsonObject::new();
+        let resolved = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: None,
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap();
+        assert!(!resolved.accepted());
+    }
+
+    #[tokio::test]
+    async fn rejects_when_no_forwarders_are_trusted() {
+        let payload = body(serde_json::json!({ "current": {} }));
+        let response = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: None,
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn accepts_and_stamps_forwarded_by() {
+        let trusted = trusted_forwarders(|f| async move { Ok(f.principal_id == "svc") });
+        let payload = body(serde_json::json!({
+            "current": { "attributes": { "eve:forwarded-by": "spoofed", "team": ["a"] }, "authenticator": "slack-webhook", "principalId": "U1", "principalType": "user" }
+        }));
+        let resolved = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: Some(&trusted),
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap();
+        let ResolvedForwardedPrincipal::Accepted {
+            auth,
+            initiator_auth,
+        } = resolved
+        else {
+            panic!("accepted");
+        };
+        assert_eq!(
+            auth.attributes.get(FORWARDED_BY_ATTRIBUTE),
+            Some(&AuthAttributeValue::One("svc".into()))
+        );
+        assert_eq!(initiator_auth, auth);
+    }
+
+    #[tokio::test]
+    async fn malformed_payloads_are_400_and_refusals_403() {
+        let trusted = trusted_forwarders(|_| async { Ok(false) });
+        let payload = body(serde_json::json!({ "current": { "authenticator": "x" }, "extra": 1 }));
+        let response = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: Some(&trusted),
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        let message = response.body_json::<JsonValue>().unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(message.starts_with("Invalid forwardedPrincipal metadata: "));
+        assert!(message.contains("forwardedPrincipal: Unrecognized key: \"extra\""));
+        assert!(message.contains("forwardedPrincipal.current.principalId"));
+
+        let payload = body(serde_json::json!({
+            "current": { "attributes": {}, "authenticator": "x", "principalId": "p", "principalType": "user" }
+        }));
+        let response = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: Some(&trusted),
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+}

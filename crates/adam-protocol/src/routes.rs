@@ -157,3 +157,121 @@ mod tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Public eve route paths (`shared/eve-route-path.ts`)
+// ---------------------------------------------------------------------------------------------
+
+fn is_named_agent_mount(base: &str) -> bool {
+    let Some(name) = base.strip_prefix("/eve/") else {
+        return false;
+    };
+    is_agent_mount_name(name)
+}
+
+fn is_named_agent_protocol_mount(base: &str) -> bool {
+    let Some(rest) = base.strip_prefix("/eve/") else {
+        return false;
+    };
+    let Some(name) = rest.strip_suffix("/v1") else {
+        return false;
+    };
+    is_agent_mount_name(name)
+}
+
+fn is_agent_mount_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn trim_trailing_slash(value: &str) -> &str {
+    if value == "/" {
+        return "";
+    }
+    value.strip_suffix('/').unwrap_or(value)
+}
+
+/// Joins an internal eve route to a public target, including compact named-agent mounts.
+pub fn join_eve_route_path(base_path: &str, route_path: &str) -> String {
+    let base = trim_trailing_slash(base_path);
+    let route = if route_path.starts_with('/') {
+        route_path.to_string()
+    } else {
+        format!("/{route_path}")
+    };
+    if route == EVE_ROUTE_PREFIX || route.starts_with(&format!("{EVE_ROUTE_PREFIX}/")) {
+        if is_named_agent_mount(base) {
+            return format!("{base}{}", &route["/eve".len()..]);
+        }
+        if is_named_agent_protocol_mount(base) {
+            return format!("{base}{}", &route[EVE_ROUTE_PREFIX.len()..]);
+        }
+    }
+    format!("{base}{route}")
+}
+
+/// Maps a compact named-agent route back to the internal eve protocol namespace.
+pub fn normalize_public_eve_route_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("/eve/")
+        && let Some(slash) = rest.find('/')
+    {
+        let name = &rest[..slash];
+        let after = &rest[slash..];
+        if is_agent_mount_name(name)
+            && let Some(tail) = after.strip_prefix("/v1")
+            && (tail.is_empty() || tail.starts_with('/'))
+        {
+            return format!("{EVE_ROUTE_PREFIX}{tail}");
+        }
+    }
+    path.to_string()
+}
+
+#[cfg(test)]
+mod route_path_tests {
+    use super::*;
+
+    #[test]
+    fn joins_and_normalizes_named_agent_mounts() {
+        assert_eq!(
+            join_eve_route_path("/", "/eve/v1/session"),
+            "/eve/v1/session"
+        );
+        assert_eq!(
+            join_eve_route_path("/eve/billing", "/eve/v1/session"),
+            "/eve/billing/v1/session"
+        );
+        assert_eq!(
+            join_eve_route_path("/eve/billing/v1", "/eve/v1/session"),
+            "/eve/billing/v1/session"
+        );
+        assert_eq!(
+            join_eve_route_path("/app/", "eve/v1/health"),
+            "/app/eve/v1/health"
+        );
+        assert_eq!(
+            join_eve_route_path("/app", "/slack/events"),
+            "/app/slack/events"
+        );
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/billing/v1/callback/abc"),
+            "/eve/v1/callback/abc"
+        );
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/billing/v1"),
+            "/eve/v1"
+        );
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/v1/session"),
+            "/eve/v1/session"
+        );
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/Billing/v1/x"),
+            "/eve/Billing/v1/x"
+        );
+    }
+}

@@ -1,0 +1,436 @@
+//! Fixed-ID session handles and the live `ctx.session` handle (`channel/session.ts`).
+
+use std::sync::Arc;
+
+use adam_context::keys::{
+    AUTH_KEY, CONTINUATION_HOOK_TOKENS_KEY, CONTINUATION_TOKEN_KEY, INITIATOR_AUTH_KEY,
+    SESSION_ID_KEY,
+};
+use adam_context::{ContextReaderExt, SharedContext};
+use adam_protocol::continuation_token::to_channel_local_continuation_token;
+use adam_protocol::{
+    ActivityObserverConfig, CancelCommand, CancelTurnResult, ClearSessionResult,
+    CompactSessionResult, DEFAULT_TURN_POLICY, DeliverPayload, GetEventStreamOptions,
+    InputResponse, JsonObject, ResetSessionResult, SendCommand, SessionAuth, SessionAuthContext,
+    SessionCallback, SessionSendCommandResult, TurnCaller, TurnPolicy, TurnReplyTo, UserContent,
+    attach_client_context, parse_input_responses,
+};
+
+use crate::BoxError;
+use crate::delivery_metadata::{ChannelDeliverySource, create_channel_delivery_metadata};
+use crate::runtime::{EventStream, RuntimeExt, SharedRuntime};
+use crate::send_input::serialize_url_file_parts_in_message;
+
+/// Options shared by `send` and `respond` on a fixed session handle.
+#[derive(Clone, Debug, Default)]
+pub struct SessionDeliveryOptions {
+    pub activity_observer: Option<ActivityObserverConfig>,
+    pub auth: Option<SessionAuthContext>,
+    /// Public callback destination for a delegated continuation turn.
+    pub callback: Option<SessionCallback>,
+    pub context: Option<Vec<String>>,
+    pub output_schema: Option<JsonObject>,
+    /// Client-supplied context strings forwarded verbatim (`__eveClientContext`).
+    pub client_context: Option<Vec<String>>,
+}
+
+/// Options for sending a message through a fixed session handle.
+#[derive(Clone, Debug, Default)]
+pub struct SessionSendOptions {
+    pub delivery: SessionDeliveryOptions,
+    /// Initial workflow title for a prewarmed session.
+    pub title: Option<String>,
+    pub turn_policy: Option<TurnPolicy>,
+}
+
+impl SessionSendOptions {
+    pub fn with_auth(auth: Option<SessionAuthContext>) -> Self {
+        Self {
+            delivery: SessionDeliveryOptions {
+                auth,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Options for answering pending input requests through a fixed session handle.
+pub type SessionRespondOptions = SessionDeliveryOptions;
+
+/// Partial delivery source + turn policy carried by session handles.
+#[derive(Clone, Debug, Default)]
+pub struct SessionHandleMetadata {
+    pub accepted_deployment_id: Option<String>,
+    pub channel_kind: Option<String>,
+    pub channel_name: Option<String>,
+    pub request_id: Option<String>,
+    pub request_trace_context: Option<adam_protocol::SessionTraceContext>,
+    pub turn_policy: Option<TurnPolicy>,
+}
+
+impl SessionHandleMetadata {
+    pub fn from_source(
+        source: Option<&ChannelDeliverySource>,
+        turn_policy: Option<TurnPolicy>,
+    ) -> Self {
+        match source {
+            Some(source) => Self {
+                accepted_deployment_id: source.accepted_deployment_id.clone(),
+                channel_kind: Some(source.channel_kind.clone()),
+                channel_name: Some(source.channel_name.clone()),
+                request_id: source.request_id.clone(),
+                request_trace_context: source.request_trace_context.clone(),
+                turn_policy,
+            },
+            None => Self {
+                turn_policy,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn delivery_source(&self) -> Option<ChannelDeliverySource> {
+        match (&self.channel_kind, &self.channel_name) {
+            (Some(kind), Some(name)) => Some(ChannelDeliverySource {
+                accepted_deployment_id: self.accepted_deployment_id.clone(),
+                channel_kind: kind.clone(),
+                channel_name: name.clone(),
+                request_id: self.request_id.clone(),
+                request_trace_context: self.request_trace_context.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Immutable-ID handle for one exact durable session.
+#[derive(Clone)]
+pub struct Session {
+    pub id: String,
+    runtime: SharedRuntime,
+    metadata: Arc<SessionHandleMetadata>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("id", &self.id).finish()
+    }
+}
+
+impl Session {
+    pub fn runtime(&self) -> &SharedRuntime {
+        &self.runtime
+    }
+
+    fn create_delivery(&self) -> Option<adam_protocol::ChannelDeliveryMetadata> {
+        self.metadata
+            .delivery_source()
+            .map(|source| create_channel_delivery_metadata(&source))
+    }
+
+    /// Sends a message to this exact session ID without creating or following a replacement.
+    pub async fn send(
+        &self,
+        message: impl Into<UserContent>,
+        options: SessionSendOptions,
+    ) -> Result<SessionSendCommandResult, BoxError> {
+        let delivery = self.create_delivery();
+        let caller = session_callback_to_turn_caller(
+            options.delivery.callback.clone(),
+            options.delivery.activity_observer.clone(),
+        );
+        let mut extra = JsonObject::new();
+        attach_client_context(&mut extra, options.delivery.client_context.as_deref());
+        let payload = DeliverPayload {
+            message: Some(serialize_url_file_parts_in_message(message.into())),
+            context: options.delivery.context.clone(),
+            output_schema: options.delivery.output_schema.clone(),
+            extra,
+            ..Default::default()
+        };
+        let command = SendCommand {
+            auth: Some(options.delivery.auth.clone()),
+            caller,
+            delivery,
+            payload,
+            request_id: self.metadata.request_id.clone(),
+            turn_policy: Some(
+                options
+                    .turn_policy
+                    .or(self.metadata.turn_policy)
+                    .unwrap_or(DEFAULT_TURN_POLICY),
+            ),
+            title: options.title,
+            ..Default::default()
+        };
+        self.runtime.send_to_session(&self.id, command).await
+    }
+
+    /// Answers pending input requests on this exact session ID.
+    pub async fn respond(
+        &self,
+        input_responses: Vec<InputResponse>,
+        options: SessionRespondOptions,
+    ) -> Result<SessionSendCommandResult, BoxError> {
+        if input_responses.is_empty() {
+            return Err("respond() requires at least one input response.".into());
+        }
+        let validated = validate_input_responses(&input_responses)?;
+        let caller = session_callback_to_turn_caller(
+            options.callback.clone(),
+            options.activity_observer.clone(),
+        );
+        let delivery = self.create_delivery();
+        let mut extra = JsonObject::new();
+        attach_client_context(&mut extra, options.client_context.as_deref());
+        let payload = DeliverPayload {
+            input_responses: Some(validated),
+            context: options.context.clone(),
+            output_schema: options.output_schema.clone(),
+            extra,
+            ..Default::default()
+        };
+        let command = SendCommand {
+            auth: Some(options.auth.clone()),
+            caller,
+            delivery,
+            payload,
+            request_id: self.metadata.request_id.clone(),
+            ..Default::default()
+        };
+        self.runtime.send_to_session(&self.id, command).await
+    }
+
+    /// Requests cancellation of this exact session's active turn and optionally its owned tasks.
+    pub async fn cancel(&self, options: CancelCommand) -> Result<CancelTurnResult, BoxError> {
+        self.runtime.cancel_session(&self.id, options).await
+    }
+
+    /// Queues compaction on this exact session ID.
+    pub async fn compact(&self) -> Result<CompactSessionResult, BoxError> {
+        self.runtime.compact_session(&self.id).await
+    }
+
+    /// Queues a context clear on this exact session ID.
+    pub async fn clear(&self) -> Result<ClearSessionResult, BoxError> {
+        self.runtime.clear_session(&self.id).await
+    }
+
+    /// Terminally retires this exact session ID.
+    pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
+        self.runtime.reset_session(&self.id, reason).await
+    }
+
+    pub async fn get_event_stream(
+        &self,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        self.runtime.get_event_stream(&self.id, options).await
+    }
+
+    pub async fn get_stream_tail_index(&self) -> Result<i64, BoxError> {
+        self.runtime.get_stream_tail_index(&self.id).await
+    }
+}
+
+/// Validates input responses through the wire schema (`parseInputResponses`).
+pub fn validate_input_responses(
+    responses: &[InputResponse],
+) -> Result<Vec<InputResponse>, BoxError> {
+    let value = serde_json::to_value(responses)?;
+    Ok(parse_input_responses(&value)?)
+}
+
+/// Creates a fixed-ID session handle (`createSession`).
+pub fn create_session(
+    id: impl Into<String>,
+    runtime: SharedRuntime,
+    metadata: SessionHandleMetadata,
+) -> Session {
+    Session {
+        id: id.into(),
+        runtime,
+        metadata: Arc::new(metadata),
+    }
+}
+
+/// Attaches an I/O-free handle to one exact durable session ID.
+pub type AttachSessionFn = Arc<dyn Fn(&str) -> Session + Send + Sync>;
+
+/// Builds an I/O-free factory for fixed session-ID handles (`createAttachSessionFn`).
+pub fn create_attach_session_fn(
+    runtime: SharedRuntime,
+    metadata: SessionHandleMetadata,
+) -> AttachSessionFn {
+    let metadata = Arc::new(metadata);
+    Arc::new(move |session_id| Session {
+        id: session_id.to_string(),
+        runtime: runtime.clone(),
+        metadata: metadata.clone(),
+    })
+}
+
+/// Continuation address of the live session, with `alias()` for channels that need to add an
+/// address mid-turn (Slack adopts its first post's `ts` as the thread root).
+#[derive(Clone)]
+pub struct SessionContinuation {
+    /// Channel-local token (namespace stripped).
+    pub token: String,
+    current_token: String,
+    ctx: SharedContext,
+}
+
+impl std::fmt::Debug for SessionContinuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionContinuation")
+            .field("token", &self.token)
+            .finish()
+    }
+}
+
+impl SessionContinuation {
+    /// Selects a new current address and records it so the runtime can add its hook to the
+    /// session inbox at the next step boundary. Previously claimed addresses remain active.
+    pub fn alias(&self, raw_token: &str) -> Result<(), BoxError> {
+        if raw_token.is_empty() {
+            return Err("A session alias requires a nonempty token.".into());
+        }
+        let token = namespace_continuation_token(&self.current_token, raw_token)?;
+        if self.current_token == token {
+            return Ok(());
+        }
+        let mut guard = self.ctx.lock();
+        let current = self.current_token.clone();
+        guard.update(&CONTINUATION_HOOK_TOKENS_KEY, |claimed| {
+            let mut tokens = claimed.cloned().unwrap_or_else(|| vec![current.clone()]);
+            if !tokens.contains(&token) {
+                tokens.push(token.clone());
+            }
+            tokens
+        });
+        guard.set(&CONTINUATION_TOKEN_KEY, token);
+        Ok(())
+    }
+}
+
+/// Live handle to the current session, exposed on `ctx.session` to `deliver` and event
+/// handlers. Read-only fields resolve through the active context so they reflect updates made
+/// by other handlers within the same step.
+#[derive(Clone)]
+pub struct SessionHandle {
+    ctx: SharedContext,
+}
+
+impl std::fmt::Debug for SessionHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionHandle")
+            .field("id", &self.id())
+            .finish()
+    }
+}
+
+impl SessionHandle {
+    pub fn id(&self) -> String {
+        self.ctx
+            .lock()
+            .get(&SESSION_ID_KEY)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn auth(&self) -> SessionAuth {
+        let guard = self.ctx.lock();
+        SessionAuth {
+            current: guard.get(&AUTH_KEY).cloned().flatten(),
+            initiator: guard.get(&INITIATOR_AUTH_KEY).cloned().flatten(),
+        }
+    }
+
+    pub fn continuation(&self) -> Option<SessionContinuation> {
+        let current_token = self.ctx.lock().get(&CONTINUATION_TOKEN_KEY).cloned()?;
+        if current_token.is_empty() {
+            return None;
+        }
+        Some(SessionContinuation {
+            token: to_channel_local_continuation_token(&current_token).to_string(),
+            current_token,
+            ctx: self.ctx.clone(),
+        })
+    }
+
+    pub fn context(&self) -> &SharedContext {
+        &self.ctx
+    }
+}
+
+/// Builds a live [`SessionHandle`] backed by the active context (`buildSessionHandle`).
+pub fn build_session_handle(ctx: SharedContext) -> SessionHandle {
+    SessionHandle { ctx }
+}
+
+fn namespace_continuation_token(current_token: &str, raw_token: &str) -> Result<String, BoxError> {
+    match current_token.find(':') {
+        Some(index) if index > 0 => Ok(format!("{}{raw_token}", &current_token[..=index])),
+        _ => Err("Cannot set session continuation token without an existing namespaced continuation token. Start the session with a placeholder continuationToken.".into()),
+    }
+}
+
+/// Converts validated public callback metadata into runtime turn routing
+/// (`sessionCallbackToTurnCaller`).
+pub fn session_callback_to_turn_caller(
+    callback: Option<SessionCallback>,
+    activity_observer: Option<ActivityObserverConfig>,
+) -> Option<TurnCaller> {
+    callback.map(|callback| TurnCaller {
+        activity_observer,
+        call_id: callback.call_id,
+        reply_to: TurnReplyTo::Callback {
+            token: callback.token,
+            url: callback.url,
+        },
+        subagent_name: callback.subagent_name,
+        task_id: callback.task_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_context::{ContextContainer, share};
+
+    #[test]
+    fn session_handle_reads_context_and_aliases_continuations() {
+        let mut container = ContextContainer::new();
+        container.set(&SESSION_ID_KEY, "sess_1".to_string());
+        container.set(&AUTH_KEY, None);
+        container.set(&CONTINUATION_TOKEN_KEY, "slack:thread-1".to_string());
+        let ctx = share(container);
+        let handle = build_session_handle(ctx.clone());
+        assert_eq!(handle.id(), "sess_1");
+        assert_eq!(handle.auth(), SessionAuth::default());
+        let continuation = handle.continuation().unwrap();
+        assert_eq!(continuation.token, "thread-1");
+        continuation.alias("thread-2").unwrap();
+        continuation.alias("thread-2").unwrap();
+        let guard = ctx.lock();
+        assert_eq!(
+            guard.get(&CONTINUATION_TOKEN_KEY).unwrap(),
+            "slack:thread-2"
+        );
+        assert_eq!(
+            guard.get(&CONTINUATION_HOOK_TOKENS_KEY).unwrap(),
+            &vec!["slack:thread-1".to_string(), "slack:thread-2".to_string()]
+        );
+    }
+
+    #[test]
+    fn alias_requires_a_namespaced_token() {
+        let mut container = ContextContainer::new();
+        container.set(&CONTINUATION_TOKEN_KEY, "plain".to_string());
+        let handle = build_session_handle(share(container));
+        let continuation = handle.continuation().unwrap();
+        assert!(continuation.alias("x").is_err());
+        assert!(continuation.alias("").is_err());
+    }
+}

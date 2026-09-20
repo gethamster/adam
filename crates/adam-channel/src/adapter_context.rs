@@ -1,0 +1,81 @@
+//! The context handed to adapter hooks (`channel/adapter.ts` `ChannelAdapterContext`,
+//! `channel/adapter-context.ts`).
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use adam_context::SharedContext;
+use adam_protocol::JsonObject;
+use parking_lot::Mutex;
+
+use crate::adapter::ChannelAdapter;
+use crate::session::{SessionHandle, build_session_handle};
+
+/// Mutable adapter state shared by every handler of one step. The runtime snapshots it at the
+/// step boundary; handlers read and write it directly.
+pub type SharedAdapterState = Arc<Mutex<JsonObject>>;
+
+/// Context available to every adapter handler (`deliver` and event handlers).
+#[derive(Clone)]
+pub struct AdapterContext {
+    /// Mutable adapter state, auto-serialized at step boundaries.
+    pub state: SharedAdapterState,
+    /// Read/write access to durable context keys.
+    pub ctx: SharedContext,
+    /// Live handle to the current session.
+    pub session: SessionHandle,
+    /// Per-step channel-owned context values built by `define_channel`'s `context()` factory.
+    extensions: Arc<Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
+}
+
+impl std::fmt::Debug for AdapterContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdapterContext")
+            .field("state", &*self.state.lock())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AdapterContext {
+    pub fn new(state: JsonObject, ctx: SharedContext) -> Self {
+        let session = build_session_handle(ctx.clone());
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            ctx,
+            session,
+            extensions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Snapshot of the current state.
+    pub fn state_snapshot(&self) -> JsonObject {
+        self.state.lock().clone()
+    }
+
+    /// Returns the channel-owned context value of type `C`, building it on first use within
+    /// this step.
+    pub fn extension<C: Send + Sync + 'static>(
+        &self,
+        build: impl FnOnce() -> Result<C, crate::BoxError>,
+    ) -> Result<Arc<C>, crate::BoxError> {
+        let id = TypeId::of::<C>();
+        if let Some(existing) = self.extensions.lock().get(&id)
+            && let Ok(existing) = existing.clone().downcast::<C>()
+        {
+            return Ok(existing);
+        }
+        let built = Arc::new(build()?);
+        self.extensions.lock().insert(id, built.clone());
+        Ok(built)
+    }
+}
+
+/// Builds the [`AdapterContext`] the runtime hands to an adapter's `deliver` hook, event
+/// handlers, and attachment resolver (`buildAdapterContext`).
+///
+/// The adapter's state is stored loosely because it round-trips through JSON at step
+/// boundaries; the adapter seeds it in whatever shape its handlers expect.
+pub fn build_adapter_context(adapter: &ChannelAdapter, ctx: SharedContext) -> AdapterContext {
+    AdapterContext::new(adapter.state.clone().unwrap_or_default(), ctx)
+}
