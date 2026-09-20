@@ -213,23 +213,168 @@ impl std::fmt::Debug for ToolLabel {
     }
 }
 
+/// Session facts that can hide a selected tool without changing source composition
+/// (`tools/behavior.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolAvailabilityCondition {
+    DelegatedTaskChild,
+    RequiresRequestInput,
+    RootSession,
+}
+
+/// Native behavior declared by a selected compiled tool.
+///
+/// Serialization is manual because eve writes the dispatch variant as `{action, kind}` while
+/// every other variant leads with `kind`; the artifact must stay byte-identical.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum CompiledToolHandling {
+    Dispatch {
+        action: DispatchAction,
+    },
+    ProviderTool {
+        provider: WebSearchProvider,
+    },
+    RequestInput {
+        request: RequestInputKind,
+    },
+    WorkflowTool {
+        #[serde(rename = "workflowId")]
+        workflow_id: String,
+    },
+}
+
+impl Serialize for CompiledToolHandling {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        match self {
+            Self::Dispatch { action } => {
+                map.serialize_entry("action", action)?;
+                map.serialize_entry("kind", "dispatch")?;
+            }
+            Self::ProviderTool { provider } => {
+                map.serialize_entry("kind", "provider-tool")?;
+                map.serialize_entry("provider", provider)?;
+            }
+            Self::RequestInput { request } => {
+                map.serialize_entry("kind", "request-input")?;
+                map.serialize_entry("request", request)?;
+            }
+            Self::WorkflowTool { workflow_id } => {
+                map.serialize_entry("kind", "workflow-tool")?;
+                map.serialize_entry("workflowId", workflow_id)?;
+            }
+        }
+        map.end()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DispatchAction {
+    SelfAgent,
+    TaskCancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestInputKind {
+    Question,
+}
+
+/// Closed, serializable execution shape carried by one selected compiled tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ToolExecutionShape {
+    pub lifetime: ToolLifetime,
+    pub suspend: ToolSuspend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolLifetime {
+    Step,
+    Task,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolSuspend {
+    None,
+    Workflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolPresentation {
+    LoadSkill,
+}
+
+/// Closed, serializable behavior carried by one selected compiled tool (`CompiledToolBehavior`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompiledToolBehavior {
+    pub availability: Vec<ToolAvailabilityCondition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handling: Option<CompiledToolHandling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<ToolPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ToolExecutionShape>,
+}
+
+/// Limits for the generated-program workflow factory (`tools/workflow-program-input.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowProgramOptions {
+    pub max_subagents: u32,
+}
+
 /// How a tool executes.
 #[derive(Clone)]
 pub enum ToolExecution {
     /// Runs inline inside the harness step.
     Inline(ToolExecuteFn),
-    /// Runs as a blocking durable workflow; the turn waits for its result.
-    Workflow(WorkflowToolExecuteFn),
+    /// Runs as a blocking durable workflow; the turn waits for its result. `workflow_id` is the
+    /// stable durable workflow identity (`workflow//<crate>/<slot>//execute`).
+    Workflow {
+        workflow_id: String,
+        execute: WorkflowToolExecuteFn,
+    },
     /// Runs as a background durable task; the model receives a [`TaskReceipt`] immediately.
-    Background(WorkflowToolExecuteFn),
+    Background {
+        workflow_id: String,
+        execute: WorkflowToolExecuteFn,
+    },
+    /// A framework-native tool with no executor: the harness handles it through
+    /// [`CompiledToolBehavior::handling`] (`ask_question`, `task_cancel`).
+    Native,
+    /// A dispatch-handled background tool that still carries an inline executor (`agent`).
+    BackgroundInline(ToolExecuteFn),
 }
 
 impl ToolExecution {
     pub fn is_workflow(&self) -> bool {
-        !matches!(self, ToolExecution::Inline(_))
+        matches!(
+            self,
+            ToolExecution::Workflow { .. } | ToolExecution::Background { .. }
+        )
     }
     pub fn is_background(&self) -> bool {
-        matches!(self, ToolExecution::Background(_))
+        matches!(
+            self,
+            ToolExecution::Background { .. } | ToolExecution::BackgroundInline(_)
+        )
+    }
+    pub fn has_execute(&self) -> bool {
+        !matches!(self, ToolExecution::Native)
+    }
+    pub fn workflow_id(&self) -> Option<&str> {
+        match self {
+            ToolExecution::Workflow { workflow_id, .. }
+            | ToolExecution::Background { workflow_id, .. } => Some(workflow_id),
+            _ => None,
+        }
     }
 }
 
@@ -249,6 +394,10 @@ pub struct ToolDefinition {
     pub execution: ToolExecution,
     /// Projection controlling what the model sees as the tool result.
     pub to_model_output: Option<ToModelOutputFn>,
+    /// Framework-attached native behavior (`attachToolBehavior`); `None` for authored tools.
+    pub behavior: Option<CompiledToolBehavior>,
+    /// Generated-program limits read from a workflow-program tool.
+    pub workflow_program: Option<WorkflowProgramOptions>,
     pub definition_key: DefinitionKey,
 }
 
@@ -270,11 +419,13 @@ impl ToolDefinition {
             approval_key: None,
             execution: ToolExecution::Inline(execute),
             to_model_output: None,
+            behavior: None,
+            workflow_program: None,
         }
     }
 
     pub fn has_execute(&self) -> bool {
-        true
+        self.execution.has_execute()
     }
     pub fn requires_approval(&self) -> bool {
         self.approval.is_some()

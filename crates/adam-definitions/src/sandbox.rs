@@ -288,8 +288,8 @@ pub struct SandboxSessionContext {
 
 pub type SandboxOnSessionFn =
     Arc<dyn Fn(SandboxSessionContext) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
-pub type SandboxRevalidationKeyFn =
-    Arc<dyn Fn() -> BoxFuture<'static, Result<String, BoxError>> + Send + Sync>;
+/// Build-time revalidation key for a bootstrap snapshot. Runs synchronously at compile time.
+pub type SandboxRevalidationKeyFn = Arc<dyn Fn() -> Result<String, BoxError> + Send + Sync>;
 
 /// The backend value or a memoized zero-arg factory.
 #[derive(Clone)]

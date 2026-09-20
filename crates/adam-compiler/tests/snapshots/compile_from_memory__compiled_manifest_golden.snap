@@ -1,0 +1,775 @@
+---
+source: crates/adam-compiler/tests/compile_from_memory.rs
+expression: "serde_json::to_string_pretty(&manifest).unwrap()"
+---
+{
+  "agentRoot": "/virtual/eve-memory-app/agent",
+  "appRoot": "/virtual/eve-memory-app",
+  "bindings": {
+    "eve:defaults:sandbox.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "sandbox.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50",
+        "semanticRevision": "eve:default-sandbox:v1"
+      },
+      "logicalPath": "sandbox.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/bash.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/bash.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/bash.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/read_file.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/read_file.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/read_file.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/write_file.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/write_file.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/write_file.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/todo.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/todo.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/todo.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/web_fetch.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/web_fetch.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/web_fetch.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/load_skill.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/load_skill.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/load_skill.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/connection_search.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/connection_search.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/connection_search.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/ask_question.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/ask_question.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/ask_question.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/task_cancel.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/task_cancel.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/task_cancel.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/web_search.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/web_search.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/web_search.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:root-defaults:tools/agent.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/agent.ts",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/agent.ts",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:root-defaults:channels/eve.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "channels/eve.ts",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "channels/eve.ts",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:root-defaults:channels/home.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "channels/home.ts",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+      },
+      "logicalPath": "channels/home.ts",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "memory:memory-agent:agent.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "agent.ts",
+        "registryId": "memory:memory-agent",
+        "revision": "memory-generation:test"
+      },
+      "logicalPath": "agent.ts",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "memory:memory-agent:tools/weather.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/weather.ts",
+        "registryId": "memory:memory-agent",
+        "revision": "memory-generation:test"
+      },
+      "logicalPath": "tools/weather.ts",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "memory:memory-agent:skills/greetings.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "skills/greetings.ts",
+        "registryId": "memory:memory-agent",
+        "revision": "memory-generation:test"
+      },
+      "logicalPath": "skills/greetings.ts",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    }
+  },
+  "channelRoutes": {
+    "effective": [
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "GET",
+        "urlPath": "/eve/v1/health",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "GET",
+        "urlPath": "/eve/v1/info",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/cancel",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/compact",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/clear",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/reset",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:sessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/callback/:token",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.ts",
+        "method": "POST",
+        "urlPath": "/eve/v1/task-input/:token",
+        "sourceId": "eve:root-defaults:channels/eve.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "home",
+        "logicalPath": "channels/home.ts",
+        "method": "GET",
+        "urlPath": "/",
+        "sourceId": "eve:root-defaults:channels/home.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "home",
+        "logicalPath": "channels/home.ts",
+        "method": "HEAD",
+        "urlPath": "/",
+        "sourceId": "eve:root-defaults:channels/home.ts",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      }
+    ],
+    "preflight": [],
+    "shadowed": []
+  },
+  "connections": [],
+  "dynamicConnections": [],
+  "diagnosticsSummary": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "sourceComposition": {
+    "entries": [
+      {
+        "kind": "shadowed",
+        "source": {
+          "backing": {
+            "kind": "programmatic",
+            "moduleId": "agent.ts",
+            "registryId": "eve:defaults",
+            "revision": "adam@0.0.0-test:compiled-manifest-v50"
+          },
+          "form": "direct",
+          "layer": "framework-default",
+          "logicalPath": "agent.ts",
+          "owner": {
+            "feature": "eve:defaults",
+            "kind": "framework"
+          },
+          "sourceId": "eve:defaults:agent.ts"
+        },
+        "winnerSourceId": "memory:memory-agent:agent.ts"
+      }
+    ]
+  },
+  "dynamicInstructions": [],
+  "dynamicSkills": [],
+  "dynamicTools": [
+    {
+      "eventNames": [
+        "session.started"
+      ],
+      "logicalPath": "tools/connection_search.ts",
+      "slug": "connection_search",
+      "sourceId": "eve:defaults:tools/connection_search.ts",
+      "sourceKind": "module"
+    }
+  ],
+  "extensionMounts": [],
+  "hooks": [],
+  "memories": [],
+  "instructions": [],
+  "remoteAgents": [],
+  "sandbox": {
+    "logicalPath": "sandbox.ts",
+    "sourceHash": "eae6a7d7d54bba9fc9e3011a004c70aaf6d359a89858f02e218573f29a588af1",
+    "sourceId": "eve:defaults:sandbox.ts",
+    "sourceKind": "module"
+  },
+  "sandboxWorkspaces": [],
+  "schedules": [],
+  "skills": [
+    {
+      "description": "Say hi",
+      "logicalPath": "skills/greetings.ts",
+      "markdown": "# greetings\n",
+      "name": "greetings",
+      "sourceId": "memory:memory-agent:skills/greetings.ts",
+      "sourceKind": "module"
+    }
+  ],
+  "tools": [
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Run a shell command in the sandbox.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/bash.ts",
+      "name": "bash",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/bash.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Read a file from the sandbox.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/read_file.ts",
+      "name": "read_file",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/read_file.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Write a file in the sandbox.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/write_file.ts",
+      "name": "write_file",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/write_file.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Manage the todo list.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/todo.ts",
+      "name": "todo",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/todo.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Fetch a URL.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/web_fetch.ts",
+      "name": "web_fetch",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/web_fetch.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "presentation": "load-skill",
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Load a skill.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/load_skill.ts",
+      "name": "load_skill",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/load_skill.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [
+          "requires-request-input"
+        ],
+        "handling": {
+          "kind": "request-input",
+          "request": "question"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Ask the user a question.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/ask_question.ts",
+      "name": "ask_question",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/ask_question.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [
+          "root-session"
+        ],
+        "handling": {
+          "action": "task-cancel",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Cancel a background task.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/task_cancel.ts",
+      "name": "task_cancel",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/task_cancel.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "handling": {
+          "kind": "provider-tool",
+          "provider": "exa"
+        }
+      },
+      "description": "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": null,
+      "logicalPath": "tools/web_search.ts",
+      "name": "web_search",
+      "sourceId": "eve:defaults:tools/web_search.ts",
+      "sourceKind": "module",
+      "requiresApproval": false
+    },
+    {
+      "behavior": {
+        "availability": [
+          "root-session"
+        ],
+        "handling": {
+          "action": "self-agent",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "task",
+          "suspend": "none"
+        }
+      },
+      "description": "Delegate work to a subagent. This call starts a background task and returns a task receipt immediately.",
+      "execution": "background",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/agent.ts",
+      "name": "agent",
+      "requiresApproval": false,
+      "sourceId": "eve:root-defaults:tools/agent.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "weather test tool.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "logicalPath": "tools/weather.ts",
+      "name": "weather",
+      "requiresApproval": false,
+      "sourceId": "memory:memory-agent:tools/weather.ts",
+      "sourceKind": "module"
+    }
+  ],
+  "workspaceResourceRoot": {
+    "logicalPath": "",
+    "rootEntries": []
+  },
+  "config": {
+    "compaction": {},
+    "name": "memory-agent",
+    "source": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "memory:memory-agent:agent.ts"
+    },
+    "model": {
+      "id": "openai/gpt-5.4",
+      "routing": {
+        "kind": "gateway",
+        "target": "openai"
+      },
+      "contextWindowTokens": 400000,
+      "maxOutputTokens": 128000
+    }
+  },
+  "kind": "eve-agent-compiled-manifest",
+  "subagents": [],
+  "version": 50
+}

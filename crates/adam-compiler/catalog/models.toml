@@ -1,0 +1,108 @@
+# Built-in compile-time model limits. eve seeds three ids and resolves the rest from the AI
+# Gateway catalog at build time; adam embeds a broader table so offline builds succeed.
+# Values are the providers' published context windows and maximum output tokens.
+
+[[model]]
+id = "anthropic/claude-opus-4.7"
+context_window_tokens = 200000
+max_output_tokens = 32000
+
+[[model]]
+id = "openai/gpt-5.4"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5.4-mini"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5.5"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5.6"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5.6-luna-fast"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5.6-luna"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "openai/gpt-5-codex"
+context_window_tokens = 400000
+max_output_tokens = 128000
+
+[[model]]
+id = "codex/gpt-5.6-luna-fast"
+context_window_tokens = 200000
+max_output_tokens = 128000
+
+[[model]]
+id = "anthropic/claude-opus-5"
+context_window_tokens = 1000000
+max_output_tokens = 128000
+
+[[model]]
+id = "anthropic/claude-sonnet-5"
+context_window_tokens = 1000000
+max_output_tokens = 128000
+
+[[model]]
+id = "anthropic/claude-fable-5.1"
+context_window_tokens = 1000000
+max_output_tokens = 128000
+
+[[model]]
+id = "anthropic/claude-sonnet-4.5"
+context_window_tokens = 200000
+max_output_tokens = 64000
+
+[[model]]
+id = "anthropic/claude-opus-4.5"
+context_window_tokens = 200000
+max_output_tokens = 64000
+
+[[model]]
+id = "anthropic/claude-haiku-4.5"
+context_window_tokens = 200000
+max_output_tokens = 64000
+
+[[model]]
+id = "google/gemini-2.5-pro"
+context_window_tokens = 1048576
+max_output_tokens = 65536
+
+[[model]]
+id = "google/gemini-2.5-flash"
+context_window_tokens = 1048576
+max_output_tokens = 65536
+
+[[model]]
+id = "google/gemini-3-pro"
+context_window_tokens = 1048576
+max_output_tokens = 65536
+
+[[model]]
+id = "xai/grok-4"
+context_window_tokens = 256000
+max_output_tokens = 32000
+
+[[model]]
+id = "deepseek/deepseek-v3.2"
+context_window_tokens = 128000
+max_output_tokens = 32000
+
+[[model]]
+id = "meta/llama-4-maverick"
+context_window_tokens = 1000000
+max_output_tokens = 32000
