@@ -20,6 +20,11 @@ pub const ROOT_RUN_ID_ATTRIBUTE: &str = "$rootRunId";
 pub const PARENT_RUN_ID_ATTRIBUTE: &str = "$parentRunId";
 pub const RETENTION_ATTRIBUTE: &str = "$retention";
 
+/// How long a terminal, non-[`RunRetention::Zero`] run's data survives before the retention
+/// sweep may purge it. eve's default session timeout is 30 days; the engine uses the same
+/// default (stores may override it via their `with_retention_ttl` builder).
+pub const DEFAULT_RETENTION_TTL: chrono::Duration = chrono::Duration::days(30);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
@@ -137,6 +142,12 @@ pub struct WorkflowRun {
     pub expired_at: Option<DateTime<Utc>>,
     /// Number of events in the run's log (the next slot minus one).
     pub event_count: u64,
+    /// When the run's journal/streams/blobs become eligible for the retention sweep. Set once
+    /// the run goes terminal with non-[`RunRetention::Zero`] retention (zero-retention runs are
+    /// purged synchronously at completion instead). `None` for a run still in flight, or one a
+    /// store predating this field never back-filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_expires_at: Option<DateTime<Utc>>,
 }
 
 impl WorkflowRun {

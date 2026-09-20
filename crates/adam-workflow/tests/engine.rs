@@ -4,12 +4,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adam_workflow::testing::{ChaosMode, ChaosStore};
 use adam_workflow::*;
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -20,12 +21,40 @@ struct Fixture {
     _tempdir: Option<tempfile::TempDir>,
 }
 
+/// The env var that gates Postgres-backed tests: unset (the default everywhere except a
+/// developer machine or CI job with a scratch database) means every `fixtures()`-driven test
+/// still runs fully against `memory` and `sqlite`, just not `postgres`. Point it at a disposable
+/// database (`postgres://user:pass@host/db`); `PostgresStore::connect` creates its own tables via
+/// embedded migrations, and every `postgres_fixture()` call truncates them before handing the
+/// store back, so each test function starts from an empty database the same way a fresh tempdir
+/// gives `sqlite` one and a fresh `MemoryStore` gives `memory` one. That truncation makes
+/// concurrent test functions unsafe (one could wipe another's in-progress run), so run with
+/// `ADAM_TEST_POSTGRES_URL=... cargo test -p adam-workflow -- --test-threads=1`. Never point this
+/// at a database you care about: its tables get truncated, not just written to.
+const POSTGRES_URL_ENV: &str = "ADAM_TEST_POSTGRES_URL";
+
+async fn postgres_fixture() -> Option<Fixture> {
+    let url = std::env::var(POSTGRES_URL_ENV).ok()?;
+    let store = PostgresStore::connect(&url)
+        .await
+        .expect("connect to ADAM_TEST_POSTGRES_URL");
+    sqlx::query("TRUNCATE runs, events, steps, hooks, waits, streams, stream_chunks")
+        .execute(store.pool())
+        .await
+        .expect("truncate ADAM_TEST_POSTGRES_URL scratch tables");
+    Some(Fixture {
+        name: "postgres",
+        store: Arc::new(store),
+        _tempdir: None,
+    })
+}
+
 async fn fixtures() -> Vec<Fixture> {
     let tempdir = tempfile::tempdir().unwrap();
     let sqlite = SqliteStore::open(tempdir.path().join("world.db"))
         .await
         .unwrap();
-    vec![
+    let mut fixtures = vec![
         Fixture {
             name: "memory",
             store: Arc::new(MemoryStore::new()),
@@ -36,7 +65,9 @@ async fn fixtures() -> Vec<Fixture> {
             store: Arc::new(sqlite),
             _tempdir: Some(tempdir),
         },
-    ]
+    ];
+    fixtures.extend(postgres_fixture().await);
+    fixtures
 }
 
 fn config() -> EngineConfig {
@@ -1172,5 +1203,425 @@ async fn resume_ids_deduplicate_repeated_deliveries() {
             .unwrap();
         engine.execute_once(run.run_id()).await.unwrap();
         assert_eq!(run.return_value().await.unwrap(), json!(["one", "two"]));
+    }
+}
+
+/// A store paired with the [`ManualClock`] driving both its `retention_expires_at` stamping and
+/// (via [`Engine::with_clock`]) the sweeper's own notion of "now" -- the two have to agree for a
+/// deterministic test, so `fixtures()`'s default `SystemClock` stores are no use here.
+struct ClockFixture {
+    name: &'static str,
+    store: Arc<dyn WorldStore>,
+    clock: Arc<ManualClock>,
+    _tempdir: Option<tempfile::TempDir>,
+}
+
+async fn clock_fixtures(
+    start: DateTime<Utc>,
+    retention_ttl: chrono::Duration,
+) -> Vec<ClockFixture> {
+    let tempdir = tempfile::tempdir().unwrap();
+    let sqlite_clock = Arc::new(ManualClock::new(start));
+    let sqlite = SqliteStore::open(tempdir.path().join("world.db"))
+        .await
+        .unwrap()
+        .with_clock(sqlite_clock.clone())
+        .with_retention_ttl(retention_ttl);
+    let memory_clock = Arc::new(ManualClock::new(start));
+    let memory = MemoryStore::with_clock(memory_clock.clone()).with_retention_ttl(retention_ttl);
+    let mut fixtures = vec![
+        ClockFixture {
+            name: "memory",
+            store: Arc::new(memory),
+            clock: memory_clock,
+            _tempdir: None,
+        },
+        ClockFixture {
+            name: "sqlite",
+            store: Arc::new(sqlite),
+            clock: sqlite_clock,
+            _tempdir: Some(tempdir),
+        },
+    ];
+    if let Ok(url) = std::env::var(POSTGRES_URL_ENV) {
+        let store = PostgresStore::connect(&url)
+            .await
+            .expect("connect to ADAM_TEST_POSTGRES_URL");
+        sqlx::query("TRUNCATE runs, events, steps, hooks, waits, streams, stream_chunks")
+            .execute(store.pool())
+            .await
+            .expect("truncate ADAM_TEST_POSTGRES_URL scratch tables");
+        let postgres_clock = Arc::new(ManualClock::new(start));
+        let store = store
+            .with_clock(postgres_clock.clone())
+            .with_retention_ttl(retention_ttl);
+        fixtures.push(ClockFixture {
+            name: "postgres",
+            store: Arc::new(store),
+            clock: postgres_clock,
+            _tempdir: None,
+        });
+    }
+    fixtures
+}
+
+#[tokio::test]
+async fn retention_sweep_purges_runs_only_once_their_ttl_elapses() {
+    let ttl = chrono::Duration::milliseconds(50);
+    for fixture in clock_fixtures(Utc::now(), ttl).await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "swept"), |_ctx, _input| {
+            Box::pin(async move { Ok(json!("done")) })
+        });
+        let engine = Engine::with_clock(
+            fixture.store.clone(),
+            registry,
+            config(),
+            fixture.clock.clone(),
+        );
+        let run = engine
+            .start(
+                &workflow_id("adam", "swept"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        engine.drive(run.run_id()).await.unwrap();
+        let completed = run.get().await.unwrap();
+        assert_eq!(completed.status, RunStatus::Completed, "{}", fixture.name);
+        assert!(
+            completed.retention_expires_at.is_some(),
+            "{}: a terminal, non-zero-retention run is stamped with a sweep deadline",
+            fixture.name
+        );
+
+        // Not due yet: the sweep leaves it alone.
+        assert_eq!(
+            engine.sweep_once(10).await.unwrap(),
+            0,
+            "{}: ttl has not elapsed",
+            fixture.name
+        );
+        assert!(run.get().await.is_ok(), "{}", fixture.name);
+
+        // Past the ttl: one sweep purges it...
+        fixture
+            .clock
+            .advance(ttl + chrono::Duration::milliseconds(10));
+        assert_eq!(
+            engine.sweep_once(10).await.unwrap(),
+            1,
+            "{}: ttl has elapsed",
+            fixture.name
+        );
+        assert!(
+            matches!(run.get().await, Err(WorldError::RunExpired(_))),
+            "{}",
+            fixture.name
+        );
+        assert!(matches!(
+            fixture.store.list_events(run.run_id(), 0, 10).await,
+            Err(WorldError::RunExpired(_))
+        ));
+        // ...and purge_run is idempotent, so sweeping again finds nothing left to do.
+        assert_eq!(
+            engine.sweep_once(10).await.unwrap(),
+            0,
+            "{}: already purged",
+            fixture.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn zero_retention_runs_never_appear_in_the_retention_sweep() {
+    // `RunRetention::Zero` runs are purged synchronously at completion (see
+    // `executor::Executor::finish`); they must never surface from `list_retention_due` too, or a
+    // sweeper racing the synchronous purge could double-purge (harmless, since `purge_run` is
+    // idempotent, but it would mean the store is handing out ids for runs that no longer exist).
+    for fixture in clock_fixtures(Utc::now(), chrono::Duration::milliseconds(1)).await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "zero"), |_ctx, _input| {
+            Box::pin(async move { Ok(json!("done")) })
+        });
+        let engine = Engine::with_clock(
+            fixture.store.clone(),
+            registry,
+            config(),
+            fixture.clock.clone(),
+        );
+        let run = engine
+            .start(
+                &workflow_id("adam", "zero"),
+                json!({}),
+                StartOptions {
+                    retention: Some(RunRetention::Zero),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        engine.drive(run.run_id()).await.unwrap();
+        fixture.clock.advance(chrono::Duration::seconds(1));
+        assert_eq!(
+            engine.sweep_once(10).await.unwrap(),
+            0,
+            "{}: already purged synchronously at completion",
+            fixture.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_shutdown_is_cooperative_not_an_abort() {
+    for fixture in fixtures().await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "slow"), |ctx, _input| {
+            Box::pin(async move {
+                let out = ctx
+                    .step("slow", json!(1), |_s, input| async move {
+                        // Long enough that the test's shutdown() call always lands mid-attempt.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok(json!(input.as_i64().unwrap() + 1))
+                    })
+                    .await?;
+                Ok(json!({"out": out}))
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+        let worker = engine.spawn_worker();
+        let run = engine
+            .start(
+                &workflow_id("adam", "slow"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        // Wait until the worker is genuinely mid-step (a `step_started` event landed), not just
+        // about to claim the run.
+        let mut started = false;
+        for _ in 0..200 {
+            let events = load_all_events(fixture.store.as_ref(), run.run_id())
+                .await
+                .unwrap();
+            if events
+                .iter()
+                .any(|e| e.event_type() == EventType::StepStarted)
+            {
+                started = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(started, "{}: step never started", fixture.name);
+
+        let shutdown_started = tokio::time::Instant::now();
+        worker.shutdown().await;
+        let elapsed = shutdown_started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{}: cooperative shutdown must not block on the 5s step, took {elapsed:?}",
+            fixture.name
+        );
+
+        // Cooperative, not an abort: the run is still mid-flight (the step never completed)...
+        let snapshot = run.get().await.unwrap();
+        assert_ne!(snapshot.status, RunStatus::Completed, "{}", fixture.name);
+        // ...but its lease was released at the step boundary, so another worker can claim it
+        // right away instead of waiting out the dead worker's full lease TTL.
+        let reclaimed = fixture
+            .store
+            .claim_run(run.run_id(), "w2", engine.now(), 5_000)
+            .await
+            .unwrap();
+        assert!(
+            reclaimed.is_some(),
+            "{}: lease should be free after a cooperative shutdown",
+            fixture.name
+        );
+    }
+}
+
+/// Two workers sharing one store, driven through a [`ChaosStore`] that injects one failure
+/// somewhere in the combined append traffic of many concurrent runs. Verifies the multi-worker
+/// leasing contract: every run reaches exactly one terminal outcome, every step's journal shows
+/// exactly one completion (however many at-least-once retries it took), and -- checked directly
+/// with a live in-process guard around every step body, not inferred after the fact -- no two
+/// workers are ever executing the same run's step at the same time. `MemoryStore` is excluded:
+/// two `Worker`s over one `Arc<MemoryStore>` only exercise the same in-process lease code path
+/// `SqliteStore`/`PostgresStore` do with real cross-connection contention, so it adds nothing here.
+#[tokio::test]
+async fn two_workers_share_one_store_without_double_executing_a_run() {
+    let mut fixtures: Vec<Fixture> = fixtures()
+        .await
+        .into_iter()
+        .filter(|f| f.name != "memory")
+        .collect();
+    if let Some(postgres) = postgres_fixture().await {
+        fixtures.push(postgres);
+    }
+    for fixture in fixtures {
+        let runs_n: i64 = 16;
+        // Guards the "no two workers execute the same run's step concurrently" property directly:
+        // every step body attempt inserts its run id on entry and removes it on exit, and any
+        // attempt that finds its own run id already present proves an overlap actually happened
+        // (as opposed to inferring it never happened from the journal alone).
+        let concurrent_runs: Arc<Mutex<std::collections::HashSet<String>>> =
+            Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let make_registry = |concurrent_runs: Arc<Mutex<std::collections::HashSet<String>>>,
+                             overlaps: Arc<AtomicUsize>| {
+            let registry = WorkflowRegistry::new();
+            registry.register_fn(workflow_id("adam", "shared"), move |ctx, input| {
+                let concurrent_runs_a = concurrent_runs.clone();
+                let overlaps_a = overlaps.clone();
+                let concurrent_runs_b = concurrent_runs.clone();
+                let overlaps_b = overlaps.clone();
+                Box::pin(async move {
+                    let a = ctx
+                        .step("a", input["n"].clone(), move |step, input| {
+                            let concurrent_runs = concurrent_runs_a.clone();
+                            let overlaps = overlaps_a.clone();
+                            async move {
+                                if !concurrent_runs.lock().unwrap().insert(step.run_id.clone()) {
+                                    overlaps.fetch_add(1, Ordering::SeqCst);
+                                }
+                                // Widen the race window so a real overlap would actually be caught.
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                concurrent_runs.lock().unwrap().remove(&step.run_id);
+                                Ok(json!(input.as_i64().unwrap() + 1))
+                            }
+                        })
+                        .await?;
+                    ctx.sleep(chrono::Duration::milliseconds(1)).await?;
+                    let b = ctx
+                        .step("b", a, move |step, input| {
+                            let concurrent_runs = concurrent_runs_b.clone();
+                            let overlaps = overlaps_b.clone();
+                            async move {
+                                if !concurrent_runs.lock().unwrap().insert(step.run_id.clone()) {
+                                    overlaps.fetch_add(1, Ordering::SeqCst);
+                                }
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                                concurrent_runs.lock().unwrap().remove(&step.run_id);
+                                Ok(json!(input.as_i64().unwrap() * 10))
+                            }
+                        })
+                        .await?;
+                    Ok(json!({"b": b}))
+                })
+            });
+            registry
+        };
+        // A single injected failure somewhere in the combined append traffic from both workers
+        // across all `runs_n` runs, exercising the same at-least-once retry path
+        // `crash_injection_at_every_append_yields_exactly_one_terminal_outcome` proves exhaustively
+        // for one run and one worker, but now with two real workers racing `claim_due_runs`
+        // against each other instead of one sequential `drive`.
+        // Seed all runs through a plain (un-chaosed) engine first: chaos targets execution-time
+        // resilience under two-worker concurrency here, and `start()`'s own vulnerability to a
+        // chaos-injected failure is already covered exhaustively (every append, both failure
+        // modes) by `crash_injection_at_every_append_yields_exactly_one_terminal_outcome`.
+        let seed_engine = Engine::new(
+            fixture.store.clone(),
+            make_registry(concurrent_runs.clone(), overlaps.clone()),
+            config(),
+        );
+        let mut runs = Vec::new();
+        for i in 0..runs_n {
+            let run = seed_engine
+                .start(
+                    &workflow_id("adam", "shared"),
+                    json!({"n": i}),
+                    StartOptions::default(),
+                )
+                .await
+                .unwrap();
+            runs.push((run, i));
+        }
+        let chaos = Arc::new(ChaosStore::new(
+            fixture.store.clone(),
+            7,
+            ChaosMode::AfterCommit,
+        ));
+        let engine_a = Engine::new(
+            chaos.clone(),
+            make_registry(concurrent_runs.clone(), overlaps.clone()),
+            config(),
+        );
+        let engine_b = Engine::new(
+            chaos.clone(),
+            make_registry(concurrent_runs.clone(), overlaps.clone()),
+            config(),
+        );
+        let worker_a = engine_a.spawn_worker();
+        let worker_b = engine_b.spawn_worker();
+
+        for (run, _) in &runs {
+            let final_run = run
+                .wait_for_terminal(Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert!(
+                final_run.is_terminal(),
+                "{}: run {} never reached a terminal state",
+                fixture.name,
+                run.run_id()
+            );
+        }
+        worker_a.stop();
+        worker_b.stop();
+        worker_a.shutdown().await;
+        worker_b.shutdown().await;
+        chaos.disarm();
+
+        assert_eq!(
+            overlaps.load(Ordering::SeqCst),
+            0,
+            "{}: a step body ran concurrently with another attempt of the same run",
+            fixture.name
+        );
+        for (run, i) in &runs {
+            let run_id = run.run_id();
+            let final_run = fixture.store.get_run(run_id).await.unwrap();
+            assert_eq!(
+                final_run.status,
+                RunStatus::Completed,
+                "{} {run_id}: {:?}",
+                fixture.name,
+                final_run.error
+            );
+            assert_eq!(final_run.output, Some(json!({"b": (i + 1) * 10})));
+            let events = load_all_events(fixture.store.as_ref(), run_id)
+                .await
+                .unwrap();
+            let terminal = events
+                .iter()
+                .filter(|e| e.event_type().is_terminal_run_event())
+                .count();
+            assert_eq!(
+                terminal,
+                1,
+                "{} {run_id}: exactly one terminal event, got {:?}",
+                fixture.name,
+                event_types(&events)
+            );
+            for correlation_prefix in ["a", "b"] {
+                let completions = events
+                    .iter()
+                    .filter(|e| {
+                        e.event_type() == EventType::StepCompleted
+                            && matches!(&e.data, EventData::StepCompleted { step_name: Some(n), .. } if n.as_str() == correlation_prefix)
+                    })
+                    .count();
+                assert_eq!(
+                    completions, 1,
+                    "{} {run_id} step {correlation_prefix}: exactly one completion in the journal",
+                    fixture.name
+                );
+            }
+        }
     }
 }

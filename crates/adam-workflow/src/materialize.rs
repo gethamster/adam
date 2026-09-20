@@ -7,6 +7,20 @@ use crate::error::WorldError;
 use crate::ids::slot_to_event_id;
 use crate::model::*;
 
+/// The retention sweep deadline to stamp on a run that just went terminal. `Zero`-retention runs
+/// are purged synchronously at completion instead (see `executor::Executor::finish`), so they
+/// never need a sweep deadline.
+pub fn retention_expiry(
+    retention: RunRetention,
+    now: DateTime<Utc>,
+    ttl: chrono::Duration,
+) -> Option<DateTime<Utc>> {
+    match retention {
+        RunRetention::Zero => None,
+        RunRetention::Default => Some(now + ttl),
+    }
+}
+
 /// Whether a hook still owns its token.
 pub fn hook_is_active(hook: &Hook, run: Option<&WorkflowRun>, now: DateTime<Utc>) -> bool {
     if hook.disposed {
@@ -51,6 +65,7 @@ pub fn materialize_append(
     view: EntityView,
     request: CreateEvent,
     now: DateTime<Utc>,
+    retention_ttl: chrono::Duration,
 ) -> Result<Materialized, WorldError> {
     let mut run = view.run;
     let run_id = run.run_id.clone();
@@ -113,17 +128,20 @@ pub fn materialize_append(
             run.status = RunStatus::Completed;
             run.output = output.clone();
             run.completed_at = Some(now);
+            run.retention_expires_at = retention_expiry(run.retention, now, retention_ttl);
         }
         EventData::RunFailed { error, error_code } => {
             run.status = RunStatus::Failed;
             run.error = Some(error.clone());
             run.error_code = error_code.clone().or_else(|| error.code.clone());
             run.completed_at = Some(now);
+            run.retention_expires_at = retention_expiry(run.retention, now, retention_ttl);
         }
         EventData::RunCancelled { cancel_reason } => {
             run.status = RunStatus::Cancelled;
             run.cancel_reason = cancel_reason.clone();
             run.completed_at = Some(now);
+            run.retention_expires_at = retention_expiry(run.retention, now, retention_ttl);
             wake_at = Some(now);
         }
         EventData::AttrSet {
@@ -410,6 +428,7 @@ pub fn materialize_run_created(
         completed_at: None,
         expired_at: None,
         event_count: 1,
+        retention_expires_at: None,
     };
     let event = Event {
         event_id: slot_to_event_id(1),

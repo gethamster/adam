@@ -48,6 +48,7 @@ pub struct MemoryStore {
     state: Mutex<State>,
     notices: broadcast::Sender<StoreNotice>,
     clock: SharedClock,
+    retention_ttl: chrono::Duration,
 }
 
 impl Default for MemoryStore {
@@ -67,11 +68,18 @@ impl MemoryStore {
             state: Mutex::new(State::default()),
             notices,
             clock,
+            retention_ttl: DEFAULT_RETENTION_TTL,
         }
     }
 
     pub fn shared() -> Arc<Self> {
         Arc::new(Self::new())
+    }
+
+    /// Overrides how long a terminal run survives before the retention sweep may purge it.
+    pub fn with_retention_ttl(mut self, ttl: chrono::Duration) -> Self {
+        self.retention_ttl = ttl;
+        self
     }
 
     fn notify(&self, notice: StoreNotice) {
@@ -97,6 +105,7 @@ fn append_event(
     run_id: &str,
     request: CreateEvent,
     now: DateTime<Utc>,
+    retention_ttl: chrono::Duration,
 ) -> Result<AppendOutcome, WorldError> {
     let record = state
         .runs
@@ -137,7 +146,7 @@ fn append_event(
                 .cloned()
         }),
     };
-    let materialized = materialize_append(view, request, now)?;
+    let materialized = materialize_append(view, request, now, retention_ttl)?;
     if materialized.deduplicated {
         return Ok((materialized.event, None, None, None));
     }
@@ -225,7 +234,7 @@ impl WorldStore for MemoryStore {
                     }
                     Some(run_id) => {
                         let (event, step, hook, wait) =
-                            append_event(&mut state, run_id, request, now)?;
+                            append_event(&mut state, run_id, request, now, self.retention_ttl)?;
                         let record = state.runs.get(run_id).expect("run present");
                         let skipped = match params.event_count {
                             Some(count) if count + 1 < event.slot => record
@@ -810,6 +819,31 @@ impl WorldStore for MemoryStore {
                 run_id: run_id.to_string(),
             });
             Ok(())
+        })
+    }
+
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let mut due: Vec<(DateTime<Utc>, String)> = state
+                .runs
+                .values()
+                .filter(|record| record.run.expired_at.is_none())
+                .filter_map(|record| {
+                    record
+                        .run
+                        .retention_expires_at
+                        .filter(|at| *at <= now)
+                        .map(|at| (at, record.run.run_id.clone()))
+                })
+                .collect();
+            due.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            due.truncate(limit);
+            Ok(due.into_iter().map(|(_, id)| id).collect())
         })
     }
 

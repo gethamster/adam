@@ -221,6 +221,13 @@ impl WorldStore for ChaosStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner.purge_run(run_id, now)
     }
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner.list_retention_due(now, limit)
+    }
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.inner.subscribe()
     }

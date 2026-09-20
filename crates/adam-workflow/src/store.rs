@@ -208,6 +208,16 @@ pub trait WorldStore: Send + Sync + 'static {
         now: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>>;
 
+    /// Ids of terminal runs whose `retention_expires_at` is at or before `now` and that have not
+    /// been purged yet (oldest-due first, at most `limit`). Drives the retention sweeper
+    /// ([`crate::Engine::sweep_once`]); zero-retention runs are purged synchronously at
+    /// completion and never appear here.
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>>;
+
     /// Change notifications for this process.
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice>;
 }

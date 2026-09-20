@@ -15,6 +15,7 @@ use crate::model::*;
 use crate::registry::WorkflowRegistry;
 use crate::store::SharedStore;
 use crate::streams::{RunReadable, RunReadableOptions, RunWritable};
+use crate::sweeper::{Sweeper, SweeperHandle};
 use crate::worker::{Worker, WorkerHandle};
 
 /// Engine-wide settings.
@@ -314,6 +315,25 @@ impl Engine {
     /// Spawns a background worker that claims and executes due runs.
     pub fn spawn_worker(self: &Arc<Self>) -> WorkerHandle {
         Worker::spawn(Arc::clone(self))
+    }
+
+    /// Purges every run whose retention window has passed (terminal, non-zero retention, and
+    /// `retention_expires_at <= now`), up to `limit`. Returns how many were purged. Safe to call
+    /// from multiple workers/processes concurrently: `purge_run` is idempotent, so a run two
+    /// sweepers both pick up is simply purged twice with the second a no-op.
+    pub async fn sweep_once(&self, limit: usize) -> Result<usize, WorldError> {
+        let now = self.clock.now();
+        let due = self.store.list_retention_due(now, limit).await?;
+        for run_id in &due {
+            self.store.purge_run(run_id, now).await?;
+        }
+        Ok(due.len())
+    }
+
+    /// Spawns a background sweeper that calls [`Engine::sweep_once`] every `interval`, purging up
+    /// to `batch_limit` due runs per tick. `adam-host`'s startup spawns one alongside the worker.
+    pub fn run_sweeper(self: &Arc<Self>, interval: Duration, batch_limit: usize) -> SweeperHandle {
+        Sweeper::spawn(Arc::clone(self), interval, batch_limit)
     }
 
     pub fn readable(self: &Arc<Self>, run_id: &str, options: RunReadableOptions) -> RunReadable {

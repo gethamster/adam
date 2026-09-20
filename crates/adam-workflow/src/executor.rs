@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use futures::task::{ArcWake, waker};
 use parking_lot::Mutex;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::ctx::{Op, RunState, StepCtx, WorkflowCtx};
@@ -47,6 +47,28 @@ type Body = BoxFuture<'static, Result<JsonValue, WorkflowError>>;
 pub async fn execute_run(
     engine: Arc<Engine>,
     lease: RunLease,
+) -> Result<ExecutionOutcome, WorldError> {
+    execute_run_inner(engine, lease, None).await
+}
+
+/// [`execute_run`], but cooperative: at the next natural step boundary (a durable wait, not the
+/// middle of a body poll or an in-flight step attempt) after `stop` turns true, the run releases
+/// its lease with an immediate wake and returns [`ExecutionOutcome::Parked`] instead of
+/// continuing. Used by [`crate::worker::Worker`] so a shutdown finishes the run's current step
+/// boundary and hands it back to the store (for another worker, or this one after restart)
+/// rather than aborting it mid-flight.
+pub(crate) async fn execute_run_with_stop(
+    engine: Arc<Engine>,
+    lease: RunLease,
+    stop: watch::Receiver<bool>,
+) -> Result<ExecutionOutcome, WorldError> {
+    execute_run_inner(engine, lease, Some(stop)).await
+}
+
+async fn execute_run_inner(
+    engine: Arc<Engine>,
+    lease: RunLease,
+    stop: Option<watch::Receiver<bool>>,
 ) -> Result<ExecutionOutcome, WorldError> {
     let store = engine.store().clone();
     let run_id = lease.run_id.clone();
@@ -126,6 +148,7 @@ pub async fn execute_run(
         flag,
         body_waker,
         idle_since: None,
+        stop,
     };
     let outcome = executor.drive(&mut body).await;
     // Abort in-flight step tasks on every exit path; at-least-once semantics cover a lost attempt.
@@ -178,6 +201,24 @@ struct Executor {
     flag: Arc<FlagWaker>,
     body_waker: std::task::Waker,
     idle_since: Option<tokio::time::Instant>,
+    /// Set by [`crate::worker::Worker`] on a cooperative shutdown; `true` tells `drive` to
+    /// release the lease and return at the next natural yield point instead of continuing.
+    stop: Option<watch::Receiver<bool>>,
+}
+
+/// Resolves once `stop` is (or becomes) `true`; never resolves when there is no stop signal, so
+/// it is safe to use unconditionally as a `tokio::select!` branch.
+async fn stop_signal(stop: &mut Option<watch::Receiver<bool>>) {
+    match stop {
+        Some(rx) => {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+        }
+        None => std::future::pending().await,
+    }
 }
 
 enum BodyProgress {
@@ -293,6 +334,18 @@ impl Executor {
                 .unwrap_or(Duration::from_secs(3600));
 
             tokio::select! {
+                () = stop_signal(&mut self.stop) => {
+                    // Cooperative shutdown: this is a natural yield point (a durable wait, not
+                    // mid-body-poll or mid-step), so release the lease with an immediate wake and
+                    // hand the run back to the store instead of continuing. In-flight step tasks
+                    // are aborted like every other exit path (at-least-once; see `execute_run`).
+                    let now = self.engine.clock().now();
+                    let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
+                    store
+                        .release_lease(self.run_id(), &self.lease.worker_id, Some(now), seen)
+                        .await?;
+                    return Ok(ExecutionOutcome::Parked { wake_at: Some(now) });
+                }
                 notice = self.notices.recv() => {
                     match notice {
                         Ok(StoreNotice::RunEvent { run_id, .. }) if run_id == self.lease.run_id => {

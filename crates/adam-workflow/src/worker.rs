@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 
 use crate::engine::Engine;
-use crate::executor::execute_run;
+use crate::executor::execute_run_with_stop;
 use crate::store::StoreNotice;
 
 pub struct Worker;
@@ -18,6 +18,11 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
+    /// Stops claiming new runs and waits for every run this worker currently holds to reach its
+    /// next durable step boundary (releasing its lease there) before resolving. Cooperative: it
+    /// never aborts a run mid-step, so a step attempt already in flight either finishes and is
+    /// journaled, or is abandoned only at-least-once the same way a lost worker's lease expiry
+    /// would abandon it (another worker, or this one restarted, replays and resumes it).
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
         let _ = self.join.await;
@@ -60,9 +65,12 @@ impl Worker {
                         Ok(leases) => {
                             for lease in leases {
                                 let engine = Arc::clone(&engine);
+                                let stop_rx = stopped.clone();
                                 tasks.spawn(async move {
                                     let run_id = lease.run_id.clone();
-                                    if let Err(error) = execute_run(engine, lease).await {
+                                    if let Err(error) =
+                                        execute_run_with_stop(engine, lease, stop_rx).await
+                                    {
                                         tracing::error!(run_id = %run_id, error = %error, "workflow execution failed");
                                     }
                                 });
@@ -85,7 +93,10 @@ impl Worker {
                     Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
                 }
             }
-            tasks.shutdown().await;
+            // Cooperative: every in-flight `execute_run_with_stop` already observed `stopped` and
+            // is releasing its lease at its own next step boundary, so wait for it rather than
+            // aborting (`JoinSet::shutdown` would abort mid-step, defeating the point).
+            while tasks.join_next().await.is_some() {}
         });
         WorkerHandle { stop, join }
     }
