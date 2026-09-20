@@ -293,6 +293,8 @@ pub struct ChannelDescriptor {
 pub trait ChannelExport: Send + Sync + Any {
     fn describe(&self) -> ChannelDescriptor;
     fn as_any(&self) -> &dyn Any;
+    /// Converts the shared handle into an `Any` handle so callers can downcast without cloning.
+    fn into_any_arc(self: std::sync::Arc<Self>) -> std::sync::Arc<dyn Any + Send + Sync>;
 }
 
 #[cfg(test)]

@@ -270,6 +270,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-runtime"
+version = "0.1.0"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-context",
+ "adam-definitions",
+ "adam-discover",
+ "adam-model",
+ "adam-protocol",
+ "adam-tools",
+ "base64",
+ "futures",
+ "hex",
+ "hmac",
+ "indexmap",
+ "parking_lot",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "adam-source-change"
 version = "0.1.0"
 dependencies = [

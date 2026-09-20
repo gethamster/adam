@@ -30,6 +30,7 @@ adam-cli = { path = "crates/adam-cli" }
 adam-channel = { path = "crates/adam-channel" }
 adam-channel-auth = { path = "crates/adam-channel-auth" }
 adam-channel-eve = { path = "crates/adam-channel-eve" }
+adam-runtime = { path = "crates/adam-runtime" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,259 @@
+//! Sandbox template and session key derivation (`runtime/sandbox/keys.ts`).
+
+use adam_compiler::artifacts::{CompileMetadata, GENERATOR_VERSION};
+use sha2::{Digest, Sha256};
+
+use crate::artifacts_source::RuntimeCompiledArtifactsSource;
+use crate::loaders::load_compile_metadata;
+use crate::runtime_session::RuntimeSession;
+
+/// Template keys include this version for sandbox runtime contract changes not captured by
+/// source or resource hashes. Version 7 writes static skill seed files to `$HOME/.agents/skills`.
+pub const RUNTIME_SANDBOX_CONTRACT_VERSION: u32 = 7;
+
+/// How a sandbox template is prepared (`runtime/sandbox/template-plan.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeSandboxTemplatePlan {
+    /// No template: the sandbox starts from a fresh backend runtime.
+    None,
+    /// A bootstrap hook runs over the seeded workspace, then the result is snapshotted.
+    Bootstrap {
+        content_hash: Option<String>,
+        revalidation_key: Option<String>,
+        source_hash: String,
+    },
+    /// Only workspace content is seeded.
+    WorkspaceContent { content_hash: Option<String> },
+}
+
+/// Input for deriving the stable runtime keys for one sandbox definition.
+pub struct CreateRuntimeSandboxKeysInput<'a> {
+    pub backend_name: &'a str,
+    pub compiled_artifacts_source: &'a RuntimeCompiledArtifactsSource,
+    pub node_id: &'a str,
+    pub session_id: &'a str,
+    pub source_id: &'a str,
+    pub template_plan: &'a RuntimeSandboxTemplatePlan,
+}
+
+/// Derived keys: the session key rotates exactly when the template content rotates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeSandboxKeys {
+    pub session_key: String,
+    pub template_key: Option<String>,
+}
+
+struct KeyParts {
+    metadata: Option<std::sync::Arc<CompileMetadata>>,
+    scope: String,
+    version_hash: Option<String>,
+}
+
+/// Creates the stable template and session keys for one sandbox definition.
+pub fn create_runtime_sandbox_keys(
+    session: &RuntimeSession,
+    input: CreateRuntimeSandboxKeysInput<'_>,
+) -> RuntimeSandboxKeys {
+    let parts = derive_key_parts(
+        session,
+        input.backend_name,
+        input.compiled_artifacts_source,
+        input.node_id,
+        input.source_id,
+        input.template_plan,
+    );
+    RuntimeSandboxKeys {
+        session_key: build_session_key(input.backend_name, input.node_id, input.session_id, &parts),
+        template_key: build_template_key(input.backend_name, &parts),
+    }
+}
+
+/// The reusable template key, or `None` when the sandbox needs no template.
+pub fn create_runtime_sandbox_template_key(
+    session: &RuntimeSession,
+    backend_name: &str,
+    compiled_artifacts_source: &RuntimeCompiledArtifactsSource,
+    node_id: &str,
+    source_id: &str,
+    template_plan: &RuntimeSandboxTemplatePlan,
+) -> Option<String> {
+    let parts = derive_key_parts(
+        session,
+        backend_name,
+        compiled_artifacts_source,
+        node_id,
+        source_id,
+        template_plan,
+    );
+    build_template_key(backend_name, &parts)
+}
+
+fn derive_key_parts(
+    session: &RuntimeSession,
+    backend_name: &str,
+    source: &RuntimeCompiledArtifactsSource,
+    node_id: &str,
+    source_id: &str,
+    template_plan: &RuntimeSandboxTemplatePlan,
+) -> KeyParts {
+    let metadata = load_compile_metadata(session, source).ok().flatten();
+    let scope = resolve_runtime_sandbox_scope(backend_name, source);
+    let version_hash = match template_plan {
+        RuntimeSandboxTemplatePlan::None => None,
+        RuntimeSandboxTemplatePlan::Bootstrap {
+            content_hash,
+            revalidation_key,
+            source_hash,
+        } => Some(stable_hash(&format!(
+            "bootstrap:{}:{source_hash}:{}:{node_id}:{source_id}",
+            revalidation_key.clone().unwrap_or_default(),
+            content_hash.clone().unwrap_or_default()
+        ))),
+        RuntimeSandboxTemplatePlan::WorkspaceContent { content_hash } => {
+            Some(stable_hash(&format!(
+                "workspace-content:{}:{node_id}:{source_id}",
+                content_hash.clone().unwrap_or_default()
+            )))
+        }
+    };
+    KeyParts {
+        metadata,
+        scope,
+        version_hash,
+    }
+}
+
+fn build_template_key(backend_name: &str, parts: &KeyParts) -> Option<String> {
+    let version_hash = parts.version_hash.as_ref()?;
+    let package_version = parts
+        .metadata
+        .as_ref()
+        .map(|metadata| metadata.generator.version.clone())
+        .unwrap_or_else(|| GENERATOR_VERSION.to_string());
+    let template_hash = stable_hash(&format!(
+        "{package_version}:{RUNTIME_SANDBOX_CONTRACT_VERSION}:{version_hash}"
+    ))[..20]
+        .to_string();
+    Some(sanitize_key(&format!(
+        "eve-sbx-tpl-{backend_name}-{}-{template_hash}",
+        parts.scope
+    )))
+}
+
+/// Session keys are pinned per durable session and fold in the sandbox definition's version
+/// hash, never the adam version.
+fn build_session_key(
+    backend_name: &str,
+    node_id: &str,
+    session_id: &str,
+    parts: &KeyParts,
+) -> String {
+    let version = stable_hash(&format!(
+        "{RUNTIME_SANDBOX_CONTRACT_VERSION}:{}",
+        parts
+            .version_hash
+            .clone()
+            .unwrap_or_else(|| "none".to_string())
+    ))[..12]
+        .to_string();
+    let node_scope = sanitize_key(node_id);
+    sanitize_key(&format!(
+        "eve-sbx-ses-{backend_name}-{}-{version}-{session_id}-{node_scope}",
+        parts.scope
+    ))
+}
+
+/// The partition scope shared by template and session keys: the realpath of the app root, then
+/// the compiled-artifacts cache key.
+fn resolve_runtime_sandbox_scope(
+    backend_name: &str,
+    source: &RuntimeCompiledArtifactsSource,
+) -> String {
+    if backend_name == "vercel"
+        && let Some(project_id) = std::env::var("VERCEL_PROJECT_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    {
+        return stable_hash(&format!("vercel-project:{}", project_id.trim()))[..16].to_string();
+    }
+    if let Some(app_root) = source.sandbox_app_root() {
+        let real = std::fs::canonicalize(app_root)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| app_root.to_string());
+        return stable_hash(&real)[..16].to_string();
+    }
+    stable_hash(&source.cache_key())[..16].to_string()
+}
+
+fn stable_hash(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+fn sanitize_key(value: &str) -> String {
+    let mut out = String::new();
+    let mut in_run = false;
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+            out.push(c);
+            in_run = false;
+        } else if !in_run {
+            out.push('-');
+            in_run = true;
+        }
+    }
+    out.chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_stable_and_sanitized() {
+        let session = RuntimeSession::new("test");
+        let source = RuntimeCompiledArtifactsSource::Bundled;
+        let plan = RuntimeSandboxTemplatePlan::WorkspaceContent {
+            content_hash: Some("abc".into()),
+        };
+        let keys = create_runtime_sandbox_keys(
+            &session,
+            CreateRuntimeSandboxKeysInput {
+                backend_name: "docker",
+                compiled_artifacts_source: &source,
+                node_id: "__root__",
+                session_id: "sess/1",
+                source_id: "sandbox",
+                template_plan: &plan,
+            },
+        );
+        assert!(
+            keys.template_key
+                .as_ref()
+                .unwrap()
+                .starts_with("eve-sbx-tpl-docker-")
+        );
+        assert!(keys.session_key.starts_with("eve-sbx-ses-docker-"));
+        assert!(!keys.session_key.contains('/'));
+        let again = create_runtime_sandbox_keys(
+            &session,
+            CreateRuntimeSandboxKeysInput {
+                backend_name: "docker",
+                compiled_artifacts_source: &source,
+                node_id: "__root__",
+                session_id: "sess/1",
+                source_id: "sandbox",
+                template_plan: &plan,
+            },
+        );
+        assert_eq!(keys, again);
+        let none = create_runtime_sandbox_template_key(
+            &session,
+            "docker",
+            &source,
+            "__root__",
+            "sandbox",
+            &RuntimeSandboxTemplatePlan::None,
+        );
+        assert_eq!(none, None);
+    }
+}

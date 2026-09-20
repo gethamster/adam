@@ -157,6 +157,9 @@ impl ChannelExport for StubChannel {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn into_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+        self
+    }
 }
 
 fn loader_for(export: Export) -> ProgrammaticNamespaceLoader {

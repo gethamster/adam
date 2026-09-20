@@ -1,0 +1,95 @@
+//! Runtime-tier context keys whose codecs call back into the runtime
+//! (`runtime/sessions/runtime-context-keys.ts`).
+
+use std::sync::Arc;
+
+use adam_channel::adapter::ChannelAdapter;
+use adam_channel::registry::deserialize_runtime_adapter;
+use adam_context::key::{ContextKeyCodec, ContextReader, ContextReaderExt};
+use adam_context::key_names::{BUNDLE_CONTEXT_KEY_NAME, CHANNEL_CONTEXT_KEY_NAME};
+use adam_context::{ContextKey, context_key};
+use adam_definitions::{BoxError, BoxFuture};
+use adam_protocol::JsonValue;
+use serde::{Deserialize, Serialize};
+
+use crate::artifacts_source::{
+    DurableCompiledArtifactsSource, resolve_durable_compiled_artifacts_source,
+    serialize_durable_compiled_artifacts_source,
+};
+use crate::compiled_agent_cache::{CompiledRuntimeAgentBundle, get_compiled_runtime_agent_bundle};
+
+/// Compiled bundle on the durable context.
+pub type CompiledBundle = Arc<CompiledRuntimeAgentBundle>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SerializedBundle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_id: Option<String>,
+    source: DurableCompiledArtifactsSource,
+}
+
+struct BundleCodec;
+
+impl ContextKeyCodec<CompiledBundle> for BundleCodec {
+    fn serialize(&self, bundle: &CompiledBundle) -> Result<JsonValue, BoxError> {
+        Ok(serde_json::to_value(SerializedBundle {
+            node_id: bundle.node_id.clone(),
+            source: serialize_durable_compiled_artifacts_source(&bundle.compiled_artifacts_source),
+        })?)
+    }
+    fn deserialize<'a>(
+        &'a self,
+        data: JsonValue,
+        _ctx: &'a dyn ContextReader,
+    ) -> BoxFuture<'a, Result<CompiledBundle, BoxError>> {
+        Box::pin(async move {
+            let serialized: SerializedBundle = serde_json::from_value(data)?;
+            let source = resolve_durable_compiled_artifacts_source(&serialized.source)?;
+            get_compiled_runtime_agent_bundle(&source, serialized.node_id.as_deref()).await
+        })
+    }
+}
+
+static BUNDLE_CODEC: BundleCodec = BundleCodec;
+
+context_key!(
+    codec
+    /// The compiled runtime bundle: serialized as its artifact source + node id, rehydrated from
+    /// the bundle cache.
+    pub static BUNDLE_KEY: CompiledBundle = BUNDLE_CONTEXT_KEY_NAME, &BUNDLE_CODEC
+);
+
+struct ChannelCodec;
+
+impl ContextKeyCodec<ChannelAdapter> for ChannelCodec {
+    fn serialize(&self, adapter: &ChannelAdapter) -> Result<JsonValue, BoxError> {
+        Ok(serde_json::to_value(adapter.serialize())?)
+    }
+    fn deserialize<'a>(
+        &'a self,
+        data: JsonValue,
+        ctx: &'a dyn ContextReader,
+    ) -> BoxFuture<'a, Result<ChannelAdapter, BoxError>> {
+        Box::pin(async move {
+            let Some(bundle) = ctx.get(&BUNDLE_KEY) else {
+                return Err("Cannot deserialize \"eve.channel\" before \"eve.bundle\". The runtime bundle must be present in context.".into());
+            };
+            deserialize_runtime_adapter(&bundle.adapter_registry, &data)
+        })
+    }
+}
+
+static CHANNEL_CODEC: ChannelCodec = ChannelCodec;
+
+context_key!(
+    codec
+    /// The active channel adapter: `{ kind, state }` on the wire, behavior re-attached from the
+    /// bundle's adapter registry.
+    pub static CHANNEL_KEY: ChannelAdapter = CHANNEL_CONTEXT_KEY_NAME, &CHANNEL_CODEC
+);
+
+/// Typed handle for reading the bundle key without importing the key statics.
+pub fn bundle_key() -> &'static ContextKey<CompiledBundle> {
+    &BUNDLE_KEY
+}

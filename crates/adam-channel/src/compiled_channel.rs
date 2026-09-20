@@ -147,6 +147,16 @@ impl ChannelExport for CompiledChannel {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn into_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+        self
+    }
+}
+
+/// Downcasts a shared channel export to a compiled channel handle, or returns it back.
+pub fn into_compiled_channel(
+    value: Arc<dyn ChannelExport>,
+) -> Result<Channel, Arc<dyn Any + Send + Sync>> {
+    value.into_any_arc().downcast::<CompiledChannel>()
 }
 
 /// Downcasts a channel export to a compiled channel (`isCompiledChannel`).

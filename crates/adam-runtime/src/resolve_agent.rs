@@ -1,0 +1,319 @@
+//! Resolves one compiled authored agent into a runtime-owned model (`runtime/resolve-agent.ts`,
+//! `runtime/resolve-connection.ts` (attachment half)).
+
+use adam_channel::compiled_channel::normalize_channel_definition;
+use adam_channel::resolved::{resolve_channel_definition, resolve_failure};
+use adam_compiler::manifest::{
+    CompiledAgentDefinition, CompiledAgentResources, CompiledChannelDefinition,
+    CompiledConnectionDefinition, CompiledInstructionsDefinition,
+};
+use adam_compiler::module_map::CompiledModuleMap;
+use adam_compiler::source_graph::AgentSourceOwner;
+use adam_definitions::Export;
+
+use crate::error::ResolveAgentError;
+use crate::resolve_dynamic::*;
+use crate::resolve_helpers::{create_resolved_module_source_ref, load_resolved_module_export};
+use crate::resolve_hook::resolve_hook_definition;
+use crate::resolve_memory::resolve_memory_definition;
+use crate::resolve_sandbox::resolve_sandbox_definition;
+use crate::resolve_tool::resolve_tool_definition;
+use crate::types::*;
+use crate::workspace::WorkspaceRuntimeSpec;
+
+/// Input for resolving one compiled authored agent into a runtime-owned model.
+pub struct ResolveAgentInput<'a> {
+    pub resources: &'a CompiledAgentResources,
+    pub config: Option<&'a CompiledAgentDefinition>,
+    pub module_map: &'a CompiledModuleMap,
+    pub node_id: Option<&'a str>,
+}
+
+/// Resolves the core authored agent path from compiled artifacts.
+pub fn resolve_agent(input: ResolveAgentInput<'_>) -> Result<ResolvedAgent, ResolveAgentError> {
+    let manifest = input.resources;
+    let skills = manifest
+        .skills
+        .iter()
+        .map(|skill| {
+            Ok(ResolvedSkillDefinition {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                markdown: skill.markdown.clone(),
+                license: skill.license.clone(),
+                metadata: skill.metadata.clone(),
+                owner: require_compiled_source_owner(
+                    manifest,
+                    &skill.source_id,
+                    skill.owner.as_ref(),
+                )?,
+                logical_path: skill.logical_path.clone(),
+                source_id: skill.source_id.clone(),
+                source_kind: skill.source_kind,
+                skill_id: skill.skill_id.clone(),
+                skill_file_path: skill.skill_file_path.clone(),
+                root_path: skill.root_path.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, ResolveAgentError>>()?;
+    let channels = manifest
+        .channel_routes
+        .effective
+        .iter()
+        .map(|entry| resolve_channel(entry, input.module_map, input.node_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tools = manifest
+        .tools
+        .iter()
+        .map(|tool| {
+            let owner = require_binding_owner(manifest, &tool.source_id)?;
+            resolve_tool_definition(tool, input.module_map, input.node_id, owner)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dynamic_connection_resolvers = manifest
+        .dynamic_connections
+        .iter()
+        .map(|definition| {
+            resolve_dynamic_connection_definition(definition, input.module_map, input.node_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dynamic_instructions_resolvers = manifest
+        .dynamic_instructions
+        .iter()
+        .map(|definition| {
+            resolve_dynamic_instructions_definition(definition, input.module_map, input.node_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dynamic_skill_resolvers = manifest
+        .dynamic_skills
+        .iter()
+        .map(|definition| {
+            resolve_dynamic_skill_definition(definition, input.module_map, input.node_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dynamic_tool_resolvers = manifest
+        .dynamic_tools
+        .iter()
+        .map(|definition| {
+            resolve_dynamic_tool_definition(definition, input.module_map, input.node_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Hook resolution preserves the manifest's lexicographic-on-slug order.
+    let hooks = manifest
+        .hooks
+        .iter()
+        .map(|definition| resolve_hook_definition(definition, input.module_map, input.node_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let connections = manifest
+        .connections
+        .iter()
+        .map(|definition| {
+            resolve_connection_definition(definition, input.module_map, input.node_id)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let memories = manifest
+        .memories
+        .iter()
+        .map(|definition| resolve_memory_definition(definition, input.module_map, input.node_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sandbox = resolve_sandbox_definition(&manifest.sandbox, input.module_map, input.node_id)?;
+    let instructions = manifest
+        .instructions
+        .iter()
+        .map(|definition| create_resolved_instructions_definition(manifest, definition))
+        .collect::<Result<Vec<_>, _>>()?;
+    let workspace_resource_root = manifest.workspace_resource_root.clone();
+    Ok(ResolvedAgent {
+        channels,
+        config: input.config.map(create_resolved_agent_config),
+        connections,
+        dynamic_connection_resolvers,
+        dynamic_instructions_resolvers,
+        dynamic_skill_resolvers,
+        dynamic_tool_resolvers,
+        hooks,
+        instructions,
+        metadata: ResolvedAgentMetadata {
+            agent_root: manifest.agent_root.clone(),
+            app_root: manifest.app_root.clone(),
+            diagnostics_summary: manifest.diagnostics_summary,
+        },
+        memories,
+        sandbox,
+        workspace_spec: WorkspaceRuntimeSpec {
+            root_entries: workspace_resource_root.root_entries.clone(),
+        },
+        workspace_resource_root,
+        skills,
+        tools,
+    })
+}
+
+fn resolve_channel(
+    entry: &CompiledChannelDefinition,
+    module_map: &CompiledModuleMap,
+    node_id: Option<&str>,
+) -> Result<ResolvedChannelDefinition, ResolveAgentError> {
+    let source = create_resolved_module_source_ref(
+        &entry.source_id,
+        &entry.logical_path,
+        entry.export_name.as_deref(),
+    );
+    let export = load_resolved_module_export(module_map, node_id, &source, "channel")?;
+    let channel = match export {
+        Export::Channel(channel) => channel,
+        other => {
+            return Err(ResolveAgentError::at(
+                format!(
+                    "Failed to attach the channel definition from \"{}\": Expected the channel export \"{}\" from \"{}\" to match the public eve shape (found {}).",
+                    entry.logical_path,
+                    entry.export_name.as_deref().unwrap_or("default"),
+                    entry.logical_path,
+                    other.kind()
+                ),
+                &entry.logical_path,
+                &entry.source_id,
+            ));
+        }
+    };
+    // Validates the export is a `define_channel` value.
+    normalize_channel_definition(
+        &*channel,
+        &format!(
+            "Expected the channel export \"{}\" from \"{}\" to match the public eve shape.",
+            entry.export_name.as_deref().unwrap_or("default"),
+            entry.logical_path
+        ),
+    )
+    .map_err(|error| resolve_failure(entry, error))
+    .map_err(|error| {
+        ResolveAgentError::at(error.message.clone(), &error.logical_path, &error.source_id)
+    })?;
+    let channel = adam_channel::compiled_channel::into_compiled_channel(channel).map_err(|_| {
+        ResolveAgentError::at(
+            "Expected a compiled channel.",
+            &entry.logical_path,
+            &entry.source_id,
+        )
+    })?;
+    resolve_channel_definition(entry, channel).map_err(|error| {
+        ResolveAgentError::at(error.message, &error.logical_path, &error.source_id)
+    })
+}
+
+fn resolve_connection_definition(
+    definition: &CompiledConnectionDefinition,
+    module_map: &CompiledModuleMap,
+    node_id: Option<&str>,
+) -> Result<ResolvedConnectionDefinition, ResolveAgentError> {
+    let source = create_resolved_module_source_ref(
+        &definition.source_id,
+        &definition.logical_path,
+        definition.export_name.as_deref(),
+    );
+    let export = load_resolved_module_export(module_map, node_id, &source, "connection")?;
+    match export {
+        Export::Connection(connection) => Ok(ResolvedConnectionDefinition {
+            connection_name: definition.connection_name.clone(),
+            description: definition.description.clone(),
+            definition: connection,
+            instance_id: None,
+            source,
+        }),
+        other => Err(ResolveAgentError::at(
+            format!(
+                "Failed to attach the connection definition from \"{}\": Expected the connection export \"{}\" from \"{}\" to be created with a connection constructor (found {}).",
+                definition.logical_path,
+                definition.export_name.as_deref().unwrap_or("default"),
+                definition.logical_path,
+                other.kind()
+            ),
+            &definition.logical_path,
+            &definition.source_id,
+        )),
+    }
+}
+
+fn require_binding_owner(
+    manifest: &CompiledAgentResources,
+    source_id: &str,
+) -> Result<AgentSourceOwner, ResolveAgentError> {
+    manifest
+        .bindings
+        .get(source_id)
+        .map(|binding| binding.owner.clone())
+        .ok_or_else(|| {
+            ResolveAgentError::new(format!("Compiled source \"{source_id}\" has no binding."))
+        })
+}
+
+fn require_compiled_source_owner(
+    manifest: &CompiledAgentResources,
+    source_id: &str,
+    owner: Option<&AgentSourceOwner>,
+) -> Result<AgentSourceOwner, ResolveAgentError> {
+    manifest
+        .bindings
+        .get(source_id)
+        .map(|binding| binding.owner.clone())
+        .or_else(|| owner.cloned())
+        .ok_or_else(|| {
+            ResolveAgentError::new(format!("Compiled source \"{source_id}\" has no owner."))
+        })
+}
+
+fn create_resolved_instructions_definition(
+    manifest: &CompiledAgentResources,
+    instructions: &CompiledInstructionsDefinition,
+) -> Result<ResolvedInstructionsDefinition, ResolveAgentError> {
+    let owner = match instructions {
+        CompiledInstructionsDefinition::Markdown { owner, .. } => Some(owner),
+        CompiledInstructionsDefinition::Module { .. } => None,
+    };
+    Ok(ResolvedInstructionsDefinition {
+        content: instructions.content().to_string(),
+        name: instructions.name().to_string(),
+        owner: require_compiled_source_owner(manifest, instructions.source_id(), owner)?,
+        role: instructions.role(),
+        logical_path: instructions.logical_path().to_string(),
+        source_id: instructions.source_id().to_string(),
+        is_module: instructions.is_module(),
+    })
+}
+
+/// Projects the compiled agent config into the runtime shape.
+pub fn create_resolved_agent_config(config: &CompiledAgentDefinition) -> ResolvedAgentDefinition {
+    let model = match (&config.dynamic_model, &config.model) {
+        (Some(dynamic), _) => {
+            ResolvedAgentModel::Dynamic(RuntimeDynamicModelReference::from(dynamic))
+        }
+        (None, Some(model)) => ResolvedAgentModel::Static(model.clone()),
+        (None, None) => {
+            ResolvedAgentModel::Static(adam_compiler::manifest::CompiledRuntimeModelReference {
+                id: adam_definitions::agent::DEFAULT_AGENT_MODEL_ID.to_string(),
+                routing: adam_definitions::agent::StaticModel::Id(
+                    adam_definitions::agent::DEFAULT_AGENT_MODEL_ID.to_string(),
+                )
+                .routing(),
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options: None,
+                source: None,
+            })
+        }
+    };
+    ResolvedAgentDefinition {
+        name: config.name.clone(),
+        description: config.description.clone(),
+        default_tools: config.default_tools,
+        compaction: Some(config.compaction.clone())
+            .filter(|c| c.model.is_some() || c.threshold_percent.is_some()),
+        experimental: config.experimental.clone(),
+        output_schema: config.output_schema.clone(),
+        reasoning: config.reasoning,
+        source: Some(config.source.clone()),
+        tool: config.tool,
+        limits: config.limits,
+        model,
+    }
+}
