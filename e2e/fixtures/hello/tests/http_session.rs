@@ -326,6 +326,78 @@ fn phase_3_http_session_gate() {
     );
     assert_eq!(tool_result["data"]["result"]["output"]["echoed"], "pong");
 
+    // --- send: a third turn exercising the sandbox's `bash` and `read_file` tools ---------------
+    // Proves the per-step sandbox rehydration end-to-end under `serve --dev` (the host-subprocess
+    // `process` backend): the scripted reply calls `bash` to write a file (the process backend
+    // runs shell commands with the workspace as `cwd`, so the command uses a relative path — a
+    // literal `/workspace/...` in shell text would hit the real host root, not the jail), then
+    // `read_file` to read it back by its logical `/workspace/...` path (the tool-level path the
+    // backend does translate), and the recorded `action.result` events must carry the real
+    // command output and file content — not a "sandbox unavailable" tool error.
+    let sandboxed = post_json(
+        &server,
+        &format!("/eve/v1/session/{sid}"),
+        r#"{"message":"sandbox please"}"#,
+    );
+    assert_eq!(
+        sandboxed.status(),
+        202,
+        "{}\n{}",
+        sandboxed.headers,
+        sandboxed.body
+    );
+    let after_sandbox = await_waiting(&server, &sid, 3, 90);
+    assert_eq!(
+        after_sandbox
+            .event_types()
+            .iter()
+            .filter(|t| *t == "turn.completed")
+            .count(),
+        3,
+        "{:?}\n--- server log ---\n{}",
+        after_sandbox.event_types(),
+        server.logs()
+    );
+    let action_results: Vec<serde_json::Value> = after_sandbox
+        .events()
+        .into_iter()
+        .filter(|event| event["type"] == "action.result")
+        .collect();
+    let bash_result = action_results
+        .iter()
+        .find(|event| event["data"]["result"]["toolName"] == "bash")
+        .unwrap_or_else(|| panic!("no bash action.result in {action_results:?}"));
+    assert_eq!(
+        bash_result["data"]["status"], "completed",
+        "the bash tool did not execute: {bash_result}"
+    );
+    assert_eq!(bash_result["data"]["result"]["output"]["exitCode"], 0);
+    assert_eq!(
+        bash_result["data"]["result"]["output"]["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .trim(),
+        "hello",
+        "the real sandbox process must have run the command: {bash_result}"
+    );
+    let read_result = action_results
+        .iter()
+        .find(|event| event["data"]["result"]["toolName"] == "read_file")
+        .unwrap_or_else(|| panic!("no read_file action.result in {action_results:?}"));
+    assert_eq!(
+        read_result["data"]["status"], "completed",
+        "the read_file tool did not execute: {read_result}"
+    );
+    assert_eq!(
+        read_result["data"]["result"]["output"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .trim(),
+        // `read_file` numbers every returned line (`"{lineNumber}: {text}"`).
+        "1: hello",
+        "read_file must read back what bash actually wrote: {read_result}"
+    );
+
     // --- the session commands -------------------------------------------------------------------
     for op in ["cancel", "compact", "clear", "reset"] {
         let response = post_json(&server, &format!("/eve/v1/session/{sid}/{op}"), "{}");
@@ -444,4 +516,121 @@ fn session_timeout_ends_the_session() {
         std::thread::sleep(Duration::from_millis(500));
     }
     server.kill();
+}
+
+/// `--dev` with nothing authored under `instrumentation/` installs the zero-config local trace
+/// store, and one turn writes the eve span tree into `.adam/traces/v1/<trace>/segments/*.json`.
+///
+/// This is the same tree `crates/adam-instrumentation-runtime/tests/span_tree.rs` asserts against
+/// an in-memory exporter, produced here by a real session on the in-memory durable store
+/// (`ADAM_STORE=memory`) driven by the mock model over HTTP.
+#[test]
+fn dev_writes_the_eve_span_tree_to_the_local_store() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("traces.db");
+    let mut server = start_server(
+        free_port(),
+        &db,
+        "traces",
+        &[("ADAM_STORE".into(), "memory".to_string())],
+    );
+
+    let created = post_json(&server, "/eve/v1/session", r#"{"message":"hi"}"#);
+    assert_eq!(created.status(), 202, "create returned {}", created.body);
+    let session_id = created
+        .header("x-eve-session-id")
+        .expect("x-eve-session-id on the create response");
+    await_waiting(&server, &session_id, 1, 120);
+
+    let traces = fixture_root().join(".adam").join("traces").join("v1");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let spans = loop {
+        let found = read_trace_spans(&traces, &session_id);
+        if found.iter().any(|span| span.0 == "agent.step") {
+            break found;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "no local trace segments for session {session_id} under {}\n--- server log ---\n{}",
+            traces.display(),
+            server.logs()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+
+    let names: Vec<&str> = spans.iter().map(|span| span.0.as_str()).collect();
+    assert!(
+        names.iter().any(|name| name.starts_with("invoke_agent")),
+        "the turn's agent invocation span is missing; saw {names:?}"
+    );
+    assert!(
+        names.contains(&"agent.step"),
+        "the step span is missing; saw {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name.starts_with("chat ")),
+        "the model-call span is missing; saw {names:?}"
+    );
+    let step = spans
+        .iter()
+        .find(|span| span.0 == "agent.step")
+        .expect("checked above");
+    assert_eq!(
+        step.1.get("agent.framework.name").and_then(|v| v.as_str()),
+        Some("eve")
+    );
+    assert_eq!(
+        step.1.get("agent.run.id").and_then(|v| v.as_str()),
+        Some(session_id.as_str())
+    );
+
+    server.kill();
+}
+
+/// Reads every span the local store holds for one session, as `(name, attributes)` pairs.
+fn read_trace_spans(
+    traces: &Path,
+    session_id: &str,
+) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+    let Ok(entries) = std::fs::read_dir(traces) else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    for entry in entries.flatten() {
+        let segments = entry.path().join("segments");
+        let Ok(files) = std::fs::read_dir(&segments) else {
+            continue;
+        };
+        let mut owned = false;
+        let mut trace_spans = Vec::new();
+        for file in files.flatten() {
+            if file.path().extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(file.path()) else {
+                continue;
+            };
+            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                    continue;
+                };
+                let Some(name) = value.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let attributes = value
+                    .get("attributes")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                if attributes.get("agent.run.id").and_then(|v| v.as_str()) == Some(session_id) {
+                    owned = true;
+                }
+                trace_spans.push((name.to_string(), attributes));
+            }
+        }
+        if owned {
+            spans.extend(trace_spans);
+        }
+    }
+    spans
 }

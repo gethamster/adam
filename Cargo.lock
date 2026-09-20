@@ -1495,6 +1495,8 @@ dependencies = [
  "pretty_assertions",
  "rust-embed",
  "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

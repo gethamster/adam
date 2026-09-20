@@ -53,6 +53,11 @@ pub const PUBLIC_URL_ENV: &str = "ADAM_PUBLIC_URL";
 pub const GENERATION_ENV: &str = "ADAM_GENERATION";
 /// Scripted mock-model catalog (see [`crate::models::mock`]).
 pub const MOCK_SCRIPT_ENV: &str = "ADAM_MOCK_SCRIPT";
+/// Appends one JSON line per scripted mock-model request to this path, when set (see
+/// [`crate::models::mock`]). A test seam only: lets an e2e test spawning a real server process
+/// assert on what the model actually saw (e.g. a recalled memory message) without a debug
+/// endpoint.
+pub const MOCK_CAPTURE_ENV: &str = "ADAM_MOCK_CAPTURE";
 /// Overrides the SQLite database path (default `<app_root>/.adam/adam.db`).
 pub const DB_ENV: &str = "ADAM_DB";
 /// Overrides the authored `limits.sessionTimeoutMs`; `off` disables the deadline.
@@ -286,6 +291,68 @@ pub async fn open_store(app_root: &str) -> Result<SharedStore, BoxError> {
     Ok(Arc::new(SqliteStore::open(&path).await?) as SharedStore)
 }
 
+/// Collects the values the compiled `instrumentation/<n>.*` slots exported.
+///
+/// The compiled manifest does not (yet) model instrumentation slots as first-class resources, so
+/// the slots are read straight off the linked module map: every binding whose logical path sits
+/// under `instrumentation/` contributes its `default` export, in binding order.
+pub fn instrumentation_exports(artifacts: &PreparedArtifacts) -> Vec<adam_definitions::Export> {
+    let Some(node) = artifacts
+        .module_map
+        .nodes
+        .get(adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID)
+    else {
+        return Vec::new();
+    };
+    let mut exports = Vec::new();
+    for (source_id, binding) in &artifacts.manifest.bindings {
+        if !binding.logical_path.starts_with("instrumentation/") {
+            continue;
+        }
+        let Some(namespace) = node.modules.get(source_id) else {
+            continue;
+        };
+        let Some(value) = namespace.get("default") else {
+            continue;
+        };
+        match value.materialize() {
+            Ok(export) => exports.push(export),
+            Err(error) => {
+                eprintln!(
+                    "adam serve: instrumentation slot {} failed to load: {error}",
+                    binding.logical_path
+                );
+            }
+        }
+    }
+    exports
+}
+
+/// Installs the process instrumentation runtime and makes every durable turn step bind to it.
+///
+/// `--dev` with nothing declared falls back to the local `.adam/traces` store, which is what
+/// `adam traces` reads.
+pub fn install_instrumentation(
+    artifacts: &PreparedArtifacts,
+    app_root: &str,
+    options: &ServeOptions,
+) -> bool {
+    adam_instrumentation_runtime::boot_instrumentation(
+        adam_instrumentation_runtime::BootInstrumentationInput {
+            exports: instrumentation_exports(artifacts),
+            framework_version: crate::serve::FRAMEWORK_VERSION.to_string(),
+            service_name: artifacts.manifest.config.name.clone(),
+            app_root: PathBuf::from(app_root),
+            development: options.development,
+            env: std::env::vars().collect(),
+        },
+    )
+    .is_some()
+}
+
+/// adam's own version, reported as `eve.version`/`agent.framework.version` on every span.
+pub const FRAMEWORK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Registers every workflow and process-wide hook a session needs, exactly once per process.
 pub fn install_session_registrations(registry: &WorkflowRegistry) {
     register_session_workflows(registry);
@@ -309,10 +376,14 @@ pub fn install_model_resolver() {
     ));
 }
 
-/// Selects the sandbox backend for this process and reports it. Selection is `docker` by default
-/// and the host-subprocess `process` backend under `ADAM_SANDBOX=process` or a dev server
-/// (decision 10). A missing backend is not fatal at boot: only a turn that actually reaches for a
-/// sandbox needs one, and reporting the gap here is more useful than refusing to serve.
+/// Selects the sandbox backend for this process, installs it as the process-wide default
+/// [`adam_session::install_default_sandbox_backend`] resolves through (mirroring how
+/// [`install_model_resolver`] installs the model resolver), and reports its name for the startup
+/// banner. Selection is `docker` by default and the host-subprocess `process` backend under
+/// `ADAM_SANDBOX=process` or a dev server (decision 10). A missing backend is not fatal at boot:
+/// only a turn that actually reaches for a sandbox needs one, and reporting the gap here is more
+/// useful than refusing to serve; `adam_session::sandbox_provider::SandboxProvider` re-reports the
+/// same "not available" condition per step for a turn that actually needs the sandbox.
 pub fn install_sandbox_access(development: bool) -> Option<String> {
     // Backends register themselves with `inventory::submit!`, which only reaches the final
     // binary if the crate is actually linked; a dependency nothing names is dropped. Naming one
@@ -342,12 +413,14 @@ pub fn install_sandbox_access(development: bool) -> Option<String> {
         )
     {
         let name = process.name().to_string();
+        adam_session::install_default_sandbox_backend(process);
         tracing::info!(sandbox_backend = %name, "sandbox backend selected");
         return Some(name);
     }
     match adam_sandbox::backend_registry::default_backend(&env) {
         Ok(backend) => {
             let name = backend.name().to_string();
+            adam_session::install_default_sandbox_backend(backend);
             tracing::info!(sandbox_backend = %name, "sandbox backend selected");
             Some(name)
         }
@@ -366,6 +439,8 @@ pub struct Deployment {
     pub deployment_id: String,
     pub sandbox_backend: Option<String>,
     pub app_root: String,
+    /// Whether a process instrumentation runtime was installed at boot.
+    pub instrumentation: bool,
 }
 
 /// Builds everything one `serve`/`adam-worker`/`adam-invoke` process needs.
@@ -379,6 +454,7 @@ pub async fn build_deployment(
     let source = install_artifacts(&artifacts);
     let deployment_id = deployment_id(&artifacts, options);
     let sandbox_backend = install_sandbox_access(options.development);
+    let instrumentation = install_instrumentation(&artifacts, &app_root, options);
 
     let store = open_store(&app_root).await?;
     let registry = WorkflowRegistry::new();
@@ -433,6 +509,7 @@ pub async fn build_deployment(
         deployment_id,
         sandbox_backend,
         app_root,
+        instrumentation,
     })
 }
 

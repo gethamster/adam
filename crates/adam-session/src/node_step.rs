@@ -314,3 +314,25 @@ pub fn model_resolver_from_context(
             )
         })
 }
+
+/// The deployment environment label stamped on instrumentation spans (`eve.environment`).
+///
+/// Mirrors `internal/application/dev-environment.ts`: an `adam dev` worker is `development`, a
+/// deployment reports whatever `ADAM_ENV`/`VERCEL_ENV` says, and anything else is `production`.
+pub fn instrumentation_environment() -> &'static str {
+    fn flag_set(name: &str) -> bool {
+        std::env::var(name).is_ok_and(|value| value == "1")
+    }
+    if flag_set("EVE_DEV") || flag_set("ADAM_DEV") {
+        return "development";
+    }
+    match std::env::var("ADAM_ENV")
+        .ok()
+        .or_else(|| std::env::var("VERCEL_ENV").ok())
+        .as_deref()
+    {
+        Some("development") => "development",
+        Some("preview") => "preview",
+        _ => "production",
+    }
+}

@@ -17,6 +17,7 @@ adam-model.workspace = true
 adam-channel.workspace = true
 adam-harness.workspace = true
 adam-runtime.workspace = true
+adam-sandbox.workspace = true
 adam-tools.workspace = true
 adam-workflow.workspace = true
 serde.workspace = true

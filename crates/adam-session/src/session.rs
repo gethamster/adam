@@ -14,6 +14,7 @@ pub mod event_sink;
 pub mod finalization;
 pub mod hook_tokens;
 pub mod input_queue;
+pub mod instrumentation;
 pub mod next_input;
 pub mod pending_turn_state;
 pub mod program;

@@ -120,7 +120,7 @@ pub async fn run_session_step(
         }
     }
 
-    let initial_session = hydrate(&durable_session, &effective_agent)?;
+    let mut initial_session = hydrate(&durable_session, &effective_agent)?;
     let history = ExecutionHistoryView::new(&initial_session);
     let initial_emission_state = input.session_state.emission_state.clone();
 
@@ -144,6 +144,39 @@ pub async fn run_session_step(
     }
 
     let ctx = share(container);
+    // The host-installed instrumentation runtime binds itself to this step: it supplies the
+    // harness's instrumentation hooks and the event-sink observer, and parks the turn span's
+    // identity on session state so a worker retry re-parents onto the same span.
+    let instrumentation = match crate::session::instrumentation::session_instrumentation_installer()
+    {
+        None => crate::session::instrumentation::BoundSessionInstrumentation::default(),
+        Some(installer) => {
+            installer
+                .bind(
+                    crate::session::instrumentation::BindSessionInstrumentationInput {
+                        ctx: &ctx,
+                        agent_name: bundle
+                            .resolved_agent()
+                            .config
+                            .as_ref()
+                            .map(|config| config.name.as_str())
+                            .unwrap_or(effective_agent.turn_agent.id.as_str()),
+                        root_session_id: &initial_session.session_id,
+                        session_id: &initial_session.session_id,
+                        environment: crate::node_step::instrumentation_environment(),
+                        adam_version: crate::node_step::ADAM_VERSION,
+                        has_input: delivery.is_some() || runtime_results.is_some(),
+                        session_state: initial_session.state.as_ref(),
+                    },
+                )
+                .await
+        }
+    };
+    if let Some((key, value)) = &instrumentation.session_state_patch {
+        let mut state = initial_session.state.clone().unwrap_or_default();
+        state.insert(key.clone(), value.clone());
+        initial_session = initial_session.with_state(Some(state));
+    }
     // The runtime's resolver-driven lifecycles for this node: the per-event dispatcher the sink
     // routes `observe` through, and the four resolver hooks the harness config takes.
     let lifecycles = Arc::new(adam_runtime::lifecycles::SessionLifecycles::new(
@@ -179,7 +212,13 @@ pub async fn run_session_step(
         session_id: initial_session.session_id.clone(),
         extensions: Arc::new(LifecycleEventSinkExtensions {
             lifecycles: lifecycles.clone(),
-            inner: deps.extensions.clone(),
+            inner: match &instrumentation.extensions {
+                None => deps.extensions.clone(),
+                Some(extensions) => Arc::new(ChainedEventSinkExtensions {
+                    first: extensions.clone(),
+                    second: deps.extensions.clone(),
+                }),
+            },
         }),
     });
 
@@ -329,7 +368,7 @@ pub async fn run_session_step(
         handle_event: Some(sink.handle_event.clone()),
         history_projector: Some(history_projector),
         history_view: Some(history.initial().clone()),
-        instrumentation: None,
+        instrumentation: instrumentation.harness.clone(),
         mode,
         model_resolver,
         model_resolution_scope: adam_runtime::model::RuntimeModelResolutionScope {
@@ -396,7 +435,7 @@ pub async fn run_session_step(
                         adam_runtime::lifecycles::run_step::run_harness_step(
                             ctx.clone(),
                             session,
-                            &[],
+                            &[&crate::sandbox_provider::SandboxProvider],
                             move |session| {
                                 Box::pin(async move {
                                     harness_for_step
@@ -425,6 +464,7 @@ pub async fn run_session_step(
         .await
     };
 
+    instrumentation.finish();
     let step_result = match outcome {
         Ok(result) => result,
         Err(error) => {
@@ -485,6 +525,27 @@ fn hydrate(
 /// session (`harness/active-turn-id.ts`).
 pub fn step_turn_id(state: &adam_context::emission_state::HarnessEmissionState) -> String {
     active_turn_id(state)
+}
+
+/// Runs two installed extension sets in order: the host's instrumentation first, then whatever
+/// the session's own dependencies carried.
+struct ChainedEventSinkExtensions {
+    first: Arc<dyn SessionEventSinkExtensions>,
+    second: Arc<dyn SessionEventSinkExtensions>,
+}
+
+impl SessionEventSinkExtensions for ChainedEventSinkExtensions {
+    fn observe<'a>(
+        &'a self,
+        ctx: &'a adam_context::SharedContext,
+        event: &'a adam_protocol::StreamEvent,
+        messages: Option<&'a [adam_protocol::ModelMessage]>,
+    ) -> adam_definitions::BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            self.first.observe(ctx, event, messages).await?;
+            self.second.observe(ctx, event, messages).await
+        })
+    }
 }
 
 /// Routes the event sink's `observe` hook to the runtime's resolver lifecycles, then on to

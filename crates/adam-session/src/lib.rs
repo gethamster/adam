@@ -48,6 +48,7 @@ pub mod reconcile_session_continuation_token;
 pub mod report_dropped_wire_payload_step;
 pub mod run_session_limits;
 pub mod runtime_context;
+pub mod sandbox_provider;
 pub mod session;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
@@ -69,8 +70,16 @@ pub use node_step::{
     default_model_catalog, default_model_resolver, install_default_model_catalog,
     install_default_model_resolver,
 };
+pub use sandbox_provider::{
+    SandboxProvider, default_sandbox_backend, install_default_sandbox_backend,
+};
 pub use session::entry::workflow_entry;
 pub use session::event_sink::{NoSessionEventSinkExtensions, SessionEventSinkExtensions};
+pub use session::instrumentation::{
+    BindSessionInstrumentationInput, BoundSessionInstrumentation, SessionInstrumentationInstaller,
+    install_session_instrumentation, reset_session_instrumentation,
+    session_instrumentation_installer,
+};
 pub use session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 pub use tools::registry::{register_workflow, register_workflow_tools};
 pub use workflow_registry::{register_framework_workflow_tools, register_session_workflows};

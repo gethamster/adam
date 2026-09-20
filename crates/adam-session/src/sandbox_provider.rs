@@ -1,0 +1,694 @@
+//! Installs sandbox access under [`SANDBOX_KEY`] for one harness step, and persists the
+//! refreshed [`SandboxBackendSessionState`] back onto the harness session at the step boundary
+//! (`context/providers/sandbox.ts`).
+//!
+//! Mirrors [`adam_context::session_provider::SessionProvider`]: a zero-sized
+//! [`FrameworkContextProvider`] whose `create` derives everything it needs from the active
+//! context (the compiled bundle, the active channel adapter, the durable session id) and the
+//! harness session's persisted `sandbox_state`, and whose `commit` captures the live sandbox's
+//! reconnect record back onto the session so [`crate::durable_session_store`] carries it across
+//! the next durable boundary.
+//!
+//! `adam-sandbox`'s [`ensure_sandbox_access`] takes an already-resolved backend, template key and
+//! session key (see that module's doc comment): the resolution eve does inline in
+//! `execution/sandbox/ensure.ts` by walking the compiled agent graph and the runtime sandbox
+//! registry is this module's job, composing `adam-runtime`'s [`RuntimeSandboxRegistry`],
+//! [`create_runtime_sandbox_template_plan`] and [`create_runtime_sandbox_keys`].
+//!
+//! Backend selection mirrors the model resolver: the facade installs a process-wide default via
+//! [`install_default_sandbox_backend`] (an authored `sandbox.rs` backend override still wins per
+//! session, matching eve's `defineSandbox({ backend })`).
+//!
+//! Scoping note: parent/child sandbox sharing (eve's `parentSandboxState` /
+//! `sandboxSessionId` carried on the channel adapter state for a delegated subagent) is left to
+//! `adam-subagents`, which owns that adapter state; this provider only ever computes an
+//! independent sandbox for the active node's own session id, using
+//! `registry.sandbox.inheritance.is_some()` (a sandbox that selects `parent.sandbox`) to decide
+//! `owns_sandbox`.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use adam_compiler::manifest::CompiledWorkspaceResourceRoot;
+use adam_context::keys::{SANDBOX_KEY, SESSION_ID_KEY, SESSION_KEY};
+use adam_context::provider::{FrameworkContextProvider, ProviderResult};
+use adam_context::sandbox_access::SandboxAccess;
+use adam_context::{ContextReaderExt, SharedContext, scoped};
+use adam_definitions::context::SessionInfo;
+use adam_definitions::sandbox::{
+    SandboxBackend, SandboxBackendPrewarmInput, SandboxBackendRuntimeContext, SandboxBackendSource,
+    SandboxBackendTags, SandboxBootstrapFn, SandboxSeedFile,
+};
+use adam_definitions::{BoxError, BoxFuture};
+use adam_harness::types::{HarnessSession, StepResult};
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle;
+use adam_runtime::loaders::resolve_runtime_compiler_artifact_paths;
+use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
+use adam_runtime::runtime_session::get_active_runtime_session;
+use adam_runtime::sandbox_keys::{
+    CreateRuntimeSandboxKeysInput, create_runtime_sandbox_keys,
+    create_runtime_sandbox_template_plan,
+};
+use adam_runtime::sandbox_registry::RuntimeSandboxRegistry;
+use adam_runtime::types::ResolvedSandboxDefinition;
+use adam_runtime::workspace::materialize_workspace_directory;
+use adam_sandbox::ensure::{EnsureSandboxAccessInput, OnTemplateMissingFn, ensure_sandbox_access};
+use adam_sandbox::prewarm::{PrewarmTarget, prewarm_sandboxes};
+use adam_sandbox::state::SandboxState;
+use adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock;
+use bytes::Bytes;
+
+/// The framework sandbox provider (`sandboxProvider`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SandboxProvider;
+
+impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
+    fn key_name(&self) -> &str {
+        SANDBOX_KEY.name()
+    }
+
+    fn create<'a>(
+        &'a self,
+        ctx: &'a SharedContext,
+        session: &'a HarnessSession,
+    ) -> BoxFuture<'a, Result<Option<ProviderResult<HarnessSession>>, BoxError>> {
+        Box::pin(async move {
+            let (bundle, channel_kind, session_id, session_info) = {
+                let guard = ctx.lock();
+                let Some(bundle) = guard.get(&BUNDLE_KEY).cloned() else {
+                    return Ok(None);
+                };
+                let channel_kind = guard.get(&CHANNEL_KEY).map(|adapter| adapter.kind.clone());
+                let session_id = guard.require(&SESSION_ID_KEY)?.clone();
+                // `SessionProvider` always runs first (`framework_providers` prepends it), so the
+                // derived `Session` is already on the context by the time this provider runs.
+                let session = guard.require(&SESSION_KEY)?;
+                let session_info = SessionInfo {
+                    id: session.session_id.clone(),
+                    auth: session.auth.clone(),
+                    turn: session.turn.clone(),
+                    parent: session.parent.clone(),
+                };
+                (bundle, channel_kind, session_id, session_info)
+            };
+
+            let mut input =
+                match build_ensure_input(&bundle, &session_id, session_info, channel_kind, session)
+                {
+                    Ok(Some(input)) => input,
+                    Ok(None) => return Ok(None),
+                    Err(error) => {
+                        // A missing backend is not fatal (matches `install_sandbox_access`'s boot
+                        // behavior): a turn that never reaches for the sandbox keeps working, and a
+                        // tool that does gets `SandboxAccess`'s own "unavailable" error.
+                        tracing::warn!(%error, "sandbox backend is not available for this step");
+                        return Ok(None);
+                    }
+                };
+            // Runs the authored `on_session` hook inside the same context scope the step is
+            // running in (`contextStorage.run(ctx, callback)`), so it can call back into
+            // `ctx.getSandbox()`/`ctx.getSkill()` like any other authored callback.
+            let scope_ctx = ctx.clone();
+            input.run_on_session_step = Some(Arc::new(move |fut| {
+                let scope_ctx = scope_ctx.clone();
+                Box::pin(async move { scoped(scope_ctx, fut).await })
+            }));
+
+            let access = ensure_sandbox_access(input);
+            ctx.lock()
+                .set_virtual_context(&SANDBOX_KEY, access as Arc<dyn SandboxAccess>);
+            Ok(Some(ProviderResult::created()))
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        ctx: &'a SharedContext,
+        session: HarnessSession,
+    ) -> BoxFuture<'a, Result<HarnessSession, BoxError>> {
+        Box::pin(async move {
+            let access: Option<Arc<dyn SandboxAccess>> = ctx.lock().get(&SANDBOX_KEY).cloned();
+            let Some(access) = access else {
+                return Ok(session);
+            };
+            match access.capture_state().await {
+                Ok(state) => Ok(HarnessSession {
+                    sandbox_state: Some(state),
+                    ..session
+                }),
+                // Nothing captured this step (the sandbox was installed but never touched, and
+                // there was no prior persisted record to fall back to): leave the session as-is.
+                Err(_) => Ok(session),
+            }
+        })
+    }
+}
+
+/// Resolves every piece `ensure_sandbox_access` needs from the compiled bundle's sandbox
+/// registry, the durable session id and the harness session's persisted `sandbox_state`. `Ok(None)`
+/// means this node has no compiled sandbox at all (never the case for a real compiled agent —
+/// every node's registry carries a framework-default sandbox — but kept for symmetry with eve's
+/// `registered === null` branch and for bundles built without a resolved graph).
+fn build_ensure_input(
+    bundle: &Arc<CompiledRuntimeAgentBundle>,
+    session_id: &str,
+    session_info: SessionInfo,
+    channel_kind: Option<String>,
+    session: &HarnessSession,
+) -> Result<Option<EnsureSandboxAccessInput>, BoxError> {
+    let registry: RuntimeSandboxRegistry = bundle.node.sandbox_registry();
+    let (definition, template_node_id, workspace_resource_root) =
+        match &registry.sandbox.inheritance {
+            Some(inheritance) => (
+                inheritance.definition.clone(),
+                inheritance.node_id.clone(),
+                inheritance.workspace_resource_root.clone(),
+            ),
+            None => (
+                registry.sandbox.definition.clone(),
+                bundle.node.node_id.clone(),
+                registry.sandbox.workspace_resource_root.clone(),
+            ),
+        };
+    let owns_sandbox = registry.sandbox.inheritance.is_none();
+
+    let backend = resolve_sandbox_backend(definition.backend.as_ref())?;
+    let plan = create_runtime_sandbox_template_plan(&definition, &workspace_resource_root)?;
+    let runtime_session = get_active_runtime_session();
+    let keys = create_runtime_sandbox_keys(
+        &runtime_session,
+        CreateRuntimeSandboxKeysInput {
+            backend_name: backend.name(),
+            compiled_artifacts_source: &bundle.compiled_artifacts_source,
+            node_id: &template_node_id,
+            session_id,
+            source_id: &definition.source.source_id,
+            template_plan: &plan,
+        },
+    );
+
+    let app_root = bundle
+        .compiled_artifacts_source
+        .sandbox_app_root()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| ".".to_string())
+        });
+
+    let tags: SandboxBackendTags = BTreeMap::from([
+        ("agent".to_string(), tag_agent_name(bundle)),
+        (
+            "channel".to_string(),
+            channel_kind.unwrap_or_else(|| "unknown".to_string()),
+        ),
+        ("sessionId".to_string(), session_id.to_string()),
+    ]);
+
+    let on_template_missing = build_on_template_missing(
+        backend.clone(),
+        &definition,
+        &keys.template_key,
+        &workspace_resource_root,
+        &bundle.compiled_artifacts_source,
+        &app_root,
+    );
+
+    Ok(Some(EnsureSandboxAccessInput {
+        backend,
+        template_key: keys.template_key,
+        session_key: keys.session_key,
+        app_root,
+        owns_sandbox,
+        tags: Some(tags),
+        state: session.sandbox_state.clone().map(|inner| SandboxState {
+            initialized: true,
+            session: Some(inner),
+        }),
+        on_session: definition.on_session.clone(),
+        session: session_info,
+        on_template_missing,
+        run_on_session_step: None,
+    }))
+}
+
+/// The agent name eve stamps on sandbox tags (`resolveTagAgentName`).
+fn tag_agent_name(bundle: &Arc<CompiledRuntimeAgentBundle>) -> String {
+    bundle
+        .resolved_agent()
+        .config
+        .as_ref()
+        .map(|config| config.name.clone())
+        .unwrap_or_else(|| bundle.node.node_id.clone())
+}
+
+/// Resolves the backend an authored `sandbox.rs` selected, or the process-wide default installed
+/// by [`install_default_sandbox_backend`] (mirrors `adam_session::model_resolver_from_context`'s
+/// fallback to `default_model_resolver()`).
+fn resolve_sandbox_backend(
+    source: Option<&SandboxBackendSource>,
+) -> Result<Arc<dyn SandboxBackend>, BoxError> {
+    if let Some(source) = source {
+        return Ok(match source {
+            SandboxBackendSource::Value(backend) => backend.clone(),
+            SandboxBackendSource::Factory(factory) => factory(),
+        });
+    }
+    default_sandbox_backend().ok_or_else(|| {
+        "no sandbox backend is installed for this runtime; call install_default_sandbox_backend() \
+         before a session runs, or select one explicitly in the agent's sandbox.rs"
+            .into()
+    })
+}
+
+/// Builds the retry hook `ensure_sandbox_access` calls when the backend reports the requested
+/// template was never provisioned. Scoped to the current node's own sandbox (unlike eve's
+/// `prewarmAppSandboxes`, which walks the whole compiled graph at dev-server startup): a session
+/// that reaches a node needing a template prewarms exactly that one, under the same cross-process
+/// template lock every other prewarm path uses.
+fn build_on_template_missing(
+    backend: Arc<dyn SandboxBackend>,
+    definition: &ResolvedSandboxDefinition,
+    template_key: &Option<String>,
+    workspace_resource_root: &CompiledWorkspaceResourceRoot,
+    compiled_artifacts_source: &RuntimeCompiledArtifactsSource,
+    app_root: &str,
+) -> Option<OnTemplateMissingFn> {
+    let template_key = template_key.clone()?;
+    let bootstrap: Option<SandboxBootstrapFn> = definition.bootstrap.clone();
+    let label = workspace_resource_root.logical_path.clone();
+    let workspace_resource_root = workspace_resource_root.clone();
+    let compiled_artifacts_source = compiled_artifacts_source.clone();
+    let app_root = app_root.to_string();
+    let backend_for_target = backend;
+    Some(Arc::new(move || {
+        let backend = backend_for_target.clone();
+        let bootstrap = bootstrap.clone();
+        let template_key = template_key.clone();
+        let label = label.clone();
+        let workspace_resource_root = workspace_resource_root.clone();
+        let compiled_artifacts_source = compiled_artifacts_source.clone();
+        let app_root = app_root.clone();
+        Box::pin(async move {
+            let seed_files =
+                collect_seed_files(&workspace_resource_root, &compiled_artifacts_source)?;
+            let target = PrewarmTarget {
+                backend,
+                label,
+                input: SandboxBackendPrewarmInput {
+                    template_key,
+                    bootstrap,
+                    log: None,
+                    runtime_context: SandboxBackendRuntimeContext {
+                        app_root: app_root.clone(),
+                    },
+                    seed_files,
+                },
+            };
+            prewarm_sandboxes(&app_root, vec![target], None, &TokioPrewarmLockClock).await?;
+            Ok(())
+        })
+    }))
+}
+
+/// Materializes the on-disk workspace resource tree for one node into prewarm seed files.
+/// `Bundled` artifact sources (no on-disk app root) have nothing to walk here: their resources
+/// ship as embedded `LinkedResource` bytes, a separate materialization path outside this crate's
+/// scope.
+fn collect_seed_files(
+    workspace_resource_root: &CompiledWorkspaceResourceRoot,
+    compiled_artifacts_source: &RuntimeCompiledArtifactsSource,
+) -> Result<Vec<SandboxSeedFile>, BoxError> {
+    let Some(app_root) = compiled_artifacts_source.app_root() else {
+        return Ok(Vec::new());
+    };
+    let paths = resolve_runtime_compiler_artifact_paths(app_root);
+    let directory = std::path::Path::new(&paths.compile_directory_path)
+        .join(&workspace_resource_root.logical_path);
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let files = materialize_workspace_directory(&directory)?;
+    Ok(files
+        .into_iter()
+        .map(|file| SandboxSeedFile {
+            path: file.path,
+            content: Bytes::from(file.content),
+        })
+        .collect())
+}
+
+static DEFAULT_SANDBOX_BACKEND: RwLock<Option<Arc<dyn SandboxBackend>>> = RwLock::new(None);
+
+/// Installs the process-wide default sandbox backend (the one `adam_sandbox::backend_registry`
+/// selected at boot). Like the model resolver, a live backend cannot cross a durable boundary, so
+/// the host installs one here and every step resolves through it unless an authored `sandbox.rs`
+/// names its own.
+pub fn install_default_sandbox_backend(backend: Arc<dyn SandboxBackend>) {
+    *DEFAULT_SANDBOX_BACKEND
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(backend);
+}
+
+/// The installed process-wide default sandbox backend, if any.
+pub fn default_sandbox_backend() -> Option<Arc<dyn SandboxBackend>> {
+    DEFAULT_SANDBOX_BACKEND
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// Clears the process-wide default sandbox backend (tests only).
+#[cfg(test)]
+pub fn clear_default_sandbox_backend_for_test() {
+    *DEFAULT_SANDBOX_BACKEND
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn install_and_read_the_process_wide_default_backend() {
+        struct StubBackend;
+        impl SandboxBackend for StubBackend {
+            fn name(&self) -> &str {
+                "stub"
+            }
+            fn create(
+                &self,
+                _input: adam_definitions::sandbox::SandboxBackendCreateInput,
+            ) -> BoxFuture<
+                '_,
+                Result<Box<dyn adam_definitions::sandbox::SandboxBackendHandle>, BoxError>,
+            > {
+                Box::pin(async { Err("unused".into()) })
+            }
+            fn prewarm(
+                &self,
+                _input: SandboxBackendPrewarmInput,
+            ) -> BoxFuture<
+                '_,
+                Result<adam_definitions::sandbox::SandboxBackendPrewarmResult, BoxError>,
+            > {
+                Box::pin(async {
+                    Ok(adam_definitions::sandbox::SandboxBackendPrewarmResult { reused: false })
+                })
+            }
+        }
+        assert!(default_sandbox_backend().is_none());
+        install_default_sandbox_backend(Arc::new(StubBackend));
+        assert_eq!(default_sandbox_backend().unwrap().name(), "stub");
+        clear_default_sandbox_backend_for_test();
+        assert!(default_sandbox_backend().is_none());
+    }
+
+    // --- park + resume reattaches the same sandbox session key -------------------------------
+    //
+    // Exercises the exact two functions `SandboxProvider::create` composes to rehydrate a
+    // session's sandbox (`create_runtime_sandbox_keys` then `ensure_sandbox_access`), the same
+    // way `build_ensure_input` does, without needing a full compiled agent bundle: one call
+    // models the step that creates the sandbox and captures its state before the session parks;
+    // a second call, fed that captured `sandbox_state` back in (exactly what
+    // `crate::durable_session_store` round-trips through `HarnessSession.sandbox_state` across a
+    // durable checkpoint), models the step that resumes after the park. Both calls derive their
+    // session key from the same `RuntimeSandboxKeys::session_key` — `create_runtime_sandbox_keys`
+    // is a pure function of its inputs (`adam-runtime`'s own `keys_are_stable_and_sanitized` test
+    // covers that determinism directly) — so the two `ensure_sandbox_access` calls must open the
+    // same backend session, and the second one's `create()` call must reattach to the first's
+    // captured metadata rather than opening a fresh sandbox.
+
+    use adam_definitions::BoxStream;
+    use adam_definitions::context::{SessionAuth, SessionInfo as SandboxSessionInfo};
+    use adam_definitions::sandbox::{
+        SandboxBackendCreateInput, SandboxBackendHandle, SandboxBackendSessionState,
+        SandboxCommandResult, SandboxDeleteOptions, SandboxNetworkPolicy, SandboxProcess,
+        SandboxReadTextFileOptions, SandboxRemovePathOptions, SandboxRunOptions, SandboxSession,
+        SandboxSpawnOptions,
+    };
+    use adam_protocol::SessionTurn;
+    use bytes::Bytes;
+
+    struct FakeSandboxSession;
+    impl SandboxSession for FakeSandboxSession {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn resolve_path(&self, path: &str) -> String {
+            path.to_string()
+        }
+        fn run(
+            &self,
+            _options: SandboxRunOptions,
+        ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+            Box::pin(async {
+                Ok(SandboxCommandResult {
+                    exit_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })
+        }
+        fn spawn(
+            &self,
+            _options: SandboxSpawnOptions,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+        fn read_file(
+            &self,
+            _path: &str,
+        ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+        fn read_binary_file(&self, _path: &str) -> BoxFuture<'_, Result<Option<Bytes>, BoxError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn read_text_file(
+            &self,
+            _options: SandboxReadTextFileOptions,
+        ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn write_file(
+            &self,
+            _path: &str,
+            _data: BoxStream<'static, Result<Bytes, BoxError>>,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn write_binary_file(
+            &self,
+            _path: &str,
+            _data: Bytes,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn write_text_file(
+            &self,
+            _path: &str,
+            _text: String,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove_path(
+            &self,
+            _options: SandboxRemovePathOptions,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn set_network_policy(
+            &self,
+            _policy: SandboxNetworkPolicy,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct FakeSandboxHandle {
+        /// The exact `session_key` this handle was opened with (`create()`'s input), so
+        /// `capture_state()` reports the real derived key rather than a value the test made up —
+        /// otherwise `ensure_sandbox_access`'s reattach check (`persisted.session_key ==
+        /// self.session_key`) could never see a match, defeating the point of this test.
+        session_key: String,
+    }
+    impl SandboxBackendHandle for FakeSandboxHandle {
+        fn session(&self) -> Arc<dyn SandboxSession> {
+            Arc::new(FakeSandboxSession)
+        }
+        fn use_session(
+            &self,
+            _options: Option<adam_protocol::JsonValue>,
+        ) -> BoxFuture<'_, Result<Arc<dyn SandboxSession>, BoxError>> {
+            Box::pin(async { Ok(Arc::new(FakeSandboxSession) as Arc<dyn SandboxSession>) })
+        }
+        fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+            let session_key = self.session_key.clone();
+            Box::pin(async move {
+                Ok(SandboxBackendSessionState {
+                    backend_name: "fake-park-resume".into(),
+                    metadata: serde_json::Map::from_iter([(
+                        "container".to_string(),
+                        serde_json::json!("c-123"),
+                    )]),
+                    session_key,
+                })
+            })
+        }
+        fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct RecordingFakeBackend {
+        /// The `existingMetadata` every `create()` call observed, in call order.
+        seen_existing_metadata:
+            Arc<parking_lot::Mutex<Vec<Option<serde_json::Map<String, adam_protocol::JsonValue>>>>>,
+    }
+    impl SandboxBackend for RecordingFakeBackend {
+        fn name(&self) -> &str {
+            "fake-park-resume"
+        }
+        fn create(
+            &self,
+            input: SandboxBackendCreateInput,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
+            self.seen_existing_metadata
+                .lock()
+                .push(input.existing_metadata.clone());
+            let session_key = input.session_key.clone();
+            Box::pin(async move {
+                Ok(Box::new(FakeSandboxHandle { session_key }) as Box<dyn SandboxBackendHandle>)
+            })
+        }
+        fn prewarm(
+            &self,
+            _input: SandboxBackendPrewarmInput,
+        ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxBackendPrewarmResult, BoxError>>
+        {
+            Box::pin(async {
+                Ok(adam_definitions::sandbox::SandboxBackendPrewarmResult { reused: false })
+            })
+        }
+    }
+
+    fn sandbox_session_info() -> SandboxSessionInfo {
+        SandboxSessionInfo {
+            id: "sess-1".into(),
+            auth: SessionAuth::default(),
+            turn: SessionTurn {
+                id: "turn-1".into(),
+                sequence: 0,
+            },
+            parent: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parked_and_resumed_session_reattaches_the_same_sandbox_session_key() {
+        let runtime_session = get_active_runtime_session();
+        let source = RuntimeCompiledArtifactsSource::Bundled;
+        let plan = adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan::None;
+        fn keys_input<'a>(
+            source: &'a RuntimeCompiledArtifactsSource,
+            plan: &'a adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan,
+        ) -> CreateRuntimeSandboxKeysInput<'a> {
+            CreateRuntimeSandboxKeysInput {
+                backend_name: "fake-park-resume",
+                compiled_artifacts_source: source,
+                node_id: "__root__",
+                session_id: "sess-1",
+                source_id: "sandbox",
+                template_plan: plan,
+            }
+        }
+
+        // Step 1: a fresh session with no persisted `sandbox_state` (nothing to reattach to yet).
+        let keys_step_1 = create_runtime_sandbox_keys(&runtime_session, keys_input(&source, &plan));
+        let backend = Arc::new(RecordingFakeBackend {
+            seen_existing_metadata: Arc::new(parking_lot::Mutex::new(Vec::new())),
+        });
+        let access_step_1 = ensure_sandbox_access(EnsureSandboxAccessInput {
+            backend: backend.clone(),
+            template_key: keys_step_1.template_key.clone(),
+            session_key: keys_step_1.session_key.clone(),
+            app_root: "/app".into(),
+            owns_sandbox: true,
+            tags: None,
+            state: None,
+            on_session: None,
+            session: sandbox_session_info(),
+            on_template_missing: None,
+            run_on_session_step: None,
+        });
+        access_step_1.get().await.expect("step 1 opens the sandbox");
+        let captured = access_step_1
+            .capture_state()
+            .await
+            .expect("step 1 captures the reconnect record");
+
+        // The park: this is exactly the round trip `HarnessSession.sandbox_state` takes through
+        // `DurableSessionState` at a durable checkpoint (serde JSON, ids only, never a live
+        // handle) — proving the captured record survives it unchanged.
+        let parked_json = serde_json::to_value(&captured).unwrap();
+        let resumed_sandbox_state: SandboxBackendSessionState =
+            serde_json::from_value(parked_json).unwrap();
+        assert_eq!(resumed_sandbox_state, captured);
+
+        // Step 2: the resumed session re-derives its sandbox keys from the same durable
+        // session id — the same computation `SandboxProvider::create` performs on every step,
+        // fresh, from context — and must land on the identical session key.
+        let keys_step_2 = create_runtime_sandbox_keys(&runtime_session, keys_input(&source, &plan));
+        assert_eq!(
+            keys_step_2.session_key, keys_step_1.session_key,
+            "a parked+resumed session must re-derive the same sandbox session key"
+        );
+
+        let access_step_2 = ensure_sandbox_access(EnsureSandboxAccessInput {
+            backend: backend.clone(),
+            template_key: keys_step_2.template_key,
+            session_key: keys_step_2.session_key,
+            app_root: "/app".into(),
+            owns_sandbox: true,
+            tags: None,
+            state: Some(SandboxState {
+                initialized: true,
+                session: Some(resumed_sandbox_state),
+            }),
+            on_session: None,
+            session: sandbox_session_info(),
+            on_template_missing: None,
+            run_on_session_step: None,
+        });
+        access_step_2
+            .get()
+            .await
+            .expect("step 2 reattaches to the sandbox");
+
+        let calls = backend.seen_existing_metadata.lock();
+        assert_eq!(calls.len(), 2, "one create() call per step");
+        assert!(
+            calls[0].is_none(),
+            "step 1 had nothing to reattach to: {:?}",
+            calls[0]
+        );
+        assert_eq!(
+            calls[1]
+                .as_ref()
+                .and_then(|metadata| metadata.get("container")),
+            Some(&serde_json::json!("c-123")),
+            "step 2 must reattach using the metadata step 1 captured, not open a fresh sandbox"
+        );
+    }
+}

@@ -2,6 +2,16 @@
   "hello": [
     { "text": "Hello from the hello fixture." },
     { "toolCalls": [{ "name": "echo", "input": { "text": "pong" } }] },
-    { "text": "Echoed." }
+    { "text": "Echoed." },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": { "command": "echo hello > x.txt; cat x.txt" }
+        }
+      ]
+    },
+    { "toolCalls": [{ "name": "read_file", "input": { "filePath": "/workspace/x.txt" } }] },
+    { "text": "Sandboxed." }
   ]
 }

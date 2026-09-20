@@ -497,6 +497,56 @@ fn read_teams_state(state: &SharedAdapterState) -> TeamsChannelState {
     serde_json::from_value(Value::Object(snapshot)).unwrap_or_default()
 }
 
+/// The two fields a `deliver` payload's adapter-state patch may carry for Teams
+/// (`Partial<TeamsChannelState>` in eve). A separate, all-`Option` shape from
+/// [`TeamsChannelState`] itself so a field the patch omits is distinguishable from one the patch
+/// explicitly clears to empty.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamsApprovalStatePatch {
+    #[serde(default)]
+    pending_approval_cards: Option<BTreeMap<String, TeamsPendingApprovalCard>>,
+    #[serde(default)]
+    approval_responder_accounts: Option<BTreeMap<String, TeamsChannelAccount>>,
+}
+
+/// Merges a `deliver` payload's `pendingApprovalCards` / `approvalResponderAccounts` state patch
+/// onto the live channel state (`teamsChannel.ts:320-334`).
+///
+/// The two fields merge with opposite precedence, exactly as eve does: a card the live state
+/// already knows about wins over one the patch repeats (cards accumulate as approvals come in
+/// from different requests; a stale patch must never erase a newer card), while a responder
+/// account the patch supplies wins over one already recorded (the latest account info is the
+/// freshest). `ChannelRespondOptions.state` / `ChannelSendOptions.state` only ever reaches
+/// `payload.state` for an in-flight session; `apply_state_patch`
+/// (`adam-session/src/deliver_payloads.rs`) has already shallow-merged the *whole* patch onto the
+/// adapter state by the time this hook runs (the framework default every channel without its own
+/// `deliver` handling gets for free), so this hook's job is to recompute these two nested fields
+/// with eve's precedence and write the corrected result back, overriding that generic pass for
+/// exactly these two keys.
+fn merge_teams_approval_state(payload: &DeliverPayload, state: &SharedAdapterState) {
+    let Some(patch_state) = &payload.state else {
+        return;
+    };
+    let patch: TeamsApprovalStatePatch =
+        serde_json::from_value(Value::Object(patch_state.clone())).unwrap_or_default();
+    if patch.pending_approval_cards.is_none() && patch.approval_responder_accounts.is_none() {
+        return;
+    }
+    update_teams_state(state, |current| {
+        if let Some(cards) = patch.pending_approval_cards {
+            let mut merged = cards;
+            merged.extend(current.pending_approval_cards.clone());
+            current.pending_approval_cards = merged;
+        }
+        if let Some(responders) = patch.approval_responder_accounts {
+            let mut merged = current.approval_responder_accounts.clone();
+            merged.extend(responders);
+            current.approval_responder_accounts = merged;
+        }
+    });
+}
+
 fn teams_state_to_object(state: &TeamsChannelState) -> JsonObject {
     match serde_json::to_value(state) {
         Ok(Value::Object(object)) => object,
@@ -725,17 +775,8 @@ pub fn try_teams_channel(config: TeamsChannelConfig) -> Result<TeamsChannel, Box
             Ok(rebuild_teams_context(&context_config, state, Some(session)))
         })
         .deliver(
-            |payload: DeliverPayload, _ctx: ChannelContext<TeamsChannelContext>| async move {
-                // eve's teamsChannel.ts merges `payload.state.pendingApprovalCards` /
-                // `approvalResponderAccounts` onto the live adapter state here before falling
-                // through to the default projection. `adam_protocol::DeliverPayload` carries no
-                // `state` field: a caller's `ChannelRespondOptions.state` / `ChannelSendOptions.state`
-                // only reaches a *new* session, via `ChannelAddress::deliver`'s adapter-merge path
-                // (`adam-channel/src/channel_address.rs`); the existing-session branch
-                // (`SessionSendCommandResult::Accepted`) drops it entirely. So this merge is
-                // currently unreachable for the common case (answering an already-running session's
-                // pending approval). `approval_response_state_patch` still computes the intended
-                // patch and is unit-tested; see the crate's port report for detail.
+            |payload: DeliverPayload, ctx: ChannelContext<TeamsChannelContext>| async move {
+                merge_teams_approval_state(&payload, &ctx.state);
                 Ok(default_deliver_result(&payload))
             },
         )
@@ -1464,5 +1505,107 @@ mod tests {
         let activity = TeamsMessageOrInvokeActivity::Message(message_activity());
         assert!(approval_response_state_patch(&activity, Some(&auth)).is_none());
         assert!(approval_response_state_patch(&activity, None).is_none());
+    }
+
+    #[test]
+    fn deliver_merges_pending_approval_cards_with_the_live_state_winning() {
+        // `teamsChannel.ts:320-334`: `{ ...cards, ...channel.state.pendingApprovalCards }` — a
+        // card already known to the channel is never clobbered by a repeated patch entry, while a
+        // brand-new card the patch introduces is still added.
+        let state = new_state_handle(TeamsChannelState {
+            pending_approval_cards: BTreeMap::from([(
+                "r1".to_string(),
+                TeamsPendingApprovalCard {
+                    activity_id: "live-activity".into(),
+                    prompt: "live prompt".into(),
+                },
+            )]),
+            ..Default::default()
+        });
+        let payload = DeliverPayload {
+            state: Some(
+                serde_json::from_value(json!({
+                    "pendingApprovalCards": {
+                        "r1": { "activity_id": "stale-activity", "prompt": "stale prompt" },
+                        "r2": { "activity_id": "new-activity", "prompt": "new prompt" },
+                    }
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+
+        merge_teams_approval_state(&payload, &state);
+
+        let merged = read_teams_state(&state).pending_approval_cards;
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            merged["r1"].activity_id, "live-activity",
+            "the live card wins over the patch"
+        );
+        assert_eq!(
+            merged["r2"].activity_id, "new-activity",
+            "a new card from the patch is added"
+        );
+    }
+
+    #[test]
+    fn deliver_merges_approval_responder_accounts_with_the_patch_winning() {
+        // `teamsChannel.ts:320-334`: `{ ...channel.state.approvalResponderAccounts, ...responders }`
+        // — a responder the patch supplies overrides the one already on record.
+        let state = new_state_handle(TeamsChannelState {
+            approval_responder_accounts: BTreeMap::from([(
+                "r1".to_string(),
+                TeamsChannelAccount {
+                    id: "OLD_USER".into(),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        let payload = DeliverPayload {
+            state: Some(
+                serde_json::from_value(json!({
+                    "approvalResponderAccounts": {
+                        "r1": { "id": "NEW_USER" },
+                        "r2": { "id": "ANOTHER_USER" },
+                    }
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+
+        merge_teams_approval_state(&payload, &state);
+
+        let merged = read_teams_state(&state).approval_responder_accounts;
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            merged["r1"].id, "NEW_USER",
+            "the patch's responder wins over the live one"
+        );
+        assert_eq!(merged["r2"].id, "ANOTHER_USER");
+    }
+
+    #[test]
+    fn deliver_leaves_state_untouched_without_a_patch() {
+        let state = new_state_handle(TeamsChannelState {
+            pending_approval_cards: BTreeMap::from([(
+                "r1".to_string(),
+                TeamsPendingApprovalCard {
+                    activity_id: "live-activity".into(),
+                    prompt: "live prompt".into(),
+                },
+            )]),
+            ..Default::default()
+        });
+        let payload = DeliverPayload {
+            message: Some(adam_protocol::UserContent::text("hi")),
+            ..Default::default()
+        };
+
+        merge_teams_approval_state(&payload, &state);
+
+        assert_eq!(read_teams_state(&state).pending_approval_cards.len(), 1);
     }
 }
