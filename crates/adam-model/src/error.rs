@@ -1,0 +1,69 @@
+//! Model-call errors and the transient/terminal classification the harness retries on.
+
+use adam_protocol::JsonValue;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    /// The provider answered with a non-success status.
+    #[error("{provider} API error ({status}): {message}")]
+    ApiCall {
+        provider: String,
+        status: u16,
+        message: String,
+        /// Raw response body, truncated to 1000 characters.
+        body: String,
+        /// Structured error body when the provider returned JSON.
+        data: Option<JsonValue>,
+    },
+    #[error("network error talking to {provider}: {message}")]
+    Network { provider: String, message: String },
+    #[error("could not parse {provider} response: {message}")]
+    Parse { provider: String, message: String },
+    #[error("model call aborted")]
+    Aborted,
+    /// Missing keys, unknown providers, unsupported request shapes.
+    #[error("{0}")]
+    Config(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl ModelError {
+    pub fn config(message: impl Into<String>) -> Self {
+        ModelError::Config(message.into())
+    }
+    pub fn other(message: impl Into<String>) -> Self {
+        ModelError::Other(message.into())
+    }
+    pub fn status_code(&self) -> Option<u16> {
+        match self {
+            ModelError::ApiCall { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+    /// Throttles, overloads and transport failures are worth retrying.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            ModelError::ApiCall { status, .. } => is_transient_http_status(*status),
+            ModelError::Network { .. } => true,
+            _ => false,
+        }
+    }
+    /// Tags mirroring eve's semantic-error catalog: `config` for missing credentials and
+    /// unknown models, `transient` for throttles, `terminal` otherwise.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            ModelError::Config(_) => "config",
+            ModelError::ApiCall { status, .. } if *status == 401 || *status == 403 => "config",
+            error if error.is_retryable() => "transient",
+            _ => "terminal",
+        }
+    }
+}
+
+/// `408`, `429` and every `5xx` are transient upstream failures (`model-call-error.ts`).
+pub fn is_transient_http_status(status: u16) -> bool {
+    status == 408 || status == 429 || status >= 500
+}
+
+pub type ModelResult<T> = Result<T, ModelError>;

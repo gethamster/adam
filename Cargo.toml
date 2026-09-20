@@ -20,6 +20,7 @@ adam-compiler = { path = "crates/adam-compiler" }
 adam-tasks = { path = "crates/adam-tasks" }
 adam-context = { path = "crates/adam-context" }
 adam-workflow = { path = "crates/adam-workflow" }
+adam-model = { path = "crates/adam-model" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -49,6 +50,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 futures = "0.3"
 async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "macros"] }
 
 # testing

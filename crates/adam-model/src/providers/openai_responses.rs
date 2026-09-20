@@ -1,0 +1,691 @@
+//! OpenAI Responses API client (streaming).
+
+use std::collections::BTreeMap;
+
+use adam_definitions::BoxFuture;
+use adam_protocol::{
+    AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
+    ToolContentPart, UserContentPart, UserMessageContent,
+};
+use futures::StreamExt;
+use serde_json::json;
+
+use crate::error::{ModelError, ModelResult};
+use crate::http;
+use crate::model::{LanguageModel, ModelStream};
+use crate::providers::convert::{
+    file_data_url, openai_reasoning_effort, parse_tool_input, provider_option, tool_result_text,
+};
+use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
+use crate::sse::{SseEvent, sse_events};
+use crate::types::{
+    FinishReason, ModelRequest, ModelStreamPart, ModelUsage, ResponseFormat, ResponseMetadata,
+    ToolChoice, ToolSpec,
+};
+
+const PROVIDER: &str = "openai.responses";
+
+/// A direct OpenAI model on the Responses API.
+#[derive(Clone)]
+pub struct OpenAiResponsesModel {
+    model_id: String,
+    api_key: String,
+    base_url: String,
+    headers: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for OpenAiResponsesModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiResponsesModel")
+            .field("model_id", &self.model_id)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+impl OpenAiResponsesModel {
+    pub fn new(model_id: impl Into<String>, api_key: impl Into<String>) -> Self {
+        Self {
+            model_id: model_id.into(),
+            api_key: api_key.into(),
+            base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
+            headers: BTreeMap::new(),
+        }
+    }
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+
+    /// Builds the Responses API request body.
+    pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        let mut body = JsonObject::new();
+        body.insert("model".into(), json!(self.model_id));
+        if !request.system.is_empty() {
+            let instructions: Vec<&str> =
+                request.system.iter().map(|m| m.content.as_str()).collect();
+            body.insert("instructions".into(), json!(instructions.join("\n\n")));
+        }
+        body.insert(
+            "input".into(),
+            JsonValue::Array(convert_input(&request.messages)?),
+        );
+        if !request.tools.is_empty() {
+            let tools: Vec<JsonValue> = request
+                .tools
+                .iter()
+                .filter_map(|tool| match tool {
+                    ToolSpec::Function {
+                        name,
+                        description,
+                        input_schema,
+                        ..
+                    } => {
+                        let mut function = json!({
+                            "type": "function",
+                            "name": name,
+                            "parameters": input_schema,
+                            "strict": false,
+                        });
+                        if let Some(description) = description {
+                            function["description"] = json!(description);
+                        }
+                        Some(function)
+                    }
+                    ToolSpec::Provider { id, args, .. } => {
+                        id.strip_prefix("openai.").map(|tool_type| {
+                            let mut tool = json!({ "type": tool_type });
+                            for (key, value) in args {
+                                tool[key] = value.clone();
+                            }
+                            tool
+                        })
+                    }
+                })
+                .collect();
+            if !tools.is_empty() {
+                body.insert("tools".into(), JsonValue::Array(tools));
+            }
+            if let Some(choice) = &request.tool_choice {
+                let value = match choice {
+                    ToolChoice::Auto => json!("auto"),
+                    ToolChoice::None => json!("none"),
+                    ToolChoice::Required => json!("required"),
+                    ToolChoice::Tool { tool_name } => {
+                        json!({ "type": "function", "name": tool_name })
+                    }
+                };
+                body.insert("tool_choice".into(), value);
+            }
+        }
+        if let Some(max) = request.max_output_tokens {
+            body.insert("max_output_tokens".into(), json!(max));
+        }
+        if let Some(temperature) = request.temperature {
+            body.insert("temperature".into(), json!(temperature));
+        }
+        if let Some(effort) = openai_reasoning_effort(request.reasoning) {
+            body.insert(
+                "reasoning".into(),
+                json!({ "effort": effort, "summary": "auto" }),
+            );
+            body.insert("include".into(), json!(["reasoning.encrypted_content"]));
+        }
+        if let Some(ResponseFormat::Json { schema, name, .. }) = &request.response_format {
+            let format = match schema {
+                Some(schema) => json!({
+                    "type": "json_schema",
+                    "name": name.clone().unwrap_or_else(|| "response".to_string()),
+                    "schema": schema,
+                    "strict": false,
+                }),
+                None => json!({ "type": "json_object" }),
+            };
+            body.insert("text".into(), json!({ "format": format }));
+        }
+        body.insert("store".into(), json!(false));
+        body.insert("stream".into(), json!(true));
+        if let Some(options) = request.provider_namespace("openai") {
+            for (key, value) in options {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(body)
+    }
+}
+
+fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+    let mut out = Vec::new();
+    for message in messages {
+        match message {
+            ModelMessage::System { content, .. } => {
+                out.push(json!({ "role": "system", "content": content }));
+            }
+            ModelMessage::User { content, .. } => {
+                let content = match content {
+                    UserMessageContent::Text(text) => {
+                        json!([{ "type": "input_text", "text": text }])
+                    }
+                    UserMessageContent::Parts(parts) => JsonValue::Array(
+                        parts
+                            .iter()
+                            .map(convert_user_part)
+                            .collect::<ModelResult<Vec<_>>>()?,
+                    ),
+                };
+                out.push(json!({ "role": "user", "content": content }));
+            }
+            ModelMessage::Assistant { content, .. } => match content {
+                AssistantMessageContent::Text(text) => {
+                    out.push(assistant_text(text));
+                }
+                AssistantMessageContent::Parts(parts) => {
+                    for part in parts {
+                        match part {
+                            AssistantContentPart::Text { text, .. } if !text.is_empty() => {
+                                out.push(assistant_text(text));
+                            }
+                            AssistantContentPart::Reasoning {
+                                provider_options, ..
+                            } => {
+                                let encrypted = provider_option(
+                                    provider_options.as_ref(),
+                                    "openai",
+                                    "reasoningEncryptedContent",
+                                )
+                                .and_then(JsonValue::as_str);
+                                let item_id =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str);
+                                if let (Some(encrypted), Some(item_id)) = (encrypted, item_id) {
+                                    out.push(json!({
+                                        "type": "reasoning",
+                                        "id": item_id,
+                                        "encrypted_content": encrypted,
+                                        "summary": [],
+                                    }));
+                                }
+                            }
+                            AssistantContentPart::ToolCall {
+                                tool_call_id,
+                                tool_name,
+                                input,
+                                provider_executed,
+                                ..
+                            } if !provider_executed.unwrap_or(false) => {
+                                out.push(json!({
+                                    "type": "function_call",
+                                    "call_id": tool_call_id,
+                                    "name": tool_name,
+                                    "arguments": serde_json::to_string(input).unwrap_or_default(),
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            },
+            ModelMessage::Tool { content, .. } => {
+                for part in content {
+                    if let ToolContentPart::ToolResult {
+                        tool_call_id,
+                        output,
+                        ..
+                    } = part
+                    {
+                        out.push(json!({
+                            "type": "function_call_output",
+                            "call_id": tool_call_id,
+                            "output": tool_result_text(output),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn assistant_text(text: &str) -> JsonValue {
+    json!({
+        "role": "assistant",
+        "content": [{ "type": "output_text", "text": text }],
+    })
+}
+
+fn convert_user_part(part: &UserContentPart) -> ModelResult<JsonValue> {
+    Ok(match part {
+        UserContentPart::Text { text, .. } => json!({ "type": "input_text", "text": text }),
+        UserContentPart::Image {
+            image, media_type, ..
+        } => {
+            let media_type = media_type.as_deref().unwrap_or("image/png");
+            let url = file_data_url(image, media_type).ok_or_else(unsupported_file)?;
+            json!({ "type": "input_image", "image_url": url })
+        }
+        UserContentPart::File {
+            data,
+            media_type,
+            filename,
+            ..
+        } => {
+            let url = file_data_url(data, media_type).ok_or_else(unsupported_file)?;
+            json!({
+                "type": "input_file",
+                "filename": filename.clone().unwrap_or_else(|| "file".to_string()),
+                "file_data": url,
+            })
+        }
+    })
+}
+
+fn unsupported_file() -> ModelError {
+    ModelError::Config("file references must be materialized before the model call".into())
+}
+
+impl LanguageModel for OpenAiResponsesModel {
+    fn provider(&self) -> &str {
+        PROVIDER
+    }
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let body = self.build_body(&request)?;
+            let mut builder = http::client()
+                .post(format!("{}/responses", self.base_url))
+                .bearer_auth(&self.api_key)
+                .header("accept", "text/event-stream")
+                .json(&body);
+            for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                builder = builder.header(name, value);
+            }
+            let response = http::send_json(PROVIDER, builder, request.abort.as_ref()).await?;
+            let events = sse_events(http::body_stream(PROVIDER, response));
+            Ok(parse_responses_stream(events, request.abort.clone()))
+        })
+    }
+}
+
+#[derive(Default)]
+struct ResponsesState {
+    items: BTreeMap<String, Item>,
+    finished: bool,
+    finish_reason: Option<FinishReason>,
+    usage: ModelUsage,
+    metadata_sent: bool,
+}
+
+enum Item {
+    Message {
+        text_id: String,
+        open: bool,
+    },
+    Reasoning {
+        id: String,
+        open: bool,
+    },
+    FunctionCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+}
+
+/// Turns Responses API SSE events into stream parts.
+pub fn parse_responses_stream<S>(
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
+{
+    let started =
+        futures::stream::once(async { Ok(ModelStreamPart::StreamStart { warnings: vec![] }) });
+    let parts = futures::stream::unfold(
+        (
+            Box::pin(events),
+            ResponsesState::default(),
+            std::collections::VecDeque::new(),
+        ),
+        move |(mut events, mut state, mut queue)| {
+            let abort = abort.clone();
+            async move {
+                loop {
+                    if let Some(part) = queue.pop_front() {
+                        return Some((part, (events, state, queue)));
+                    }
+                    if state.finished {
+                        return None;
+                    }
+                    if abort.as_ref().is_some_and(|token| token.is_cancelled()) {
+                        state.finished = true;
+                        return Some((Err(ModelError::Aborted), (events, state, queue)));
+                    }
+                    match events.next().await {
+                        Some(Ok(event)) => match handle_event(&mut state, &event) {
+                            Ok(parts) => queue.extend(parts.into_iter().map(Ok)),
+                            Err(error) => {
+                                state.finished = true;
+                                return Some((Err(error), (events, state, queue)));
+                            }
+                        },
+                        Some(Err(error)) => {
+                            state.finished = true;
+                            return Some((Err(error), (events, state, queue)));
+                        }
+                        None => {
+                            state.finished = true;
+                            queue.push_back(Ok(ModelStreamPart::Finish {
+                                finish_reason: state.finish_reason.unwrap_or(FinishReason::Unknown),
+                                usage: state.usage,
+                                provider_metadata: None,
+                            }));
+                        }
+                    }
+                }
+            }
+        },
+    );
+    Box::pin(started.chain(parts))
+}
+
+fn parse_error(message: impl Into<String>) -> ModelError {
+    ModelError::Parse {
+        provider: PROVIDER.to_string(),
+        message: message.into(),
+    }
+}
+
+fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec<ModelStreamPart>> {
+    let data = event.data.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(vec![]);
+    }
+    let value: JsonValue = serde_json::from_str(data).map_err(|e| parse_error(e.to_string()))?;
+    let event_type = value["type"]
+        .as_str()
+        .or(event.event.as_deref())
+        .unwrap_or("");
+    let mut parts = Vec::new();
+    match event_type {
+        "response.created" | "response.in_progress" => {
+            if !state.metadata_sent {
+                state.metadata_sent = true;
+                let response = &value["response"];
+                parts.push(ModelStreamPart::ResponseMetadata(ResponseMetadata {
+                    id: response["id"].as_str().map(str::to_string),
+                    model_id: response["model"].as_str().map(str::to_string),
+                    timestamp: response["created_at"].as_u64().map(|t| t.to_string()),
+                }));
+            }
+        }
+        "response.output_item.added" => {
+            let item = &value["item"];
+            let id = item["id"].as_str().unwrap_or("").to_string();
+            match item["type"].as_str().unwrap_or("") {
+                "message" => {
+                    let text_id = format!("text_{id}");
+                    state.items.insert(
+                        id,
+                        Item::Message {
+                            text_id: text_id.clone(),
+                            open: true,
+                        },
+                    );
+                    parts.push(ModelStreamPart::TextStart {
+                        id: text_id,
+                        provider_metadata: None,
+                    });
+                }
+                "reasoning" => {
+                    let reasoning_id = format!("reasoning_{id}");
+                    state.items.insert(
+                        id,
+                        Item::Reasoning {
+                            id: reasoning_id.clone(),
+                            open: true,
+                        },
+                    );
+                    parts.push(ModelStreamPart::ReasoningStart {
+                        id: reasoning_id,
+                        provider_metadata: None,
+                    });
+                }
+                "function_call" => {
+                    let call_id = item["call_id"].as_str().unwrap_or("").to_string();
+                    let name = item["name"].as_str().unwrap_or("").to_string();
+                    state.items.insert(
+                        id,
+                        Item::FunctionCall {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            arguments: item["arguments"].as_str().unwrap_or("").to_string(),
+                        },
+                    );
+                    parts.push(ModelStreamPart::ToolInputStart {
+                        id: call_id,
+                        tool_name: name,
+                        provider_executed: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+        "response.output_text.delta" => {
+            let item_id = value["item_id"].as_str().unwrap_or("");
+            if let Some(Item::Message { text_id, .. }) = state.items.get(item_id) {
+                parts.push(ModelStreamPart::TextDelta {
+                    id: text_id.clone(),
+                    delta: value["delta"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            let item_id = value["item_id"].as_str().unwrap_or("");
+            if let Some(Item::Reasoning { id, .. }) = state.items.get(item_id) {
+                parts.push(ModelStreamPart::ReasoningDelta {
+                    id: id.clone(),
+                    delta: value["delta"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+        "response.function_call_arguments.delta" => {
+            let item_id = value["item_id"].as_str().unwrap_or("");
+            if let Some(Item::FunctionCall {
+                call_id, arguments, ..
+            }) = state.items.get_mut(item_id)
+            {
+                let delta = value["delta"].as_str().unwrap_or("");
+                arguments.push_str(delta);
+                parts.push(ModelStreamPart::ToolInputDelta {
+                    id: call_id.clone(),
+                    delta: delta.to_string(),
+                });
+            }
+        }
+        "response.output_item.done" => {
+            let item = &value["item"];
+            let id = item["id"].as_str().unwrap_or("");
+            match state.items.remove(id) {
+                Some(Item::Message { text_id, open }) => {
+                    if open {
+                        parts.push(ModelStreamPart::TextEnd {
+                            id: text_id,
+                            provider_metadata: None,
+                        });
+                    }
+                }
+                Some(Item::Reasoning {
+                    id: reasoning_id,
+                    open,
+                }) => {
+                    if open {
+                        let mut metadata = json!({ "openai": { "itemId": id } });
+                        if let Some(encrypted) = item["encrypted_content"].as_str() {
+                            metadata["openai"]["reasoningEncryptedContent"] = json!(encrypted);
+                        }
+                        parts.push(ModelStreamPart::ReasoningEnd {
+                            id: reasoning_id,
+                            provider_metadata: metadata.as_object().cloned(),
+                        });
+                    }
+                }
+                Some(Item::FunctionCall {
+                    call_id,
+                    name,
+                    mut arguments,
+                }) => {
+                    if let Some(final_arguments) = item["arguments"].as_str() {
+                        arguments = final_arguments.to_string();
+                    }
+                    parts.push(ModelStreamPart::ToolInputEnd {
+                        id: call_id.clone(),
+                    });
+                    let (input, invalid) = parse_tool_input(&arguments);
+                    parts.push(ModelStreamPart::ToolCall {
+                        tool_call_id: call_id,
+                        tool_name: name,
+                        input,
+                        raw_input: arguments,
+                        provider_executed: false,
+                        invalid,
+                        provider_metadata: None,
+                    });
+                }
+                None => {
+                    if item["type"] == "web_search_call" {
+                        parts.push(ModelStreamPart::ToolCall {
+                            tool_call_id: id.to_string(),
+                            tool_name: "web_search".into(),
+                            input: item["action"].clone(),
+                            raw_input: item["action"].to_string(),
+                            provider_executed: true,
+                            invalid: None,
+                            provider_metadata: None,
+                        });
+                    }
+                }
+            }
+        }
+        "response.completed" | "response.incomplete" | "response.failed" => {
+            let response = &value["response"];
+            if let Some(usage) = response.get("usage").filter(|u| u.is_object()) {
+                let input = usage["input_tokens"].as_u64().unwrap_or(0);
+                let cached = usage["input_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(input);
+                state.usage = ModelUsage {
+                    input_tokens: input - cached,
+                    cache_read_tokens: cached,
+                    cache_write_tokens: 0,
+                    output_tokens: usage["output_tokens"].as_u64().unwrap_or(0),
+                    reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"]
+                        .as_u64()
+                        .unwrap_or(0),
+                };
+            }
+            let had_tool_calls = state.finish_reason == Some(FinishReason::ToolCalls);
+            state.finish_reason = Some(match event_type {
+                "response.failed" => FinishReason::Error,
+                "response.incomplete" => match response["incomplete_details"]["reason"].as_str() {
+                    Some("max_output_tokens") => FinishReason::Length,
+                    Some("content_filter") => FinishReason::ContentFilter,
+                    _ => FinishReason::Other,
+                },
+                _ if had_tool_calls => FinishReason::ToolCalls,
+                _ => FinishReason::Stop,
+            });
+            if event_type == "response.failed" {
+                let message = response["error"]["message"]
+                    .as_str()
+                    .unwrap_or("OpenAI response failed")
+                    .to_string();
+                return Err(ModelError::Other(message));
+            }
+            state.finished = true;
+            parts.push(ModelStreamPart::Finish {
+                finish_reason: state.finish_reason.unwrap_or(FinishReason::Unknown),
+                usage: state.usage,
+                provider_metadata: None,
+            });
+        }
+        "error" => {
+            let message = value["message"]
+                .as_str()
+                .or_else(|| value["error"]["message"].as_str())
+                .unwrap_or("OpenAI stream error")
+                .to_string();
+            return Err(ModelError::Other(message));
+        }
+        _ => {}
+    }
+    if matches!(event_type, "response.output_item.added")
+        && value["item"]["type"] == "function_call"
+    {
+        state.finish_reason = Some(FinishReason::ToolCalls);
+    }
+    Ok(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::collect_stream;
+    use crate::sse::SseParser;
+    use crate::types::GeneratedPart;
+
+    #[test]
+    fn builds_body() {
+        let model = OpenAiResponsesModel::new("gpt-5.6", "k");
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+        request.reasoning = Some(adam_definitions::agent::Reasoning::Medium);
+        let body = model.build_body(&request).unwrap();
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["store"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn parses_stream() {
+        let raw = concat!(
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5.6\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Hey\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_9\",\"name\":\"bash\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"command\\\":\\\"pwd\\\"}\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_9\",\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":20,\"output_tokens\":6,\"input_tokens_details\":{\"cached_tokens\":5},\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n",
+        );
+        let mut parser = SseParser::new();
+        let events = parser.feed(raw.as_bytes());
+        let stream =
+            parse_responses_stream(futures::stream::iter(events.into_iter().map(Ok)), None);
+        let result = collect_stream(stream).await.unwrap();
+        assert_eq!(result.text(), "Hey");
+        assert_eq!(result.finish_reason, Some(FinishReason::ToolCalls));
+        assert_eq!(result.usage.input_tokens, 15);
+        assert_eq!(result.usage.reasoning_tokens, 2);
+        match result.tool_calls().next().unwrap() {
+            GeneratedPart::ToolCall {
+                tool_call_id,
+                input,
+                ..
+            } => {
+                assert_eq!(tool_call_id, "call_9");
+                assert_eq!(input, &json!({"command": "pwd"}));
+            }
+            _ => panic!(),
+        }
+    }
+}

@@ -1,0 +1,420 @@
+//! Resolving model references into live clients (`runtime/agent/resolve-model.ts`,
+//! `internal/model-auth/transport.ts`).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
+
+use adam_compiler::manifest::CompiledRuntimeModelReference;
+use adam_context::{
+    RuntimeModelReference, context_key, get_effective_model_selection, load_context,
+};
+use adam_definitions::BoxFuture;
+use adam_definitions::agent::{ModelApi, ModelInstance, ModelRouting};
+use parking_lot::RwLock;
+
+use crate::bootstrap::{BOOTSTRAP_RUNTIME_MODEL_ID, BootstrapModel};
+use crate::error::{ModelError, ModelResult};
+use crate::mock::{MOCK_DEFAULT_PROVIDER, MockModel};
+use crate::model::SharedModel;
+use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
+use crate::providers::{AnthropicModel, GatewayModel, OpenAiChatModel, OpenAiResponsesModel};
+
+/// Context key name under which the runtime binds the model resolver.
+pub const MODEL_RESOLVER_KEY_NAME: &str = adam_context::MODEL_RESOLVER_KEY_NAME;
+
+context_key!(
+    transient
+    /// The resolver the runtime bound for this step; never serialized.
+    pub static MODEL_RESOLVER_KEY: Arc<dyn ModelResolver> = MODEL_RESOLVER_KEY_NAME
+);
+
+/// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
+pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
+pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub const AI_GATEWAY_API_KEY_ENV: &str = "AI_GATEWAY_API_KEY";
+/// Overrides the OpenAI-compatible gateway root (`https://ai-gateway.vercel.sh/v1`).
+pub const GATEWAY_BASE_URL_ENV: &str = "ADAM_GATEWAY_URL";
+/// `1` routes every authored model to the deterministic mock adapter (`EVE_MOCK_AUTHORED_MODELS`).
+pub const MOCK_AUTHORED_MODELS_ENV: &str = "EVE_MOCK_AUTHORED_MODELS";
+
+/// Resolves runtime model references into live clients.
+pub trait ModelResolver: Send + Sync {
+    /// Resolves a prepared reference; `instance` is the live provider instance for source-backed
+    /// (`ModelInstance`) models.
+    fn resolve(
+        &self,
+        reference: &RuntimeModelReference,
+        instance: Option<&ModelInstance>,
+    ) -> BoxFuture<'_, ModelResult<SharedModel>>;
+    /// Resolves a bare gateway-style id.
+    fn resolve_id(&self, id: &str) -> BoxFuture<'_, ModelResult<SharedModel>>;
+}
+
+/// Reads a gateway-style reference for a plain id.
+pub fn reference_for_id(id: &str) -> RuntimeModelReference {
+    RuntimeModelReference {
+        model: CompiledRuntimeModelReference {
+            id: id.to_string(),
+            routing: ModelRouting::Gateway {
+                target: id.split('/').next().unwrap_or("").to_string(),
+                byok: None,
+            },
+            context_window_tokens: None,
+            max_output_tokens: None,
+            provider_options: None,
+            source: None,
+        },
+        reasoning: None,
+    }
+}
+
+/// Resolves the session's effective model through the ambient context.
+pub async fn resolve_effective_model(resolver: &dyn ModelResolver) -> ModelResult<SharedModel> {
+    let selection = {
+        let ctx = load_context().map_err(|error| ModelError::config(error.to_string()))?;
+        let guard = ctx.lock();
+        get_effective_model_selection(&*guard)
+            .map_err(|error| ModelError::config(error.to_string()))?
+    };
+    let Some(selection) = selection else {
+        return Err(ModelError::config(
+            "No effective model is selected for this session; a dynamic model resolver must select one first.",
+        ));
+    };
+    resolver
+        .resolve(&selection.reference, selection.model.as_ref())
+        .await
+}
+
+type MockRegistry = RwLock<BTreeMap<String, MockModel>>;
+static MOCK_MODELS: LazyLock<MockRegistry> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// Registers a mock model under `name` so `ModelInstance { provider: "eve-mock", model_id: name }`
+/// resolves to it (the closure-carrying `mockModel()` value cannot cross the manifest boundary).
+pub fn register_mock_model(name: impl Into<String>, model: MockModel) {
+    MOCK_MODELS.write().insert(name.into(), model);
+}
+
+/// The registered mock model, if any.
+pub fn registered_mock_model(name: &str) -> Option<MockModel> {
+    MOCK_MODELS.read().get(name).cloned()
+}
+
+/// Process-environment credentials.
+#[derive(Clone, Debug, Default)]
+pub struct EnvCredentials {
+    pub openai_api_key: Option<String>,
+    pub anthropic_api_key: Option<String>,
+    pub gateway_api_key: Option<String>,
+    pub gateway_base_url: Option<String>,
+    pub mock_authored_models: bool,
+    /// Every other variable, for `api_key_env` lookups on custom instances.
+    pub extra: BTreeMap<String, String>,
+}
+
+impl EnvCredentials {
+    /// Reads the process environment.
+    pub fn from_env() -> Self {
+        let read = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self {
+            openai_api_key: read(OPENAI_API_KEY_ENV),
+            anthropic_api_key: read(ANTHROPIC_API_KEY_ENV),
+            gateway_api_key: read(AI_GATEWAY_API_KEY_ENV),
+            gateway_base_url: read(GATEWAY_BASE_URL_ENV),
+            mock_authored_models: read(MOCK_AUTHORED_MODELS_ENV).as_deref() == Some("1")
+                || read("NODE_ENV").as_deref() == Some("test"),
+            extra: std::env::vars().collect(),
+        }
+    }
+    fn var(&self, name: &str) -> Option<String> {
+        match name {
+            OPENAI_API_KEY_ENV => self.openai_api_key.clone(),
+            ANTHROPIC_API_KEY_ENV => self.anthropic_api_key.clone(),
+            AI_GATEWAY_API_KEY_ENV => self.gateway_api_key.clone(),
+            _ => self
+                .extra
+                .get(name)
+                .cloned()
+                .filter(|v| !v.trim().is_empty()),
+        }
+    }
+}
+
+/// The default resolver: bare ids go through the gateway when a gateway key exists, otherwise
+/// directly to the provider whose key is set; instances go to their provider.
+#[derive(Clone, Debug)]
+pub struct DefaultModelResolver {
+    credentials: EnvCredentials,
+}
+
+impl Default for DefaultModelResolver {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl DefaultModelResolver {
+    pub fn from_env() -> Self {
+        Self::new(EnvCredentials::from_env())
+    }
+    pub fn new(credentials: EnvCredentials) -> Self {
+        Self { credentials }
+    }
+
+    fn gateway_base_url(&self) -> String {
+        self.credentials
+            .gateway_base_url
+            .clone()
+            .unwrap_or_else(|| AI_GATEWAY_OPENAI_COMPAT_URL.to_string())
+    }
+
+    fn missing_key(&self, provider: &str, env: &str) -> ModelError {
+        ModelError::config(format!(
+            "Set {env} in the server environment to use {provider} models, or connect with `adam dev` /login."
+        ))
+    }
+
+    /// Resolves a bare `provider/model` id.
+    pub fn resolve_gateway_id(&self, id: &str) -> ModelResult<SharedModel> {
+        if id == BOOTSTRAP_RUNTIME_MODEL_ID {
+            return Ok(Arc::new(BootstrapModel));
+        }
+        if self.credentials.mock_authored_models {
+            return Ok(Arc::new(mock_authored_model(id)));
+        }
+        let (provider, model_id) = id.split_once('/').unwrap_or(("", id));
+        if let Some(key) = &self.credentials.gateway_api_key {
+            return Ok(Arc::new(GatewayModel::new(
+                id,
+                key,
+                self.gateway_base_url(),
+            )));
+        }
+        match provider {
+            "anthropic" => match &self.credentials.anthropic_api_key {
+                Some(key) => Ok(Arc::new(AnthropicModel::new(model_id, key))),
+                None => Err(self.missing_key("Anthropic", ANTHROPIC_API_KEY_ENV)),
+            },
+            "openai" => match &self.credentials.openai_api_key {
+                Some(key) => Ok(Arc::new(OpenAiResponsesModel::new(model_id, key))),
+                None => Err(self.missing_key("OpenAI", OPENAI_API_KEY_ENV)),
+            },
+            _ => Err(ModelError::config(format!(
+                "Model \"{id}\" routes through an AI gateway. Set {AI_GATEWAY_API_KEY_ENV} (and optionally {GATEWAY_BASE_URL_ENV}) in the server environment."
+            ))),
+        }
+    }
+
+    /// Resolves a direct provider instance.
+    pub fn resolve_instance(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
+        if self.credentials.mock_authored_models && instance.provider != MOCK_DEFAULT_PROVIDER {
+            return Ok(Arc::new(mock_authored_model(&format!(
+                "{}/{}",
+                instance.provider, instance.model_id
+            ))));
+        }
+        let key = |default_env: &str| -> ModelResult<String> {
+            let env = instance.api_key_env.as_deref().unwrap_or(default_env);
+            self.credentials
+                .var(env)
+                .ok_or_else(|| self.missing_key(&instance.provider, env))
+        };
+        let provider = instance.provider.split('.').next().unwrap_or("");
+        Ok(match provider {
+            MOCK_DEFAULT_PROVIDER => Arc::new(registered_mock_model(&instance.model_id).ok_or_else(|| {
+                ModelError::config(format!(
+                    "No mock model named \"{}\" is registered. Call adam_model::register_mock_model() before the session starts.",
+                    instance.model_id
+                ))
+            })?),
+            "anthropic" => {
+                let mut model = AnthropicModel::new(&instance.model_id, key(ANTHROPIC_API_KEY_ENV)?);
+                if let Some(base_url) = &instance.base_url {
+                    model = model.with_base_url(base_url);
+                }
+                Arc::new(model)
+            }
+            "openai" => {
+                let api_key = key(OPENAI_API_KEY_ENV)?;
+                match instance.api.unwrap_or(ModelApi::Responses) {
+                    ModelApi::ChatCompletions => {
+                        let mut model = OpenAiChatModel::new(&instance.model_id, api_key);
+                        if let Some(base_url) = &instance.base_url {
+                            model = model.with_base_url(base_url);
+                        }
+                        Arc::new(model)
+                    }
+                    _ => {
+                        let mut model = OpenAiResponsesModel::new(&instance.model_id, api_key);
+                        if let Some(base_url) = &instance.base_url {
+                            model = model.with_base_url(base_url);
+                        }
+                        Arc::new(model)
+                    }
+                }
+            }
+            "codex" | "chatgpt" => {
+                return Err(ModelError::config(
+                    "ChatGPT subscription models require the local `adam dev` login, which is not available in this build.",
+                ));
+            }
+            "gateway" => {
+                let api_key = key(AI_GATEWAY_API_KEY_ENV)?;
+                let base_url = instance
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| self.gateway_base_url());
+                Arc::new(GatewayModel::new(&instance.model_id, api_key, base_url))
+            }
+            "ollama" => {
+                let base_url = instance
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| "http://localhost:11434/v1".to_string());
+                Arc::new(
+                    OpenAiChatModel::new(&instance.model_id, "ollama")
+                        .with_base_url(base_url)
+                        .with_provider("ollama.chat", "ollama"),
+                )
+            }
+            other => {
+                let Some(base_url) = &instance.base_url else {
+                    return Err(ModelError::config(format!(
+                        "Model provider \"{other}\" needs a base URL for its OpenAI-compatible endpoint."
+                    )));
+                };
+                let api_key = instance
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|env| self.credentials.var(env))
+                    .unwrap_or_default();
+                Arc::new(
+                    OpenAiChatModel::new(&instance.model_id, api_key)
+                        .with_base_url(base_url)
+                        .with_provider(format!("{other}.chat"), other),
+                )
+            }
+        })
+    }
+}
+
+/// The deterministic stand-in for authored models under the test seam. The full heuristic
+/// adapter (`mock-model-adapter.ts`) ships with the eval tier; until then it echoes input.
+fn mock_authored_model(id: &str) -> MockModel {
+    MockModel::respond(|request| {
+        format!(
+            "Mock reply: {}",
+            request
+                .last_user_message
+                .unwrap_or_else(|| "Hello from eve".to_string())
+        )
+    })
+    .with_model_id(id)
+    .with_provider("eve-runtime-mock")
+}
+
+impl ModelResolver for DefaultModelResolver {
+    fn resolve(
+        &self,
+        reference: &RuntimeModelReference,
+        instance: Option<&ModelInstance>,
+    ) -> BoxFuture<'_, ModelResult<SharedModel>> {
+        let reference = reference.clone();
+        let instance = instance.cloned();
+        Box::pin(async move {
+            if let Some(instance) = &instance {
+                return self.resolve_instance(instance);
+            }
+            match &reference.model.routing {
+                ModelRouting::Gateway { .. } => self.resolve_gateway_id(reference.id()),
+                ModelRouting::External { provider } => {
+                    if reference.model.source.is_some() {
+                        return Err(ModelError::config(format!(
+                            "Expected a live provider instance to resolve the authored runtime model \"{}\".",
+                            reference.id()
+                        )));
+                    }
+                    let model_id = reference
+                        .id()
+                        .split_once('/')
+                        .map(|(_, id)| id)
+                        .unwrap_or(reference.id());
+                    self.resolve_instance(&ModelInstance {
+                        provider: provider.clone(),
+                        model_id: model_id.to_string(),
+                        base_url: None,
+                        api_key_env: None,
+                        api: None,
+                        provider_options: None,
+                    })
+                }
+            }
+        })
+    }
+
+    fn resolve_id(&self, id: &str) -> BoxFuture<'_, ModelResult<SharedModel>> {
+        let id = id.to_string();
+        Box::pin(async move { self.resolve_gateway_id(&id) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolver(credentials: EnvCredentials) -> DefaultModelResolver {
+        DefaultModelResolver::new(credentials)
+    }
+
+    #[test]
+    fn prefers_gateway_when_keyed() {
+        let model = resolver(EnvCredentials {
+            gateway_api_key: Some("g".into()),
+            anthropic_api_key: Some("a".into()),
+            ..Default::default()
+        })
+        .resolve_gateway_id("anthropic/claude-sonnet-5")
+        .unwrap();
+        assert_eq!(model.provider(), "gateway");
+        assert_eq!(model.model_id(), "anthropic/claude-sonnet-5");
+    }
+
+    #[test]
+    fn falls_back_to_direct_providers() {
+        let model = resolver(EnvCredentials {
+            anthropic_api_key: Some("a".into()),
+            ..Default::default()
+        })
+        .resolve_gateway_id("anthropic/claude-sonnet-5")
+        .unwrap();
+        assert_eq!(model.provider(), "anthropic.messages");
+        assert_eq!(model.model_id(), "claude-sonnet-5");
+        let error = resolver(EnvCredentials::default())
+            .resolve_gateway_id("openai/gpt-5.6")
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(error.tag(), "config");
+        assert!(error.to_string().contains(OPENAI_API_KEY_ENV));
+    }
+
+    #[test]
+    fn resolves_bootstrap_and_mock() {
+        let bootstrap = resolver(EnvCredentials::default())
+            .resolve_gateway_id(BOOTSTRAP_RUNTIME_MODEL_ID)
+            .unwrap();
+        assert_eq!(bootstrap.provider(), "eve-bootstrap");
+        register_mock_model("unit", MockModel::text("hi"));
+        let instance = ModelInstance {
+            provider: "eve-mock".into(),
+            model_id: "unit".into(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        };
+        let mock = resolver(EnvCredentials::default())
+            .resolve_instance(&instance)
+            .unwrap();
+        assert!(mock.is_mock());
+    }
+}

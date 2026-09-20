@@ -1,0 +1,531 @@
+//! Deterministic mock model for eval fixtures (`evals/mock-model.ts`).
+
+use std::sync::Arc;
+
+use adam_definitions::{BoxError, BoxFuture};
+use adam_protocol::{
+    AssistantContentPart, AssistantMessageContent, JsonValue, ModelMessage, ToolContentPart,
+    ToolResultOutput, UserContentPart, UserMessageContent,
+};
+use parking_lot::Mutex;
+
+use crate::error::{ModelError, ModelResult};
+use crate::model::{LanguageModel, ModelStream};
+use crate::providers::convert::{tool_result_is_error, tool_result_text};
+use crate::types::{
+    FinishReason, ModelRequest, ModelStreamPart, ModelUsage, ResponseMetadata, ToolSpec,
+};
+use crate::usage::estimate_token_count;
+
+pub const MOCK_DEFAULT_MODEL_ID: &str = "model";
+pub const MOCK_DEFAULT_PROVIDER: &str = "eve-mock";
+pub const MOCK_DEFAULT_RESPONSE: &str = "Mock response";
+/// Fixed response timestamp (`2026-01-01T00:00:00.000Z`).
+pub const MOCK_RESPONSE_TIMESTAMP: &str = "2026-01-01T00:00:00.000Z";
+/// Label of the framework-injected `[Agents]` announcement (`subagents/handles/prompt.ts`).
+pub const AGENTS_SNIPPET_LABEL: &str = "[Agents]";
+/// Label of the framework-injected pending-approval notice (`harness/hitl/approval-prompt.ts`).
+pub const PENDING_APPROVALS_LABEL: &str = "[Pending approvals]";
+
+/// A text-only view of one message passed to a mock model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockModelMessage {
+    pub role: String,
+    pub text: String,
+}
+
+/// A tool available to a mock model call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MockModelTool {
+    pub name: String,
+    pub description: Option<String>,
+    pub input_schema: Option<JsonValue>,
+}
+
+/// A completed tool call present in the model prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MockModelToolResult {
+    pub id: String,
+    pub name: String,
+    pub output: JsonValue,
+    pub is_error: bool,
+}
+
+/// Normalized input supplied to a [`MockModelResponder`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MockModelRequest {
+    pub messages: Vec<MockModelMessage>,
+    pub user_messages: Vec<String>,
+    pub last_user_message: Option<String>,
+    pub user_message_count: usize,
+    pub tools: Vec<MockModelTool>,
+    pub tool_results: Vec<MockModelToolResult>,
+}
+
+/// One tool call emitted by a mock model response.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MockModelToolCall {
+    pub name: String,
+    pub input: Option<JsonValue>,
+    pub id: Option<String>,
+}
+
+impl MockModelToolCall {
+    pub fn new(name: impl Into<String>, input: JsonValue) -> Self {
+        Self {
+            name: name.into(),
+            input: Some(input),
+            id: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MockModelUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+/// Advanced response shape for text, tool calls, and explicit token usage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MockModelResponse {
+    pub text: Option<String>,
+    pub tool_calls: Vec<MockModelToolCall>,
+    pub usage: Option<MockModelUsage>,
+}
+
+impl From<&str> for MockModelResponse {
+    fn from(value: &str) -> Self {
+        MockModelResponse {
+            text: Some(value.to_string()),
+            ..Default::default()
+        }
+    }
+}
+impl From<String> for MockModelResponse {
+    fn from(value: String) -> Self {
+        MockModelResponse {
+            text: Some(value),
+            ..Default::default()
+        }
+    }
+}
+
+/// Produces the next deterministic mock-model response.
+pub type MockModelResponder = Arc<
+    dyn Fn(MockModelRequest) -> BoxFuture<'static, Result<MockModelResponse, BoxError>>
+        + Send
+        + Sync,
+>;
+
+/// A deterministic local language model for eval fixtures.
+#[derive(Clone)]
+pub struct MockModel {
+    model_id: String,
+    provider: String,
+    respond: MockModelResponder,
+    calls: Arc<Mutex<Vec<MockModelRequest>>>,
+}
+
+impl std::fmt::Debug for MockModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockModel")
+            .field("model_id", &self.model_id)
+            .field("provider", &self.provider)
+            .finish()
+    }
+}
+
+impl Default for MockModel {
+    fn default() -> Self {
+        Self::text(MOCK_DEFAULT_RESPONSE)
+    }
+}
+
+impl MockModel {
+    /// A static reply (`mockModel("...")`).
+    pub fn text(reply: impl Into<String>) -> Self {
+        let reply = reply.into();
+        Self::respond(move |_| MockModelResponse::from(reply.clone()))
+    }
+
+    /// A prompt-aware synchronous responder.
+    pub fn respond<R>(respond: impl Fn(MockModelRequest) -> R + Send + Sync + 'static) -> Self
+    where
+        R: Into<MockModelResponse>,
+    {
+        let respond = Arc::new(respond);
+        Self::respond_async(move |request| {
+            let respond = Arc::clone(&respond);
+            Box::pin(async move { Ok(respond(request).into()) })
+        })
+    }
+
+    /// An async responder that may fail.
+    pub fn respond_async(
+        respond: impl Fn(MockModelRequest) -> BoxFuture<'static, Result<MockModelResponse, BoxError>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            model_id: MOCK_DEFAULT_MODEL_ID.to_string(),
+            provider: MOCK_DEFAULT_PROVIDER.to_string(),
+            respond: Arc::new(respond),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn with_model_id(mut self, model_id: impl Into<String>) -> Self {
+        self.model_id = model_id.into();
+        self
+    }
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = provider.into();
+        self
+    }
+
+    /// Every request this model has answered, in order.
+    pub fn calls(&self) -> Vec<MockModelRequest> {
+        self.calls.lock().clone()
+    }
+}
+
+/// True when text is framework scaffolding rather than authored input.
+pub fn is_framework_scaffolding(message: &str) -> bool {
+    let text = message.trim();
+    text.starts_with(AGENTS_SNIPPET_LABEL) || text.starts_with(PENDING_APPROVALS_LABEL)
+}
+
+/// True when the text is a framework-injected `[Agents]` announcement.
+pub fn is_agents_announcement_text(text: &str) -> bool {
+    text.starts_with(AGENTS_SNIPPET_LABEL)
+}
+
+/// Extracts all text from one history message (text and reasoning parts, tool results as text).
+pub fn extract_message_text(message: &ModelMessage) -> String {
+    match message {
+        ModelMessage::System { content, .. } => content.clone(),
+        ModelMessage::User { content, .. } => match content {
+            UserMessageContent::Text(text) => text.clone(),
+            UserMessageContent::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    UserContentPart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        },
+        ModelMessage::Assistant { content, .. } => match content {
+            AssistantMessageContent::Text(text) => text.clone(),
+            AssistantMessageContent::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    AssistantContentPart::Text { text, .. }
+                    | AssistantContentPart::Reasoning { text, .. } => Some(text.clone()),
+                    AssistantContentPart::ToolResult { output, .. } => {
+                        Some(format_value(&normalize_tool_output(output)))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        },
+        ModelMessage::Tool { content, .. } => content
+            .iter()
+            .filter_map(|part| match part {
+                ToolContentPart::ToolResult { output, .. } => {
+                    Some(format_value(&normalize_tool_output(output)))
+                }
+                ToolContentPart::ToolApprovalResponse { .. } => None,
+            })
+            .collect(),
+    }
+}
+
+fn normalize_tool_output(output: &ToolResultOutput) -> JsonValue {
+    match output {
+        ToolResultOutput::Json { value } | ToolResultOutput::ErrorJson { value } => value.clone(),
+        ToolResultOutput::Content { value } => {
+            serde_json::to_value(value).unwrap_or(JsonValue::Null)
+        }
+        other => JsonValue::String(tool_result_text(other)),
+    }
+}
+
+fn format_value(value: &JsonValue) -> String {
+    match value {
+        JsonValue::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// Builds the responder-facing request from a model request.
+pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
+    let mut messages: Vec<MockModelMessage> = request
+        .system
+        .iter()
+        .map(|system| MockModelMessage {
+            role: "system".into(),
+            text: system.content.clone(),
+        })
+        .collect();
+    messages.extend(request.messages.iter().map(|message| MockModelMessage {
+        role: message.role().to_string(),
+        text: extract_message_text(message),
+    }));
+    let user_messages: Vec<String> = messages
+        .iter()
+        .filter(|message| message.role == "user")
+        .map(|message| message.text.clone())
+        .filter(|text| !is_framework_scaffolding(text))
+        .collect();
+    MockModelRequest {
+        last_user_message: user_messages.last().cloned(),
+        user_message_count: user_messages.len(),
+        user_messages,
+        tool_results: extract_tool_results(request),
+        tools: request
+            .tools
+            .iter()
+            .map(|tool| match tool {
+                ToolSpec::Function {
+                    name,
+                    description,
+                    input_schema,
+                    ..
+                } => MockModelTool {
+                    name: name.clone(),
+                    description: description.clone(),
+                    input_schema: Some(JsonValue::Object(input_schema.clone())),
+                },
+                ToolSpec::Provider { name, .. } => MockModelTool {
+                    name: name.clone(),
+                    description: None,
+                    input_schema: None,
+                },
+            })
+            .collect(),
+        messages,
+    }
+}
+
+fn extract_tool_results(request: &ModelRequest) -> Vec<MockModelToolResult> {
+    let mut results = Vec::new();
+    for message in &request.messages {
+        match message {
+            ModelMessage::Tool { content, .. } => {
+                for part in content {
+                    if let ToolContentPart::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        output,
+                        ..
+                    } = part
+                    {
+                        results.push(MockModelToolResult {
+                            id: tool_call_id.clone(),
+                            name: tool_name.clone(),
+                            output: normalize_tool_output(output),
+                            is_error: tool_result_is_error(output),
+                        });
+                    }
+                }
+            }
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(parts),
+                ..
+            } => {
+                for part in parts {
+                    if let AssistantContentPart::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        output,
+                        ..
+                    } = part
+                    {
+                        results.push(MockModelToolResult {
+                            id: tool_call_id.clone(),
+                            name: tool_name.clone(),
+                            output: normalize_tool_output(output),
+                            is_error: tool_result_is_error(output),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    results
+}
+
+/// Renders a mock response as the stream parts a real provider would emit.
+pub fn mock_response_parts(
+    response: &MockModelResponse,
+    request: &ModelRequest,
+    model_id: &str,
+) -> ModelResult<Vec<ModelStreamPart>> {
+    if response.text.is_none() && response.tool_calls.is_empty() {
+        return Err(ModelError::Other(
+            "mockModel responders must return text or at least one item in \"toolCalls\"."
+                .to_string(),
+        ));
+    }
+    let user_count = request
+        .messages
+        .iter()
+        .filter(|message| matches!(message, ModelMessage::User { .. }))
+        .count();
+    let result_count = extract_tool_results(request).len();
+    let mut parts = vec![
+        ModelStreamPart::StreamStart { warnings: vec![] },
+        ModelStreamPart::ResponseMetadata(ResponseMetadata {
+            id: Some(format!("mock-response-{user_count}-{result_count}")),
+            model_id: Some(model_id.to_string()),
+            timestamp: Some(MOCK_RESPONSE_TIMESTAMP.to_string()),
+        }),
+    ];
+    if let Some(text) = &response.text {
+        parts.push(ModelStreamPart::TextStart {
+            id: "mock-text-0".into(),
+            provider_metadata: None,
+        });
+        if !text.is_empty() {
+            parts.push(ModelStreamPart::TextDelta {
+                id: "mock-text-0".into(),
+                delta: text.clone(),
+            });
+        }
+        parts.push(ModelStreamPart::TextEnd {
+            id: "mock-text-0".into(),
+            provider_metadata: None,
+        });
+    }
+    for (index, call) in response.tool_calls.iter().enumerate() {
+        let input = call.input.clone().unwrap_or_else(|| serde_json::json!({}));
+        let id = call
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("mock-tool-call-{user_count}-{result_count}-{}", index + 1));
+        parts.push(ModelStreamPart::ToolCall {
+            tool_call_id: id,
+            tool_name: call.name.clone(),
+            raw_input: serde_json::to_string(&input).unwrap_or_default(),
+            input,
+            provider_executed: false,
+            invalid: None,
+            provider_metadata: None,
+        });
+    }
+    let prompt_text = request
+        .system
+        .iter()
+        .map(|system| system.content.clone())
+        .chain(request.messages.iter().map(extract_message_text))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let output_text =
+        std::iter::once(response.text.clone().unwrap_or_default())
+            .chain(response.tool_calls.iter().map(|call| {
+                format_value(&call.input.clone().unwrap_or_else(|| serde_json::json!({})))
+            }))
+            .collect::<Vec<_>>()
+            .join(" ");
+    let usage = response.usage.unwrap_or_default();
+    parts.push(ModelStreamPart::Finish {
+        finish_reason: if response.tool_calls.is_empty() {
+            FinishReason::Stop
+        } else {
+            FinishReason::ToolCalls
+        },
+        usage: ModelUsage {
+            input_tokens: usage
+                .input_tokens
+                .unwrap_or_else(|| estimate_token_count(&prompt_text)),
+            output_tokens: usage
+                .output_tokens
+                .unwrap_or_else(|| estimate_token_count(&output_text)),
+            ..Default::default()
+        },
+        provider_metadata: None,
+    });
+    Ok(parts)
+}
+
+impl LanguageModel for MockModel {
+    fn provider(&self) -> &str {
+        &self.provider
+    }
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+    fn is_mock(&self) -> bool {
+        true
+    }
+    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            let mock_request = create_mock_request(&request);
+            self.calls.lock().push(mock_request.clone());
+            let response = (self.respond)(mock_request)
+                .await
+                .map_err(|error| ModelError::Other(error.to_string()))?;
+            let parts = mock_response_parts(&response, &request, &self.model_id)?;
+            Ok(Box::pin(futures::stream::iter(parts.into_iter().map(Ok))) as ModelStream)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::collect_stream;
+    use crate::types::GeneratedPart;
+
+    #[tokio::test]
+    async fn echoes_last_user_message() {
+        let model = MockModel::respond(|request| {
+            format!("Echo: {}", request.last_user_message.unwrap_or_default())
+        });
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("[Agents]\n- worker"),
+            ModelMessage::user_text("hello"),
+        ]);
+        let result = collect_stream(model.stream(request).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result.text(), "Echo: hello");
+        assert_eq!(result.response.id.as_deref(), Some("mock-response-2-0"));
+        assert_eq!(model.calls().len(), 1);
+        assert_eq!(model.calls()[0].user_message_count, 1);
+    }
+
+    #[tokio::test]
+    async fn emits_tool_calls_with_derived_ids() {
+        let model = MockModel::respond(|_| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall::new(
+                "bash",
+                serde_json::json!({"command": "ls"}),
+            )],
+            usage: None,
+        });
+        let request = ModelRequest::new(vec![ModelMessage::user_text("go")]);
+        let result = collect_stream(model.stream(request).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result.finish_reason, Some(FinishReason::ToolCalls));
+        match result.tool_calls().next().unwrap() {
+            GeneratedPart::ToolCall { tool_call_id, .. } => {
+                assert_eq!(tool_call_id, "mock-tool-call-1-0-1");
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_responses() {
+        let model = MockModel::respond(|_| MockModelResponse::default());
+        let request = ModelRequest::new(vec![ModelMessage::user_text("go")]);
+        let error = model.stream(request).await.map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("toolCalls"));
+    }
+}
