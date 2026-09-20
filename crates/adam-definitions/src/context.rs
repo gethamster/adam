@@ -5,18 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use adam_protocol::{SessionAuthContext, SessionParent, SessionTurn};
+use adam_protocol::{SessionParent, SessionTurn};
 
 use crate::BoxFuture;
 use crate::sandbox::RuntimeSandboxSession;
 use crate::skill::SkillHandle;
 
-/// Current and initiating principals of a session.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SessionAuth {
-    pub current: Option<SessionAuthContext>,
-    pub initiator: Option<SessionAuthContext>,
-}
+/// Current and initiating principals of a session (the wire type lives in `adam-protocol`).
+pub use adam_protocol::SessionAuth;
 
 /// Active session metadata for a callback's exact durable session (`SessionContext.session`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,8 +30,9 @@ pub trait SessionContext: Send + Sync {
     /// Resolves the session's sandbox. Errors when no sandbox is available in this context.
     fn get_sandbox(&self)
     -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, crate::BoxError>>;
-    /// Returns a handle for the named authored skill.
-    fn get_skill(&self, identifier: &str) -> Box<dyn SkillHandle>;
+    /// Returns a handle for the named authored skill. Errors when skill access is unavailable in
+    /// this context.
+    fn get_skill(&self, identifier: &str) -> Result<Box<dyn SkillHandle>, crate::BoxError>;
 }
 
 /// A clonable cancellation token with no runtime dependency (the `AbortSignal` equivalent).
@@ -48,6 +45,8 @@ pub struct CancelToken {
 struct CancelInner {
     cancelled: AtomicBool,
     wakers: Mutex<Vec<Waker>>,
+    /// Tokens whose cancellation also cancels this one (`AbortSignal.any`).
+    parents: Vec<CancelToken>,
 }
 
 impl CancelToken {
@@ -57,6 +56,19 @@ impl CancelToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(Ordering::Acquire)
+            || self.inner.parents.iter().any(CancelToken::is_cancelled)
+    }
+
+    /// A token cancelled when any of `parents` is cancelled or when it is cancelled itself
+    /// (`AbortSignal.any`). Distinct from every parent.
+    pub fn any(parents: impl IntoIterator<Item = CancelToken>) -> CancelToken {
+        CancelToken {
+            inner: Arc::new(CancelInner {
+                cancelled: AtomicBool::new(false),
+                wakers: Mutex::new(Vec::new()),
+                parents: parents.into_iter().collect(),
+            }),
+        }
     }
 
     /// Cancels the token and wakes every waiter. Idempotent.
@@ -97,17 +109,24 @@ impl std::future::Future for Cancelled {
         if self.token.is_cancelled() {
             return Poll::Ready(());
         }
-        let mut wakers = self
-            .token
-            .inner
-            .wakers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        // Register with this token and every parent so a parent cancel wakes us too.
+        let mut chain: Vec<&CancelToken> = vec![&self.token];
+        let mut index = 0;
+        while index < chain.len() {
+            let token = chain[index];
+            for parent in &token.inner.parents {
+                chain.push(parent);
+            }
+            index += 1;
+        }
+        for token in chain {
+            let mut wakers = token.inner.wakers.lock().unwrap_or_else(|e| e.into_inner());
+            if !wakers.iter().any(|w| w.will_wake(cx.waker())) {
+                wakers.push(cx.waker().clone());
+            }
+        }
         if self.token.is_cancelled() {
             return Poll::Ready(());
-        }
-        if !wakers.iter().any(|w| w.will_wake(cx.waker())) {
-            wakers.push(cx.waker().clone());
         }
         Poll::Pending
     }
@@ -130,5 +149,21 @@ mod tests {
         assert!(token.is_cancelled());
         assert!(waiter.as_mut().poll(&mut cx).is_ready());
         assert!(token.child().is_cancelled());
+    }
+
+    #[test]
+    fn any_token_follows_its_parents() {
+        let turn = CancelToken::new();
+        let call = CancelToken::new();
+        let bound = CancelToken::any([turn.clone(), call.clone()]);
+        assert!(!bound.is_cancelled());
+        let mut waiter = Box::pin(bound.cancelled());
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+        turn.cancel();
+        assert!(bound.is_cancelled());
+        assert!(!call.is_cancelled());
+        assert!(waiter.as_mut().poll(&mut cx).is_ready());
     }
 }

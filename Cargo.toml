@@ -18,6 +18,7 @@ adam-catalog = { path = "crates/adam-catalog" }
 adam-discover = { path = "crates/adam-discover" }
 adam-compiler = { path = "crates/adam-compiler" }
 adam-tasks = { path = "crates/adam-tasks" }
+adam-context = { path = "crates/adam-context" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -36,6 +37,9 @@ hex = "0.4"
 
 # errors, tracing
 thiserror = "2"
+inventory = "0.3"
+parking_lot = "0.12"
+pin-project-lite = "0.2"
 anyhow = "1"
 tracing = "0.1"
 

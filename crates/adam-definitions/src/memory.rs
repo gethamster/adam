@@ -88,7 +88,7 @@ pub struct MemoryRecallMessage {
 /// Messages a provider contributes at a recall point; `None` contributes nothing.
 pub type MemoryRecallResult = Option<Vec<MemoryRecallMessage>>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryTurnContext {
     pub id: String,
     pub input: Vec<ModelMessage>,

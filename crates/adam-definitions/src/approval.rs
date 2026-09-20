@@ -174,13 +174,16 @@ impl Approval {
     pub fn never() -> Approval {
         Self::constant(ApprovalStatus::NotApplicable)
     }
-    /// Require approval only the first time per session.
+    /// Require approval until the user approves this tool once in the current session.
+    ///
+    /// A tool is recorded as approved only on an explicit approval; a denial leaves it unrecorded,
+    /// so the next call prompts again. Keys off the bare tool name (`once()` in eve).
     pub fn once() -> Approval {
         Approval::Policy(Arc::new(|ctx| {
             let approved = ctx.approved_tools.contains(&ctx.tool_name);
             Box::pin(async move {
                 Ok(if approved {
-                    ApprovalStatus::Approved { reason: None }
+                    ApprovalStatus::NotApplicable
                 } else {
                     ApprovalStatus::UserApproval
                 })

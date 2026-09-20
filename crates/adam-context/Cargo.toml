@@ -1,0 +1,28 @@
+[package]
+name = "adam-context"
+description = "Keyed durable and virtual execution context: typed context keys, the ambient scope, serialization at step boundaries, framework providers, and durable callback bindings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-compiler.workspace = true
+adam-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+inventory.workspace = true
+parking_lot.workspace = true
+pin-project-lite.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures-core = "0.3"
+bytes.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+futures = "0.3"

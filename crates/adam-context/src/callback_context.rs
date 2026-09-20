@@ -1,0 +1,175 @@
+//! Builds the `SessionContext` every authored callback receives (`context/build-callback-context.ts`).
+
+use std::sync::Arc;
+
+use adam_definitions::context::{SessionContext, SessionInfo};
+use adam_definitions::sandbox::{
+    RuntimeSandboxSession, SandboxCommandResult, SandboxDeleteOptions, SandboxNetworkPolicy,
+    SandboxProcess, SandboxReadTextFileOptions, SandboxRemovePathOptions, SandboxRunOptions,
+    SandboxSession, SandboxSpawnOptions,
+};
+use adam_definitions::skill::SkillHandle;
+use adam_definitions::{BoxError, BoxFuture, BoxStream};
+use bytes::Bytes;
+
+use crate::container::load_context;
+use crate::error::{ContextError, ContextResult};
+use crate::key::ContextReaderExt;
+use crate::keys::{SANDBOX_KEY, SESSION_KEY};
+use crate::sandbox_access::SandboxAccess;
+
+const SANDBOX_UNAVAILABLE: &str = "eve sandbox runtime access is unavailable in the current async context. Call ctx.getSandbox() only from authored runtime functions such as tools, hooks, and channel events.";
+const SKILL_UNAVAILABLE: &str = "eve sandbox runtime access is unavailable in the current async context. Call ctx.getSkill() only from authored runtime functions such as tools, hooks, and channel events.";
+
+/// The `SessionContext` projection of the active scope.
+#[derive(Clone)]
+pub struct CallbackContext {
+    session: SessionInfo,
+    sandbox: Option<Arc<dyn SandboxAccess>>,
+}
+
+impl std::fmt::Debug for CallbackContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackContext")
+            .field("session", &self.session)
+            .field("has_sandbox", &self.sandbox.is_some())
+            .finish()
+    }
+}
+
+impl CallbackContext {
+    pub fn sandbox_access(&self) -> Option<&Arc<dyn SandboxAccess>> {
+        self.sandbox.as_ref()
+    }
+}
+
+/// Builds a `SessionContext` from the active scope. Must be called inside a harness step.
+pub fn build_callback_context() -> ContextResult<CallbackContext> {
+    let ctx = load_context()?;
+    let guard = ctx.lock();
+    let session = guard.require(&SESSION_KEY)?;
+    Ok(CallbackContext {
+        session: SessionInfo {
+            id: session.session_id.clone(),
+            auth: session.auth.clone(),
+            turn: session.turn.clone(),
+            parent: session.parent.clone(),
+        },
+        sandbox: guard.get(&SANDBOX_KEY).cloned(),
+    })
+}
+
+impl SessionContext for CallbackContext {
+    fn session(&self) -> &SessionInfo {
+        &self.session
+    }
+
+    fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>> {
+        Box::pin(async move {
+            let Some(access) = &self.sandbox else {
+                return Err(ContextError::new(SANDBOX_UNAVAILABLE).into());
+            };
+            let Some(sandbox) = access.get().await? else {
+                return Err(ContextError::new(
+                    "The sandbox is not available in the current authored runtime context.",
+                )
+                .into());
+            };
+            Ok(Arc::new(RuntimeSandboxLifecycle {
+                sandbox,
+                access: Arc::clone(access),
+            }) as Arc<dyn RuntimeSandboxSession>)
+        })
+    }
+
+    fn get_skill(&self, identifier: &str) -> Result<Box<dyn SkillHandle>, BoxError> {
+        let Some(access) = &self.sandbox else {
+            return Err(ContextError::new(SKILL_UNAVAILABLE).into());
+        };
+        Ok(access.skill_handle(identifier))
+    }
+}
+
+/// A sandbox session whose lifecycle operations route through the provider-owned access.
+pub struct RuntimeSandboxLifecycle {
+    sandbox: Arc<dyn SandboxSession>,
+    access: Arc<dyn SandboxAccess>,
+}
+
+impl SandboxSession for RuntimeSandboxLifecycle {
+    fn id(&self) -> &str {
+        self.sandbox.id()
+    }
+    fn resolve_path(&self, path: &str) -> String {
+        self.sandbox.resolve_path(path)
+    }
+    fn run(
+        &self,
+        options: SandboxRunOptions,
+    ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+        self.sandbox.run(options)
+    }
+    fn spawn(
+        &self,
+        options: SandboxSpawnOptions,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+        self.sandbox.spawn(options)
+    }
+    fn read_file(
+        &self,
+        path: &str,
+    ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>> {
+        self.sandbox.read_file(path)
+    }
+    fn read_binary_file(&self, path: &str) -> BoxFuture<'_, Result<Option<Bytes>, BoxError>> {
+        self.sandbox.read_binary_file(path)
+    }
+    fn read_text_file(
+        &self,
+        options: SandboxReadTextFileOptions,
+    ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
+        self.sandbox.read_text_file(options)
+    }
+    fn write_file(
+        &self,
+        path: &str,
+        data: BoxStream<'static, Result<Bytes, BoxError>>,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.sandbox.write_file(path, data)
+    }
+    fn write_binary_file(&self, path: &str, data: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.sandbox.write_binary_file(path, data)
+    }
+    fn write_text_file(&self, path: &str, text: String) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.sandbox.write_text_file(path, text)
+    }
+    fn remove_path(
+        &self,
+        options: SandboxRemovePathOptions,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.sandbox.remove_path(options)
+    }
+    fn set_network_policy(
+        &self,
+        policy: SandboxNetworkPolicy,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.sandbox.set_network_policy(policy)
+    }
+}
+
+impl RuntimeSandboxSession for RuntimeSandboxLifecycle {
+    fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async move {
+            if !self.access.supports_delete() {
+                return Err(ContextError::new(
+                    "The active sandbox runtime does not support deletion.",
+                )
+                .into());
+            }
+            self.access.delete(options).await
+        })
+    }
+    fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.access.stop()
+    }
+}
