@@ -26,6 +26,7 @@ adam-macros = { path = "crates/adam-macros" }
 adam-build = { path = "crates/adam-build" }
 adam = { path = "crates/adam" }
 adam-source-change = { path = "crates/adam-source-change" }
+adam-cli = { path = "crates/adam-cli" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -62,6 +63,9 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 syn = { version = "2", features = ["full", "extra-traits", "visit"] }
 quote = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
+
+# cli
+clap = { version = "4", features = ["derive", "env"] }
 
 # testing
 insta = { version = "1", features = ["json", "yaml"] }

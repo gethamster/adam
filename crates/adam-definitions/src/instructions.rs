@@ -10,6 +10,15 @@ pub enum InstructionsRole {
     User,
 }
 
+impl InstructionsRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InstructionsRole::System => "system",
+            InstructionsRole::User => "user",
+        }
+    }
+}
+
 /// Public definition for an instructions prompt authored in markdown or Rust.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
