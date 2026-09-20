@@ -1,0 +1,163 @@
+//! Address resolution (`cli/commands/registry.ts`'s `resolveOfficialRegistryUrl`/`itemAddress`).
+
+use thiserror::Error;
+use url::Url;
+
+/// adam's analog of eve's `@skills` built-in registry namespace.
+pub const SKILLS_REGISTRY: &str = "@skills";
+/// URL template for the skills.sh registry (kept verbatim from eve save for the `agent` query
+/// param, which now identifies adam instead of eve).
+pub const SKILLS_REGISTRY_URL_TEMPLATE: &str = "https://www.skills.sh/r/{name}?agent=adam";
+
+const DEFAULT_OFFICIAL_REGISTRY_URL: &str = "https://adam.dev/r";
+/// Env var override, adam's analog of `EVE_DEV_OFFICIAL_REGISTRY_URL`.
+pub const ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV: &str = "ADAM_DEV_OFFICIAL_REGISTRY_URL";
+
+/// Errors resolving the official registry URL.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum AddressError {
+    #[error("{0} must be an HTTP(S) URL.")]
+    NotHttp(&'static str),
+    #[error("{0} must not include credentials.")]
+    HasCredentials(&'static str),
+    #[error("{0} must not include a query or fragment.")]
+    HasQueryOrFragment(&'static str),
+}
+
+/// Resolves the official registry URL, honoring an explicit development trust override.
+///
+/// The override makes its registry eligible to supply setup commands, so callers should read it
+/// from the process environment (`ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV`) rather than project
+/// configuration, mirroring eve's `resolveOfficialRegistryUrl`.
+pub fn resolve_official_registry_url(configured: Option<&str>) -> Result<String, AddressError> {
+    const FIELD: &str = "ADAM_DEV_OFFICIAL_REGISTRY_URL";
+    let Some(configured) = configured else {
+        return Ok(DEFAULT_OFFICIAL_REGISTRY_URL.to_string());
+    };
+    let mut url = Url::parse(configured).map_err(|_| AddressError::NotHttp(FIELD))?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(AddressError::NotHttp(FIELD));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AddressError::HasCredentials(FIELD));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(AddressError::HasQueryOrFragment(FIELD));
+    }
+    let trimmed_path = url.path().trim_end_matches('/').to_string();
+    url.set_path(&trimmed_path);
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// Resolves an item argument to its fully qualified address: `@ns/...` and `http(s)://...` pass
+/// through unchanged; anything else is resolved against the official registry base
+/// (`{base}/{item}.json`).
+pub fn item_address(item: &str, official_registry_base: &str) -> String {
+    if item.starts_with('@') || item.starts_with("http://") || item.starts_with("https://") {
+        item.to_string()
+    } else {
+        format!("{official_registry_base}/{item}.json")
+    }
+}
+
+/// Resolves a fully qualified address (as produced by [`item_address`]) to a fetchable URL: a raw
+/// `http(s)://` address passes through; a `@namespace/name` address is resolved against the
+/// configured registry's item-fetch template (`{name}` substituted for the address's remainder
+/// past the namespace).
+pub fn resolve_fetch_url(
+    address: &str,
+    config: &crate::config::RegistryConfig,
+) -> Result<String, crate::error::RegistryError> {
+    if address.starts_with("http://") || address.starts_with("https://") {
+        return Ok(address.to_string());
+    }
+    let Some(rest) = address.strip_prefix('@') else {
+        return Err(crate::error::RegistryError::message(format!(
+            "Registry item addresses must be a namespace or URL: {address}"
+        )));
+    };
+    let (namespace_tail, name) = rest.split_once('/').unwrap_or((rest, ""));
+    let namespace = format!("@{namespace_tail}");
+    let template = config
+        .registries
+        .get(&namespace)
+        .ok_or_else(|| {
+            crate::error::RegistryError::message(format!(
+                "No registry is configured for namespace {namespace}."
+            ))
+        })?
+        .url();
+    Ok(template.replace("{name}", name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_the_official_registry() {
+        assert_eq!(
+            resolve_official_registry_url(None).unwrap(),
+            DEFAULT_OFFICIAL_REGISTRY_URL
+        );
+    }
+
+    #[test]
+    fn trims_trailing_slashes() {
+        assert_eq!(
+            resolve_official_registry_url(Some("https://example.com/r/")).unwrap(),
+            "https://example.com/r"
+        );
+    }
+
+    #[test]
+    fn rejects_non_http_credentials_and_query() {
+        assert_eq!(
+            resolve_official_registry_url(Some("ftp://example.com")),
+            Err(AddressError::NotHttp("ADAM_DEV_OFFICIAL_REGISTRY_URL"))
+        );
+        assert_eq!(
+            resolve_official_registry_url(Some("https://user:pass@example.com")),
+            Err(AddressError::HasCredentials(
+                "ADAM_DEV_OFFICIAL_REGISTRY_URL"
+            ))
+        );
+        assert_eq!(
+            resolve_official_registry_url(Some("https://example.com?x=1")),
+            Err(AddressError::HasQueryOrFragment(
+                "ADAM_DEV_OFFICIAL_REGISTRY_URL"
+            ))
+        );
+    }
+
+    #[test]
+    fn resolves_item_addresses() {
+        assert_eq!(
+            item_address("channel/slack", "https://adam.dev/r"),
+            "https://adam.dev/r/channel/slack.json"
+        );
+        assert_eq!(item_address("@acme/crm", "https://adam.dev/r"), "@acme/crm");
+        assert_eq!(
+            item_address("https://example.com/x.json", "https://adam.dev/r"),
+            "https://example.com/x.json"
+        );
+    }
+
+    #[test]
+    fn resolves_namespaced_addresses_against_configured_sources() {
+        let mut config = crate::config::RegistryConfig::default();
+        config.registries.insert(
+            "@acme".to_string(),
+            crate::config::RegistrySource::Url("https://example.com/r/{name}.json".to_string()),
+        );
+        assert_eq!(
+            resolve_fetch_url("@acme/crm", &config).unwrap(),
+            "https://example.com/r/crm.json"
+        );
+        assert_eq!(
+            resolve_fetch_url("https://x.example.com/y.json", &config).unwrap(),
+            "https://x.example.com/y.json"
+        );
+        assert!(resolve_fetch_url("@unknown/x", &config).is_err());
+    }
+}

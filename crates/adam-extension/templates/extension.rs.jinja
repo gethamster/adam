@@ -1,0 +1,12 @@
+//! Extension package declaration ({{ crate_name }}).
+//!
+//! This file's presence at the extension's source root is required — `adam extension build`
+//! (`adam-extension::build_extension`) mirrors eve's `discoverFlatModuleSource({ slotName:
+//! "extension" })` check and fails without it — but nothing reads its contents yet: adam has no
+//! `defineExtension`-equivalent top-level macro today (eve's authoring side is `export default
+//! defineExtension(...)`; there is no adam analog yet). Package identity comes from this crate's
+//! `Cargo.toml` `[package].name`; the mount configuration schema (if any) comes from
+//! `adam-extension.schema.json` next to `Cargo.toml`, not from this file.
+//!
+//! TODO(adam-definitions / adam-macros): once a package-level extension declaration macro exists,
+//! replace this comment with a call to it, e.g. `adam::extension_package! { description: "..." }`.
