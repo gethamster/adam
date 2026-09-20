@@ -1,0 +1,492 @@
+//! The process backend: `SandboxBackend`, its `SandboxBackendHandle`, and the
+//! `InternalSandboxSession` primitives built on [`crate::jail::Jail`] and [`crate::exec`].
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use adam_definitions::sandbox::{
+    InternalSandboxSession, SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle,
+    SandboxBackendPrewarmInput, SandboxBackendPrewarmResult, SandboxBackendSessionState,
+    SandboxBootstrapContext, SandboxDeleteOptions, SandboxNetworkPolicy, SandboxProcess,
+    SandboxRemovePathOptions, SandboxSession, SandboxSpawnOptions,
+    SandboxTemplateNotProvisionedError,
+};
+use adam_definitions::{BoxError, BoxFuture, BoxStream};
+use adam_sandbox::{build_sandbox_session, create_logging_sandbox_session, seed_workspace};
+use bytes::Bytes;
+use futures::StreamExt;
+
+use crate::exec::spawn_in_jail;
+use crate::jail::Jail;
+
+/// Stable name this backend registers and reports under (`SandboxBackend::name`).
+pub const BACKEND_NAME: &str = "process";
+
+/// The `use(options?)` closure `SandboxBootstrapContext` hands a `bootstrap` hook, matching its
+/// `use_template` field type.
+type UseTemplateFn = Arc<
+    dyn Fn(
+            Option<adam_protocol::JsonValue>,
+        ) -> BoxFuture<'static, Result<Arc<dyn SandboxSession>, BoxError>>
+        + Send
+        + Sync,
+>;
+
+/// Host-subprocess dev backend. Every session and template lives under
+/// `<appRoot>/.adam/sandbox/{sessions,templates}/<key>` on the local filesystem.
+#[derive(Clone, Copy, Default)]
+pub struct ProcessBackend;
+
+fn scratch_root(app_root: &str) -> PathBuf {
+    Path::new(app_root).join(".adam").join("sandbox")
+}
+
+/// Sanitizes a key for use as a single path segment (defense in depth alongside
+/// [`Jail::relativize`]; keys come from the runtime, not directly from a model, but a session or
+/// template key must never itself smuggle a path separator).
+fn sanitize_key(key: &str) -> String {
+    key.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+impl SandboxBackend for ProcessBackend {
+    fn name(&self) -> &str {
+        BACKEND_NAME
+    }
+
+    fn create(
+        &self,
+        input: SandboxBackendCreateInput,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
+        Box::pin(async move {
+            let root = scratch_root(&input.runtime_context.app_root);
+            let session_dir = root.join("sessions").join(sanitize_key(&input.session_key));
+
+            if !session_dir.exists() {
+                if let Some(template_key) = &input.template_key {
+                    let template_dir = root.join("templates").join(sanitize_key(template_key));
+                    if !template_dir.exists() {
+                        return Err(Box::new(SandboxTemplateNotProvisionedError {
+                            backend_name: BACKEND_NAME.to_string(),
+                            template_key: template_key.clone(),
+                        }) as BoxError);
+                    }
+                    copy_dir_recursive(&template_dir, &session_dir).await?;
+                } else {
+                    tokio::fs::create_dir_all(&session_dir).await?;
+                }
+            }
+
+            let jail = Arc::new(Jail::open(&session_dir)?);
+            let session = build_sandbox_session(Arc::new(ProcessInternalSession {
+                jail: jail.clone(),
+                id: input.session_key.clone(),
+            }));
+
+            Ok(Box::new(ProcessSandboxHandle {
+                session,
+                session_dir,
+                session_key: input.session_key,
+            }) as Box<dyn SandboxBackendHandle>)
+        })
+    }
+
+    fn prewarm(
+        &self,
+        input: SandboxBackendPrewarmInput,
+    ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
+        Box::pin(async move {
+            let root = scratch_root(&input.runtime_context.app_root);
+            let template_dir = root
+                .join("templates")
+                .join(sanitize_key(&input.template_key));
+            if template_dir.exists() {
+                return Ok(SandboxBackendPrewarmResult { reused: true });
+            }
+            tokio::fs::create_dir_all(&template_dir).await?;
+
+            let jail = Arc::new(Jail::open(&template_dir)?);
+            let session = build_sandbox_session(Arc::new(ProcessInternalSession {
+                jail,
+                id: input.template_key.clone(),
+            }));
+            let logging = create_logging_sandbox_session(session, input.log.clone());
+
+            if let Some(bootstrap) = input.bootstrap {
+                let template_session = logging.clone();
+                let use_template: UseTemplateFn = Arc::new(move |_options| {
+                    let session = template_session.clone();
+                    Box::pin(async move { Ok(session) })
+                });
+                bootstrap(SandboxBootstrapContext { use_template }).await?;
+            }
+
+            seed_workspace(logging.as_ref(), &input.seed_files).await?;
+            Ok(SandboxBackendPrewarmResult { reused: false })
+        })
+    }
+}
+
+async fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), BoxError> {
+    tokio::fs::create_dir_all(to).await?;
+    let mut entries = tokio::fs::read_dir(from).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let target = to.join(entry.file_name());
+        if entry.file_type().await?.is_dir() {
+            Box::pin(copy_dir_recursive(&entry.path(), &target)).await?;
+        } else {
+            tokio::fs::copy(entry.path(), &target).await?;
+        }
+    }
+    Ok(())
+}
+
+struct ProcessSandboxHandle {
+    session: Arc<dyn SandboxSession>,
+    session_dir: PathBuf,
+    session_key: String,
+}
+
+impl SandboxBackendHandle for ProcessSandboxHandle {
+    fn session(&self) -> Arc<dyn SandboxSession> {
+        self.session.clone()
+    }
+
+    fn use_session(
+        &self,
+        _options: Option<adam_protocol::JsonValue>,
+    ) -> BoxFuture<'_, Result<Arc<dyn SandboxSession>, BoxError>> {
+        let session = self.session.clone();
+        Box::pin(async move { Ok(session) })
+    }
+
+    fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            "sessionDir".to_string(),
+            serde_json::Value::String(self.session_dir.display().to_string()),
+        );
+        let backend_name = BACKEND_NAME.to_string();
+        let session_key = self.session_key.clone();
+        Box::pin(async move {
+            Ok(SandboxBackendSessionState {
+                backend_name,
+                metadata,
+                session_key,
+            })
+        })
+    }
+
+    /// Permanently removes the session's scratch directory.
+    fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
+        let session_dir = self.session_dir.clone();
+        Box::pin(async move {
+            let _ = tokio::fs::remove_dir_all(session_dir).await;
+            Ok(())
+        })
+    }
+
+    /// The process backend has no persistent compute to pause: the scratch directory already
+    /// survives a process restart on its own, so `stop` is a no-op.
+    fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct ProcessInternalSession {
+    jail: Arc<Jail>,
+    id: String,
+}
+
+impl InternalSandboxSession for ProcessInternalSession {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn resolve_path(&self, path: &str) -> String {
+        if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/workspace/{path}")
+        }
+    }
+
+    fn spawn(
+        &self,
+        options: SandboxSpawnOptions,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+        let root_path = self.jail.root_path.clone();
+        Box::pin(async move { spawn_in_jail(&root_path, options).await })
+    }
+
+    fn read_file(
+        &self,
+        path: &str,
+    ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>> {
+        let result =
+            self.jail
+                .relativize(path)
+                .and_then(|relative| match self.jail.dir.open(&relative) {
+                    Ok(file) => Ok(Some(file)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error.into()),
+                });
+        Box::pin(async move {
+            let Some(file) = result? else {
+                return Ok(None);
+            };
+            let std_file: std::fs::File = file.into_std();
+            let async_file = tokio::fs::File::from_std(std_file);
+            let stream = tokio_util::io::ReaderStream::new(async_file)
+                .map(|r| r.map_err(BoxError::from))
+                .boxed();
+            Ok(Some(stream))
+        })
+    }
+
+    fn write_file(
+        &self,
+        path: &str,
+        data: BoxStream<'static, Result<Bytes, BoxError>>,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        let relative = self.jail.relativize(path);
+        let jail = self.jail.clone();
+        Box::pin(async move {
+            let relative = relative?;
+            if let Some(parent) = relative.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                jail.dir.create_dir_all(parent)?;
+            }
+            let bytes = adam_sandbox::session_builder::stream_to_bytes(data).await?;
+            let file = jail.dir.create(&relative)?;
+            let std_file: std::fs::File = file.into_std();
+            tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
+                use std::io::Write;
+                let mut file = std_file;
+                file.write_all(&bytes)?;
+                file.flush()
+            })
+            .await
+            .map_err(|e| -> BoxError { e.to_string().into() })??;
+            Ok(())
+        })
+    }
+
+    fn remove_path(
+        &self,
+        options: SandboxRemovePathOptions,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        let relative = self.jail.relativize(&options.path);
+        let jail = self.jail.clone();
+        Box::pin(async move {
+            let relative = relative?;
+            let outcome = if options.recursive {
+                jail.dir.remove_dir_all(&relative)
+            } else {
+                jail.dir
+                    .remove_file(&relative)
+                    .or_else(|_| jail.dir.remove_dir(&relative))
+            };
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(error) if options.force && error.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
+
+    fn set_network_policy(
+        &self,
+        _policy: SandboxNetworkPolicy,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        // Documented no-op: a plain host subprocess has no firewall to program. See the module
+        // doc comment for why this accepts rather than rejects the call.
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_definitions::sandbox::{
+        SandboxBackendRuntimeContext, SandboxReadTextFileOptions, SandboxRunOptions,
+    };
+
+    use super::*;
+
+    fn runtime_context(app_root: &Path) -> SandboxBackendRuntimeContext {
+        SandboxBackendRuntimeContext {
+            app_root: app_root.to_str().unwrap().to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_without_a_template_starts_from_an_empty_workspace() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let handle = backend
+            .create(SandboxBackendCreateInput {
+                template_key: None,
+                session_key: "sess-1".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await
+            .unwrap();
+        let session = handle.session();
+        session
+            .write_text_file("hello.txt", "hi".to_string())
+            .await
+            .unwrap();
+        let read = session
+            .read_text_file(SandboxReadTextFileOptions {
+                path: "hello.txt".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.as_deref(), Some("hi"));
+    }
+
+    #[tokio::test]
+    async fn create_with_a_missing_template_errors() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let result = backend
+            .create(SandboxBackendCreateInput {
+                template_key: Some("nope".into()),
+                session_key: "sess-1".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await;
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected SandboxTemplateNotProvisionedError"),
+        };
+        assert!(
+            error
+                .downcast_ref::<SandboxTemplateNotProvisionedError>()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn prewarm_then_create_copies_the_template_into_the_session() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let result = backend
+            .prewarm(SandboxBackendPrewarmInput {
+                template_key: "tpl-1".into(),
+                bootstrap: None,
+                log: None,
+                runtime_context: runtime_context(app_root.path()),
+                seed_files: vec![adam_definitions::sandbox::SandboxSeedFile {
+                    path: "seed.txt".into(),
+                    content: Bytes::from_static(b"seeded"),
+                }],
+            })
+            .await
+            .unwrap();
+        assert!(!result.reused);
+
+        let handle = backend
+            .create(SandboxBackendCreateInput {
+                template_key: Some("tpl-1".into()),
+                session_key: "sess-2".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await
+            .unwrap();
+        let read = handle
+            .session()
+            .read_text_file(SandboxReadTextFileOptions {
+                path: "seed.txt".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.as_deref(), Some("seeded"));
+    }
+
+    #[tokio::test]
+    async fn prewarm_is_idempotent() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let input = || SandboxBackendPrewarmInput {
+            template_key: "tpl-reuse".into(),
+            bootstrap: None,
+            log: None,
+            runtime_context: runtime_context(app_root.path()),
+            seed_files: vec![],
+        };
+        let first = backend.prewarm(input()).await.unwrap();
+        let second = backend.prewarm(input()).await.unwrap();
+        assert!(!first.reused);
+        assert!(second.reused);
+    }
+
+    #[tokio::test]
+    async fn delete_removes_the_session_directory() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let handle = backend
+            .create(SandboxBackendCreateInput {
+                template_key: None,
+                session_key: "sess-del".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await
+            .unwrap();
+        let state = handle.capture_state().await.unwrap();
+        let session_dir = state.metadata.get("sessionDir").unwrap().as_str().unwrap();
+        assert!(Path::new(session_dir).exists());
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        assert!(!Path::new(session_dir).exists());
+    }
+
+    #[tokio::test]
+    async fn commands_run_from_the_session_workspace() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend;
+        let handle = backend
+            .create(SandboxBackendCreateInput {
+                template_key: None,
+                session_key: "sess-run".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await
+            .unwrap();
+        let result = handle
+            .session()
+            .run(SandboxRunOptions::shell("echo run-ok"))
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.stdout.trim(), "run-ok");
+    }
+}

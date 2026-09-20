@@ -1,0 +1,34 @@
+[package]
+name = "adam-sandbox"
+description = "Sandbox lifecycle orchestration: the SandboxBackend registry, SandboxState (ids only), the per-process live-handle cache rehydrated per step, define_sandbox, workspace/skills seeding, and template prewarm with its cross-process lock. Concrete backends (adam-sandbox-docker, -process, -shell, -microvm, -egress) plug into the registry from below."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync", "fs", "time"] }
+futures.workspace = true
+futures-core = "0.3"
+blake3.workspace = true
+fs4.workspace = true
+hex.workspace = true
+base64 = "0.22"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"
+filetime = "0.2"
+indexmap.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

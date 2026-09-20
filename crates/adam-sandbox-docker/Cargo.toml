@@ -1,0 +1,28 @@
+[package]
+name = "adam-sandbox-docker"
+description = "Sandbox backend over a Docker daemon (bollard): container lifecycle for the adam-sandbox-base image, exec with stdout/stderr/exit code and timeouts, byte-safe file transfer, snapshot/prewarm via `docker commit`, network policy mapped to Docker network modes, stop/delete/shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-sandbox.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-stream = "0.1"
+futures.workspace = true
+bollard.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

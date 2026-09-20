@@ -1,0 +1,29 @@
+[package]
+name = "adam-sandbox-process"
+description = "Dev sandbox backend: a host subprocess jailed to a scratch directory under .adam/sandbox/<sessionKey> acting as /workspace, exec via tokio::process with timeouts and env scrubbing, and the same file surface as the other backends. Selected only via ADAM_SANDBOX=process or under `adam dev` (decision 10)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-sandbox.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { workspace = true, features = ["io"] }
+futures.workspace = true
+cap-std.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"
