@@ -293,10 +293,11 @@ pub struct DeliverPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<DeliverTaskEnvelope>,
     /// Adapter-state patch (`ChannelRespondOptions.state` / `ChannelSendOptions.state`): a
-    /// partial of the channel's durable state, shallow-merged onto the session's channel adapter
-    /// state. Travels unchanged to an existing running session through this field; a new
-    /// session merges the options-level patch before creation instead (see
-    /// `ChannelAddress::deliver` in `adam-channel`).
+    /// partial of the channel's durable state. A new session shallow-merges the options-level
+    /// patch onto its adapter before creation (see `ChannelAddress::deliver` in `adam-channel`);
+    /// an existing running session receives it unchanged through this field, where only the
+    /// channel's own `deliver` hook consumes it (the runtime applies no generic merge, as in
+    /// eve).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<JsonObject>,
     #[serde(flatten)]

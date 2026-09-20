@@ -4,21 +4,8 @@
 //! harness's own coalescing, the task envelopes concatenate, and every adapter-specific field
 //! keeps its last value.
 
-use adam_channel::adapter_context::AdapterContext;
 use adam_harness::messages::coalesce_turn_inputs;
 use adam_protocol::{DeliverPayload, DeliverTaskEnvelope, StepInput};
-
-/// Shallow-merges one queued payload's adapter-state patch onto the live adapter state, if it
-/// carries one: `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an
-/// already-running session through the inbox `deliver` payload. `turn_step.rs` calls this once
-/// per payload, before running that payload through the channel's own `deliver` hook — the same
-/// `{ ...state, ...patch }` semantics `ChannelAdapter::merge_state` applies when the patch
-/// instead creates a new session (`ChannelAddress::deliver` in `adam-channel`).
-pub fn apply_state_patch(payload: &DeliverPayload, adapter_ctx: &AdapterContext) {
-    if let Some(patch) = &payload.state {
-        adapter_ctx.merge_state(patch);
-    }
-}
 
 /// Coalesces channel payloads while preserving turn input and adapter-specific fields.
 pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload {
@@ -84,52 +71,8 @@ fn has_task(task: &DeliverTaskEnvelope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adam_context::{ContextContainer, share};
     use adam_protocol::UserContent;
     use serde_json::json;
-
-    #[test]
-    fn apply_state_patch_merges_the_payloads_patch_onto_the_live_adapter_state() {
-        // The exact adapter context `turn_step.rs` hands each queued payload's `deliver` hook.
-        let initial: adam_protocol::JsonObject =
-            serde_json::from_value(json!({"pendingApprovalCards": {"r1": "old"}, "kept": true}))
-                .unwrap();
-        let adapter_ctx = AdapterContext::new(initial, share(ContextContainer::new()));
-        let payload = DeliverPayload {
-            message: Some(UserContent::text("approved")),
-            state: Some(
-                serde_json::from_value(json!({"pendingApprovalCards": {"r2": "new"}})).unwrap(),
-            ),
-            ..Default::default()
-        };
-
-        apply_state_patch(&payload, &adapter_ctx);
-
-        assert_eq!(
-            adapter_ctx.state_snapshot(),
-            json!({"pendingApprovalCards": {"r2": "new"}, "kept": true})
-                .as_object()
-                .unwrap()
-                .clone(),
-            "consuming a payload with a state patch merges it onto the live adapter state, \
-             the same as ChannelAddress::deliver does when the patch instead creates a session"
-        );
-    }
-
-    #[test]
-    fn apply_state_patch_is_a_no_op_without_one() {
-        let initial: adam_protocol::JsonObject =
-            serde_json::from_value(json!({"pendingApprovalCards": {"r1": "old"}})).unwrap();
-        let adapter_ctx = AdapterContext::new(initial.clone(), share(ContextContainer::new()));
-        let payload = DeliverPayload {
-            message: Some(UserContent::text("hi")),
-            ..Default::default()
-        };
-
-        apply_state_patch(&payload, &adapter_ctx);
-
-        assert_eq!(adapter_ctx.state_snapshot(), initial);
-    }
 
     fn payload(message: &str, channel: &str) -> DeliverPayload {
         DeliverPayload {

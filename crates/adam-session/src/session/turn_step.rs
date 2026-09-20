@@ -193,7 +193,12 @@ pub async fn run_session_step(
     if let Some(delivery) = &delivery {
         let mut results: Vec<StepInput> = Vec::new();
         for payload in &delivery.payloads {
-            crate::deliver_payloads::apply_state_patch(payload, &sink.adapter_ctx);
+            // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
+            // an already-running session) is the channel's to consume: eve's turn step hands the
+            // payload straight to the adapter's `deliver` hook, and only a *new* session shallow-
+            // merges the patch onto the adapter (`ChannelAddress::deliver`). The hook must see the
+            // live state untouched — Teams merges `pendingApprovalCards` with the existing entries
+            // winning — so no generic merge runs here; an adapter without a hook drops the patch.
             let outcome = if adapter.behavior.has_deliver() {
                 scoped(
                     ctx.clone(),
