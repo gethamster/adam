@@ -250,11 +250,13 @@ async fn wait_for_health(url: &str, timeout: Duration) -> Result<(), String> {
     })
 }
 
-/// A per-run identifier. `uuid` is not a workspace dependency, so this is a timestamp plus the
-/// process id, which is unique enough to correlate one run's server-side records.
+/// A per-run identifier: a timestamp, the process id and a process-wide counter, so two runs
+/// started within the same clock tick still get distinct ids.
 fn new_run_id() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!(
-        "{}-{}",
+        "{}-{}-{sequence}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
         std::process::id()
     )
