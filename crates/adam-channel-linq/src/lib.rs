@@ -1,0 +1,369 @@
+//! `adam-channel-linq`: the first-class eve channel for Linq-powered iMessage and SMS
+//! conversations (`public/channels/linq/linqChannel.ts`), a thin wrapper around
+//! [`adam_channel_chat::chat_channel`] configured with the [`adam_chat_adapter_linq`] adapter.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use adam_channel::compiled_channel::Channel;
+use adam_channel::{SessionAuthContext, TurnPolicy};
+use adam_channel_chat::channel::{ChatSdkChannelConfig, chat_channel};
+use adam_channel_chat::message_to_user_content::message_to_user_content;
+use adam_chat_adapter::chat::{Chat, Concurrency};
+use adam_chat_adapter::message::Message;
+use adam_chat_adapter::thread::Thread;
+use adam_chat_adapter::{ChatAdapter, memory_state::MemoryState};
+use adam_chat_adapter_linq::adapter::{
+    LinqAdapterConfig, LinqCredentialProvider, create_linq_adapter,
+};
+use adam_chat_adapter_linq::client::LinqCredentials;
+use adam_chat_adapter_linq::verify::{
+    AlwaysTrustVerifier, HmacWebhookVerifier, LinqWebhookVerifier,
+};
+use adam_protocol::UserContent;
+use regex::Regex;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Context passed to [`LinqChannelConfig::on_message`].
+pub struct LinqInboundMessageContext {
+    pub thread: Thread,
+}
+
+/// Result of [`LinqChannelConfig::on_message`]. `None` drops the message.
+pub struct LinqInboundResult {
+    pub auth: Option<SessionAuthContext>,
+    pub context: Vec<String>,
+    pub title: Option<String>,
+}
+
+type OnMessageFuture = Pin<Box<dyn Future<Output = Option<LinqInboundResult>> + Send>>;
+/// `(ctx, message) -> Option<LinqInboundResult>`.
+pub type LinqOnMessage =
+    Arc<dyn Fn(LinqInboundMessageContext, Message) -> OnMessageFuture + Send + Sync>;
+
+/// A direct value or a lazy resolver for a Linq credential.
+#[derive(Clone)]
+pub enum LinqCredentialValue {
+    Static(String),
+    Resolver(Arc<dyn Fn() -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>),
+}
+
+impl LinqCredentialValue {
+    async fn resolve(&self) -> String {
+        match self {
+            LinqCredentialValue::Static(value) => value.clone(),
+            LinqCredentialValue::Resolver(resolver) => resolver().await,
+        }
+    }
+}
+
+impl From<&str> for LinqCredentialValue {
+    fn from(value: &str) -> Self {
+        LinqCredentialValue::Static(value.to_string())
+    }
+}
+impl From<String> for LinqCredentialValue {
+    fn from(value: String) -> Self {
+        LinqCredentialValue::Static(value)
+    }
+}
+
+/// Linq credentials for outbound API calls and inbound webhook verification.
+#[derive(Default)]
+pub struct LinqChannelCredentials {
+    pub api_key: Option<LinqCredentialValue>,
+    pub signing_secret: Option<LinqCredentialValue>,
+    /// A trusted verifier for webhooks forwarded by a provider such as Vercel Connect. Takes
+    /// precedence over `signing_secret`.
+    pub webhook_verifier: Option<Arc<dyn LinqWebhookVerifier>>,
+}
+
+/// Configuration for [`linq_channel`].
+#[derive(Default)]
+pub struct LinqChannelConfig {
+    pub base_url: Option<String>,
+    pub credentials: Option<LinqChannelCredentials>,
+    pub on_message: Option<LinqOnMessage>,
+    pub route: Option<String>,
+    pub turn_policy: Option<TurnPolicy>,
+    pub user_name: Option<String>,
+}
+
+/// `defaultLinqAuth(message)`.
+pub fn default_linq_auth(message: &Message) -> SessionAuthContext {
+    let mut attributes = BTreeMap::new();
+    if let Some(user_name) = &message.author.user_name {
+        attributes.insert(
+            "user_name".to_string(),
+            adam_protocol::AuthAttributeValue::One(user_name.clone()),
+        );
+    }
+    SessionAuthContext {
+        attributes,
+        authenticator: "linq-message".to_string(),
+        issuer: Some("linq".to_string()),
+        principal_id: format!("linq:{}", message.author.user_id),
+        principal_type: if message.author.is_bot {
+            "service".to_string()
+        } else {
+            "user".to_string()
+        },
+        subject: Some(message.author.user_id.clone()),
+    }
+}
+
+/// Resolves credentials eagerly (once, at channel construction) into a [`LinqCredentialProvider`]
+/// and picks a webhook verifier. eve resolves Linq credentials lazily per call so rotating
+/// tokens work; adam keeps that for the API key (the provider closure re-resolves it on every
+/// outbound call) but resolves a `signing_secret` eagerly to build the HMAC verifier, since
+/// verification must run synchronously with the inbound request rather than awaiting a fresh
+/// resolution — a narrow, documented simplification for a credential eve does not expect to
+/// rotate as often as bearer tokens.
+async fn normalize_credentials(
+    credentials: Option<LinqChannelCredentials>,
+) -> (Option<LinqCredentialProvider>, Arc<dyn LinqWebhookVerifier>) {
+    let Some(credentials) = credentials else {
+        return (None, Arc::new(AlwaysTrustVerifier));
+    };
+    let LinqChannelCredentials {
+        api_key,
+        signing_secret,
+        webhook_verifier,
+    } = credentials;
+
+    let resolved_signing_secret = match &signing_secret {
+        Some(value) => Some(value.resolve().await),
+        None => None,
+    };
+
+    let provider: Option<LinqCredentialProvider> = api_key.map(|api_key| {
+        let signing_secret = resolved_signing_secret.clone();
+        Arc::new(move || {
+            let api_key = api_key.clone();
+            let signing_secret = signing_secret.clone();
+            Box::pin(async move {
+                Ok(LinqCredentials {
+                    api_key: api_key.resolve().await,
+                    signing_secret,
+                })
+            })
+                as Pin<Box<dyn Future<Output = Result<LinqCredentials, crate::BoxError>> + Send>>
+        }) as LinqCredentialProvider
+    });
+
+    let verifier: Arc<dyn LinqWebhookVerifier> = match webhook_verifier {
+        Some(verifier) => verifier,
+        None => match resolved_signing_secret {
+            Some(signing_secret) => Arc::new(HmacWebhookVerifier { signing_secret }),
+            None => {
+                // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for
+                // webhooks relayed by Vercel Connect. `adam-channel-auth` has no equivalent yet
+                // (it covers inbound *route* auth, not this outbound-relay trust chain), so
+                // adam falls back to trusting every request and says so loudly.
+                tracing::warn!(
+                    "linq_channel configured without a signing secret or an explicit \
+                     webhook_verifier; falling back to AlwaysTrustVerifier. Pass \
+                     credentials.webhook_verifier explicitly for production use."
+                );
+                Arc::new(AlwaysTrustVerifier)
+            }
+        },
+    };
+
+    (provider, verifier)
+}
+
+/// Creates an eve channel for Linq-powered iMessage and SMS conversations.
+pub async fn linq_channel(config: LinqChannelConfig) -> Channel {
+    let (credentials, webhook_verifier) = normalize_credentials(config.credentials).await;
+    let adapter = create_linq_adapter(LinqAdapterConfig {
+        credentials,
+        webhook_verifier: Some(webhook_verifier),
+        base_url: config.base_url,
+        user_name: config.user_name.clone(),
+    });
+
+    let route = config
+        .route
+        .clone()
+        .unwrap_or_else(|| "/eve/v1/linq".to_string());
+    let mut chat_config = ChatSdkChannelConfig::new(
+        config.user_name.unwrap_or_else(|| "eve".to_string()),
+        Arc::new(MemoryState::new()),
+    );
+    chat_config
+        .adapters
+        .insert("linq".to_string(), adapter as Arc<dyn ChatAdapter>);
+    chat_config.routes.insert("linq".to_string(), route);
+    chat_config.streaming = Some(false);
+    chat_config.turn_policy = config.turn_policy;
+    chat_config.concurrency = Concurrency::Concurrent;
+
+    let bridge = Arc::new(chat_channel(chat_config));
+    let on_message: LinqOnMessage = config.on_message.unwrap_or_else(|| {
+        Arc::new(|_ctx, message: Message| {
+            Box::pin(async move {
+                Some(LinqInboundResult {
+                    auth: Some(default_linq_auth(&message)),
+                    context: Vec::new(),
+                    title: None,
+                })
+            })
+        })
+    });
+
+    let bridge_for_dm = bridge.clone();
+    let on_message_dm = on_message.clone();
+    bridge.bot.on_direct_message(move |thread, message| {
+        let bridge = bridge_for_dm.clone();
+        let on_message = on_message_dm.clone();
+        async move { dispatch_message(&bridge.bot, &bridge, &on_message, thread, message).await }
+    });
+
+    let match_all = Regex::new(r"[\s\S]*").expect("static pattern");
+    let bridge_for_new = bridge.clone();
+    let on_message_new = on_message.clone();
+    bridge.bot.on_new_message(match_all, move |thread, message| {
+        let bridge = bridge_for_new.clone();
+        let on_message = on_message_new.clone();
+        async move { dispatch_message(&bridge.bot, &bridge, &on_message, thread, message).await }
+    });
+
+    bridge.channel.clone()
+}
+
+async fn dispatch_message(
+    _bot: &Chat,
+    bridge: &adam_channel_chat::channel::ChatSdkChannelBridge,
+    on_message: &LinqOnMessage,
+    thread: Thread,
+    message: Message,
+) -> Result<(), crate::BoxError> {
+    let ctx = LinqInboundMessageContext {
+        thread: thread.clone(),
+    };
+    let Some(result) = on_message(ctx, message.clone()).await else {
+        return Ok(());
+    };
+    mark_read_best_effort(&thread, &message).await;
+    let content = message_to_user_content(&message);
+    if is_blank(&content) {
+        return Ok(());
+    }
+    bridge
+        .send(
+            content,
+            adam_channel_chat::channel::ChatSdkSendOptions {
+                auth: result.auth,
+                callback: None,
+                mode: None,
+                thread: thread.to_json(),
+                title: result.title,
+                turn_policy: None,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+fn is_blank(content: &UserContent) -> bool {
+    match content {
+        UserContent::Text(text) => text.trim().is_empty(),
+        UserContent::Parts(parts) => parts.is_empty(),
+    }
+}
+
+async fn mark_read_best_effort(thread: &Thread, message: &Message) {
+    // A read receipt should never prevent the user's message from reaching eve.
+    let _ = thread.adapter.mark_read(&thread.id, &message.id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_chat_adapter::message::Author;
+
+    fn message_from(user_id: &str, user_name: Option<&str>, is_bot: bool) -> Message {
+        Message {
+            author: Author {
+                user_id: user_id.to_string(),
+                user_name: user_name.map(str::to_string),
+                full_name: None,
+                is_bot,
+                is_me: false,
+            },
+            text: "hello".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn default_linq_auth_maps_the_message_author() {
+        let auth = default_linq_auth(&message_from("user", Some("user"), false));
+        assert_eq!(auth.authenticator, "linq-message");
+        assert_eq!(auth.issuer.as_deref(), Some("linq"));
+        assert_eq!(auth.principal_id, "linq:user");
+        assert_eq!(auth.principal_type, "user");
+        assert_eq!(auth.subject.as_deref(), Some("user"));
+        assert_eq!(
+            auth.attributes.get("user_name"),
+            Some(&adam_protocol::AuthAttributeValue::One("user".to_string()))
+        );
+    }
+
+    #[test]
+    fn default_linq_auth_marks_bot_authors_as_a_service_principal() {
+        let auth = default_linq_auth(&message_from("bot-1", None, true));
+        assert_eq!(auth.principal_type, "service");
+        assert!(auth.attributes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn normalize_credentials_prefers_an_explicit_webhook_verifier() {
+        struct Marker;
+        #[async_trait::async_trait]
+        impl LinqWebhookVerifier for Marker {
+            async fn verify(
+                &self,
+                _request: &adam_channel::http::ChannelRequest,
+            ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
+                Ok(true)
+            }
+        }
+        let (provider, verifier) = normalize_credentials(Some(LinqChannelCredentials {
+            api_key: Some("key".into()),
+            signing_secret: Some("secret".into()),
+            webhook_verifier: Some(Arc::new(Marker)),
+        }))
+        .await;
+        assert!(provider.is_some());
+        let request = adam_channel::http::ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://example.com/eve/v1/linq").unwrap(),
+        );
+        assert!(verifier.verify(&request).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn normalize_credentials_resolves_the_api_key_lazily() {
+        let (provider, _verifier) = normalize_credentials(Some(LinqChannelCredentials {
+            api_key: Some("rotating-token".into()),
+            signing_secret: None,
+            webhook_verifier: Some(Arc::new(AlwaysTrustVerifier)),
+        }))
+        .await;
+        let provider = provider.expect("api key configured");
+        let credentials = provider().await.unwrap();
+        assert_eq!(credentials.api_key, "rotating-token");
+    }
+
+    #[test]
+    fn is_blank_treats_whitespace_text_and_empty_parts_as_blank() {
+        assert!(is_blank(&UserContent::Text("   \n".into())));
+        assert!(is_blank(&UserContent::Parts(vec![])));
+        assert!(!is_blank(&UserContent::Text("hi".into())));
+    }
+}

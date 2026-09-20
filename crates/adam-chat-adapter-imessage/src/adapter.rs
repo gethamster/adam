@@ -1,0 +1,339 @@
+//! [`IMessageAdapter`]: the `ChatAdapter` implementation `create_imessage_adapter` returns
+//! (`createiMessageAdapter` from `@photon-ai/chat-adapter-imessage`, as consumed by
+//! `public/channels/photon/photonIMessageChannel.ts`).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value as JsonValue;
+
+use adam_channel::http::{ChannelRequest, ChannelResponse};
+use adam_chat_adapter::adapter::{
+    ChatAdapter, ChatAdapterError, ChatResult, RawMessage, WebhookOptions,
+};
+use adam_chat_adapter::chat::ChatInstance;
+use adam_chat_adapter::message::{Attachment, AttachmentType, Author, Message, parse_markdown};
+use adam_chat_adapter::postable::AdapterPostableMessage;
+use adam_chat_adapter::thread::{ChannelVisibility, ThreadInfo};
+use http::{Method, StatusCode};
+use parking_lot::Mutex;
+
+use crate::client::{IMessageApiClient, IMessageCredentials};
+use crate::verify::IMessageWebhookVerifier;
+
+/// `iMessageCredentialProvider`: always a lazy async resolver in eve (Photon project credentials
+/// are typically brokered, e.g. `connectPhotonCredentials(...)`).
+pub type IMessageCredentialProvider = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<IMessageCredentials, crate::BoxError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Configuration for [`create_imessage_adapter`] (`iMessageAdapterConfig`).
+pub struct IMessageAdapterConfig {
+    pub credentials: IMessageCredentialProvider,
+    pub webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
+    pub base_url: Option<String>,
+    pub user_name: Option<String>,
+}
+
+const DEFAULT_BASE_URL: &str = "https://api.photon.ai";
+
+/// The Photon iMessage `ChatAdapter`.
+pub struct IMessageAdapter {
+    user_name: String,
+    credentials: IMessageCredentialProvider,
+    verifier: Arc<dyn IMessageWebhookVerifier>,
+    client: IMessageApiClient,
+    chat: Mutex<Option<ChatInstance>>,
+}
+
+/// `createiMessageAdapter(config)`.
+pub fn create_imessage_adapter(config: IMessageAdapterConfig) -> Arc<IMessageAdapter> {
+    let base_url = config
+        .base_url
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    Arc::new(IMessageAdapter {
+        user_name: config.user_name.unwrap_or_else(|| "eve".to_string()),
+        credentials: config.credentials,
+        verifier: config
+            .webhook_verifier
+            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+        client: IMessageApiClient::new(base_url),
+        chat: Mutex::new(None),
+    })
+}
+
+fn parse_imessage_message(raw: &JsonValue) -> Message {
+    let author_raw = raw.get("author").cloned().unwrap_or_default();
+    let author = Author {
+        user_id: author_raw
+            .get("userId")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        user_name: author_raw
+            .get("userName")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        full_name: author_raw
+            .get("fullName")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        is_bot: author_raw
+            .get("isBot")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        is_me: author_raw
+            .get("isMe")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+    };
+    let text = raw
+        .get("text")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let attachments = raw
+        .get("attachments")
+        .and_then(JsonValue::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| Attachment {
+                    kind: match item.get("type").and_then(JsonValue::as_str) {
+                        Some("image") => AttachmentType::Image,
+                        Some("video") => AttachmentType::Video,
+                        Some("audio") => AttachmentType::Audio,
+                        _ => AttachmentType::File,
+                    },
+                    name: item
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                    mime_type: item
+                        .get("mimeType")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                    size: item.get("size").and_then(JsonValue::as_u64),
+                    url: item
+                        .get("url")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Message {
+        id: raw
+            .get("id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        thread_id: raw
+            .get("threadId")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        author,
+        formatted: parse_markdown(text.clone()),
+        text,
+        attachments,
+        is_mention: false,
+        raw: raw.clone(),
+        ..Default::default()
+    }
+}
+
+#[async_trait]
+impl ChatAdapter for IMessageAdapter {
+    fn name(&self) -> &str {
+        "imessage"
+    }
+
+    fn user_name(&self) -> &str {
+        &self.user_name
+    }
+
+    async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
+        *self.chat.lock() = Some(chat);
+        Ok(())
+    }
+
+    async fn handle_webhook(
+        &self,
+        request: ChannelRequest,
+        options: WebhookOptions,
+    ) -> ChatResult<ChannelResponse> {
+        if request.method != Method::POST {
+            return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
+        }
+        let verified = self
+            .verifier
+            .verify(&request)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        if !verified {
+            return Ok(ChannelResponse::new(StatusCode::UNAUTHORIZED));
+        }
+        let body: JsonValue = request
+            .json()
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let message = self.parse_message(&body)?;
+        let thread_id = message.thread_id.clone();
+        let chat = self.chat.lock().clone().ok_or_else(|| {
+            ChatAdapterError::Other("iMessage adapter used before initialize().".into())
+        })?;
+        let adapter = chat.get_adapter(self.name());
+        chat.process_message(adapter, &thread_id, message, &options)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(ChannelResponse::new(StatusCode::OK))
+    }
+
+    fn is_dm(&self, thread_id: Option<&str>) -> bool {
+        // Photon's iMessage surface has no group-thread encoding evidence in eve's source (the
+        // channel routes every message through both `onDirectMessage` and a catch-all
+        // `onNewMessage`), so every thread is treated as a direct message by default.
+        thread_id.is_some()
+    }
+
+    fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
+        Ok(parse_imessage_message(raw))
+    }
+
+    async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let raw = self
+            .client
+            .fetch_thread(&credentials, thread_id)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(ThreadInfo {
+            id: thread_id.to_string(),
+            channel_id: raw
+                .get("channelId")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(thread_id)
+                .to_string(),
+            channel_visibility: Some(ChannelVisibility::Private),
+            is_dm: self.is_dm(Some(thread_id)),
+            metadata: Default::default(),
+        })
+    }
+
+    async fn post_message(
+        &self,
+        thread_id: &str,
+        message: AdapterPostableMessage,
+    ) -> ChatResult<RawMessage> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let body = serde_json::to_value(&message)
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let (id, raw) = self
+            .client
+            .post_message(&credentials, thread_id, &body)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(RawMessage {
+            id,
+            thread_id: thread_id.to_string(),
+            raw,
+        })
+    }
+
+    async fn edit_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        message: AdapterPostableMessage,
+    ) -> ChatResult<RawMessage> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let body = serde_json::to_value(&message)
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let (id, raw) = self
+            .client
+            .edit_message(&credentials, thread_id, message_id, &body)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(RawMessage {
+            id,
+            thread_id: thread_id.to_string(),
+            raw,
+        })
+    }
+
+    async fn mark_read(&self, thread_id: &str, message_id: &str) -> ChatResult<()> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        self.client
+            .mark_read(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider() -> IMessageCredentialProvider {
+        Arc::new(|| {
+            Box::pin(async {
+                Ok(IMessageCredentials {
+                    project_id: "project-id".into(),
+                    project_secret: "project-secret".into(),
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn parses_an_imessage_payload() {
+        let raw = serde_json::json!({
+            "id": "message-id",
+            "threadId": "thread-id",
+            "text": "Hello Photon",
+            "author": { "userId": "user", "userName": "user", "isBot": false }
+        });
+        let message = parse_imessage_message(&raw);
+        assert_eq!(message.text, "Hello Photon");
+        assert_eq!(message.author.user_id, "user");
+    }
+
+    #[tokio::test]
+    async fn rejects_unverified_webhooks() {
+        struct Reject;
+        #[async_trait]
+        impl IMessageWebhookVerifier for Reject {
+            async fn verify(&self, _request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+                Ok(false)
+            }
+        }
+        let adapter = create_imessage_adapter(IMessageAdapterConfig {
+            credentials: provider(),
+            webhook_verifier: Some(Arc::new(Reject)),
+            base_url: None,
+            user_name: None,
+        });
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
+        );
+        let response = adapter
+            .handle_webhook(request, WebhookOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+}

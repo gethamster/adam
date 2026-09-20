@@ -1,0 +1,31 @@
+[package]
+name = "adam-chat-adapter-imessage"
+description = "ChatAdapter implementation for Photon (iMessage): outbound Photon API client, inbound webhook verification (signing secret or a trusted forwarder), and markRead (public/channels/photon/*, @photon-ai/chat-adapter-imessage)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-chat-adapter.workspace = true
+adam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+hmac = "0.12"
+parking_lot.workspace = true
+http = "1"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+wiremock.workspace = true
+url = "2"
+bytes.workspace = true

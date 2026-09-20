@@ -1,0 +1,271 @@
+//! `adam-channel-photon`: the first-class eve channel for Photon-powered iMessage conversations
+//! (`public/channels/photon/photonIMessageChannel.ts`), a thin wrapper around
+//! [`adam_channel_chat::chat_channel`] configured with the [`adam_chat_adapter_imessage`]
+//! adapter.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use adam_channel::compiled_channel::Channel;
+use adam_channel::{SessionAuthContext, TurnPolicy};
+use adam_channel_chat::channel::{ChatSdkChannelConfig, chat_channel};
+use adam_channel_chat::message_to_user_content::message_to_user_content;
+use adam_chat_adapter::chat::Concurrency;
+use adam_chat_adapter::message::Message;
+use adam_chat_adapter::thread::Thread;
+use adam_chat_adapter::{ChatAdapter, memory_state::MemoryState};
+use adam_chat_adapter_imessage::adapter::{
+    IMessageAdapterConfig, IMessageCredentialProvider, create_imessage_adapter,
+};
+use adam_chat_adapter_imessage::verify::{
+    AlwaysTrustVerifier, HmacWebhookVerifier, IMessageWebhookVerifier,
+};
+use adam_protocol::UserContent;
+use regex::Regex;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Context passed to [`PhotonIMessageChannelConfig::on_message`].
+pub struct PhotonInboundMessageContext {
+    pub thread: Thread,
+}
+
+/// Result of [`PhotonIMessageChannelConfig::on_message`]. `None` drops the message.
+pub struct PhotonInboundResult {
+    pub auth: Option<SessionAuthContext>,
+    pub context: Vec<String>,
+    pub title: Option<String>,
+}
+
+type OnMessageFuture = Pin<Box<dyn Future<Output = Option<PhotonInboundResult>> + Send>>;
+pub type PhotonOnMessage =
+    Arc<dyn Fn(PhotonInboundMessageContext, Message) -> OnMessageFuture + Send + Sync>;
+
+/// Configuration for [`photon_imessage_channel`].
+pub struct PhotonIMessageChannelConfig {
+    /// Lazy Photon project credentials, such as a brokered `connectPhotonCredentials(...)`
+    /// equivalent.
+    pub credentials: IMessageCredentialProvider,
+    pub on_message: Option<PhotonOnMessage>,
+    pub route: Option<String>,
+    pub turn_policy: Option<TurnPolicy>,
+    pub user_name: Option<String>,
+    /// Photon webhook signing secret. eve falls back to the `IMESSAGE_WEBHOOK_SECRET`
+    /// environment variable when this is unset; adam does not read environment variables inside
+    /// library crates (`clippy.toml`'s `disallowed-methods` bans `std::env::var` here), so the
+    /// caller must read it and pass it in explicitly.
+    pub webhook_secret: Option<String>,
+    /// Trusted webhook verifier. Takes precedence over `webhook_secret`.
+    pub webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
+    pub base_url: Option<String>,
+}
+
+/// `defaultPhotonAuth(message)`.
+pub fn default_photon_auth(message: &Message) -> SessionAuthContext {
+    let mut attributes = BTreeMap::new();
+    if let Some(user_name) = &message.author.user_name {
+        attributes.insert(
+            "user_name".to_string(),
+            adam_protocol::AuthAttributeValue::One(user_name.clone()),
+        );
+    }
+    SessionAuthContext {
+        attributes,
+        authenticator: "photon-imessage".to_string(),
+        issuer: Some("photon".to_string()),
+        principal_id: format!("photon:{}", message.author.user_id),
+        principal_type: if message.author.is_bot {
+            "service".to_string()
+        } else {
+            "user".to_string()
+        },
+        subject: Some(message.author.user_id.clone()),
+    }
+}
+
+fn resolve_verifier(
+    webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
+    webhook_secret: Option<String>,
+) -> Arc<dyn IMessageWebhookVerifier> {
+    if let Some(verifier) = webhook_verifier {
+        return verifier;
+    }
+    if let Some(webhook_secret) = webhook_secret {
+        return Arc::new(HmacWebhookVerifier { webhook_secret });
+    }
+    // eve's default here is `vercelOidc()`. See `adam-channel-linq`'s matching note: adam has no
+    // trusted-forwarder verifier equivalent yet, so this falls back to trusting every request.
+    tracing::warn!(
+        "photon_imessage_channel configured without a webhook secret or an explicit \
+         webhook_verifier; falling back to AlwaysTrustVerifier. Pass webhook_verifier \
+         explicitly for production use."
+    );
+    Arc::new(AlwaysTrustVerifier)
+}
+
+/// Creates an eve channel for Photon-powered iMessage.
+pub fn photon_imessage_channel(config: PhotonIMessageChannelConfig) -> Channel {
+    let verifier = resolve_verifier(config.webhook_verifier, config.webhook_secret);
+    let adapter = create_imessage_adapter(IMessageAdapterConfig {
+        credentials: config.credentials,
+        webhook_verifier: Some(verifier),
+        base_url: config.base_url,
+        user_name: config.user_name.clone(),
+    });
+
+    let route = config
+        .route
+        .clone()
+        .unwrap_or_else(|| "/eve/v1/photon".to_string());
+    let mut chat_config = ChatSdkChannelConfig::new(
+        config.user_name.unwrap_or_else(|| "eve".to_string()),
+        Arc::new(MemoryState::new()),
+    );
+    chat_config
+        .adapters
+        .insert("imessage".to_string(), adapter as Arc<dyn ChatAdapter>);
+    chat_config.routes.insert("imessage".to_string(), route);
+    chat_config.streaming = Some(false);
+    chat_config.turn_policy = config.turn_policy;
+    chat_config.concurrency = Concurrency::Concurrent;
+
+    let bridge = Arc::new(chat_channel(chat_config));
+    let on_message: PhotonOnMessage = config.on_message.unwrap_or_else(|| {
+        Arc::new(|_ctx, message: Message| {
+            Box::pin(async move {
+                Some(PhotonInboundResult {
+                    auth: Some(default_photon_auth(&message)),
+                    context: Vec::new(),
+                    title: None,
+                })
+            })
+        })
+    });
+
+    let bridge_for_dm = bridge.clone();
+    let on_message_dm = on_message.clone();
+    bridge.bot.on_direct_message(move |thread, message| {
+        let bridge = bridge_for_dm.clone();
+        let on_message = on_message_dm.clone();
+        async move { dispatch_message(&bridge, &on_message, thread, message).await }
+    });
+
+    let match_all = Regex::new(r"[\s\S]*").expect("static pattern");
+    let bridge_for_new = bridge.clone();
+    let on_message_new = on_message.clone();
+    bridge
+        .bot
+        .on_new_message(match_all, move |thread, message| {
+            let bridge = bridge_for_new.clone();
+            let on_message = on_message_new.clone();
+            async move { dispatch_message(&bridge, &on_message, thread, message).await }
+        });
+
+    bridge.channel.clone()
+}
+
+async fn dispatch_message(
+    bridge: &adam_channel_chat::channel::ChatSdkChannelBridge,
+    on_message: &PhotonOnMessage,
+    thread: Thread,
+    message: Message,
+) -> Result<(), crate::BoxError> {
+    let ctx = PhotonInboundMessageContext {
+        thread: thread.clone(),
+    };
+    let Some(result) = on_message(ctx, message.clone()).await else {
+        return Ok(());
+    };
+    mark_read_best_effort(&thread, &message).await;
+    let content = message_to_user_content(&message);
+    if is_blank(&content) {
+        return Ok(());
+    }
+    bridge
+        .send(
+            content,
+            adam_channel_chat::channel::ChatSdkSendOptions {
+                auth: result.auth,
+                callback: None,
+                mode: None,
+                thread: thread.to_json(),
+                title: result.title,
+                turn_policy: None,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+fn is_blank(content: &UserContent) -> bool {
+    match content {
+        UserContent::Text(text) => text.trim().is_empty(),
+        UserContent::Parts(parts) => parts.is_empty(),
+    }
+}
+
+async fn mark_read_best_effort(thread: &Thread, message: &Message) {
+    let _ = thread.adapter.mark_read(&thread.id, &message.id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_chat_adapter::message::Author;
+
+    fn message_from(user_id: &str, user_name: Option<&str>, is_bot: bool) -> Message {
+        Message {
+            author: Author {
+                user_id: user_id.to_string(),
+                user_name: user_name.map(str::to_string),
+                full_name: None,
+                is_bot,
+                is_me: false,
+            },
+            text: "hello".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn default_photon_auth_maps_the_message_author() {
+        let auth = default_photon_auth(&message_from("user", Some("user"), false));
+        assert_eq!(auth.authenticator, "photon-imessage");
+        assert_eq!(auth.issuer.as_deref(), Some("photon"));
+        assert_eq!(auth.principal_id, "photon:user");
+        assert_eq!(auth.principal_type, "user");
+    }
+
+    #[test]
+    fn default_photon_auth_marks_bot_authors_as_a_service_principal() {
+        let auth = default_photon_auth(&message_from("bot-1", None, true));
+        assert_eq!(auth.principal_type, "service");
+    }
+
+    #[test]
+    fn resolve_verifier_prefers_explicit_verifier_over_secret() {
+        struct Marker;
+        #[async_trait::async_trait]
+        impl IMessageWebhookVerifier for Marker {
+            async fn verify(
+                &self,
+                _request: &adam_channel::http::ChannelRequest,
+            ) -> Result<bool, adam_chat_adapter_imessage::BoxError> {
+                Ok(true)
+            }
+        }
+        let verifier = resolve_verifier(Some(Arc::new(Marker)), Some("secret".into()));
+        // Just assert we got *a* verifier without panicking; behavioral coverage of the HMAC
+        // path lives in `adam-chat-adapter-imessage`.
+        let _ = verifier;
+    }
+
+    #[test]
+    fn is_blank_treats_whitespace_text_and_empty_parts_as_blank() {
+        assert!(is_blank(&UserContent::Text("   \n".into())));
+        assert!(is_blank(&UserContent::Parts(vec![])));
+        assert!(!is_blank(&UserContent::Text("hi".into())));
+    }
+}

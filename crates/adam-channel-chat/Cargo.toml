@@ -1,0 +1,26 @@
+[package]
+name = "adam-channel-chat"
+description = "The generic Chat SDK channel on top of adam-chat-adapter: streaming edits, HITL cards, audience, authorization prompts, and the definition function + catalog surface (public/channels/chat-sdk/*)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-channel.workspace = true
+adam-chat-adapter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+url = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+parking_lot.workspace = true

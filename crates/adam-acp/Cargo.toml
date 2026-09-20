@@ -1,0 +1,23 @@
+[package]
+name = "adam-acp"
+description = "Agent Client Protocol v1 over stdio (JSON-RPC 2.0): bridges initialize/newSession/prompt/cancel to adam-client's session API and translates the NDJSON event stream into ACP session updates, exactly as eve's acp/* does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }

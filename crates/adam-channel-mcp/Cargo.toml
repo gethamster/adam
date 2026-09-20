@@ -1,0 +1,29 @@
+[package]
+name = "adam-channel-mcp"
+description = "Publishes the agent as a stateless MCP Streamable-HTTP server (public/channels/mcp.ts, internal/mcp/*): 4 durable-invocation tools (agent_start/get/update/cancel), the /.well-known/oauth-protected-resource route (RFC 9728), and WWW-Authenticate resource-metadata challenge augmentation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+chrono.workspace = true
+uuid = { version = "1", features = ["v4"] }
+rmcp = { version = "3", default-features = false, features = ["server", "schemars"] }
+http = "1"
+regex.workspace = true
+url = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true

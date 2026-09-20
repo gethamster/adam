@@ -702,6 +702,7 @@ dependencies = [
  "adam-tasks",
  "anyhow",
  "async-trait",
+ "bytes",
  "chrono",
  "futures",
  "indexmap 2.14.2",

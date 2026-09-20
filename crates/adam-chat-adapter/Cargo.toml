@@ -1,0 +1,29 @@
+[package]
+name = "adam-chat-adapter"
+description = "The ChatAdapter trait replacing the chat/@chat-adapter/* npm family: message send/edit/delete, threads, typing, cards/blocks, reactions, file upload, user/channel lookup, webhook verification, event normalization, plus an in-memory test adapter and state store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+regex.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+bytes.workspace = true
+http = "1"
+url = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true

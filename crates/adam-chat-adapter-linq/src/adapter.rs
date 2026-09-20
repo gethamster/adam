@@ -1,0 +1,330 @@
+//! [`LinqAdapter`]: the `ChatAdapter` implementation `create_linq_adapter` returns
+//! (`createLinqAdapter` from `@linqapp/chat-sdk-adapter`, as consumed by
+//! `public/channels/linq/linqChannel.ts`).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value as JsonValue;
+
+use adam_channel::http::{ChannelRequest, ChannelResponse};
+use adam_chat_adapter::adapter::{
+    ChatAdapter, ChatAdapterError, ChatResult, RawMessage, WebhookOptions,
+};
+use adam_chat_adapter::chat::ChatInstance;
+use adam_chat_adapter::message::{Attachment, AttachmentType, Author, Message, parse_markdown};
+use adam_chat_adapter::postable::AdapterPostableMessage;
+use adam_chat_adapter::thread::{ChannelVisibility, ThreadInfo};
+use http::{Method, StatusCode};
+use parking_lot::Mutex;
+
+use crate::client::{LinqApiClient, LinqCredentials};
+use crate::verify::LinqWebhookVerifier;
+
+/// `LinqCredentialProvider`: resolves credentials lazily (and possibly on every call, for
+/// rotating tokens) rather than once at construction time.
+pub type LinqCredentialProvider = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<LinqCredentials, crate::BoxError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Configuration for [`create_linq_adapter`] (`LinqAdapterConfig`).
+#[derive(Default)]
+pub struct LinqAdapterConfig {
+    pub credentials: Option<LinqCredentialProvider>,
+    pub webhook_verifier: Option<Arc<dyn LinqWebhookVerifier>>,
+    pub base_url: Option<String>,
+    pub user_name: Option<String>,
+}
+
+const DEFAULT_BASE_URL: &str = "https://api.linq.app";
+
+/// The Linq `ChatAdapter`. Handles inbound webhooks (signature-verified), parses provider
+/// payloads into [`Message`], and calls the Linq REST API for outbound posts, edits, and read
+/// receipts.
+pub struct LinqAdapter {
+    user_name: String,
+    credentials: Option<LinqCredentialProvider>,
+    verifier: Arc<dyn LinqWebhookVerifier>,
+    client: LinqApiClient,
+    chat: Mutex<Option<ChatInstance>>,
+}
+
+/// `createLinqAdapter(config)`.
+pub fn create_linq_adapter(config: LinqAdapterConfig) -> Arc<LinqAdapter> {
+    let base_url = config
+        .base_url
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    Arc::new(LinqAdapter {
+        user_name: config.user_name.unwrap_or_else(|| "eve".to_string()),
+        credentials: config.credentials,
+        verifier: config
+            .webhook_verifier
+            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+        client: LinqApiClient::new(base_url),
+        chat: Mutex::new(None),
+    })
+}
+
+impl LinqAdapter {
+    async fn resolve_credentials(&self) -> ChatResult<LinqCredentials> {
+        match &self.credentials {
+            Some(provider) => provider().await.map_err(ChatAdapterError::Other),
+            None => Err(ChatAdapterError::Other(
+                "Linq adapter has no credential provider configured.".into(),
+            )),
+        }
+    }
+}
+
+fn parse_linq_message(raw: &JsonValue) -> Message {
+    let author_raw = raw.get("author").cloned().unwrap_or_default();
+    let author = Author {
+        user_id: author_raw
+            .get("userId")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        user_name: author_raw
+            .get("userName")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        full_name: author_raw
+            .get("fullName")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        is_bot: author_raw
+            .get("isBot")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        is_me: author_raw
+            .get("isMe")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+    };
+    let text = raw
+        .get("text")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let attachments = raw
+        .get("attachments")
+        .and_then(JsonValue::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| Attachment {
+                    kind: match item.get("type").and_then(JsonValue::as_str) {
+                        Some("image") => AttachmentType::Image,
+                        Some("video") => AttachmentType::Video,
+                        Some("audio") => AttachmentType::Audio,
+                        _ => AttachmentType::File,
+                    },
+                    name: item
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                    mime_type: item
+                        .get("mimeType")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                    size: item.get("size").and_then(JsonValue::as_u64),
+                    url: item
+                        .get("url")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Message {
+        id: raw
+            .get("id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        thread_id: raw
+            .get("threadId")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        author,
+        formatted: parse_markdown(text.clone()),
+        text,
+        attachments,
+        is_mention: false,
+        raw: raw.clone(),
+        ..Default::default()
+    }
+}
+
+#[async_trait]
+impl ChatAdapter for LinqAdapter {
+    fn name(&self) -> &str {
+        "linq"
+    }
+
+    fn user_name(&self) -> &str {
+        &self.user_name
+    }
+
+    async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
+        *self.chat.lock() = Some(chat);
+        Ok(())
+    }
+
+    async fn handle_webhook(
+        &self,
+        request: ChannelRequest,
+        options: WebhookOptions,
+    ) -> ChatResult<ChannelResponse> {
+        if request.method != Method::POST {
+            return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
+        }
+        let verified = self
+            .verifier
+            .verify(&request)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        if !verified {
+            return Ok(ChannelResponse::new(StatusCode::UNAUTHORIZED));
+        }
+        let body: JsonValue = request
+            .json()
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let message = self.parse_message(&body)?;
+        let thread_id = message.thread_id.clone();
+        let chat = self.chat.lock().clone().ok_or_else(|| {
+            ChatAdapterError::Other("Linq adapter used before initialize().".into())
+        })?;
+        let adapter = chat.get_adapter(self.name());
+        chat.process_message(adapter, &thread_id, message, &options)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(ChannelResponse::new(StatusCode::OK))
+    }
+
+    fn is_dm(&self, thread_id: Option<&str>) -> bool {
+        thread_id.is_some_and(|id| id.starts_with("dm:") || !id.contains(':'))
+    }
+
+    fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
+        Ok(parse_linq_message(raw))
+    }
+
+    async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
+        let credentials = self.resolve_credentials().await?;
+        let raw = self
+            .client
+            .fetch_thread(&credentials, thread_id)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(ThreadInfo {
+            id: thread_id.to_string(),
+            channel_id: raw
+                .get("channelId")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(thread_id)
+                .to_string(),
+            channel_visibility: Some(ChannelVisibility::Private),
+            is_dm: self.is_dm(Some(thread_id)),
+            metadata: Default::default(),
+        })
+    }
+
+    async fn post_message(
+        &self,
+        thread_id: &str,
+        message: AdapterPostableMessage,
+    ) -> ChatResult<RawMessage> {
+        let credentials = self.resolve_credentials().await?;
+        let body = serde_json::to_value(&message)
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let (id, raw) = self
+            .client
+            .post_message(&credentials, thread_id, &body)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(RawMessage {
+            id,
+            thread_id: thread_id.to_string(),
+            raw,
+        })
+    }
+
+    async fn edit_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        message: AdapterPostableMessage,
+    ) -> ChatResult<RawMessage> {
+        let credentials = self.resolve_credentials().await?;
+        let body = serde_json::to_value(&message)
+            .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        let (id, raw) = self
+            .client
+            .edit_message(&credentials, thread_id, message_id, &body)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        Ok(RawMessage {
+            id,
+            thread_id: thread_id.to_string(),
+            raw,
+        })
+    }
+
+    async fn mark_read(&self, thread_id: &str, message_id: &str) -> ChatResult<()> {
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .mark_read(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_linq_message_payload() {
+        let raw = serde_json::json!({
+            "id": "message-id",
+            "threadId": "thread-id",
+            "text": "Hello Linq",
+            "author": { "userId": "user", "userName": "user", "isBot": false }
+        });
+        let message = parse_linq_message(&raw);
+        assert_eq!(message.text, "Hello Linq");
+        assert_eq!(message.author.user_id, "user");
+        assert!(!message.author.is_bot);
+    }
+
+    #[tokio::test]
+    async fn rejects_unverified_webhooks() {
+        struct Reject;
+        #[async_trait]
+        impl LinqWebhookVerifier for Reject {
+            async fn verify(&self, _request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+                Ok(false)
+            }
+        }
+        let adapter = create_linq_adapter(LinqAdapterConfig {
+            webhook_verifier: Some(Arc::new(Reject)),
+            ..Default::default()
+        });
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("https://example.com/eve/v1/linq").unwrap(),
+        );
+        let response = adapter
+            .handle_webhook(request, WebhookOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+}

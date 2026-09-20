@@ -1,0 +1,29 @@
+[package]
+name = "adam-channel-photon"
+description = "First-class eve channel backed by Photon iMessage: the thin chat_channel wrapper around adam-chat-adapter-imessage (public/channels/photon/photonIMessageChannel.ts)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-chat-adapter.workspace = true
+adam-channel-chat.workspace = true
+adam-chat-adapter-imessage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+async-trait.workspace = true
+http = "1"
+url = "2"

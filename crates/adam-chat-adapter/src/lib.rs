@@ -1,0 +1,38 @@
+//! `adam-chat-adapter`: the `ChatAdapter` trait replacing the TypeScript `chat` /
+//! `@chat-adapter/*` npm family (`packages/eve/scripts/vendor-compiled/chat.mjs` and
+//! `@chat-adapter/*`), derived from how `public/channels/chat-sdk/chatSdkChannel.ts` and its
+//! tests use that surface: message post/edit/delete, threads, typing, cards, reactions, file
+//! attachments, thread/channel lookup, webhook handling, and per-provider event normalization.
+//!
+//! eve vendors the real package's TypeScript declarations at build time rather than checking
+//! them in, so this port reconstructs the surface from usage: every field and method eve's
+//! `chat-sdk` channel and the Linq/Photon channels touch is preserved; anything eve never
+//! touches (fetch pagination cursors, slash-command parsing, …) is modeled loosely or left as a
+//! documented default. See `crates/adam-chat-adapter/README` intent in this module doc for the
+//! full reasoning; the module-level docs on each file note eve's usage sites.
+//!
+//! [`chat::Chat`] is the runtime eve's `chatSdkChannel` builds on: adapters are registered by
+//! name, inbound webhooks route to the matching adapter, and the adapter's parsed [`Message`]
+//! fans out to whichever handlers eve registered (`on_new_mention`, `on_subscribed_message`,
+//! `on_new_message` pattern routes, `on_direct_message`, `on_action`).
+
+pub mod adapter;
+pub mod chat;
+pub mod memory_state;
+pub mod message;
+pub mod postable;
+pub mod state;
+pub mod test_adapter;
+pub mod thread;
+
+pub use adapter::*;
+pub use chat::*;
+pub use memory_state::*;
+pub use message::*;
+pub use postable::*;
+pub use state::*;
+pub use test_adapter::*;
+pub use thread::*;
+
+/// Error type used across the chat adapter surface.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
