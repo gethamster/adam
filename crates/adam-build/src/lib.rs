@@ -7,6 +7,9 @@
 //! - `adam_modules.rs` (agents): a `#[path]` module tree for every slot file plus
 //!   `static ADAM_MANIFEST: adam::LinkedManifest` with markdown, skill packages and the sandbox
 //!   workspace embedded via `include_str!`/`include_bytes!`. `adam::main!()` includes it.
+//! - `adam_evals_modules.rs` (eval packages, via [`evals`]): a `#[path]` module per
+//!   `evals/**/*.eval.rs` plus the `ADAM_EVAL_FILES` id table and the `evals.config.rs`
+//!   accessor.
 //! - `adam_extension.rs` (extensions): the same tree plus `pub static PACKAGE: adam::ExtensionPackage`,
 //!   included by `adam::extension!()`. The build script also publishes `cargo:root=<crate dir>`
 //!   and `cargo:crate=<crate name>` (the crate must declare a `links` key) so consuming agents can
@@ -16,6 +19,7 @@
 //! wording.
 
 mod codegen;
+mod evals;
 mod idents;
 
 use std::collections::BTreeMap;
@@ -30,6 +34,7 @@ use adam_discover::project::resolve_discovery_project;
 use adam_discover::project_source::DiskProjectSource;
 
 pub use codegen::{GeneratedSource, generate_agent_source, generate_extension_source};
+pub use evals::{GeneratedEvals, evals, evals_with, generate_evals_source};
 
 /// Options for [`agent_with`] / [`extension_with`].
 #[derive(Clone, Debug, Default)]

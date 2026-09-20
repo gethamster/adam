@@ -1,0 +1,74 @@
+//! Settles each distinct eval-owned session root once (`evals/session-cleanup.ts`).
+
+use std::collections::BTreeMap;
+
+use crate::abort::EvalSignal;
+use crate::session::EvalSession;
+
+/// Resets each distinct session exactly once, returning one settled result per distinct root.
+///
+/// eve returns `PromiseSettledResult<void>[]`; the Rust shape is `Result<(), String>` per root,
+/// which the timeout path folds into the eval's error detail.
+pub async fn cleanup_eval_sessions(
+    sessions: &[EvalSession],
+    signal: &EvalSignal,
+) -> Vec<Result<(), String>> {
+    let mut known: BTreeMap<String, EvalSession> = BTreeMap::new();
+    for session in sessions {
+        let session_id = session.session_id();
+        if session_id.is_empty() {
+            continue;
+        }
+        known.entry(session_id).or_insert_with(|| session.clone());
+    }
+    futures::future::join_all(
+        known
+            .values()
+            .map(|session| async move { session.cleanup(signal).await }),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{scripted_client, scripted_session};
+    use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn resets_each_distinct_session_once() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::json(200, serde_json::json!({ "ok": true, "status": "reset" }))
+        }));
+        let client = scripted_client(transport.clone());
+        let a = scripted_session(&client, "session-a");
+        let a_again = scripted_session(&client, "session-a");
+        let b = scripted_session(&client, "session-b");
+
+        let results = cleanup_eval_sessions(&[a, a_again, b], &EvalSignal::never()).await;
+        assert_eq!(results.len(), 2, "the duplicate root settles once");
+        assert_eq!(transport.requests.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_settles_nothing() {
+        assert!(
+            cleanup_eval_sessions(&[], &EvalSignal::never())
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_reset_is_reported_not_raised() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::text(500, "boom")
+        }));
+        let client = scripted_client(transport);
+        let session = scripted_session(&client, "session-a");
+        let results = cleanup_eval_sessions(&[session], &EvalSignal::never()).await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_err());
+    }
+}

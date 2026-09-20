@@ -1,0 +1,322 @@
+//! Builds and starts an agent binary's `serve` on an ephemeral port, then tears it down.
+//!
+//! No eve counterpart: eve's runner boots its dev server in-process with
+//! `createDevelopmentServer(appRoot, { host: "127.0.0.1", port: 0 })`. An adam agent is a
+//! separate compiled binary, so the local target is a child process instead — built with cargo
+//! when asked, started on a free port, health-waited through `adam-client`, and killed on drop.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use adam_client::Client;
+use adam_client::types::ClientOptions;
+use tokio::process::{Child, Command};
+
+/// The environment flag an adam server reads to know it is under an eval run
+/// (eve: `EVE_EVALUATION_ENV_FLAG`).
+pub const ADAM_EVALUATION_ENV_FLAG: &str = "ADAM_EVALUATION";
+/// The per-run identifier an adam server stamps onto its runs (eve: `EVE_EVALUATION_RUN_ID_ENV`).
+pub const ADAM_EVALUATION_RUN_ID_ENV: &str = "ADAM_EVALUATION_RUN_ID";
+
+/// How to produce and start the local target binary.
+#[derive(Clone, Debug)]
+pub struct SpawnTargetOptions {
+    /// Directory the build and the server run in (the agent package root).
+    pub app_root: PathBuf,
+    /// When set, `cargo build -p <package>` runs first and its binary is started.
+    pub cargo_package: Option<String>,
+    /// Extra arguments for the build (for example `--profile adam-dev`).
+    pub cargo_args: Vec<String>,
+    /// An already-built binary to start instead of building one.
+    pub binary: Option<PathBuf>,
+    /// The subcommand and flags to start the server with. Defaults to `["serve"]`.
+    pub serve_args: Vec<String>,
+    /// Host to bind. Defaults to `127.0.0.1`.
+    pub host: String,
+    /// Port to bind; `0` picks a free one.
+    pub port: u16,
+    /// Extra environment for the child process.
+    pub env: Vec<(String, String)>,
+    /// How long to wait for the target to report healthy.
+    pub health_timeout: Duration,
+    /// Whether to inherit the child's stdout/stderr. Defaults to false (captured and dropped).
+    pub inherit_output: bool,
+}
+
+impl SpawnTargetOptions {
+    pub fn new(app_root: impl Into<PathBuf>) -> Self {
+        Self {
+            app_root: app_root.into(),
+            cargo_package: None,
+            cargo_args: Vec::new(),
+            binary: None,
+            serve_args: vec!["serve".to_string()],
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            env: Vec::new(),
+            health_timeout: Duration::from_secs(60),
+            inherit_output: false,
+        }
+    }
+
+    pub fn cargo_package(mut self, package: impl Into<String>) -> Self {
+        self.cargo_package = Some(package.into());
+        self
+    }
+
+    pub fn binary(mut self, binary: impl Into<PathBuf>) -> Self {
+        self.binary = Some(binary.into());
+        self
+    }
+}
+
+/// A running local target. Dropping it kills the child process.
+pub struct SpawnedTarget {
+    child: Option<Child>,
+    url: String,
+}
+
+impl std::fmt::Debug for SpawnedTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnedTarget")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SpawnedTarget {
+    /// The base URL the eval client connects to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Stops the server and waits for it to exit.
+    pub async fn shutdown(mut self) -> Result<(), String> {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        child.start_kill().map_err(|error| error.to_string())?;
+        child.wait().await.map_err(|error| error.to_string())?;
+        Ok(())
+    }
+}
+
+impl Drop for SpawnedTarget {
+    fn drop(&mut self) {
+        // A dropped handle must not leave the port bound for the next run.
+        if let Some(child) = &mut self.child {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+/// Builds (when asked), starts and health-waits a local agent server.
+pub async fn spawn_target(options: SpawnTargetOptions) -> Result<SpawnedTarget, String> {
+    let binary = match (&options.binary, &options.cargo_package) {
+        (Some(binary), _) => binary.clone(),
+        (None, Some(package)) => build_agent(&options, package).await?,
+        (None, None) => {
+            return Err(
+                "spawn_target needs either `binary` or `cargo_package` to know what to start."
+                    .to_string(),
+            );
+        }
+    };
+
+    let port = match options.port {
+        0 => reserve_free_port(&options.host)?,
+        port => port,
+    };
+    let url = format!("http://{}:{port}", options.host);
+
+    let mut command = Command::new(&binary);
+    command
+        .args(&options.serve_args)
+        .arg("--host")
+        .arg(&options.host)
+        .arg("--port")
+        .arg(port.to_string())
+        .current_dir(&options.app_root)
+        .env(ADAM_EVALUATION_ENV_FLAG, "1")
+        .env(ADAM_EVALUATION_RUN_ID_ENV, new_run_id())
+        .kill_on_drop(true);
+    for (key, value) in &options.env {
+        command.env(key, value);
+    }
+    if !options.inherit_output {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot start {}: {error}", binary.display()))?;
+    let mut target = SpawnedTarget {
+        child: Some(child),
+        url: url.clone(),
+    };
+
+    match wait_for_health(&url, options.health_timeout).await {
+        Ok(()) => Ok(target),
+        Err(error) => {
+            let exit = target
+                .child
+                .as_mut()
+                .and_then(|child| child.try_wait().ok().flatten());
+            Err(match exit {
+                Some(status) => format!("{error} The server exited with {status}."),
+                None => error,
+            })
+        }
+    }
+}
+
+async fn build_agent(options: &SpawnTargetOptions, package: &str) -> Result<PathBuf, String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let mut command = Command::new(&cargo);
+    command
+        .arg("build")
+        .arg("-p")
+        .arg(package)
+        .args(&options.cargo_args)
+        .arg("--message-format")
+        .arg("json-render-diagnostics")
+        .current_dir(&options.app_root)
+        .stderr(if options.inherit_output {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
+    let output = command
+        .output()
+        .await
+        .map_err(|error| format!("cannot run cargo build -p {package}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo build -p {package} failed with {}",
+            output.status
+        ));
+    }
+    // The last `compiler-artifact` message naming an executable is the agent binary.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let value: adam_protocol::JsonValue = serde_json::from_str(line).ok()?;
+            if value.get("reason")?.as_str()? != "compiler-artifact" {
+                return None;
+            }
+            let executable = value.get("executable")?.as_str()?;
+            Some(PathBuf::from(executable))
+        })
+        .ok_or_else(|| format!("cargo build -p {package} produced no executable"))
+}
+
+/// Binds an ephemeral port, reads it, and releases it.
+///
+/// There is a window between releasing and the child binding, which is the same window eve's
+/// `port: 0` handoff has; the health wait below reports a clear error if the child loses it.
+fn reserve_free_port(host: &str) -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind((host, 0))
+        .map_err(|error| format!("cannot reserve a port on {host}: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("cannot read the reserved port: {error}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+async fn wait_for_health(url: &str, timeout: Duration) -> Result<(), String> {
+    let client = Client::new(ClientOptions::new(url));
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last_error: Option<String> = None;
+    while tokio::time::Instant::now() < deadline {
+        match client.health().await {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error.to_string());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    Err(match last_error {
+        None => format!("Timed out waiting for the spawned target at {url}."),
+        Some(error) => {
+            format!("Timed out waiting for the spawned target at {url}. Last error: {error}")
+        }
+    })
+}
+
+/// A per-run identifier. `uuid` is not a workspace dependency, so this is a timestamp plus the
+/// process id, which is unique enough to correlate one run's server-side records.
+fn new_run_id() -> String {
+    format!(
+        "{}-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        std::process::id()
+    )
+}
+
+/// A client bound to a spawned target.
+pub fn client_for(target: &SpawnedTarget) -> Arc<Client> {
+    Arc::new(Client::new(ClientOptions::new(target.url())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn spawning_without_a_binary_or_package_is_an_error() {
+        let error = spawn_target(SpawnTargetOptions::new("."))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "spawn_target needs either `binary` or `cargo_package` to know what to start."
+        );
+    }
+
+    #[test]
+    fn a_reserved_port_is_usable() {
+        let port = reserve_free_port("127.0.0.1").unwrap();
+        assert!(port > 0);
+        // It is released, so it can be bound again.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn a_binary_that_never_serves_reports_its_exit() {
+        let options = SpawnTargetOptions {
+            health_timeout: Duration::from_millis(300),
+            ..SpawnTargetOptions::new(std::env::temp_dir()).binary("/usr/bin/true")
+        };
+        let error = spawn_target(options).await.unwrap_err();
+        assert!(
+            error.contains("Timed out waiting for the spawned target"),
+            "{error}"
+        );
+        assert!(error.contains("exited with"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_binary_is_reported() {
+        let options = SpawnTargetOptions::new(std::env::temp_dir())
+            .binary("/definitely/missing/agent-binary");
+        assert!(
+            spawn_target(options)
+                .await
+                .unwrap_err()
+                .starts_with("cannot start /definitely/missing/agent-binary")
+        );
+    }
+
+    #[test]
+    fn run_ids_are_distinct() {
+        assert_ne!(new_run_id(), new_run_id());
+    }
+}

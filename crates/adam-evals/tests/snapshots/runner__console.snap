@@ -1,0 +1,16 @@
+---
+source: crates/adam-evals/tests/runner.rs
+expression: stable(&lines)
+---
+
+EVALS 2
+target http://eval.test
+
+✓  weather  gates 7/7
+✗  weather-missing  gates 0/1
+  ✗ calledTool(send_email) (0% < 100%): expected a matching call to "send_email"; observed tools: [get_weather]
+
+Results: 1 passed, 1 failed (2 total)
+Gates: 7 passed, 1 failed
+
+Completed in <duration>

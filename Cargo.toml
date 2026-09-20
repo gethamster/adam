@@ -51,6 +51,7 @@ adam-sandbox = { path = "crates/adam-sandbox" }
 adam-sandbox-docker = { path = "crates/adam-sandbox-docker" }
 adam-sandbox-process = { path = "crates/adam-sandbox-process" }
 adam-sandbox-shell = { path = "crates/adam-sandbox-shell" }
+adam-sandbox-microvm = { path = "crates/adam-sandbox-microvm" }
 adam-sandbox-egress = { path = "crates/adam-sandbox-egress" }
 adam-memory = { path = "crates/adam-memory" }
 adam-subagents = { path = "crates/adam-subagents" }

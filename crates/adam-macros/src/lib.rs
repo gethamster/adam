@@ -11,6 +11,7 @@
 
 mod agent;
 mod config;
+mod eval;
 mod simple;
 mod tool;
 
@@ -196,6 +197,43 @@ pub fn main(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn extension(input: TokenStream) -> TokenStream {
     simple::expand_extension(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Defines one eval (`evals/<path>.eval.rs`).
+///
+/// ```ignore
+/// #[adam::eval(tags = ["smoke"], description = "answers a weather question")]
+/// async fn weather(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
+///     let turn = t.send_text("What is the weather in Paris?").await?;
+///     turn.expect_ok()?;
+///     t.called_tool("get_weather", Default::default());
+///     Ok(())
+/// }
+/// ```
+///
+/// Options: `description`, `tags = [..]`, `timeout_ms`, `metadata`, `judge = { model,
+/// model_options }`, `reporters = [..]`. Eval identity is derived from the file path, so `id`
+/// and `name` are compile errors, as are eve's removed `defineEval` keys.
+#[proc_macro_attribute]
+pub fn eval(attr: TokenStream, item: TokenStream) -> TokenStream {
+    eval::expand_eval(attr.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Defines the run-wide eval configuration (`evals/evals.config.rs`).
+///
+/// ```ignore
+/// adam::eval_config! {
+///     max_concurrency: 4,
+///     timeout_ms: 120_000,
+/// }
+/// ```
+#[proc_macro]
+pub fn eval_config(input: TokenStream) -> TokenStream {
+    eval::expand_eval_config(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

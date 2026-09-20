@@ -1,0 +1,36 @@
+[package]
+name = "adam-evals"
+description = "The eve eval framework in Rust: EvalContext/Turn/Session/LiveTurn/TargetHandle, the full assertion vocabulary, gate/soft/at_least scores, the LLM-as-judge, console/JUnit/Braintrust/Datadog reporters, the runner and its artifacts, the deterministic mock model, the target spawner and the conformance golden differ (packages/eve/src/evals/*)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-model.workspace = true
+adam-client.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+indexmap.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+regex.workspace = true
+inventory.workspace = true
+quick-xml.workspace = true
+url.workspace = true
+bytes.workspace = true
+
+[dev-dependencies]
+adam-macros.workspace = true
+pretty_assertions.workspace = true
+insta.workspace = true

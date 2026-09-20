@@ -1,0 +1,24 @@
+---
+source: crates/adam-evals/tests/runner.rs
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="adam evals" tests="2" failures="1" skipped="0" time="0.000">
+  <testcase classname="adam.eval" name="weather" time="0.000"/>
+  <testcase classname="adam.eval" name="weather-missing" time="0.000">
+    <failure message="calledTool(send_email) (0% &lt; 100%): expected a matching call to &quot;send_email&quot;; observed tools: [get_weather]">{
+  &quot;verdict&quot;: &quot;failed&quot;,
+  &quot;error&quot;: null,
+  &quot;assertions&quot;: [
+    {
+      &quot;name&quot;: &quot;calledTool(send_email)&quot;,
+      &quot;score&quot;: 0.0,
+      &quot;severity&quot;: &quot;gate&quot;,
+      &quot;passed&quot;: false,
+      &quot;message&quot;: &quot;expected a matching call to \&quot;send_email\&quot;; observed tools: [get_weather]&quot;
+    }
+  ],
+  &quot;logs&quot;: []
+}</failure>
+  </testcase>
+</testsuite>
