@@ -1,0 +1,22 @@
+[package]
+name = "adam-protocol"
+description = "Wire vocabulary of the /eve/v1 protocol: stream events (v25), commands, actions, routes, NDJSON framing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+rand = "0.9"
+percent-encoding = "2"
+base64 = "0.22"
+url = { version = "2", features = ["serde"] }
+
+[dev-dependencies]
+pretty_assertions.workspace = true

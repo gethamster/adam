@@ -1,0 +1,10 @@
+# Methods forbidden inside durable workflow bodies (see plan, decision 14).
+# Applied via `#![deny(clippy::disallowed_methods)]` in `mod workflow_bodies` only.
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "use WorkflowCtx::now() in workflow bodies" },
+  { path = "std::time::Instant::now", reason = "use WorkflowCtx::now() in workflow bodies" },
+  { path = "tokio::time::sleep", reason = "use WorkflowCtx::sleep_until() in workflow bodies" },
+  { path = "tokio::time::timeout", reason = "not deterministic in workflow bodies" },
+  { path = "std::env::var", reason = "read config inside a step, not a workflow body" },
+  { path = "ulid::Ulid::new", reason = "use WorkflowCtx::random_bytes() in workflow bodies" },
+]

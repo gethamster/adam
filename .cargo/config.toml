@@ -1,0 +1,5 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[build]
+# No fast linker on this machine yet; `adam init` may add mold/lld when present.

@@ -1,0 +1,838 @@
+//! Wire half of `channel/types.ts`: session lineage, auth, commands, deliver payloads and the
+//! durable hook payload union. Runtime-facing traits (`Runtime`, `RunInput`) live in `adam-channel`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::action_types::RuntimeActionResult;
+use crate::activity::{ActivityVersion1, ActivityWorkIdentityV1};
+use crate::inbox::SessionInboxAddress;
+use crate::input::{InputRequest, InputResponse};
+use crate::instrumentation::{ForwardedTraceAssertion, InstrumentationDecision};
+use crate::json::{JsonObject, JsonValue};
+use crate::message::{
+    ApprovalCandidateData, ApprovalSettledData, AuthorizationCompletedData,
+    AuthorizationRequiredData, StreamEventBody,
+};
+use crate::task::{
+    TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TaskView,
+};
+use crate::user_content::UserContent;
+
+// ---------------------------------------------------------------------------------------------
+// Serde helpers
+// ---------------------------------------------------------------------------------------------
+
+/// `Option<Option<T>>` field helper: absent → `None`, `null` → `Some(None)`, value → `Some(Some(v))`.
+pub mod nullable {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
+}
+
+/// A `number | false` limit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Limit<T> {
+    Value(T),
+    Off(crate::False),
+}
+
+impl<T: Copy> Limit<T> {
+    pub fn value(&self) -> Option<T> {
+        match self {
+            Limit::Value(v) => Some(*v),
+            Limit::Off(_) => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AuthAttributeValue {
+    One(String),
+    Many(Vec<String>),
+}
+
+pub type AuthAttributes = BTreeMap<String, AuthAttributeValue>;
+
+/// Authenticated caller principal attached to a request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAuthContext {
+    pub attributes: AuthAttributes,
+    pub authenticator: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub principal_id: String,
+    pub principal_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// Runtime-owned authenticator kinds projected into eve session auth metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeSessionAuthenticator {
+    HttpBasic,
+    JwtHmac,
+    JwtEcdsa,
+    Oidc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeSessionPrincipalType {
+    Service,
+    User,
+    Runtime,
+    Unknown,
+}
+
+/// Serializable auth context projected onto one runtime session turn (`shared/session-auth.ts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeSessionAuthContext {
+    pub attributes: AuthAttributes,
+    pub authenticator: RuntimeSessionAuthenticator,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub principal_id: String,
+    pub principal_type: RuntimeSessionPrincipalType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lineage
+// ---------------------------------------------------------------------------------------------
+
+/// Identifies one turn within a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTurn {
+    pub id: String,
+    pub sequence: u64,
+}
+
+/// Lineage metadata for the eve parent execution that delegated this session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionParent {
+    pub call_id: String,
+    pub root_session_id: String,
+    pub session_id: String,
+    pub turn: SessionTurn,
+}
+
+/// Serializable W3C span context identifying a parent's open trace window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTraceContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<InstrumentationDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_trace_policy: Option<ForwardedTraceAssertion>,
+    pub span_id: String,
+    pub trace_flags: u32,
+    pub trace_id: String,
+}
+
+/// Framework-owned identity for one inbound channel operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDeliveryMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_deployment_id: Option<String>,
+    pub channel_kind: String,
+    pub channel_name: String,
+    pub delivery_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_trace_context: Option<SessionTraceContext>,
+}
+
+/// Associates delivery metadata with one payload in a durable envelope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDeliveryMetadataEntry {
+    #[serde(flatten)]
+    pub metadata: ChannelDeliveryMetadata,
+    pub payload_index: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Callers, callbacks, capabilities
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivitySinkV1 {
+    pub url: String,
+    pub version: ActivityVersion1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityObserverConfig {
+    pub sink: ActivitySinkV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_identity: Option<ActivityWorkIdentityV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TurnReplyTo {
+    Hook { token: String },
+    Callback { token: String, url: String },
+}
+
+/// Framework-internal caller waiting for one delegated conversation turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCaller {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_observer: Option<ActivityObserverConfig>,
+    pub call_id: String,
+    pub subagent_name: String,
+    /// Present when this turn is the executor for a durable background task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub reply_to: TurnReplyTo,
+}
+
+/// Initial caller callback attached to a delegated session at creation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCallback {
+    pub call_id: String,
+    pub subagent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub token: String,
+    pub url: String,
+}
+
+/// Runtime capabilities granted to one eve session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCapabilities {
+    /// True when the session may request input from a human (tool approvals, `ask_question`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_input: Option<bool>,
+}
+
+impl SessionCapabilities {
+    pub fn can_request_input(&self) -> bool {
+        self.request_input == Some(true)
+    }
+}
+
+/// Runtime-supplied session limits carried down to delegated local subagents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSessionLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens_per_session: Option<Limit<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens_per_session: Option<Limit<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_token_cost_usd_per_session: Option<Limit<f64>>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Deliver payload and commands
+// ---------------------------------------------------------------------------------------------
+
+/// Framework-only task envelopes consumed before adapter/model delivery.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverTaskEnvelope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_requests: Option<Vec<TaskInputRequestDelivery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_requests: Option<Vec<TaskAgentRequestDelivery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_events: Option<Vec<TaskAuthorizationEventDelivery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<Vec<TaskView>>,
+}
+
+/// Base deliver payload crossing the runtime boundary. Adapters extend it with their own typed
+/// fields, preserved here in `extra`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_responses: Option<Vec<InputResponse>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<UserContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<JsonObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<DeliverTaskEnvelope>,
+    #[serde(flatten)]
+    pub extra: JsonObject,
+}
+
+/// Controls how a channel message interacts with an active turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnPolicy {
+    #[default]
+    Steer,
+    Queue,
+}
+
+/// Default policy for message sends produced by current channel surfaces.
+pub const DEFAULT_TURN_POLICY: TurnPolicy = TurnPolicy::Steer;
+
+crate::literal_marker!(SendKind = "send");
+crate::literal_marker!(DeliverKind = "deliver");
+crate::literal_marker!(SessionTimeoutKind = "session-timeout");
+crate::literal_marker!(RuntimeActionResultKind = "runtime-action-result");
+crate::literal_marker!(SubagentInputRequestKind = "subagent-input-request");
+crate::literal_marker!(SubagentAuthorizationEventKind = "subagent-authorization-event");
+
+/// The `send` session command.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendCommand {
+    /// Absent: unspecified. `null`: accepted with no credentials.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable::deserialize"
+    )]
+    pub auth: Option<Option<SessionAuthContext>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<TurnCaller>,
+    /// Initial workflow title when delivering to a prewarmed session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub kind: SendKind,
+    pub payload: DeliverPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<ChannelDeliveryMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Replay-stable identity for one task-owned child delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_delivery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_policy: Option<TurnPolicy>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelCommand {
+    /// Framework task whose queued child deliveries should be discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Cancels every nonterminal task owned by the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<bool>,
+    /// Limits the request to the turn the caller observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One command accepted by a durable session inbox.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionCommand {
+    Send(SendCommand),
+    Cancel(CancelCommand),
+    Compact,
+    Clear,
+    Reset(ResetCommand),
+}
+
+impl SessionCommand {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            SessionCommand::Send(_) => "send",
+            SessionCommand::Cancel(_) => "cancel",
+            SessionCommand::Compact => "compact",
+            SessionCommand::Clear => "clear",
+            SessionCommand::Reset(_) => "reset",
+        }
+    }
+}
+
+fn tagged_object<T: Serialize>(kind: &str, value: &T) -> JsonObject {
+    let mut object = JsonObject::new();
+    object.insert("kind".into(), JsonValue::String(kind.into()));
+    if let JsonValue::Object(fields) = serde_json::to_value(value).expect("serializes") {
+        for (k, v) in fields {
+            if k != "kind" {
+                object.insert(k, v);
+            }
+        }
+    }
+    object
+}
+
+impl Serialize for SessionCommand {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SessionCommand::Send(command) => command.serialize(s),
+            SessionCommand::Cancel(command) => tagged_object("cancel", command).serialize(s),
+            SessionCommand::Compact => tagged_object("compact", &JsonObject::new()).serialize(s),
+            SessionCommand::Clear => tagged_object("clear", &JsonObject::new()).serialize(s),
+            SessionCommand::Reset(command) => tagged_object("reset", command).serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionCommand {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = JsonValue::deserialize(d)?;
+        let kind = value
+            .get("kind")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| D::Error::missing_field("kind"))?;
+        match kind {
+            "send" => SendCommand::deserialize(value)
+                .map(SessionCommand::Send)
+                .map_err(D::Error::custom),
+            "cancel" => CancelCommand::deserialize(value)
+                .map(SessionCommand::Cancel)
+                .map_err(D::Error::custom),
+            "compact" => Ok(SessionCommand::Compact),
+            "clear" => Ok(SessionCommand::Clear),
+            "reset" => ResetCommand::deserialize(value)
+                .map(SessionCommand::Reset)
+                .map_err(D::Error::custom),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &["send", "cancel", "compact", "clear", "reset"],
+            )),
+        }
+    }
+}
+
+/// Identifies the session turn to cancel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelTurnInput {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+/// Terminal outcome of a runtime run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum RunResult {
+    Completed { output: String },
+    Waiting,
+}
+
+/// Options accepted by `Runtime::get_event_stream`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetEventStreamOptions {
+    /// Zero-based index of the first event to emit. Negative values read from the current tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_index: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hook payloads
+// ---------------------------------------------------------------------------------------------
+
+/// Deliver payload sent through the workflow `resumeHook`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverHookPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable::deserialize"
+    )]
+    pub auth: Option<Option<SessionAuthContext>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<TurnCaller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_metadata: Option<Vec<ChannelDeliveryMetadataEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_delivery_id: Option<String>,
+    #[serde(default)]
+    pub kind: DeliverKind,
+    pub payloads: Vec<DeliverPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_policy: Option<TurnPolicy>,
+}
+
+impl From<SendCommand> for DeliverHookPayload {
+    /// The `send` convenience command normalized into a `deliver` envelope.
+    fn from(command: SendCommand) -> Self {
+        DeliverHookPayload {
+            title: command.title,
+            auth: command.auth,
+            caller: command.caller,
+            delivery_metadata: command.delivery.map(|metadata| {
+                vec![ChannelDeliveryMetadataEntry {
+                    metadata,
+                    payload_index: 0,
+                }]
+            }),
+            request_id: command.request_id,
+            task_delivery_id: command.task_delivery_id,
+            kind: DeliverKind,
+            payloads: vec![command.payload],
+            turn_policy: command.turn_policy,
+        }
+    }
+}
+
+/// Internal deadline signal sent through the stable session command inbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTimeoutHookPayload {
+    #[serde(default)]
+    pub kind: SessionTimeoutKind,
+    /// The owner run that armed this timer; a later owner ignores a predecessor's deadline.
+    pub owner_run_id: String,
+}
+
+/// Results resumed back into a parked parent workflow by the work it dispatched.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeActionResultHookPayload {
+    #[serde(default)]
+    pub kind: RuntimeActionResultKind,
+    pub results: Vec<RuntimeActionResult>,
+}
+
+/// Event coordinates attached to a proxied `input.requested` batch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentInputRequestEvent {
+    pub requests: Vec<InputRequest>,
+    pub sequence: u64,
+    pub step_index: u64,
+    pub turn_id: String,
+}
+
+/// Proxy payload sent from a child subagent to its parent when the child parks on input.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentInputRequestHookPayload {
+    pub call_id: String,
+    pub child_continuation_token: String,
+    pub child_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_inbox: Option<SessionInboxAddress>,
+    pub event: SubagentInputRequestEvent,
+    #[serde(default)]
+    pub kind: SubagentInputRequestKind,
+    pub subagent_name: String,
+}
+
+/// Responder-specific lifecycle event forwarded from a delegated child.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum SubagentAuthorizationEvent {
+    #[serde(rename = "approval.candidate")]
+    ApprovalCandidate(ApprovalCandidateData),
+    #[serde(rename = "approval.settled")]
+    ApprovalSettled(ApprovalSettledData),
+    #[serde(rename = "authorization.required")]
+    AuthorizationRequired(AuthorizationRequiredData),
+    #[serde(rename = "authorization.completed")]
+    AuthorizationCompleted(AuthorizationCompletedData),
+}
+
+impl From<SubagentAuthorizationEvent> for StreamEventBody {
+    fn from(event: SubagentAuthorizationEvent) -> Self {
+        match event {
+            SubagentAuthorizationEvent::ApprovalCandidate(d) => {
+                StreamEventBody::ApprovalCandidate(d)
+            }
+            SubagentAuthorizationEvent::ApprovalSettled(d) => StreamEventBody::ApprovalSettled(d),
+            SubagentAuthorizationEvent::AuthorizationRequired(d) => {
+                StreamEventBody::AuthorizationRequired(d)
+            }
+            SubagentAuthorizationEvent::AuthorizationCompleted(d) => {
+                StreamEventBody::AuthorizationCompleted(d)
+            }
+        }
+    }
+}
+
+impl TryFrom<StreamEventBody> for SubagentAuthorizationEvent {
+    type Error = StreamEventBody;
+    fn try_from(event: StreamEventBody) -> Result<Self, Self::Error> {
+        Ok(match event {
+            StreamEventBody::ApprovalCandidate(d) => {
+                SubagentAuthorizationEvent::ApprovalCandidate(d)
+            }
+            StreamEventBody::ApprovalSettled(d) => SubagentAuthorizationEvent::ApprovalSettled(d),
+            StreamEventBody::AuthorizationRequired(d) => {
+                SubagentAuthorizationEvent::AuthorizationRequired(d)
+            }
+            StreamEventBody::AuthorizationCompleted(d) => {
+                SubagentAuthorizationEvent::AuthorizationCompleted(d)
+            }
+            other => return Err(other),
+        })
+    }
+}
+
+/// Proxy payload sent from a child subagent while it waits for authorization.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentAuthorizationEventHookPayload {
+    pub call_id: String,
+    pub child_session_id: String,
+    pub event: SubagentAuthorizationEvent,
+    #[serde(default)]
+    pub kind: SubagentAuthorizationEventKind,
+    pub subagent_name: String,
+}
+
+/// Serializable payload sent through the workflow `resumeHook`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HookPayload {
+    Clear,
+    Compact,
+    Deliver(DeliverHookPayload),
+    RuntimeActionResult(RuntimeActionResultHookPayload),
+    SessionTimeout(SessionTimeoutHookPayload),
+    SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload),
+    SubagentInputRequest(SubagentInputRequestHookPayload),
+}
+
+impl HookPayload {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            HookPayload::Clear => "clear",
+            HookPayload::Compact => "compact",
+            HookPayload::Deliver(_) => "deliver",
+            HookPayload::RuntimeActionResult(_) => "runtime-action-result",
+            HookPayload::SessionTimeout(_) => "session-timeout",
+            HookPayload::SubagentAuthorizationEvent(_) => "subagent-authorization-event",
+            HookPayload::SubagentInputRequest(_) => "subagent-input-request",
+        }
+    }
+}
+
+impl Serialize for HookPayload {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            HookPayload::Clear => tagged_object("clear", &JsonObject::new()).serialize(s),
+            HookPayload::Compact => tagged_object("compact", &JsonObject::new()).serialize(s),
+            HookPayload::Deliver(p) => p.serialize(s),
+            HookPayload::RuntimeActionResult(p) => p.serialize(s),
+            HookPayload::SessionTimeout(p) => p.serialize(s),
+            HookPayload::SubagentAuthorizationEvent(p) => p.serialize(s),
+            HookPayload::SubagentInputRequest(p) => p.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HookPayload {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = JsonValue::deserialize(d)?;
+        let kind = value
+            .get("kind")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| D::Error::missing_field("kind"))?;
+        match kind {
+            "clear" => Ok(HookPayload::Clear),
+            "compact" => Ok(HookPayload::Compact),
+            "deliver" => DeliverHookPayload::deserialize(value)
+                .map(HookPayload::Deliver)
+                .map_err(D::Error::custom),
+            "runtime-action-result" => RuntimeActionResultHookPayload::deserialize(value)
+                .map(HookPayload::RuntimeActionResult)
+                .map_err(D::Error::custom),
+            "session-timeout" => SessionTimeoutHookPayload::deserialize(value)
+                .map(HookPayload::SessionTimeout)
+                .map_err(D::Error::custom),
+            "subagent-authorization-event" => {
+                SubagentAuthorizationEventHookPayload::deserialize(value)
+                    .map(HookPayload::SubagentAuthorizationEvent)
+                    .map_err(D::Error::custom)
+            }
+            "subagent-input-request" => SubagentInputRequestHookPayload::deserialize(value)
+                .map(HookPayload::SubagentInputRequest)
+                .map_err(D::Error::custom),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "clear",
+                    "compact",
+                    "deliver",
+                    "runtime-action-result",
+                    "session-timeout",
+                    "subagent-authorization-event",
+                    "subagent-input-request",
+                ],
+            )),
+        }
+    }
+}
+
+/// Decoded inbox payload after `send` normalization (`session-inbox/protocol.ts`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DecodedSessionInbox {
+    Deliver(DeliverHookPayload),
+    SessionTimeout(SessionTimeoutHookPayload),
+    Cancel(CancelCommand),
+    Clear,
+    Compact,
+    Reset(ResetCommand),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct SessionInboxPayloadError(pub String);
+
+/// Decodes one raw inbox payload, normalizing the `send` convenience command into a `deliver`
+/// envelope and failing loudly on anything unrecognized.
+pub fn decode_session_inbox_payload(
+    value: &JsonValue,
+) -> Result<DecodedSessionInbox, SessionInboxPayloadError> {
+    let kind = value
+        .get("kind")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| {
+            SessionInboxPayloadError("Session inbox payload is missing its kind.".into())
+        })?;
+    let fail = |e: serde_json::Error| {
+        SessionInboxPayloadError(format!("Invalid session inbox payload ({kind}): {e}"))
+    };
+    Ok(match kind {
+        "send" => {
+            DecodedSessionInbox::Deliver(SendCommand::deserialize(value).map_err(fail)?.into())
+        }
+        "deliver" => {
+            DecodedSessionInbox::Deliver(DeliverHookPayload::deserialize(value).map_err(fail)?)
+        }
+        "session-timeout" => DecodedSessionInbox::SessionTimeout(
+            SessionTimeoutHookPayload::deserialize(value).map_err(fail)?,
+        ),
+        "cancel" => DecodedSessionInbox::Cancel(CancelCommand::deserialize(value).map_err(fail)?),
+        "clear" => DecodedSessionInbox::Clear,
+        "compact" => DecodedSessionInbox::Compact,
+        "reset" => DecodedSessionInbox::Reset(ResetCommand::deserialize(value).map_err(fail)?),
+        other => {
+            return Err(SessionInboxPayloadError(format!(
+                "Unsupported session inbox payload kind: {other}."
+            )));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn commands_round_trip_with_kind_discriminators() {
+        let send = json!({"kind": "send", "payload": {"message": "hi", "slackThread": "T1"}, "auth": null, "turnPolicy": "queue"});
+        let command: SessionCommand = serde_json::from_value(send.clone()).unwrap();
+        match &command {
+            SessionCommand::Send(c) => {
+                assert_eq!(c.auth, Some(None));
+                assert_eq!(c.payload.message, Some(UserContent::Text("hi".into())));
+                assert_eq!(c.payload.extra.get("slackThread"), Some(&json!("T1")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&command).unwrap(), send);
+        for kind in ["compact", "clear"] {
+            let value = json!({"kind": kind});
+            let command: SessionCommand = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&command).unwrap(), value);
+        }
+        let cancel: SessionCommand =
+            serde_json::from_value(json!({"kind": "cancel", "turnId": "t1"})).unwrap();
+        assert_eq!(
+            cancel,
+            SessionCommand::Cancel(CancelCommand {
+                task_id: None,
+                tasks: None,
+                turn_id: Some("t1".into())
+            })
+        );
+        assert!(serde_json::from_value::<SessionCommand>(json!({"kind": "explode"})).is_err());
+    }
+
+    #[test]
+    fn send_normalizes_into_deliver() {
+        let decoded = decode_session_inbox_payload(&json!({"kind": "send", "payload": {"message": "x"}, "delivery": {"channelKind": "http", "channelName": "eve", "deliveryId": "d1"}})).unwrap();
+        match decoded {
+            DecodedSessionInbox::Deliver(payload) => {
+                assert_eq!(payload.payloads.len(), 1);
+                assert_eq!(
+                    payload.delivery_metadata.as_ref().unwrap()[0].payload_index,
+                    0
+                );
+                assert_eq!(
+                    payload.delivery_metadata.as_ref().unwrap()[0]
+                        .metadata
+                        .delivery_id,
+                    "d1"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(decode_session_inbox_payload(&json!({"kind": "mystery"})).is_err());
+        assert!(decode_session_inbox_payload(&json!({})).is_err());
+    }
+
+    #[test]
+    fn hook_payloads_round_trip() {
+        let timeout = json!({"kind": "session-timeout", "ownerRunId": "run_1"});
+        let payload: HookPayload = serde_json::from_value(timeout.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&payload).unwrap(), timeout);
+        let clear: HookPayload = serde_json::from_value(json!({"kind": "clear"})).unwrap();
+        assert_eq!(clear, HookPayload::Clear);
+        let limits: RunSessionLimits = serde_json::from_value(
+            json!({"maxInputTokensPerSession": false, "maxOutputTokensPerSession": 10}),
+        )
+        .unwrap();
+        assert_eq!(
+            limits.max_input_tokens_per_session,
+            Some(Limit::Off(crate::False))
+        );
+        assert_eq!(
+            limits.max_output_tokens_per_session.unwrap().value(),
+            Some(10)
+        );
+        assert!(
+            serde_json::from_value::<RunSessionLimits>(json!({"maxInputTokensPerSession": true}))
+                .is_err()
+        );
+    }
+}

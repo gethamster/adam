@@ -1,0 +1,266 @@
+//! Messages between authored workflow tool runs and their owning session
+//! (`execution/tools/workflow/messages.ts`, `execution/tools/subagent/invoke-agent.ts`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::action_types::SubagentChildResult;
+use crate::input::{InputDisplay, InputOption, InputRequest};
+use crate::json::{JsonObject, JsonValue};
+use crate::session::SubagentAuthorizationEventHookPayload;
+use crate::user_content::UserContent;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowToolRunOwner {
+    pub inbox: String,
+}
+
+/// Input a workflow tool passes to `agent()`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternalAgentInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub message: UserContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<JsonObject>,
+    pub target: String,
+}
+
+/// Requests the owner must apply on the run's behalf because they touch owner-held state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WorkflowToolAgentRequest {
+    AgentInvoke {
+        input: InternalAgentInput,
+        #[serde(rename = "invocationId")]
+        invocation_id: String,
+    },
+    AgentSettled {
+        result: SubagentChildResult,
+    },
+}
+
+/// A question authored with `ask()` from a workflow tool, before owner normalization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInputRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_freeform: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<InputDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<InputOption>>,
+    pub prompt: String,
+}
+
+/// The human's answer to a [`ToolInputRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInputResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// One request a workflow tool run sends to its owner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkflowToolRequest {
+    Agent(WorkflowToolAgentRequest),
+    Authorization {
+        event: SubagentAuthorizationEventHookPayload,
+    },
+    Ask {
+        request: ToolInputRequest,
+    },
+    Input(InputRequest),
+    InputBatch {
+        requests: Vec<InputRequest>,
+    },
+}
+
+impl Serialize for WorkflowToolRequest {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            WorkflowToolRequest::Agent(request) => request.serialize(s),
+            WorkflowToolRequest::Authorization { event } => {
+                #[derive(Serialize)]
+                struct Wire<'a> {
+                    event: &'a SubagentAuthorizationEventHookPayload,
+                    kind: &'static str,
+                }
+                Wire {
+                    event,
+                    kind: "authorization-request",
+                }
+                .serialize(s)
+            }
+            WorkflowToolRequest::Ask { request } => {
+                #[derive(Serialize)]
+                struct Wire<'a> {
+                    kind: &'static str,
+                    request: &'a ToolInputRequest,
+                }
+                Wire {
+                    kind: "ask",
+                    request,
+                }
+                .serialize(s)
+            }
+            WorkflowToolRequest::Input(request) => request.serialize(s),
+            WorkflowToolRequest::InputBatch { requests } => {
+                #[derive(Serialize)]
+                struct Wire<'a> {
+                    kind: &'static str,
+                    requests: &'a [InputRequest],
+                }
+                Wire {
+                    kind: "input-batch",
+                    requests,
+                }
+                .serialize(s)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkflowToolRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = JsonValue::deserialize(d)?;
+        let kind = value
+            .get("kind")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| D::Error::missing_field("kind"))?;
+        match kind {
+            "agent-invoke" | "agent-settled" => WorkflowToolAgentRequest::deserialize(value)
+                .map(WorkflowToolRequest::Agent)
+                .map_err(D::Error::custom),
+            "authorization-request" => {
+                let event = value
+                    .get("event")
+                    .ok_or_else(|| D::Error::missing_field("event"))?;
+                SubagentAuthorizationEventHookPayload::deserialize(event)
+                    .map(|event| WorkflowToolRequest::Authorization { event })
+                    .map_err(D::Error::custom)
+            }
+            "ask" => {
+                let request = value
+                    .get("request")
+                    .ok_or_else(|| D::Error::missing_field("request"))?;
+                ToolInputRequest::deserialize(request)
+                    .map(|request| WorkflowToolRequest::Ask { request })
+                    .map_err(D::Error::custom)
+            }
+            "input-batch" => {
+                let requests = value
+                    .get("requests")
+                    .ok_or_else(|| D::Error::missing_field("requests"))?;
+                Vec::<InputRequest>::deserialize(requests)
+                    .map(|requests| WorkflowToolRequest::InputBatch { requests })
+                    .map_err(D::Error::custom)
+            }
+            "question" | "session-limit" | "tool-approval" => InputRequest::deserialize(value)
+                .map(WorkflowToolRequest::Input)
+                .map_err(D::Error::custom),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "agent-invoke",
+                    "agent-settled",
+                    "authorization-request",
+                    "ask",
+                    "input-batch",
+                    "question",
+                    "session-limit",
+                    "tool-approval",
+                ],
+            )),
+        }
+    }
+}
+
+/// Identifies the sending workflow tool run to an owner shared by many runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowToolRunRef {
+    pub call_id: String,
+    pub execution: WorkflowToolExecution,
+    pub input: JsonObject,
+    pub run_id: String,
+    pub sequence: u64,
+    pub step_index: u64,
+    pub tool_name: String,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowToolExecution {
+    Background,
+    Blocking,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum WorkflowToolRunOutcome {
+    Completed {
+        output: JsonValue,
+    },
+    Failed {
+        error: JsonValue,
+    },
+    Cancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowToolRunReport {
+    pub from: WorkflowToolRunRef,
+    pub update: JsonValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestCoordinates {
+    pub sequence: u64,
+    pub step_index: u64,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowToolRunRequestMessage {
+    pub from: WorkflowToolRunRef,
+    pub reply_to: String,
+    pub request: WorkflowToolRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_coordinates: Option<RequestCoordinates>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowToolRunOutcomeMessage {
+    pub from: WorkflowToolRunRef,
+    pub result: WorkflowToolRunOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WorkflowToolRunMessage {
+    Report(WorkflowToolRunReport),
+    Request(WorkflowToolRunRequestMessage),
+    Outcome(WorkflowToolRunOutcomeMessage),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WorkflowToolRunControlMessage {
+    Cancel { reason: String },
+}
+
+pub fn is_workflow_tool_run_control_message(value: &JsonValue) -> bool {
+    value.get("kind").and_then(JsonValue::as_str) == Some("cancel")
+        && value.get("reason").is_some_and(JsonValue::is_string)
+}

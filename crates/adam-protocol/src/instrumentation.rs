@@ -1,0 +1,346 @@
+//! Instrumentation decisions and forwarded trace policy (`shared/instrumentation-decision.ts`,
+//! `shared/forwarded-trace-policy.ts`, `shared/instrumentation-content.ts`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::channel_audience::ChannelAudience;
+use crate::conversation::ConversationEnvironment;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum InstrumentationDecision {
+    Drop,
+    Record {
+        #[serde(rename = "recordInputs")]
+        record_inputs: bool,
+        #[serde(rename = "recordOutputs")]
+        record_outputs: bool,
+    },
+}
+
+pub const DROP_INSTRUMENTATION: InstrumentationDecision = InstrumentationDecision::Drop;
+
+/// Reads durable decision state, treating malformed persisted values as drop.
+pub fn read_instrumentation_decision(
+    value: Option<&serde_json::Value>,
+) -> Option<InstrumentationDecision> {
+    let value = value?;
+    let Some(object) = value.as_object() else {
+        return Some(DROP_INSTRUMENTATION);
+    };
+    match object.get("action").and_then(serde_json::Value::as_str) {
+        Some("drop") => Some(DROP_INSTRUMENTATION),
+        Some("record") => match (
+            object
+                .get("recordInputs")
+                .and_then(serde_json::Value::as_bool),
+            object
+                .get("recordOutputs")
+                .and_then(serde_json::Value::as_bool),
+        ) {
+            (Some(record_inputs), Some(record_outputs)) => Some(InstrumentationDecision::Record {
+                record_inputs,
+                record_outputs,
+            }),
+            _ => Some(DROP_INSTRUMENTATION),
+        },
+        _ => Some(DROP_INSTRUMENTATION),
+    }
+}
+
+pub fn intersect_instrumentation_decisions(
+    left: InstrumentationDecision,
+    right: InstrumentationDecision,
+) -> InstrumentationDecision {
+    match (left, right) {
+        (
+            InstrumentationDecision::Record {
+                record_inputs: li,
+                record_outputs: lo,
+            },
+            InstrumentationDecision::Record {
+                record_inputs: ri,
+                record_outputs: ro,
+            },
+        ) => InstrumentationDecision::Record {
+            record_inputs: li && ri,
+            record_outputs: lo && ro,
+        },
+        _ => DROP_INSTRUMENTATION,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceContentCeiling {
+    pub record_inputs: bool,
+    pub record_outputs: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardedTraceAssertion {
+    pub ceiling: TraceContentCeiling,
+    pub origin_audience: ChannelAudience,
+}
+
+pub const FAIL_CLOSED_FORWARDED_TRACE_ASSERTION: ForwardedTraceAssertion =
+    ForwardedTraceAssertion {
+        ceiling: TraceContentCeiling {
+            record_inputs: false,
+            record_outputs: false,
+        },
+        origin_audience: ChannelAudience::Unknown,
+    };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedForwardedTraceState {
+    pub decision: Option<InstrumentationDecision>,
+    pub forwarded_trace_policy: Option<ForwardedTraceAssertion>,
+    pub trace_flags: u32,
+}
+
+/// Untrusted seed state read from durable context (`ForwardedTraceSeedState`).
+///
+/// `forwarded_trace_policy` distinguishes "field absent" (`None`) from "field present with any
+/// value" (`Some(value)`), mirroring eve's `hasOwnProperty` check.
+#[derive(Clone, Debug, Default)]
+pub struct ForwardedTraceSeedState {
+    pub decision: Option<serde_json::Value>,
+    pub forwarded_trace_policy: Option<serde_json::Value>,
+    pub trace_flags: u32,
+}
+
+pub fn decision_to_trace_content_ceiling(
+    value: Option<&serde_json::Value>,
+) -> Option<TraceContentCeiling> {
+    match read_instrumentation_decision(value)? {
+        InstrumentationDecision::Record {
+            record_inputs,
+            record_outputs,
+        } => Some(TraceContentCeiling {
+            record_inputs,
+            record_outputs,
+        }),
+        InstrumentationDecision::Drop => None,
+    }
+}
+
+pub fn trace_content_ceiling_to_decision(ceiling: TraceContentCeiling) -> InstrumentationDecision {
+    InstrumentationDecision::Record {
+        record_inputs: ceiling.record_inputs,
+        record_outputs: ceiling.record_outputs,
+    }
+}
+
+pub fn format_trace_content_ceiling(ceiling: TraceContentCeiling) -> String {
+    format!(
+        "i{}o{}",
+        u8::from(ceiling.record_inputs),
+        u8::from(ceiling.record_outputs)
+    )
+}
+
+pub fn read_forwarded_trace_assertion(
+    value: Option<&serde_json::Value>,
+) -> Option<ForwardedTraceAssertion> {
+    let value = value?;
+    let Some(object) = value.as_object() else {
+        return Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION);
+    };
+    let Some(ceiling) = object.get("ceiling").and_then(serde_json::Value::as_object) else {
+        return Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION);
+    };
+    let (Some(record_inputs), Some(record_outputs)) = (
+        ceiling
+            .get("recordInputs")
+            .and_then(serde_json::Value::as_bool),
+        ceiling
+            .get("recordOutputs")
+            .and_then(serde_json::Value::as_bool),
+    ) else {
+        return Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION);
+    };
+    let Some(origin_audience) = object
+        .get("originAudience")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ChannelAudience::parse)
+    else {
+        return Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION);
+    };
+    Some(ForwardedTraceAssertion {
+        ceiling: TraceContentCeiling {
+            record_inputs,
+            record_outputs,
+        },
+        origin_audience,
+    })
+}
+
+/// Resolves the coupled durable decision and assertion without allowing either to widen the other.
+fn resolve_forwarded_trace_state(
+    decision: Option<&serde_json::Value>,
+    forwarded_trace_policy: Option<&serde_json::Value>,
+    trace_flags: u32,
+) -> ResolvedForwardedTraceState {
+    let forwarded_trace_policy = read_forwarded_trace_assertion(forwarded_trace_policy);
+    let mut decision = read_instrumentation_decision(decision);
+    if let Some(policy) = forwarded_trace_policy {
+        let ceiling = trace_content_ceiling_to_decision(policy.ceiling);
+        decision = Some(match decision {
+            None => DROP_INSTRUMENTATION,
+            Some(d) => intersect_instrumentation_decisions(d, ceiling),
+        });
+    }
+    let trace_flags = if decision == Some(InstrumentationDecision::Drop) {
+        trace_flags & !1
+    } else {
+        trace_flags
+    };
+    ResolvedForwardedTraceState {
+        decision,
+        forwarded_trace_policy,
+        trace_flags,
+    }
+}
+
+pub fn resolve_forwarded_trace_seed(
+    seed: Option<&ForwardedTraceSeedState>,
+    fallback_policy: Option<&ForwardedTraceAssertion>,
+) -> Option<ResolvedForwardedTraceState> {
+    let seed = seed?;
+    let fallback = fallback_policy.map(|p| serde_json::to_value(p).expect("assertion serializes"));
+    let policy = match &seed.forwarded_trace_policy {
+        Some(present) => Some(present),
+        None => fallback.as_ref(),
+    };
+    Some(resolve_forwarded_trace_state(
+        seed.decision.as_ref(),
+        policy,
+        seed.trace_flags,
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstrumentationContentContext {
+    pub audience: ChannelAudience,
+    pub environment: ConversationEnvironment,
+}
+
+/// Content is public evidence, or local debugging evidence in development.
+pub fn should_capture_instrumentation_content(context: InstrumentationContentContext) -> bool {
+    context.audience == ChannelAudience::Public
+        || context.environment == ConversationEnvironment::Development
+}
+
+/// Per-delivery audience is a hard ceiling over the session-level trace decision.
+pub fn apply_audience_ceiling(
+    decision: InstrumentationDecision,
+    context: InstrumentationContentContext,
+) -> InstrumentationDecision {
+    if decision == InstrumentationDecision::Drop || should_capture_instrumentation_content(context)
+    {
+        return decision;
+    }
+    InstrumentationDecision::Record {
+        record_inputs: false,
+        record_outputs: false,
+    }
+}
+
+/// Applies a distinct live delivery audience without re-capping callback or origin delivery.
+pub fn apply_live_delivery_audience_ceiling(
+    decision: InstrumentationDecision,
+    live_audience: ChannelAudience,
+    forwarded_trace_policy: Option<&ForwardedTraceAssertion>,
+    environment: ConversationEnvironment,
+) -> InstrumentationDecision {
+    match forwarded_trace_policy {
+        Some(policy)
+            if live_audience == ChannelAudience::Unknown
+                || live_audience == policy.origin_audience =>
+        {
+            decision
+        }
+        _ => apply_audience_ceiling(
+            decision,
+            InstrumentationContentContext {
+                audience: live_audience,
+                environment,
+            },
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_decisions_and_fails_closed() {
+        assert_eq!(read_instrumentation_decision(None), None);
+        assert_eq!(
+            read_instrumentation_decision(Some(&json!(null))),
+            Some(DROP_INSTRUMENTATION)
+        );
+        assert_eq!(
+            read_instrumentation_decision(Some(&json!({"action": "drop"}))),
+            Some(DROP_INSTRUMENTATION)
+        );
+        assert_eq!(
+            read_instrumentation_decision(Some(
+                &json!({"action": "record", "recordInputs": true, "recordOutputs": false})
+            )),
+            Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: false
+            })
+        );
+        assert_eq!(
+            read_instrumentation_decision(Some(&json!({"action": "record"}))),
+            Some(DROP_INSTRUMENTATION)
+        );
+    }
+
+    #[test]
+    fn resolves_seed_state_with_fallback_policy() {
+        let seed = ForwardedTraceSeedState {
+            decision: Some(
+                json!({"action": "record", "recordInputs": true, "recordOutputs": true}),
+            ),
+            forwarded_trace_policy: None,
+            trace_flags: 1,
+        };
+        let fallback = ForwardedTraceAssertion {
+            ceiling: TraceContentCeiling {
+                record_inputs: false,
+                record_outputs: true,
+            },
+            origin_audience: ChannelAudience::Public,
+        };
+        let resolved = resolve_forwarded_trace_seed(Some(&seed), Some(&fallback)).unwrap();
+        assert_eq!(
+            resolved.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: false,
+                record_outputs: true
+            })
+        );
+        assert_eq!(resolved.forwarded_trace_policy, Some(fallback));
+        assert_eq!(resolved.trace_flags, 1);
+
+        let dropped = ForwardedTraceSeedState {
+            decision: None,
+            forwarded_trace_policy: Some(json!("bad")),
+            trace_flags: 1,
+        };
+        let resolved = resolve_forwarded_trace_seed(Some(&dropped), None).unwrap();
+        assert_eq!(resolved.decision, Some(DROP_INSTRUMENTATION));
+        assert_eq!(
+            resolved.forwarded_trace_policy,
+            Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION)
+        );
+        assert_eq!(resolved.trace_flags, 0);
+    }
+}

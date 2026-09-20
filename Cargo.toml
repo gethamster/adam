@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/andrewsomervell/adam"
+authors = ["Andrew Somervell <andrew@somervell.com>"]
+
+[workspace.dependencies]
+# adam crates
+adam-protocol = { path = "crates/adam-protocol" }
+adam-definitions = { path = "crates/adam-definitions" }
+adam-catalog = { path = "crates/adam-catalog" }
+
+# serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_yaml = "0.9"
+toml = "0.8"
+indexmap = { version = "2", features = ["serde"] }
+schemars = { version = "1", features = ["preserve_order"] }
+
+# ids, time, bytes
+ulid = { version = "1", features = ["serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+bytes = "1"
+sha2 = "0.10"
+hex = "0.4"
+
+# errors, tracing
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+
+# async
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures = "0.3"
+async-trait = "0.1"
+
+# testing
+insta = { version = "1", features = ["json", "yaml"] }
+proptest = "1"
+pretty_assertions = "1"
+
+[profile.adam-dev]
+inherits = "dev"
+opt-level = 0
+debug = "line-tables-only"
+[profile.adam-dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
