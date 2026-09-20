@@ -191,6 +191,7 @@ impl ChannelAddress {
                 context: payload.context.clone(),
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),
+                client_context: None,
             },
             options.mode.unwrap_or(RunMode::Conversation),
         );

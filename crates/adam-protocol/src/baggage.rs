@@ -317,6 +317,54 @@ fn baggage_key(member: &str) -> &str {
     key.trim()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Conversation id baggage (`tracing/conversation-context.ts`)
+// ---------------------------------------------------------------------------------------------
+
+const CONVERSATION_ID_BAGGAGE_KEY: &str = "eve.conversation.id";
+const MAX_CONVERSATION_ID_BYTES: usize = 1024;
+
+/// Validates an indexed correlation id: non-empty, at most 1024 bytes, no control or line
+/// separator characters.
+pub fn read_conversation_id(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if value.is_empty() || value.len() > MAX_CONVERSATION_ID_BYTES {
+        return None;
+    }
+    let has_forbidden = value
+        .chars()
+        .any(|c| matches!(c as u32, 0x0000..=0x001f | 0x007f..=0x009f | 0x2028 | 0x2029));
+    if has_forbidden {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+/// Reads the `eve.conversation.id` baggage member.
+pub fn read_conversation_baggage(value: Option<&str>) -> Option<String> {
+    match read_baggage_member(value, CONVERSATION_ID_BAGGAGE_KEY) {
+        BaggageRead::Value(member) => read_conversation_id(Some(&member.value)),
+        _ => None,
+    }
+}
+
+/// Writes the `eve.conversation.id` baggage member, leaving `value` untouched when the id is
+/// invalid or the baggage would overflow.
+pub fn write_conversation_baggage(
+    value: Option<&str>,
+    conversation_id: Option<&str>,
+) -> Option<String> {
+    match read_conversation_id(conversation_id) {
+        None => value.map(str::to_string),
+        Some(id) => replace_baggage_member(
+            value,
+            CONVERSATION_ID_BAGGAGE_KEY,
+            Some(&crate::routes::encode_uri_component(&id)),
+        )
+        .unwrap_or_else(|_| value.map(str::to_string)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

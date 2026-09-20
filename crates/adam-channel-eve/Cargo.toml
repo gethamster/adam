@@ -1,0 +1,34 @@
+[package]
+name = "adam-channel-eve"
+description = "The canonical eve HTTP channel: /eve/v1 session create/send/cancel/compact/clear/reset/stream routes, subagent stream proxy, forwarded principals, upload policy, and leased NDJSON streaming."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+async-stream = "0.3"
+reqwest.workspace = true
+http = "1"
+url = "2"
+sha2.workspace = true
+hex.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+async-trait.workspace = true
+parking_lot.workspace = true

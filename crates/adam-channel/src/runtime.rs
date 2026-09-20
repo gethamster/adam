@@ -29,6 +29,8 @@ pub struct RunInputMessage {
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
+    /// Client-supplied context strings (`__eveClientContext`).
+    pub client_context: Option<Vec<String>>,
 }
 
 /// Framework-owned metadata for a protocol-neutral external invocation.

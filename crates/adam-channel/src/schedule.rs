@@ -217,6 +217,7 @@ impl ScheduleDispatcher {
                     message: Some(UserContent::text(markdown)),
                     context: None,
                     output_schema: None,
+                    client_context: None,
                 },
                 RunMode::Task,
             ))
