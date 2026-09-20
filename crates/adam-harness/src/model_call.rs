@@ -1,0 +1,1058 @@
+//! One model call with inline tool execution: adam's replacement for the AI SDK `ToolLoopAgent`
+//! driven with `stopWhen: isStepCount(1)`.
+//!
+//! [`run_model_step`] streams the model, validates tool calls, runs approval gates, executes
+//! approved tools in parallel while the model keeps streaming, resumes approved calls from a
+//! tail approval response, and projects everything into a [`HarnessStepResult`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use adam_context::{current_context, scoped};
+use adam_definitions::approval::ApprovalStatus;
+use adam_definitions::context::CancelToken;
+use adam_definitions::tool::ToolError;
+use adam_definitions::{BoxFuture, BoxStream};
+use adam_model::{
+    FinishReason, ModelRequest, ModelStreamPart, ModelUsage, SharedModel, SystemMessage, ToolSpec,
+};
+use adam_protocol::{
+    AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
+    ToolContentPart, ToolResultOutput,
+};
+use futures::StreamExt;
+use indexmap::IndexMap;
+use tokio::sync::mpsc;
+
+use crate::error::{HarnessError, HarnessResult};
+use crate::execute_tool::ToolExecuteOptions;
+use crate::step_hooks::{
+    HarnessStepResult, StepContentPart, StepToolCall, StepToolError, StepToolResult,
+};
+
+/// The normalized outcome of one wrapped tool execution.
+pub enum NormalizedToolOutcome {
+    Value(JsonValue),
+    /// Preliminary snapshots; the last item is the final result.
+    Stream(BoxStream<'static, Result<JsonValue, ToolError>>),
+}
+
+pub type WrappedExecuteFn = Arc<
+    dyn Fn(
+            JsonValue,
+            ToolExecuteOptions,
+        ) -> BoxFuture<'static, Result<NormalizedToolOutcome, ToolError>>
+        + Send
+        + Sync,
+>;
+pub type OnInputAvailableFn = Arc<dyn Fn(&str, &JsonValue) -> HarnessResult<()> + Send + Sync>;
+pub type ToModelOutputFn = Arc<
+    dyn Fn(JsonValue, Option<String>) -> BoxFuture<'static, HarnessResult<ToolResultOutput>>
+        + Send
+        + Sync,
+>;
+pub type ToolApprovalFn = Arc<
+    dyn Fn(
+            JsonValue,
+            String,
+            Option<CancelToken>,
+        ) -> BoxFuture<'static, HarnessResult<Option<ApprovalStatus>>>
+        + Send
+        + Sync,
+>;
+
+/// One tool as the model call sees it.
+#[derive(Clone)]
+pub struct ModelTool {
+    pub spec: ToolSpec,
+    pub execute: Option<WrappedExecuteFn>,
+    pub on_input_available: Option<OnInputAvailableFn>,
+    pub to_model_output: Option<ToModelOutputFn>,
+    pub approval: Option<ToolApprovalFn>,
+    pub output_schema: Option<JsonObject>,
+}
+
+impl ModelTool {
+    pub fn client_side(
+        name: impl Into<String>,
+        description: Option<String>,
+        input_schema: JsonObject,
+    ) -> Self {
+        ModelTool {
+            spec: ToolSpec::function(name, description, input_schema),
+            execute: None,
+            on_input_available: None,
+            to_model_output: None,
+            approval: None,
+            output_schema: None,
+        }
+    }
+    pub fn provider(spec: ToolSpec) -> Self {
+        ModelTool {
+            spec,
+            execute: None,
+            on_input_available: None,
+            to_model_output: None,
+            approval: None,
+            output_schema: None,
+        }
+    }
+    pub fn with_output_schema(mut self, schema: Option<JsonObject>) -> Self {
+        self.output_schema = schema;
+        self
+    }
+    pub fn name(&self) -> &str {
+        self.spec.name()
+    }
+    pub fn is_provider(&self) -> bool {
+        matches!(self.spec, ToolSpec::Provider { .. })
+    }
+}
+
+impl std::fmt::Debug for ModelTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelTool")
+            .field("name", &self.name())
+            .field("has_execute", &self.execute.is_some())
+            .finish()
+    }
+}
+
+/// Ordered tool set; the last tool receives the cache breakpoint.
+pub type ModelToolSet = IndexMap<String, ModelTool>;
+
+/// The stream the harness consumes for one step (the AI SDK `fullStream` subset).
+#[derive(Debug)]
+pub enum HarnessStreamPart {
+    ReasoningDelta {
+        text: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolInputStart {
+        id: String,
+        tool_name: String,
+        provider_executed: bool,
+    },
+    ToolInputDelta {
+        id: String,
+        delta: String,
+    },
+    ToolInputEnd {
+        id: String,
+    },
+    ToolCall(StepToolCall),
+    ToolResult(StepToolResult),
+    ToolError(StepToolError),
+    FinishStep {
+        finish_reason: FinishReason,
+    },
+    Error(HarnessError),
+    Abort {
+        reason: Option<String>,
+    },
+}
+
+/// Everything one model call needs beyond its messages.
+#[derive(Clone)]
+pub struct ModelCallSettings {
+    pub model: SharedModel,
+    pub instructions: Vec<SystemMessage>,
+    pub tools: ModelToolSet,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub reasoning: Option<adam_definitions::agent::Reasoning>,
+    pub provider_options: Option<JsonObject>,
+    pub max_output_tokens: Option<u64>,
+    pub abort: CancelToken,
+    /// Approval statuses resolved by the call-level approval policy (`toolApproval`).
+    pub approvals_enabled: bool,
+}
+
+/// A running model step: consume `stream` to completion, then take `result`.
+pub struct ModelStepRun {
+    pub stream: BoxStream<'static, HarnessStreamPart>,
+    result: tokio::sync::oneshot::Receiver<HarnessResult<HarnessStepResult>>,
+}
+
+/// The deferred step result of a [`ModelStepRun`] once its stream is split off.
+pub struct ModelStepOutcome {
+    result: tokio::sync::oneshot::Receiver<HarnessResult<HarnessStepResult>>,
+}
+
+impl ModelStepOutcome {
+    /// The step result once the stream has been consumed to completion. Never resolves when the
+    /// stream ended early, so surface stream errors first.
+    pub async fn wait(self) -> HarnessResult<HarnessStepResult> {
+        ModelStepRun::receive(self.result).await
+    }
+}
+
+impl ModelStepRun {
+    /// Splits the run into its stream and the deferred result.
+    pub fn into_parts(self) -> (BoxStream<'static, HarnessStreamPart>, ModelStepOutcome) {
+        (
+            self.stream,
+            ModelStepOutcome {
+                result: self.result,
+            },
+        )
+    }
+
+    /// The step result once the stream has been consumed to completion. Never resolves when the
+    /// stream ended early, so surface stream errors first.
+    pub async fn result(self) -> HarnessResult<HarnessStepResult> {
+        Self::receive(self.result).await
+    }
+
+    async fn receive(
+        result: tokio::sync::oneshot::Receiver<HarnessResult<HarnessStepResult>>,
+    ) -> HarnessResult<HarnessStepResult> {
+        match result.await {
+            Ok(result) => result,
+            Err(_) => Err(HarnessError::Shape(crate::error::ErrorShape {
+                name: Some("AI_NoOutputGeneratedError".into()),
+                message: "No output generated. The model stream ended before a finish part.".into(),
+                ..Default::default()
+            })),
+        }
+    }
+}
+
+enum Executed {
+    Result(StepToolResult),
+    Error(StepToolError),
+}
+
+struct ResumedApproval {
+    tool_call_id: String,
+    tool_name: String,
+    input: JsonValue,
+}
+
+/// Finds approved calls in a tail approval response that still lack a result.
+fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApproval> {
+    let Some(ModelMessage::Tool { content, .. }) = messages.last() else {
+        return Vec::new();
+    };
+    let approvals: Vec<(&str, bool)> = content
+        .iter()
+        .filter_map(|part| match part {
+            ToolContentPart::ToolApprovalResponse {
+                approval_id,
+                approved,
+                ..
+            } => Some((approval_id.as_str(), *approved)),
+            _ => None,
+        })
+        .collect();
+    if approvals.is_empty() {
+        return Vec::new();
+    }
+    let answered: HashSet<&str> = content
+        .iter()
+        .filter_map(|part| match part {
+            ToolContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    // The approval requests live on the most recent assistant message carrying them.
+    let mut approval_to_call: HashMap<&str, &str> = HashMap::new();
+    let mut calls: HashMap<&str, (&str, &JsonValue)> = HashMap::new();
+    for message in messages.iter().rev() {
+        let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = message
+        else {
+            continue;
+        };
+        let mut found = false;
+        for part in parts {
+            match part {
+                AssistantContentPart::ToolApprovalRequest {
+                    approval_id,
+                    tool_call_id,
+                    ..
+                } => {
+                    approval_to_call.insert(approval_id, tool_call_id);
+                    found = true;
+                }
+                AssistantContentPart::ToolCall {
+                    tool_call_id,
+                    tool_name,
+                    input,
+                    ..
+                } => {
+                    calls.insert(tool_call_id, (tool_name, input));
+                }
+                _ => {}
+            }
+        }
+        if found {
+            break;
+        }
+    }
+    approvals
+        .into_iter()
+        .filter(|(_, approved)| *approved)
+        .filter_map(|(approval_id, _)| {
+            let call_id = approval_to_call.get(approval_id)?;
+            if answered.contains(call_id) {
+                return None;
+            }
+            let (tool_name, input) = calls.get(call_id)?;
+            Some(ResumedApproval {
+                tool_call_id: (*call_id).to_string(),
+                tool_name: (*tool_name).to_string(),
+                input: (*input).clone(),
+            })
+        })
+        .collect()
+}
+
+fn approval_id_for(tool_call_id: &str) -> String {
+    format!("approval_{tool_call_id}")
+}
+
+/// Runs one model call with inline tool execution.
+pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) -> ModelStepRun {
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
+    let ambient = current_context();
+    let driver = async move {
+        let outcome = drive(settings, messages, part_tx).await;
+        let _ = result_tx.send(outcome);
+    };
+    match ambient {
+        Some(ctx) => {
+            tokio::spawn(scoped(ctx, driver));
+        }
+        None => {
+            tokio::spawn(driver);
+        }
+    }
+    let stream = futures::stream::unfold(part_rx, |mut rx| async move {
+        rx.recv().await.map(|part| (part, rx))
+    })
+    .boxed();
+    ModelStepRun {
+        stream,
+        result: result_rx,
+    }
+}
+
+struct ToolTask {
+    tool_call_id: String,
+    tool_name: String,
+    input: JsonValue,
+    execute: WrappedExecuteFn,
+}
+
+fn spawn_tool(
+    task: ToolTask,
+    options: ToolExecuteOptions,
+    part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
+    done_tx: mpsc::UnboundedSender<Executed>,
+) {
+    let ambient = current_context();
+    let fut = async move {
+        let ToolTask {
+            tool_call_id,
+            tool_name,
+            input,
+            execute,
+        } = task;
+        let outcome = (execute)(input.clone(), options).await;
+        let finished = match outcome {
+            Err(error) => Executed::Error(StepToolError {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+                input: input.clone(),
+                error: error.to_string(),
+                provider_executed: false,
+            }),
+            Ok(NormalizedToolOutcome::Value(value)) => Executed::Result(StepToolResult {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+                input: input.clone(),
+                output: value,
+                provider_executed: false,
+                preliminary: false,
+            }),
+            Ok(NormalizedToolOutcome::Stream(mut stream)) => {
+                let mut last: Option<JsonValue> = None;
+                let mut failure: Option<ToolError> = None;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(value) => {
+                            let _ = part_tx.send(HarnessStreamPart::ToolResult(StepToolResult {
+                                tool_call_id: tool_call_id.clone(),
+                                tool_name: tool_name.clone(),
+                                input: input.clone(),
+                                output: value.clone(),
+                                provider_executed: false,
+                                preliminary: true,
+                            }));
+                            last = Some(value);
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+                match failure {
+                    Some(error) => Executed::Error(StepToolError {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input: input.clone(),
+                        error: error.to_string(),
+                        provider_executed: false,
+                    }),
+                    None => Executed::Result(StepToolResult {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input: input.clone(),
+                        output: last.unwrap_or(JsonValue::Null),
+                        provider_executed: false,
+                        preliminary: false,
+                    }),
+                }
+            }
+        };
+        match &finished {
+            Executed::Result(result) => {
+                let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
+            }
+            Executed::Error(error) => {
+                let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
+            }
+        }
+        let _ = done_tx.send(finished);
+    };
+    match ambient {
+        Some(ctx) => {
+            tokio::spawn(scoped(ctx, fut));
+        }
+        None => {
+            tokio::spawn(fut);
+        }
+    }
+}
+
+async fn drive(
+    settings: ModelCallSettings,
+    messages: Vec<ModelMessage>,
+    part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
+) -> HarnessResult<HarnessStepResult> {
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
+    let mut pending_tools: usize = 0;
+    let mut content: Vec<StepContentPart> = Vec::new();
+    let mut response_messages: Vec<ModelMessage> = Vec::new();
+    let mut prompt = messages.clone();
+
+    // --- Approval resume -----------------------------------------------------------------
+    let resumes = find_approval_resumes(&messages);
+    if !resumes.is_empty() {
+        let mut resumed_parts: Vec<ToolContentPart> = Vec::new();
+        let mut resumed_results: Vec<Executed> = Vec::new();
+        let (resume_tx, mut resume_rx) = mpsc::unbounded_channel::<Executed>();
+        let mut spawned = 0;
+        for resume in &resumes {
+            let Some(tool) = settings.tools.get(&resume.tool_name) else {
+                continue;
+            };
+            let Some(execute) = tool.execute.clone() else {
+                continue;
+            };
+            spawned += 1;
+            spawn_tool(
+                ToolTask {
+                    tool_call_id: resume.tool_call_id.clone(),
+                    tool_name: resume.tool_name.clone(),
+                    input: resume.input.clone(),
+                    execute,
+                },
+                ToolExecuteOptions {
+                    tool_call_id: resume.tool_call_id.clone(),
+                    abort: settings.abort.clone(),
+                    messages: messages.clone(),
+                },
+                part_tx.clone(),
+                resume_tx.clone(),
+            );
+        }
+        drop(resume_tx);
+        while spawned > 0 {
+            let Some(executed) = resume_rx.recv().await else {
+                break;
+            };
+            spawned -= 1;
+            resumed_results.push(executed);
+        }
+        for executed in &resumed_results {
+            let part = match executed {
+                Executed::Result(result) => {
+                    let output = project_model_output(&settings.tools, result).await?;
+                    content.push(StepContentPart::ToolResult(result.clone()));
+                    ToolContentPart::ToolResult {
+                        tool_call_id: result.tool_call_id.clone(),
+                        tool_name: result.tool_name.clone(),
+                        output,
+                        provider_options: None,
+                    }
+                }
+                Executed::Error(error) => {
+                    content.push(StepContentPart::ToolError(error.clone()));
+                    ToolContentPart::ToolResult {
+                        tool_call_id: error.tool_call_id.clone(),
+                        tool_name: error.tool_name.clone(),
+                        output: ToolResultOutput::ErrorText {
+                            value: error.error.clone(),
+                        },
+                        provider_options: None,
+                    }
+                }
+            };
+            resumed_parts.push(part);
+        }
+        if !resumed_parts.is_empty() {
+            let message = ModelMessage::Tool {
+                content: resumed_parts,
+                provider_options: None,
+            };
+            prompt.push(message.clone());
+            response_messages.push(message);
+        }
+    }
+
+    // --- Model call ----------------------------------------------------------------------
+    let mut request = ModelRequest::new(prompt.clone());
+    request.system = settings.instructions.clone();
+    request.tools = settings
+        .tools
+        .values()
+        .map(|tool| tool.spec.clone())
+        .collect();
+    request.headers = settings.headers.clone();
+    request.reasoning = settings.reasoning;
+    request.provider_options = settings.provider_options.clone();
+    request.max_output_tokens = settings.max_output_tokens;
+    request.abort = Some(settings.abort.clone());
+
+    let mut stream = match settings.model.stream(request).await {
+        Ok(stream) => stream,
+        Err(error) => return Err(error.into()),
+    };
+
+    let mut text_blocks: IndexMap<String, String> = IndexMap::new();
+    let mut reasoning_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
+    let mut ordered_ids: Vec<(String, String)> = Vec::new(); // (kind, id)
+    let mut assistant_parts: Vec<AssistantContentPart> = Vec::new();
+    let mut tool_calls: Vec<StepToolCall> = Vec::new();
+    let mut finish: Option<(FinishReason, ModelUsage, Option<JsonObject>)> = None;
+    let mut stream_error: Option<HarnessError> = None;
+    let mut approval_requests: Vec<(String, String, bool)> = Vec::new(); // (approval_id, call_id, automatic)
+    let mut denied: Vec<(String, StepToolCall, Option<String>)> = Vec::new();
+    let mut executed: Vec<Executed> = Vec::new();
+
+    let flush_text = |blocks: &IndexMap<String, String>,
+                      reasoning: &IndexMap<String, (String, Option<JsonObject>)>,
+                      ordered: &[(String, String)],
+                      parts: &mut Vec<AssistantContentPart>,
+                      content: &mut Vec<StepContentPart>| {
+        for (kind, id) in ordered {
+            match kind.as_str() {
+                "text" => {
+                    if let Some(text) = blocks.get(id) {
+                        parts.push(AssistantContentPart::Text {
+                            text: text.clone(),
+                            provider_options: None,
+                        });
+                        content.push(StepContentPart::Text { text: text.clone() });
+                    }
+                }
+                _ => {
+                    if let Some((text, metadata)) = reasoning.get(id) {
+                        parts.push(AssistantContentPart::Reasoning {
+                            text: text.clone(),
+                            provider_options: metadata.clone(),
+                        });
+                        content.push(StepContentPart::Reasoning { text: text.clone() });
+                    }
+                }
+            }
+        }
+    };
+
+    while let Some(part) = stream.next().await {
+        if settings.abort.is_cancelled() {
+            let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
+            return Err(HarnessError::from(adam_model::ModelError::Aborted));
+        }
+        let part = match part {
+            Ok(part) => part,
+            Err(error) => {
+                let error = HarnessError::from(error);
+                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+                stream_error = Some(error);
+                break;
+            }
+        };
+        match part {
+            ModelStreamPart::StreamStart { .. }
+            | ModelStreamPart::ResponseMetadata(_)
+            | ModelStreamPart::Source { .. } => {}
+            ModelStreamPart::TextStart { id, .. } => {
+                ordered_ids.push(("text".into(), id.clone()));
+                text_blocks.entry(id).or_default();
+            }
+            ModelStreamPart::TextDelta { id, delta } => {
+                if !text_blocks.contains_key(&id) {
+                    ordered_ids.push(("text".into(), id.clone()));
+                }
+                text_blocks.entry(id).or_default().push_str(&delta);
+                let _ = part_tx.send(HarnessStreamPart::TextDelta { text: delta });
+            }
+            ModelStreamPart::TextEnd { .. } => {}
+            ModelStreamPart::ReasoningStart {
+                id,
+                provider_metadata,
+            } => {
+                ordered_ids.push(("reasoning".into(), id.clone()));
+                reasoning_blocks
+                    .entry(id)
+                    .or_insert((String::new(), provider_metadata));
+            }
+            ModelStreamPart::ReasoningDelta { id, delta } => {
+                if !reasoning_blocks.contains_key(&id) {
+                    ordered_ids.push(("reasoning".into(), id.clone()));
+                }
+                reasoning_blocks
+                    .entry(id)
+                    .or_insert((String::new(), None))
+                    .0
+                    .push_str(&delta);
+                let _ = part_tx.send(HarnessStreamPart::ReasoningDelta { text: delta });
+            }
+            ModelStreamPart::ReasoningEnd {
+                id,
+                provider_metadata,
+            } => {
+                if let Some(block) = reasoning_blocks.get_mut(&id)
+                    && provider_metadata.is_some()
+                {
+                    block.1 = provider_metadata;
+                }
+            }
+            ModelStreamPart::ToolInputStart {
+                id,
+                tool_name,
+                provider_executed,
+            } => {
+                let _ = part_tx.send(HarnessStreamPart::ToolInputStart {
+                    id,
+                    tool_name,
+                    provider_executed,
+                });
+            }
+            ModelStreamPart::ToolInputDelta { id, delta } => {
+                let _ = part_tx.send(HarnessStreamPart::ToolInputDelta { id, delta });
+            }
+            ModelStreamPart::ToolInputEnd { id } => {
+                let _ = part_tx.send(HarnessStreamPart::ToolInputEnd { id });
+            }
+            ModelStreamPart::ToolCall {
+                tool_call_id,
+                tool_name,
+                input,
+                raw_input,
+                provider_executed,
+                invalid,
+                provider_metadata,
+            } => {
+                let mut call = StepToolCall {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input: input.clone(),
+                    raw_input: Some(raw_input.clone()),
+                    provider_executed,
+                    invalid,
+                    dynamic: false,
+                    provider_metadata: provider_metadata.clone(),
+                };
+                let tool = settings.tools.get(&tool_name).cloned();
+                if !provider_executed && call.invalid.is_none() && tool.is_none() {
+                    let available: Vec<&str> = settings.tools.keys().map(String::as_str).collect();
+                    call.invalid = Some(format!(
+                        "Model tried to call unavailable tool '{tool_name}'. Available tools: {}.",
+                        available.join(", ")
+                    ));
+                }
+                if !provider_executed && call.invalid.is_none() && !input.is_object() {
+                    call.invalid = Some(format!(
+                        "Invalid input for tool {tool_name}: expected a JSON object."
+                    ));
+                }
+                assistant_parts.push(AssistantContentPart::ToolCall {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input: if call.invalid.is_some() {
+                        JsonValue::String(raw_input.clone())
+                    } else {
+                        input.clone()
+                    },
+                    provider_executed: provider_executed.then_some(true),
+                    provider_options: provider_metadata.clone(),
+                });
+                content.push(StepContentPart::ToolCall(call.clone()));
+                tool_calls.push(call.clone());
+                let _ = part_tx.send(HarnessStreamPart::ToolCall(call.clone()));
+                if provider_executed {
+                    continue;
+                }
+                if let Some(message) = &call.invalid {
+                    // The SDK synthesizes a tool error the model sees on the next step.
+                    let error = StepToolError {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input: JsonValue::String(raw_input.clone()),
+                        error: message.clone(),
+                        provider_executed: false,
+                    };
+                    content.push(StepContentPart::ToolError(error.clone()));
+                    executed.push(Executed::Error(error));
+                    continue;
+                }
+                let Some(tool) = tool else { continue };
+                if let Some(on_input_available) = &tool.on_input_available {
+                    on_input_available(&tool_call_id, &input)?;
+                }
+                let status = match (&tool.approval, settings.approvals_enabled) {
+                    (Some(approval), true) => {
+                        approval(
+                            input.clone(),
+                            tool_call_id.clone(),
+                            Some(settings.abort.clone()),
+                        )
+                        .await?
+                    }
+                    _ => None,
+                };
+                match status {
+                    None
+                    | Some(ApprovalStatus::NotApplicable)
+                    | Some(ApprovalStatus::Approved { .. }) => {
+                        if let Some(execute) = tool.execute.clone() {
+                            pending_tools += 1;
+                            spawn_tool(
+                                ToolTask {
+                                    tool_call_id: tool_call_id.clone(),
+                                    tool_name: tool_name.clone(),
+                                    input: input.clone(),
+                                    execute,
+                                },
+                                ToolExecuteOptions {
+                                    tool_call_id: tool_call_id.clone(),
+                                    abort: settings.abort.clone(),
+                                    messages: prompt.clone(),
+                                },
+                                part_tx.clone(),
+                                done_tx.clone(),
+                            );
+                        }
+                    }
+                    Some(ApprovalStatus::UserApproval) => {
+                        let approval_id = approval_id_for(&tool_call_id);
+                        assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
+                            approval_id: approval_id.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                            is_automatic: None,
+                        });
+                        content.push(StepContentPart::ToolApprovalRequest {
+                            approval_id: approval_id.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                            is_automatic: None,
+                        });
+                        approval_requests.push((approval_id, tool_call_id.clone(), false));
+                    }
+                    Some(ApprovalStatus::Denied { reason }) => {
+                        let approval_id = approval_id_for(&tool_call_id);
+                        assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
+                            approval_id: approval_id.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                            is_automatic: Some(true),
+                        });
+                        content.push(StepContentPart::ToolApprovalRequest {
+                            approval_id: approval_id.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                            is_automatic: Some(true),
+                        });
+                        approval_requests.push((approval_id.clone(), tool_call_id.clone(), true));
+                        denied.push((approval_id, call.clone(), reason));
+                    }
+                }
+            }
+            ModelStreamPart::ToolResult {
+                tool_call_id,
+                tool_name,
+                result,
+                is_error,
+            } => {
+                let input = tool_calls
+                    .iter()
+                    .find(|call| call.tool_call_id == tool_call_id)
+                    .map(|call| call.input.clone())
+                    .unwrap_or(JsonValue::Null);
+                assistant_parts.push(AssistantContentPart::ToolResult {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    output: if is_error {
+                        ToolResultOutput::ErrorJson {
+                            value: result.clone(),
+                        }
+                    } else {
+                        ToolResultOutput::Json {
+                            value: result.clone(),
+                        }
+                    },
+                    provider_executed: Some(true),
+                    provider_options: None,
+                });
+                if is_error {
+                    let error = StepToolError {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input,
+                        error: match &result {
+                            JsonValue::String(text) => text.clone(),
+                            other => serde_json::to_string(other).unwrap_or_default(),
+                        },
+                        provider_executed: true,
+                    };
+                    content.push(StepContentPart::ToolError(error.clone()));
+                    let _ = part_tx.send(HarnessStreamPart::ToolError(error));
+                } else {
+                    let step_result = StepToolResult {
+                        tool_call_id,
+                        tool_name,
+                        input,
+                        output: result,
+                        provider_executed: true,
+                        preliminary: false,
+                    };
+                    content.push(StepContentPart::ToolResult(step_result.clone()));
+                    executed.push(Executed::Result(step_result.clone()));
+                    let _ = part_tx.send(HarnessStreamPart::ToolResult(step_result));
+                }
+            }
+            ModelStreamPart::Finish {
+                finish_reason,
+                usage,
+                provider_metadata,
+            } => {
+                finish = Some((finish_reason, usage, provider_metadata));
+            }
+            ModelStreamPart::Error { message } => {
+                let error = HarnessError::Shape(crate::error::ErrorShape {
+                    message,
+                    ..Default::default()
+                });
+                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+                stream_error = Some(error);
+            }
+        }
+    }
+    drop(stream);
+    drop(done_tx);
+
+    // Wait for inline tools.
+    while pending_tools > 0 {
+        let Some(result) = done_rx.recv().await else {
+            break;
+        };
+        pending_tools -= 1;
+        executed.push(result);
+    }
+
+    if let Some(error) = stream_error {
+        return Err(error);
+    }
+    let Some((finish_reason, usage, provider_metadata)) = finish else {
+        return Err(HarnessError::Shape(crate::error::ErrorShape {
+            name: Some("AI_NoOutputGeneratedError".into()),
+            message: "No output generated. The model stream ended before a finish part.".into(),
+            ..Default::default()
+        }));
+    };
+    let _ = part_tx.send(HarnessStreamPart::FinishStep { finish_reason });
+
+    // --- Projection ------------------------------------------------------------------------
+    let mut parts: Vec<AssistantContentPart> = Vec::new();
+    let mut ordered_content: Vec<StepContentPart> = Vec::new();
+    flush_text(
+        &text_blocks,
+        &reasoning_blocks,
+        &ordered_ids,
+        &mut parts,
+        &mut ordered_content,
+    );
+    parts.extend(assistant_parts);
+    let mut final_content = ordered_content;
+    final_content.extend(content);
+    let text: String = text_blocks.values().cloned().collect();
+    if !parts.is_empty() {
+        response_messages.push(ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            provider_options: None,
+        });
+    }
+    let mut tool_message: Vec<ToolContentPart> = Vec::new();
+    for (approval_id, call, reason) in &denied {
+        tool_message.push(ToolContentPart::ToolApprovalResponse {
+            approval_id: approval_id.clone(),
+            approved: false,
+            reason: reason.clone(),
+        });
+        tool_message.push(ToolContentPart::ToolResult {
+            tool_call_id: call.tool_call_id.clone(),
+            tool_name: call.tool_name.clone(),
+            output: ToolResultOutput::ExecutionDenied {
+                reason: reason.clone(),
+            },
+            provider_options: None,
+        });
+        final_content.push(StepContentPart::ToolError(StepToolError {
+            tool_call_id: call.tool_call_id.clone(),
+            tool_name: call.tool_name.clone(),
+            input: call.input.clone(),
+            error: reason
+                .clone()
+                .unwrap_or_else(|| "Tool execution was denied.".into()),
+            provider_executed: false,
+        }));
+    }
+    let mut tool_results: Vec<StepToolResult> = Vec::new();
+    for item in &executed {
+        match item {
+            Executed::Result(result) => {
+                if result.provider_executed {
+                    tool_results.push(result.clone());
+                    continue;
+                }
+                let output = project_model_output(&settings.tools, result).await?;
+                tool_message.push(ToolContentPart::ToolResult {
+                    tool_call_id: result.tool_call_id.clone(),
+                    tool_name: result.tool_name.clone(),
+                    output,
+                    provider_options: None,
+                });
+                final_content.push(StepContentPart::ToolResult(result.clone()));
+                tool_results.push(result.clone());
+            }
+            Executed::Error(error) => {
+                if !final_content.iter().any(|part| matches!(part, StepContentPart::ToolError(e) if e.tool_call_id == error.tool_call_id)) {
+                    final_content.push(StepContentPart::ToolError(error.clone()));
+                }
+                tool_message.push(ToolContentPart::ToolResult {
+                    tool_call_id: error.tool_call_id.clone(),
+                    tool_name: error.tool_name.clone(),
+                    output: ToolResultOutput::ErrorText {
+                        value: error.error.clone(),
+                    },
+                    provider_options: None,
+                });
+            }
+        }
+    }
+    // Resumed results were already recorded on the leading tool message.
+    for item in &executed {
+        if let Executed::Result(result) = item
+            && result.provider_executed
+        {
+            let _ = result;
+        }
+    }
+    if !tool_message.is_empty() {
+        response_messages.push(ModelMessage::Tool {
+            content: tool_message,
+            provider_options: None,
+        });
+    }
+    // Resumed approval results count as this step's results too.
+    for part in &final_content {
+        if let StepContentPart::ToolResult(result) = part
+            && !tool_results
+                .iter()
+                .any(|r| r.tool_call_id == result.tool_call_id)
+        {
+            tool_results.push(result.clone());
+        }
+    }
+    let invalid_input_tool_call_ids: HashSet<String> = tool_calls
+        .iter()
+        .filter(|call| call.invalid.is_some())
+        .map(|call| call.tool_call_id.clone())
+        .collect();
+    let _ = approval_requests;
+    Ok(HarnessStepResult {
+        content: final_content,
+        finish_reason,
+        provider_metadata,
+        response_messages,
+        text,
+        tool_calls,
+        tool_results,
+        usage: Some(usage),
+        invalid_input_tool_call_ids,
+    })
+}
+
+async fn project_model_output(
+    tools: &ModelToolSet,
+    result: &StepToolResult,
+) -> HarnessResult<ToolResultOutput> {
+    match tools
+        .get(&result.tool_name)
+        .and_then(|tool| tool.to_model_output.clone())
+    {
+        Some(project) => project(result.output.clone(), Some(result.tool_call_id.clone())).await,
+        None => Ok(match &result.output {
+            JsonValue::String(text) => ToolResultOutput::Text {
+                value: text.clone(),
+            },
+            other => ToolResultOutput::Json {
+                value: other.clone(),
+            },
+        }),
+    }
+}
+
+/// Merges system instruction blocks into one (`mergeSystemInstructions`).
+pub fn merge_system_instructions(instructions: &[SystemMessage]) -> Option<SystemMessage> {
+    match instructions {
+        [] => None,
+        [single] => Some(single.clone()),
+        many => {
+            let mut provider_options: Option<JsonObject> = None;
+            for instruction in many {
+                if let Some(options) = &instruction.provider_options {
+                    let mut merged = provider_options.take().unwrap_or_default();
+                    for (key, value) in options {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                    provider_options = Some(merged);
+                }
+            }
+            Some(SystemMessage {
+                content: many
+                    .iter()
+                    .map(|i| i.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                provider_options,
+            })
+        }
+    }
+}

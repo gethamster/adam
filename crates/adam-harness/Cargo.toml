@@ -1,0 +1,39 @@
+[package]
+name = "adam-harness"
+description = "The one-model-step harness: tool set assembly, streaming model calls with inline tool execution and ordered emission, approval candidates and HITL parks, coordination batches, session limits, compaction, model-call recovery and the semantic error catalog."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-compiler.workspace = true
+adam-context.workspace = true
+adam-tasks.workspace = true
+adam-model.workspace = true
+adam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+tokio.workspace = true
+async-stream = "0.3"
+sha2.workspace = true
+hex.workspace = true
+base64 = "0.22"
+url = "2"
+regex = "1"
+chrono.workspace = true
+bytes.workspace = true
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }

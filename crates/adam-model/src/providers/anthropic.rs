@@ -364,7 +364,9 @@ fn convert_assistant_part(part: &AssistantContentPart) -> Option<JsonValue> {
             "tool_use_id": tool_call_id,
             "content": tool_result_value(output),
         })),
-        AssistantContentPart::File { .. } => None,
+        AssistantContentPart::File { .. } | AssistantContentPart::ToolApprovalRequest { .. } => {
+            None
+        }
     }
 }
 

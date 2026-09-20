@@ -58,6 +58,10 @@ pub struct StepInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub client_context: Option<Vec<String>>,
+    /// Execution-owned provenance for `message` (`markFrameworkStepInput`): the framework
+    /// message kind its model message retains. Never produced by channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework_message_kind: Option<crate::UserMessageKind>,
 }
 
 impl StepInput {

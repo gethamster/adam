@@ -218,6 +218,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-harness"
+version = "0.1.0"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-context",
+ "adam-definitions",
+ "adam-model",
+ "adam-protocol",
+ "adam-tasks",
+ "async-stream",
+ "base64",
+ "bytes",
+ "chrono",
+ "futures",
+ "hex",
+ "indexmap",
+ "parking_lot",
+ "pretty_assertions",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "adam-macros"
 version = "0.1.0"
 dependencies = [

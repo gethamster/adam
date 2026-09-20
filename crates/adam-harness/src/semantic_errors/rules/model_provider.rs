@@ -1,0 +1,57 @@
+//! `harness/semantic-errors/rules/model-provider.ts`.
+
+use crate::semantic_errors::rule::{
+    RuleText, SemanticErrorRule, SemanticErrorTag, any_of, message_matches, name_is,
+    pass_through_message,
+};
+
+pub fn model_provider_rules() -> Vec<SemanticErrorRule> {
+    vec![
+        SemanticErrorRule {
+            id: "model-provider-api-key-missing",
+            name: "Model provider API key missing",
+            tags: vec![SemanticErrorTag::ModelProvider, SemanticErrorTag::Config],
+            when: any_of(vec![
+                name_is(&["LoadAPIKeyError", "AI_LoadAPIKeyError"]),
+                message_matches("(?i)API key is missing"),
+            ]),
+            message: RuleText::Fixed("The model provider could not load an API key."),
+            hint: Some(RuleText::Fixed(
+                "Export the provider's API key environment variable (for example `AI_GATEWAY_API_KEY` or `OPENAI_API_KEY`) and try again.",
+            )),
+        },
+        SemanticErrorRule {
+            id: "empty-model-response",
+            name: "Empty model response",
+            tags: vec![SemanticErrorTag::ModelProvider, SemanticErrorTag::Transient],
+            when: name_is(&["EmptyModelResponseError"]),
+            message: pass_through_message(),
+            hint: None,
+        },
+        SemanticErrorRule {
+            id: "model-response-content-filtered",
+            name: "Model response filtered",
+            tags: vec![
+                SemanticErrorTag::ModelProvider,
+                SemanticErrorTag::Recoverable,
+            ],
+            when: name_is(&["ContentFilteredModelResponseError"]),
+            message: RuleText::Fixed("The model provider filtered this response."),
+            hint: Some(RuleText::Fixed(
+                "Review the request and its context against your model provider's content policy.",
+            )),
+        },
+        SemanticErrorRule {
+            id: "model-capability-unsupported",
+            name: "Model capability not supported",
+            tags: vec![SemanticErrorTag::ModelProvider],
+            when: name_is(&["AI_UnsupportedFunctionalityError"]),
+            message: RuleText::Fixed(
+                "The selected model does not support a capability this agent uses (a tool type, modality, or feature).",
+            ),
+            hint: Some(RuleText::Fixed(
+                "Remove the unsupported tool or switch to a model that supports it.",
+            )),
+        },
+    ]
+}

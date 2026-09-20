@@ -1,0 +1,3340 @@
+//! The tool-loop harness step (`harness/tool-loop.ts`): one model call with inline tools per
+//! step, plus every park, recovery and settlement path around it.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use adam_context::keys::{
+    AUTH_KEY, HISTORY_STATE_KEY, PARENT_SESSION_KEY, RuntimeModelReference, SCHEDULE_ID_KEY,
+    SESSION_CALLBACK_KEY, STATIC_MODEL_REFERENCE_KEY, TURN_TASK_DELIVERY_KEY,
+};
+use adam_context::{
+    ContextReaderExt, PENDING_SKILL_ANNOUNCEMENT_KEY, SharedContext,
+    build_dynamic_instruction_messages, current_context, drain_dynamic_instruction_user_messages,
+    drain_memory_commit, get_effective_model_selection, prepare_dynamic_instruction_preamble,
+    prepare_memory_compaction, prepare_memory_preamble,
+};
+use adam_definitions::context::CancelToken;
+use adam_model::{
+    PromptCachePath, SharedModel, SystemMessage, anthropic_cache_marker,
+    apply_conversation_cache_control, apply_last_tool_cache_breakpoint,
+    apply_system_cache_breakpoint, detect_prompt_cache_path, extract_gateway_cost_usd,
+    is_gateway_provider, merge_gateway_auto_caching, read_gateway_generation_id,
+};
+use adam_protocol::{
+    ActionResultData, ActionResultStatus, ApprovalCandidateData, ApprovalCandidateOutcome,
+    ApprovalSettledData, ApprovalSettledOutcome, AuthorizationCompletedData, AuthorizationOutcome,
+    AuthorizationRequiredData, CompactionCompletedData, CompactionRequestedData,
+    ContextClearedData, InputRequestedData, InputResolution, InputResolvedData, JsonObject,
+    JsonValue, ModelMessage, ResultCompletedData, RunMode, StepStartedData, StreamEventBody,
+    ToolContentPart, UserContent, UserMessageKind, create_message_completed_event,
+};
+use adam_tasks::{
+    ResolveDeliveryPolicyInput, TaskDeliveryPhase, resolve_delivery_policy,
+    resolve_initiating_task_context,
+};
+
+use crate::active_turn_id::active_turn_id;
+use crate::advertised_tools::get_advertised_tools;
+use crate::approval_candidates::{
+    ApprovalCandidateStatus, get_approval_audit_state,
+    mark_approval_candidate_history_event_emitted, mark_approval_candidate_pending_event_emitted,
+    mark_approval_settlement_event_emitted,
+};
+use crate::approval_delivery_coordinator::{
+    ApprovalDeliveryKind, coordinate_approval_delivery, should_prepare_approval_replay_tools,
+};
+use crate::attachment_staging::{hydrate_sandbox_attachments, stage_attachments_to_sandbox};
+use crate::authorization::{
+    AuthorizationChallenge, get_superseded_authorization_challenges, set_pending_authorization,
+};
+use crate::background_tools::{
+    BackgroundToolCallBatch, create_background_tool_call_batch, current_background_tool_executor,
+};
+use crate::compaction::{
+    compact_messages, get_input_token_count, resolve_compaction_model, should_compact,
+};
+use crate::coordination::{
+    CoordinationOutcome, CoordinationRequest, PendingCoordinationEventMetadata,
+    create_coordination_request_from_tool_call, resolve_pending_coordination,
+    set_pending_coordination_batch,
+};
+use crate::current_messages::CurrentMessages;
+use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools};
+use crate::emission::{
+    StreamActionEmissionOptions, advance_step, emit_failed_step, emit_recoverable_failed_turn,
+    emit_step_started, emit_stream_content, emit_turn_epilogue, emit_turn_preamble,
+    session_waiting_event,
+};
+use crate::emission_state::{
+    HarnessEmissionState, get_harness_emission_state, set_harness_emission_state,
+};
+use crate::error::{HarnessError, HarnessResult, create_error_id};
+use crate::execute_tool::HarnessToolDefinition;
+use crate::final_output::{FINAL_OUTPUT_TOOL_NAME, build_final_output_tool};
+use crate::generation_steering::GenerationSteering;
+use crate::handles::prompt::{
+    AgentAvailability, AgentView, project_parked_agent_handles, resolve_agents_announcement,
+};
+use crate::handles::store::{AgentHandle, get_agent_handle_store};
+use crate::history_view::HistoryViewPreparer;
+use crate::hitl::approval_prompt::{
+    render_pending_approvals_instruction, render_pending_approvals_snippet,
+};
+use crate::hitl::pending_input_resolution::ResolutionOutcome;
+use crate::inline_tool_authorization::resolve_inline_authorization_interrupt;
+use crate::input_extraction::{
+    extract_question_input_requests, extract_tool_approval_input_requests,
+};
+use crate::input_requests::{
+    consume_deferred_step_input, get_approved_tools, get_pending_input_request_ids,
+    has_deferred_step_input, has_pending_approval_batch, has_step_input, resolve_pending_input,
+};
+use crate::memory_state::{
+    canonicalize_memory_records, clear_memory_session_state, should_canonicalize_memory,
+};
+use crate::messages::{
+    create_framework_user_message, create_turn_input_messages, create_user_message,
+    framework_message_kind_for_step_input, normalize_model_messages, normalize_user_content,
+    resolve_assistant_step_text, validate_harness_model_messages,
+};
+use crate::model_call::{
+    ModelCallSettings, ModelToolSet, merge_system_instructions, run_model_step,
+};
+use crate::model_call_error::{
+    ModelCallErrorClass, UpstreamRejectionSummary, classify_model_call_error,
+    extract_model_call_error_details, extract_unsupported_provider_tool_types,
+    extract_upstream_rejection_message, is_no_output_generated_error,
+};
+use crate::pending_input_batches::{
+    PendingInputBatchEvent, append_pending_input_batch, get_pending_input_batches,
+    queue_deferred_step_input,
+};
+use crate::provider_safety::{merge_provider_safety_identifier, reference_provider_options};
+use crate::provider_tool_history::normalize_provider_tool_history;
+use crate::provider_tools::resolve_framework_tool_from_upstream_type;
+use crate::request_envelope::{
+    estimate_request_envelope, get_request_envelope_tokens, set_request_envelope_tokens,
+};
+use crate::request_input_tool::ASK_QUESTION_TOOL_NAME;
+use crate::semantic_errors::{SemanticErrorSummary, summarize_known_error};
+use crate::session_limit_enforcement::{
+    apply_session_limit_continuation, enforce_session_usage_limit,
+};
+use crate::stale_input_responses::{
+    StaleResponseConversion, convert_stale_responses_to_user_message,
+    drop_stale_session_limit_continuation_responses,
+};
+use crate::step_hooks::{HarnessStepResult, StepContentPart, emit_step_actions};
+use crate::token_estimate::estimate_tokens;
+use crate::tool_call_input_errors::{get_invalid_tool_call_input_error, is_invalid_tool_call};
+use crate::tools::{
+    BuildToolSetInput, build_tool_set_from_definitions, build_tool_set_with_provider_tools,
+    tool_specs,
+};
+use crate::turn_cancellation::{is_turn_cancellation, throw_if_turn_aborted};
+use crate::turn_client_context::{
+    TurnClientContextState, clear_turn_client_context_state, get_turn_client_context_state,
+    set_turn_client_context_state,
+};
+use crate::turn_tag_state::{
+    TokenUsageDelta, accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state,
+};
+use crate::types::{
+    CompactionConfig, HarnessEmitFn, HarnessSession, HarnessToolMap, PreparePreambleInput,
+    SettledTurn, StepDone, StepInput, StepNext, StepResult, ToolLoopHarnessConfig,
+    require_session_model_reference,
+};
+use crate::workflow_stream_error::extract_workflow_stream_write_error_details;
+
+/// Max attempts (1 original + N retries) for transient model-call failures.
+const MODEL_CALL_MAX_ATTEMPTS: u32 = 3;
+/// Base delay (ms) between model-call retries; doubled each attempt plus jitter.
+const MODEL_CALL_RETRY_BASE_DELAY_MS: u64 = 500;
+
+const OUTPUT_SCHEMA_NOT_FULFILLED_CODE: &str = "OUTPUT_SCHEMA_NOT_FULFILLED";
+const OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE: &str =
+    "The agent could not produce a result matching the requested schema.";
+
+/// The tool-loop harness: one instance per session step invocation site.
+pub struct ToolLoopHarness {
+    config: ToolLoopHarnessConfig,
+}
+
+impl ToolLoopHarness {
+    pub fn new(config: ToolLoopHarnessConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn config(&self) -> &ToolLoopHarnessConfig {
+        &self.config
+    }
+
+    /// Runs one harness step.
+    pub async fn run_step(
+        &self,
+        session: HarnessSession,
+        input: Option<StepInput>,
+    ) -> HarnessResult<StepResult> {
+        let generation = GenerationSteering::new(
+            self.config.abort.clone(),
+            self.config.steering.clone(),
+            get_harness_emission_state(session.state.as_ref()).assistant_output_started
+                == Some(true),
+        );
+        let mut step = StepExecution {
+            config: &self.config,
+            generation,
+            attempt_index: 0,
+        };
+        step.execute(session, input).await
+    }
+}
+
+/// Builds the gateway attribution headers when the model is gateway-routed.
+fn build_gateway_attribution_headers(
+    model: &SharedModel,
+    config: &ToolLoopHarnessConfig,
+) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    if !is_gateway_provider(model.provider()) {
+        return headers;
+    }
+    headers.insert(
+        "user-agent".into(),
+        adam_model::http::USER_AGENT.to_string(),
+    );
+    if let Some(identity) = &config.runtime_identity {
+        let title = identity
+            .agent_name
+            .clone()
+            .unwrap_or_else(|| identity.agent_id.clone());
+        if !title.is_empty() {
+            headers.insert("x-title".into(), title);
+        }
+    }
+    headers
+}
+
+fn update_compaction_threshold_for_model_reference(
+    compaction: &CompactionConfig,
+    reference: &RuntimeModelReference,
+) -> CompactionConfig {
+    let Some(context_window_tokens) = reference.model.context_window_tokens else {
+        return compaction.clone();
+    };
+    let percent = compaction.threshold_percent.unwrap_or(0.9);
+    CompactionConfig {
+        threshold: ((context_window_tokens as f64 * percent).floor() as u64).max(1),
+        ..compaction.clone()
+    }
+}
+
+fn update_session_model_reference(
+    session: &HarnessSession,
+    reference: &RuntimeModelReference,
+) -> HarnessSession {
+    if session.agent.model_reference.as_ref() == Some(reference) {
+        return session.clone();
+    }
+    let mut next = session.clone();
+    next.agent.model_reference = Some(reference.clone());
+    next.compaction =
+        update_compaction_threshold_for_model_reference(&session.compaction, reference);
+    next
+}
+
+struct ResolvedRuntimeModel {
+    model: SharedModel,
+    session: HarnessSession,
+}
+
+async fn resolve_effective_runtime_model(
+    config: &ToolLoopHarnessConfig,
+    ctx: Option<&SharedContext>,
+    session: &HarnessSession,
+) -> HarnessResult<ResolvedRuntimeModel> {
+    let Some(ctx) = ctx else {
+        let reference = session.agent.model_reference.clone().ok_or_else(|| {
+            HarnessError::message(
+                "Dynamic model selection is unavailable outside an eve runtime context.",
+            )
+        })?;
+        return Ok(ResolvedRuntimeModel {
+            model: (config.resolve_model)(reference, None).await?,
+            session: session.clone(),
+        });
+    };
+    let selected = get_effective_model_selection(&*ctx.lock())?;
+    let Some(selected) = selected else {
+        return Err(HarnessError::message(
+            "Dynamic model selection is required before model-dependent work begins. Add a matching resolver handler that returns a concrete model.",
+        ));
+    };
+    let model = (config.resolve_model)(selected.reference.clone(), selected.model.clone()).await?;
+    Ok(ResolvedRuntimeModel {
+        model,
+        session: update_session_model_reference(session, &selected.reference),
+    })
+}
+
+fn build_harness_tools_with_dynamic_subagents(
+    config: &ToolLoopHarnessConfig,
+    tools: &HarnessToolMap,
+    ctx: Option<&SharedContext>,
+) -> HarnessResult<HarnessToolMap> {
+    let mut effective = tools.clone();
+    let (Some(ctx), Some(builder)) = (ctx, &config.dynamic_subagent_tools) else {
+        return Ok(effective);
+    };
+    let dynamic = builder(&ctx.lock())?;
+    for subagent in dynamic {
+        if effective.contains_key(&subagent.name) {
+            return Err(HarnessError::message(format!(
+                "Dynamic subagent \"{}\" collides with another runtime-visible tool name.",
+                subagent.name
+            )));
+        }
+        effective.insert(subagent.name.clone(), subagent);
+    }
+    Ok(effective)
+}
+
+fn resolve_approval_key_from_tools(
+    tools: &HarnessToolMap,
+) -> impl Fn(&adam_protocol::InputRequest) -> Option<String> + '_ {
+    move |request| {
+        let key = tools
+            .get(&request.action.tool_name)?
+            .approval_key
+            .as_ref()?;
+        key(&request.action.input).ok()
+    }
+}
+
+fn has_unanswered_tool_call(messages: &[ModelMessage]) -> bool {
+    let mut call_ids = HashSet::new();
+    let mut result_ids = HashSet::new();
+    for message in messages {
+        match message {
+            ModelMessage::Assistant {
+                content: adam_protocol::AssistantMessageContent::Parts(parts),
+                ..
+            } => {
+                for part in parts {
+                    match part {
+                        adam_protocol::AssistantContentPart::ToolCall { tool_call_id, .. } => {
+                            call_ids.insert(tool_call_id.clone());
+                        }
+                        adam_protocol::AssistantContentPart::ToolResult {
+                            tool_call_id, ..
+                        } => {
+                            result_ids.insert(tool_call_id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ModelMessage::Tool { content, .. } => {
+                for part in content {
+                    if let ToolContentPart::ToolResult { tool_call_id, .. } = part {
+                        result_ids.insert(tool_call_id.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    call_ids.iter().any(|id| !result_ids.contains(id))
+}
+
+fn extract_tool_result_call_ids(messages: &[ModelMessage]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for message in messages {
+        match message {
+            ModelMessage::Assistant {
+                content: adam_protocol::AssistantMessageContent::Parts(parts),
+                ..
+            } => {
+                for part in parts {
+                    if let adam_protocol::AssistantContentPart::ToolResult {
+                        tool_call_id, ..
+                    } = part
+                    {
+                        ids.insert(tool_call_id.clone());
+                    }
+                }
+            }
+            ModelMessage::Tool { content, .. } => {
+                for part in content {
+                    if let ToolContentPart::ToolResult { tool_call_id, .. } = part {
+                        ids.insert(tool_call_id.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ids
+}
+
+/// Appends synthesized tool results for calls that have no result anywhere in the step's
+/// response messages, never answering a call twice.
+pub fn append_missing_tool_result_messages(
+    append: &[ToolContentPart],
+    response_messages: &[ModelMessage],
+) -> Vec<ModelMessage> {
+    let existing = extract_tool_result_call_ids(response_messages);
+    let missing: Vec<ToolContentPart> = append
+        .iter()
+        .filter(|part| match part {
+            ToolContentPart::ToolResult { tool_call_id, .. } => !existing.contains(tool_call_id),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    let mut messages = response_messages.to_vec();
+    if !missing.is_empty() {
+        messages.push(ModelMessage::Tool {
+            content: missing,
+            provider_options: None,
+        });
+    }
+    messages
+}
+
+fn is_empty_model_response(step: &HarnessStepResult) -> bool {
+    step.tool_calls.is_empty()
+        && step.tool_results.is_empty()
+        && resolve_assistant_step_text(&step.response_messages, Some(&step.text)).is_none()
+}
+
+fn rethrow_no_output_as_empty_response(error: HarnessError) -> HarnessError {
+    if is_no_output_generated_error(&error) {
+        return HarnessError::EmptyModelResponse {
+            cause: Some(Box::new(error)),
+        };
+    }
+    error
+}
+
+fn extract_token_usage_delta(
+    cost_usd: Option<f64>,
+    usage: Option<&adam_model::ModelUsage>,
+) -> Option<TokenUsageDelta> {
+    if usage.is_none() && cost_usd.is_none() {
+        return None;
+    }
+    Some(TokenUsageDelta {
+        cache_read_tokens: usage.map(|u| u.cache_read_tokens),
+        cache_write_tokens: usage.map(|u| u.cache_write_tokens),
+        cost_usd,
+        input_tokens: usage.map(|u| u.total_input_tokens()),
+        output_tokens: usage.map(|u| u.output_tokens),
+    })
+}
+
+fn is_deferred_harness_tool(tool: Option<&HarnessToolDefinition>) -> bool {
+    tool.is_some_and(|tool| {
+        tool.runtime_action.is_some() || (tool.workflow_id.is_some() && !tool.is_background())
+    })
+}
+
+fn extract_final_output(result: &HarnessStepResult) -> Option<JsonValue> {
+    result
+        .tool_calls
+        .iter()
+        .find(|call| call.tool_name == FINAL_OUTPUT_TOOL_NAME && !is_invalid_tool_call(call))
+        .map(|call| call.input.clone())
+}
+
+fn persist_structured_assistant_turn(
+    session: &HarnessSession,
+    history: &[ModelMessage],
+    structured: &JsonValue,
+) -> HarnessSession {
+    let mut next = session.with_history(history.to_vec());
+    next.history.push(ModelMessage::assistant_text(
+        serde_json::to_string(structured).unwrap_or_default(),
+    ));
+    next.output_schema = None;
+    next
+}
+
+fn replace_session_history(session: &HarnessSession, history: Vec<ModelMessage>) -> HarnessSession {
+    if let Some(ctx) = current_context() {
+        ctx.lock().delete(&HISTORY_STATE_KEY);
+    }
+    HarnessSession {
+        history,
+        compaction: session.compaction.without_measurements(),
+        ..session.clone()
+    }
+}
+
+fn create_next_compaction_config(
+    current: &CompactionConfig,
+    durable_prompt_message_count: Option<usize>,
+    result: &HarnessStepResult,
+) -> CompactionConfig {
+    let mut next = current.without_measurements();
+    if let (Some(usage), Some(count)) = (result.usage.as_ref(), durable_prompt_message_count) {
+        next.last_known_input_tokens = Some(usage.total_input_tokens());
+        next.last_known_prompt_message_count = Some(count);
+    }
+    next
+}
+
+#[derive(Clone, Default)]
+struct ModelCallOptions {
+    disabled_provider_tools: Option<HashSet<String>>,
+    extra_system_note: Option<String>,
+    retry_reason: Option<&'static str>,
+    suppress_step_started_emission: bool,
+    trailing_user_note: Option<String>,
+}
+
+struct PreparedModelTools {
+    effective_tools: ModelToolSet,
+    background_batch: BackgroundToolCallBatch,
+    advertised_harness_tools: HarnessToolMap,
+}
+
+enum RecoveryResult {
+    Recovered(HarnessStepResult),
+    Failed {
+        error: HarnessError,
+        retry_call_options: Option<ModelCallOptions>,
+    },
+    Skipped,
+}
+
+struct StepExecution<'a> {
+    config: &'a ToolLoopHarnessConfig,
+    generation: GenerationSteering,
+    attempt_index: u32,
+}
+
+/// Compaction inputs bundled for `maybe_compact`.
+struct MaybeCompactInput<'a> {
+    emit: Option<&'a HarnessEmitFn>,
+    emission_state: &'a HarnessEmissionState,
+    force: bool,
+    messages: Vec<ModelMessage>,
+    model: &'a SharedModel,
+    prompt_messages: Option<Vec<ModelMessage>>,
+    request_envelope_tokens: Option<f64>,
+    session: &'a HarnessSession,
+}
+
+struct CompactionOutcome {
+    compacted: bool,
+    messages: Vec<ModelMessage>,
+    session: HarnessSession,
+}
+
+impl<'a> StepExecution<'a> {
+    fn emit_fn(&self, emission_state: &HarnessEmissionState) -> Option<HarnessEmitFn> {
+        let base = self.config.handle_event.clone()?;
+        let instrumented = match &self.config.instrumentation {
+            Some(instrumentation) => {
+                instrumentation.wrap_handle_event(base, &active_turn_id(emission_state))
+            }
+            None => base,
+        };
+        let generation = self.generation.clone();
+        Some(Arc::new(move |event, messages| {
+            let instrumented = instrumented.clone();
+            let generation = generation.clone();
+            Box::pin(async move {
+                generation.before_event(&event)?;
+                instrumented(event, messages).await
+            })
+        }))
+    }
+
+    async fn execute(
+        &mut self,
+        initial_session: HarnessSession,
+        input: Option<StepInput>,
+    ) -> HarnessResult<StepResult> {
+        let config = self.config;
+        let mut session = initial_session;
+        let mut prepare_history = HistoryViewPreparer::new(
+            config.history_view.clone(),
+            config.history_projector.clone(),
+        );
+        prepare_history.prepare(&session.history, session.state.as_ref());
+        let mut emission_state = get_harness_emission_state(session.state.as_ref());
+        let store = current_context();
+        if let Some(store) = &store {
+            let mut guard = store.lock();
+            if !guard.has(&STATIC_MODEL_REFERENCE_KEY) {
+                let value = if session.agent.dynamic_model == Some(true) {
+                    None
+                } else {
+                    session.agent.model_reference.clone()
+                };
+                guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, value);
+            }
+        }
+        let has_delegated_caller = store.as_ref().is_some_and(|store| {
+            let guard = store.lock();
+            guard.has(&PARENT_SESSION_KEY) || guard.has(&SESSION_CALLBACK_KEY)
+        });
+        let emit = self.emit_fn(&emission_state);
+
+        // --- clear / compact only --------------------------------------------------------
+        if config.clear_only {
+            let mut cleared = session.clone();
+            cleared.state = Some(clear_memory_session_state(session.state.as_ref()));
+            cleared = replace_session_history(&cleared, Vec::new());
+            if let Some(emit) = &emit {
+                emit(
+                    StreamEventBody::ContextCleared(ContextClearedData {
+                        sequence: emission_state.sequence,
+                        session_id: cleared.session_id.clone(),
+                        turn_id: active_turn_id(&emission_state),
+                    }),
+                    None,
+                )
+                .await?;
+                emit(session_waiting_event(&cleared.continuation_token), None).await?;
+            }
+            return Ok(StepResult::park(cleared));
+        }
+        if config.compact_only {
+            if !session.history.is_empty() {
+                let outcome: HarnessResult<HarnessSession> = async {
+                    let resolved =
+                        resolve_effective_runtime_model(config, store.as_ref(), &session).await?;
+                    let resolved_session = resolved.session;
+                    let compacted = self
+                        .maybe_compact(MaybeCompactInput {
+                            emit: emit.as_ref(),
+                            emission_state: &HarnessEmissionState {
+                                turn_id: active_turn_id(&emission_state),
+                                ..emission_state.clone()
+                            },
+                            force: true,
+                            messages: resolved_session.history.clone(),
+                            model: &resolved.model,
+                            prompt_messages: None,
+                            request_envelope_tokens: get_request_envelope_tokens(&resolved_session),
+                            session: &resolved_session,
+                        })
+                        .await?;
+                    Ok(compacted.session)
+                }
+                .await;
+                match outcome {
+                    Ok(next) => session = next,
+                    Err(error) => {
+                        tracing::error!(error = %error, session_id = %session.session_id, "manual session compaction failed");
+                    }
+                }
+            }
+            if let Some(emit) = &emit {
+                emit(session_waiting_event(&session.continuation_token), None).await?;
+            }
+            return Ok(StepResult::park(session));
+        }
+
+        // --- Resolve deferred input, coordination, then HITL input ------------------------
+        let prefer_current = config.mode != RunMode::Conversation
+            && input.is_some()
+            && has_pending_approval_batch(&session);
+        let (step_input, next_session) =
+            consume_deferred_step_input(&session, input.clone(), prefer_current);
+        session = next_session;
+
+        let resolved_coordination = resolve_pending_coordination(
+            emit.as_ref(),
+            &session,
+            step_input.as_ref(),
+            Some(&config.tools),
+        )
+        .await?;
+        if resolved_coordination.outcome == CoordinationOutcome::Unresolved {
+            return Ok(StepResult::park(resolved_coordination.session));
+        }
+        session = resolved_coordination.session.clone();
+        let coordination_messages = resolved_coordination.messages.clone();
+
+        let pending_request_ids = get_pending_input_request_ids(session.state.as_ref());
+        let stale_conversion = convert_stale_responses_to_user_message(
+            &coordination_messages,
+            &pending_request_ids,
+            drop_stale_session_limit_continuation_responses(
+                &pending_request_ids,
+                step_input.as_ref(),
+            )
+            .as_ref(),
+            &config.tools,
+        )?;
+        let (effective_step_input, preamble_step_input): (Option<StepInput>, Option<StepInput>) =
+            match &stale_conversion {
+                StaleResponseConversion::Converted {
+                    display_message,
+                    step_input,
+                } => (
+                    Some(step_input.clone()),
+                    Some(StepInput {
+                        message: Some(display_message.clone()),
+                        ..step_input.clone()
+                    }),
+                ),
+                StaleResponseConversion::Unchanged { step_input } => {
+                    (step_input.clone(), step_input.clone())
+                }
+            };
+
+        let now = config.clock.now_ms();
+        if let (Some(ctx), Some(resolve_step_dynamic_tools)) =
+            (&store, &config.resolve_step_dynamic_tools)
+            && should_prepare_approval_replay_tools(now, &session, effective_step_input.as_ref())
+        {
+            resolve_step_dynamic_tools(crate::types::ResolveStepDynamicToolsInput {
+                ctx: ctx.clone(),
+                event: StepStartedData {
+                    model_id: session
+                        .agent
+                        .model_reference
+                        .as_ref()
+                        .map(|r| r.id().to_string())
+                        .unwrap_or_else(|| "dynamic".into()),
+                    sequence: emission_state.sequence,
+                    step_index: emission_state.step_index,
+                    turn_id: emission_state.turn_id.clone(),
+                },
+                messages: prepare_history.project(&coordination_messages, session.state.as_ref()),
+            })
+            .await?;
+        }
+        let response_authorization_tools =
+            if should_prepare_approval_replay_tools(now, &session, effective_step_input.as_ref()) {
+                match &store {
+                    Some(ctx) => {
+                        build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?
+                    }
+                    None => build_response_authorization_tools(&config.tools, None)?,
+                }
+            } else {
+                config.tools.clone()
+            };
+        let coordinated = coordinate_approval_delivery(
+            now,
+            &session,
+            effective_step_input.as_ref(),
+            &response_authorization_tools,
+        )
+        .await?;
+        session = coordinated.session.clone();
+        if let Some(emit) = &emit {
+            for message in &coordinated.feedback {
+                emit(
+                    create_message_completed_event(
+                        None,
+                        Some(message.clone()),
+                        emission_state.sequence,
+                        emission_state.step_index,
+                        emission_state.turn_id.clone(),
+                    ),
+                    None,
+                )
+                .await?;
+            }
+            let audit = get_approval_audit_state(session.state.as_ref());
+            for candidate in audit
+                .active_candidates
+                .iter()
+                .filter(|c| c.pending_event_emitted != Some(true))
+            {
+                emit(
+                    StreamEventBody::ApprovalCandidate(ApprovalCandidateData {
+                        candidate_id: candidate.candidate_id.clone(),
+                        outcome: ApprovalCandidateOutcome::Pending,
+                        request_id: candidate.request_id.clone(),
+                        responder_principal_id: candidate.responder.principal_id.clone(),
+                        reason: None,
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                    }),
+                    None,
+                )
+                .await?;
+                session = session.with_state(mark_approval_candidate_pending_event_emitted(
+                    &candidate.candidate_id,
+                    session.state.as_ref(),
+                ));
+            }
+            for candidate in audit.candidate_history.iter().filter(|c| {
+                c.event_emitted != Some(true) && c.status != ApprovalCandidateStatus::Allowed
+            }) {
+                let outcome = match candidate.status {
+                    ApprovalCandidateStatus::Rejected => ApprovalCandidateOutcome::Rejected,
+                    ApprovalCandidateStatus::Failed => ApprovalCandidateOutcome::Failed,
+                    ApprovalCandidateStatus::TimedOut => ApprovalCandidateOutcome::TimedOut,
+                    ApprovalCandidateStatus::Stale => ApprovalCandidateOutcome::Stale,
+                    ApprovalCandidateStatus::Pending
+                    | ApprovalCandidateStatus::AuthorizationRequired => {
+                        ApprovalCandidateOutcome::Pending
+                    }
+                    ApprovalCandidateStatus::Allowed => continue,
+                };
+                emit(
+                    StreamEventBody::ApprovalCandidate(ApprovalCandidateData {
+                        candidate_id: candidate.candidate_id.clone(),
+                        outcome,
+                        request_id: candidate.request_id.clone(),
+                        responder_principal_id: candidate.responder.principal_id.clone(),
+                        reason: candidate.reason.clone(),
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                    }),
+                    None,
+                )
+                .await?;
+                session = session.with_state(mark_approval_candidate_history_event_emitted(
+                    &candidate.candidate_id,
+                    session.state.as_ref(),
+                ));
+            }
+            for settlement in audit
+                .settlements
+                .iter()
+                .filter(|s| s.event_emitted != Some(true))
+            {
+                emit(
+                    StreamEventBody::ApprovalSettled(ApprovalSettledData {
+                        outcome: match settlement.outcome {
+                            crate::approval_candidates::ApprovalSettlementOutcome::Allowed => {
+                                ApprovalSettledOutcome::Approved
+                            }
+                            crate::approval_candidates::ApprovalSettlementOutcome::Cancelled => {
+                                ApprovalSettledOutcome::Cancelled
+                            }
+                        },
+                        request_id: settlement.request_id.clone(),
+                        responder_principal_id: settlement.actor.principal_id.clone(),
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                    }),
+                    None,
+                )
+                .await?;
+                session = session.with_state(mark_approval_settlement_event_emitted(
+                    &settlement.request_id,
+                    session.state.as_ref(),
+                ));
+            }
+        }
+        match coordinated.kind {
+            ApprovalDeliveryKind::Park => return Ok(StepResult::park(session)),
+            ApprovalDeliveryKind::ContinueCoordination => {
+                let continued = match &coordinated.step_input {
+                    None => session,
+                    Some(step_input) => queue_deferred_step_input(&session, step_input),
+                };
+                return Ok(StepResult::new(StepNext::Continue, continued));
+            }
+            _ => {}
+        }
+        if !coordinated.challenges.is_empty() {
+            if let Some(emit) = &emit {
+                for challenge in &coordinated.challenges {
+                    emit(
+                        StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                            description: challenge.challenge.instructions.clone().unwrap_or_else(
+                                || format!("Authorization required for {}", challenge.name),
+                            ),
+                            name: challenge.name.clone(),
+                            sequence: emission_state.sequence,
+                            step_index: emission_state.step_index,
+                            turn_id: emission_state.turn_id.clone(),
+                            attempt_id: None,
+                            authorization: Some(challenge.challenge.clone()),
+                            candidate_id: challenge.candidate_id.clone(),
+                            webhook_url: Some(challenge.hook_url.clone()),
+                        }),
+                        None,
+                    )
+                    .await?;
+                }
+            }
+            let parked = match &coordinated.step_input {
+                None => session,
+                Some(step_input) => queue_deferred_step_input(&session, step_input),
+            };
+            let state = set_pending_authorization(parked.state.as_ref(), &coordinated.challenges);
+            return Ok(StepResult::park(parked.with_state(Some(state))));
+        }
+
+        let resolve_key = resolve_approval_key_from_tools(&response_authorization_tools);
+        let pending = resolve_pending_input(
+            config.mode != RunMode::Conversation,
+            Some(&coordination_messages),
+            Some(&resolve_key),
+            &session,
+            coordinated.step_input.as_ref(),
+        )?;
+        if pending.outcome == ResolutionOutcome::Unresolved {
+            let mut parked_session =
+                if resolved_coordination.outcome == CoordinationOutcome::Resolved {
+                    pending
+                        .session
+                        .with_history(validate_harness_model_messages(
+                            coordination_messages.clone(),
+                        )?)
+                } else {
+                    pending.session.clone()
+                };
+            if let Some(emit) = &emit
+                && config.mode == RunMode::Conversation
+                && pending.deferred_message
+                && has_step_input(input.as_ref())
+            {
+                let deferred_input = create_turn_input_messages(effective_step_input.as_ref());
+                if let Some(store) = &store {
+                    let projected = prepare_history
+                        .project(&parked_session.history, parked_session.state.as_ref());
+                    let mut guard = store.lock();
+                    prepare_dynamic_instruction_preamble(&mut guard, projected);
+                    prepare_memory_preamble(
+                        &mut guard,
+                        adam_context::keys::PreparedMemoryPreamble {
+                            projector: context_projector(config),
+                            history: parked_session.history.clone(),
+                            input: deferred_input.clone(),
+                            state: parked_session.state.clone(),
+                        },
+                    );
+                }
+                let trace = self.prepare_preamble_trace(&emission_state).await?;
+                let mut preamble_messages = parked_session.history.clone();
+                preamble_messages.extend(deferred_input.iter().cloned());
+                let preamble_result = emit_turn_preamble(
+                    emit,
+                    preamble_step_input
+                        .as_ref()
+                        .unwrap_or(&StepInput::default()),
+                    &emission_state,
+                    prepare_history.project(&preamble_messages, parked_session.state.as_ref()),
+                    config.runtime_identity.as_ref(),
+                    trace.as_ref(),
+                )
+                .await;
+                let (instruction_messages, memory_commit) = drain_store(store.as_ref());
+                let mut history = memory_commit
+                    .as_ref()
+                    .map(|c| c.history.clone())
+                    .unwrap_or_else(|| parked_session.history.clone());
+                history.extend(instruction_messages);
+                parked_session = HarnessSession {
+                    history: validate_harness_model_messages(history)?,
+                    state: memory_commit
+                        .as_ref()
+                        .map(|c| Some(c.state.clone()))
+                        .unwrap_or_else(|| parked_session.state.clone()),
+                    ..parked_session
+                };
+                match preamble_result {
+                    Err(error) => {
+                        return self
+                            .fail_boundary_event(
+                                Some(emit),
+                                error,
+                                &HarnessEmissionState {
+                                    assistant_output_started: None,
+                                    session_started: true,
+                                    sequence: emission_state.sequence,
+                                    step_index: 0,
+                                    turn_id: active_turn_id(&emission_state),
+                                },
+                                parked_session,
+                                has_delegated_caller,
+                            )
+                            .await;
+                    }
+                    Ok(next) => emission_state = next,
+                }
+                emission_state = emit_turn_epilogue(
+                    emit,
+                    &emission_state,
+                    config.mode,
+                    &parked_session.continuation_token,
+                )
+                .await?;
+                return Ok(StepResult::park(set_harness_emission_state(
+                    &parked_session,
+                    &emission_state,
+                )));
+            }
+            if resolved_coordination.outcome == CoordinationOutcome::Resolved {
+                if let Some(emit) = &emit
+                    && config.mode == RunMode::Conversation
+                {
+                    emission_state = emit_turn_epilogue(
+                        emit,
+                        &emission_state,
+                        config.mode,
+                        &parked_session.continuation_token,
+                    )
+                    .await?;
+                    parked_session = set_harness_emission_state(&parked_session, &emission_state);
+                }
+                return Ok(StepResult::park(parked_session));
+            }
+            return Ok(StepResult::park(pending.session));
+        }
+
+        for batch in &pending.resolved_inputs {
+            if let Some(instrumentation) = &config.instrumentation {
+                instrumentation
+                    .publish_input_resolutions(batch, &session.session_id)
+                    .await?;
+            }
+            if let Some(emit) = &emit {
+                emit(
+                    StreamEventBody::InputResolved(InputResolvedData {
+                        resolutions: batch
+                            .inputs
+                            .iter()
+                            .map(|resolved| InputResolution {
+                                kind: resolved.request.kind,
+                                outcome: resolved.outcome,
+                                request_id: resolved.request.request_id.clone(),
+                                response: resolved.response.clone(),
+                            })
+                            .collect(),
+                        sequence: batch.event.sequence,
+                        step_index: batch.event.step_index,
+                        turn_id: batch.event.turn_id.clone(),
+                    }),
+                    None,
+                )
+                .await?;
+            }
+        }
+        // Surface denied tool-call approvals as rejected `action.result` events.
+        if let Some(emit) = &emit {
+            for rejected in &pending.rejected_actions {
+                for result in &rejected.results {
+                    emit(
+                        adam_protocol::create_action_result_event(
+                            None,
+                            true,
+                            adam_protocol::RuntimeActionResult::ToolResult(result.clone()),
+                            rejected.event.sequence,
+                            rejected.event.step_index,
+                            rejected.event.turn_id.clone(),
+                        ),
+                        None,
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        // --- Turn preamble --------------------------------------------------------------
+        let turn_id = active_turn_id(&emission_state);
+        let stored_client_context =
+            get_turn_client_context_state(pending.session.state.as_ref(), &turn_id);
+        let client_context: Option<Vec<String>> = if pending.deferred_context {
+            None
+        } else {
+            effective_step_input
+                .as_ref()
+                .and_then(|input| input.client_context.clone())
+        };
+        let active_client_context = client_context
+            .clone()
+            .or_else(|| stored_client_context.as_ref().map(|c| c.messages.clone()));
+        let ephemeral_context_messages: Vec<ModelMessage> = active_client_context
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|content| {
+                create_framework_user_message(UserMessageKind::ContextInstruction, content)
+            })
+            .collect();
+        let mut prepared_turn_input: Vec<ModelMessage> = Vec::new();
+        if let Some(context) = effective_step_input
+            .as_ref()
+            .and_then(|input| input.context.as_ref())
+            && !pending.deferred_context
+        {
+            for entry in context {
+                prepared_turn_input.push(create_framework_user_message(
+                    UserMessageKind::ContextInstruction,
+                    entry.clone(),
+                ));
+            }
+        }
+        let framework_message_kind =
+            framework_message_kind_for_step_input(effective_step_input.as_ref());
+        let normalized_turn_content = normalize_user_content(
+            effective_step_input
+                .as_ref()
+                .and_then(|i| i.message.as_ref()),
+        );
+        let staged_turn_content = match normalized_turn_content {
+            Some(content) if !pending.deferred_message && !pending.consumed_message => {
+                Some(stage_attachments_to_sandbox(content).await?)
+            }
+            _ => None,
+        };
+        if let Some(content) = staged_turn_content {
+            prepared_turn_input.push(match framework_message_kind {
+                None => create_user_message(UserMessageKind::User, content, None),
+                Some(kind) => create_framework_user_message(kind, content),
+            });
+        }
+
+        let mut instruction_messages: Vec<ModelMessage> = Vec::new();
+        let mut memory_commit: Option<adam_context::keys::PendingMemoryCommit> = None;
+        if let Some(emit) = &emit
+            && has_step_input(input.as_ref())
+        {
+            if let Some(store) = &store {
+                let projected = prepare_history
+                    .project(&pending.session.history, pending.session.state.as_ref());
+                let mut input_messages = ephemeral_context_messages.clone();
+                input_messages.extend(prepared_turn_input.iter().cloned());
+                let mut guard = store.lock();
+                prepare_dynamic_instruction_preamble(&mut guard, projected);
+                prepare_memory_preamble(
+                    &mut guard,
+                    adam_context::keys::PreparedMemoryPreamble {
+                        projector: context_projector(config),
+                        history: pending.messages.clone(),
+                        input: input_messages,
+                        state: pending.session.state.clone(),
+                    },
+                );
+            }
+            let trace = self.prepare_preamble_trace(&emission_state).await?;
+            let mut preamble_messages = pending.messages.clone();
+            preamble_messages.extend(ephemeral_context_messages.iter().cloned());
+            preamble_messages.extend(prepared_turn_input.iter().cloned());
+            let preamble_result = emit_turn_preamble(
+                emit,
+                preamble_step_input
+                    .as_ref()
+                    .unwrap_or(&StepInput::default()),
+                &emission_state,
+                prepare_history.project(&preamble_messages, pending.session.state.as_ref()),
+                config.runtime_identity.as_ref(),
+                trace.as_ref(),
+            )
+            .await;
+            let (drained_instructions, drained_commit) = drain_store(store.as_ref());
+            instruction_messages = drained_instructions;
+            memory_commit = drained_commit;
+            match preamble_result {
+                Err(error) => {
+                    let mut history = memory_commit
+                        .as_ref()
+                        .map(|c| c.history.clone())
+                        .unwrap_or_else(|| pending.session.history.clone());
+                    history.extend(instruction_messages);
+                    let failed_session = HarnessSession {
+                        history: validate_harness_model_messages(history)?,
+                        state: memory_commit
+                            .as_ref()
+                            .map(|c| Some(c.state.clone()))
+                            .unwrap_or_else(|| pending.session.state.clone()),
+                        ..pending.session.clone()
+                    };
+                    return self
+                        .fail_boundary_event(
+                            Some(emit),
+                            error,
+                            &HarnessEmissionState {
+                                assistant_output_started: None,
+                                session_started: true,
+                                sequence: emission_state.sequence,
+                                step_index: 0,
+                                turn_id: active_turn_id(&emission_state),
+                            },
+                            failed_session,
+                            has_delegated_caller,
+                        )
+                        .await;
+                }
+                Ok(next) => emission_state = next,
+            }
+            if let Some(instrumentation) = &config.instrumentation {
+                instrumentation.set_turn_id(&emission_state.turn_id);
+            }
+        }
+
+        let committed_history = memory_commit
+            .as_ref()
+            .map(|c| c.history.clone())
+            .unwrap_or_else(|| pending.session.history.clone());
+        let history_length = pending.session.history.len();
+        {
+            let mut history = committed_history.clone();
+            history.extend(instruction_messages.iter().cloned());
+            session = set_harness_emission_state(
+                &HarnessSession {
+                    history: validate_harness_model_messages(history)?,
+                    state: memory_commit
+                        .as_ref()
+                        .map(|c| Some(c.state.clone()))
+                        .unwrap_or_else(|| pending.session.state.clone()),
+                    ..pending.session.clone()
+                },
+                &emission_state,
+            );
+        }
+        let mut messages: Vec<ModelMessage> = {
+            let mut combined = match &memory_commit {
+                Some(commit) => commit.history.clone(),
+                None => pending.messages[..history_length.min(pending.messages.len())].to_vec(),
+            };
+            combined.extend(instruction_messages.iter().cloned());
+            if memory_commit.is_none() && pending.messages.len() > history_length {
+                combined.extend(pending.messages[history_length..].iter().cloned());
+            }
+            validate_harness_model_messages(combined)?
+        };
+
+        // A resolved session-limit continuation prompt grants a fresh budget or ends the session.
+        match apply_session_limit_continuation(
+            config,
+            emit.as_ref(),
+            &emission_state,
+            pending.limit_continuation,
+            &session,
+        )
+        .await?
+        {
+            Err(result) => return Ok(result),
+            Ok(next) => session = next,
+        }
+
+        // Announce the parked-agents listing before any new user input.
+        let agent_store = get_agent_handle_store(session.state.as_ref())?;
+        if !has_unanswered_tool_call(&messages) {
+            let task_agent_views = match current_background_tool_executor() {
+                Some(executor) => Some(executor.read_agent_views().await?),
+                None => None,
+            };
+            let agent_views: Option<Vec<AgentView>> = match task_agent_views {
+                Some(views) if !views.is_empty() => {
+                    let store_views = project_parked_agent_handles(
+                        agent_store.as_ref().unwrap_or(&Default::default()),
+                    )
+                    .into_iter()
+                    .map(|handle| AgentView {
+                        availability: AgentAvailability::Available,
+                        id: handle.identity().id.clone(),
+                        name: handle.identity().name.clone(),
+                        status_line: match &handle {
+                            AgentHandle::Parked { last_status, .. } => Some(last_status.clone()),
+                            _ => None,
+                        },
+                        task_id: None,
+                        task_status: None,
+                    });
+                    Some(store_views.chain(views).collect())
+                }
+                _ => None,
+            };
+            let projected = prepare_history.project(&messages, session.state.as_ref());
+            if let Some(announcement) = resolve_agents_announcement(
+                agent_views.as_deref(),
+                &projected,
+                agent_store.as_ref(),
+            ) {
+                messages.push(create_framework_user_message(
+                    UserMessageKind::ContextState,
+                    announcement,
+                ));
+            }
+        }
+
+        // Keep ephemeral client context at the same position across durable steps.
+        let mut turn_client_context = stored_client_context.clone();
+        if let Some(client_context) = &client_context {
+            turn_client_context = Some(TurnClientContextState {
+                insertion_index: stored_client_context
+                    .as_ref()
+                    .map(|c| c.insertion_index)
+                    .unwrap_or(messages.len()),
+                messages: client_context.clone(),
+                turn_id: turn_id.clone(),
+            });
+        }
+        if let Some(context) = &turn_client_context {
+            session = set_turn_client_context_state(&session, context);
+        }
+        messages.extend(prepared_turn_input.iter().cloned());
+
+        let create_model_messages = |durable: &[ModelMessage],
+                                     context: Option<&TurnClientContextState>|
+         -> Vec<ModelMessage> {
+            let Some(context) = context.filter(|c| !c.messages.is_empty()) else {
+                return durable.to_vec();
+            };
+            let insertion_index = context.insertion_index.min(durable.len());
+            let mut result = durable[..insertion_index].to_vec();
+            result.extend(context.messages.iter().map(|content| {
+                create_framework_user_message(UserMessageKind::ContextInstruction, content.clone())
+            }));
+            result.extend(durable[insertion_index..].iter().cloned());
+            result
+        };
+        let mut projected_messages = validate_harness_model_messages(prepare_history.project(
+            &create_model_messages(&messages, turn_client_context.as_ref()),
+            session.state.as_ref(),
+        ))?;
+
+        // --- Model + tools --------------------------------------------------------------
+        let resolved_model: ResolvedRuntimeModel = {
+            let outcome: HarnessResult<ResolvedRuntimeModel> = async {
+                if let (Some(ctx), Some(dispatch)) = (&store, &config.dispatch_dynamic_model_event)
+                {
+                    dispatch(crate::types::DispatchDynamicModelEventInput {
+                        ctx: ctx.clone(),
+                        event: StreamEventBody::StepStarted(StepStartedData {
+                            model_id: String::new(),
+                            sequence: emission_state.sequence,
+                            step_index: emission_state.step_index,
+                            turn_id: emission_state.turn_id.clone(),
+                        }),
+                        messages: projected_messages.clone(),
+                    })
+                    .await?;
+                }
+                resolve_effective_runtime_model(config, store.as_ref(), &session).await
+            }
+            .await;
+            match outcome {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return self
+                        .fail_model_selection(
+                            emit.as_ref(),
+                            error,
+                            &emission_state,
+                            session,
+                            has_delegated_caller,
+                        )
+                        .await;
+                }
+            }
+        };
+        session = resolved_model.session;
+        let model = resolved_model.model;
+        let cache_path = detect_prompt_cache_path(model.as_ref());
+        let marker = (cache_path == PromptCachePath::AnthropicDirect).then(anthropic_cache_marker);
+        let attribution_headers = build_gateway_attribution_headers(&model, config);
+        projected_messages =
+            validate_harness_model_messages(normalize_model_messages(&prepare_history.project(
+                &create_model_messages(&messages, turn_client_context.as_ref()),
+                session.state.as_ref(),
+            )))?;
+
+        if let Some(emit) = &emit
+            && let Err(error) = emit_step_started(
+                emit,
+                &emission_state,
+                require_session_model_reference(&session)?.id(),
+                Some(projected_messages.clone()),
+            )
+            .await
+        {
+            return self
+                .fail_boundary_event(
+                    Some(emit),
+                    error,
+                    &emission_state,
+                    session,
+                    has_delegated_caller,
+                )
+                .await;
+        }
+        let response_tools_for_approval = match &store {
+            Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
+            None => build_response_authorization_tools(&config.tools, None)?,
+        };
+        let approval_key_resolver = resolve_approval_key_from_tools(&response_tools_for_approval);
+        let approved_tools = get_approved_tools(&session, Some(&approval_key_resolver));
+
+        let is_first_turn = emission_state.sequence == 0;
+        let (has_schedule_provenance, is_child, task_delivery_phase) = match &store {
+            Some(store) => {
+                let guard = store.lock();
+                (
+                    is_first_turn && guard.has(&SCHEDULE_ID_KEY),
+                    guard.has(&PARENT_SESSION_KEY),
+                    guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
+                )
+            }
+            None => (false, false, None),
+        };
+        let delivery_policy = resolve_delivery_policy(ResolveDeliveryPolicyInput {
+            has_output_schema: session.output_schema.is_some(),
+            is_child,
+            is_first_turn,
+            has_schedule_provenance,
+            task_delivery_phase,
+        });
+
+        // --- Execute the model call -----------------------------------------------------
+        let auth = store
+            .as_ref()
+            .and_then(|store| store.lock().get(&AUTH_KEY).cloned().flatten());
+        let mut call = ModelCallState {
+            config,
+            emit: emit.clone(),
+            store: store.clone(),
+            session: session.clone(),
+            messages: messages.clone(),
+            projected_messages: projected_messages.clone(),
+            prepared_turn_input: prepared_turn_input.clone(),
+            turn_client_context: turn_client_context.clone(),
+            emission_state: emission_state.clone(),
+            model: model.clone(),
+            marker,
+            cache_path,
+            attribution_headers,
+            approved_tools,
+            delivery_instruction: delivery_policy.instruction.map(str::to_string),
+            turn_id: turn_id.clone(),
+            auth,
+            request_envelope_tokens: 0.0,
+            compaction_failure: None,
+            interrupted_usage: None,
+            model_call_coordination_tools: config.tools.clone(),
+            current_history: messages.clone(),
+            current_history_state: None,
+            model_messages_len: 0,
+            empty_delivery_enabled: delivery_policy.allows_empty_delivery,
+            generation: self.generation.clone(),
+            attempt_index: &mut self.attempt_index,
+        };
+
+        let limit_result = enforce_session_usage_limit(
+            config,
+            emit.as_ref(),
+            &emission_state,
+            &projected_messages,
+            &session,
+        )
+        .await?;
+        if let Some(result) = limit_result {
+            return Ok(result);
+        }
+
+        let result: HarnessStepResult = match call
+            .run_one_model_call(ModelCallOptions {
+                suppress_step_started_emission: true,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                call.throw_if_compaction_failed()?;
+                throw_if_turn_aborted(config.abort.as_ref())?;
+                if self.generation.interrupted() {
+                    return call.finish_steered_step();
+                }
+                // Drop a gateway-rejected provider tool first, then reissue an empty response.
+                let recovery = call.run_model_call_recovery_pipeline(error).await;
+                call.throw_if_compaction_failed()?;
+                throw_if_turn_aborted(config.abort.as_ref())?;
+                if self.generation.interrupted() {
+                    return call.finish_steered_step();
+                }
+                match recovery {
+                    RecoveryResult::Recovered(result) => result,
+                    RecoveryResult::Skipped => {
+                        unreachable!("pipeline resolves to recovered or failed")
+                    }
+                    RecoveryResult::Failed { error, .. } => {
+                        return call
+                            .fail_model_call(
+                                error,
+                                delivery_policy.allows_empty_delivery,
+                                has_delegated_caller,
+                            )
+                            .await;
+                    }
+                }
+            }
+        };
+        let session = call.session.clone();
+        let emission_state = call.emission_state.clone();
+
+        // --- Step-side observability tags ----------------------------------------------
+        let next_turn_usage = accumulate_turn_usage(
+            get_turn_usage_state(session.state.as_ref()).as_ref(),
+            &emission_state.turn_id,
+            extract_token_usage_delta(
+                extract_gateway_cost_usd(result.provider_metadata.as_ref()),
+                result.usage.as_ref(),
+            )
+            .as_ref(),
+        );
+        let session = set_turn_usage_state(&session, &next_turn_usage);
+        call.session = session.clone();
+        call.interrupted_usage = None;
+        tracing::debug!(
+            model = %adam_model::format_gateway_id(model.provider(), model.model_id()),
+            input_tokens = next_turn_usage.turn.input_tokens,
+            output_tokens = next_turn_usage.turn.output_tokens,
+            cost_usd = next_turn_usage.turn.cost_usd,
+            tool_count = config.tools.len(),
+            "$eve step usage"
+        );
+
+        // --- Handle result --------------------------------------------------------------
+        let handled: HarnessResult<StepResult> = async {
+            self.generation.check()?;
+            let emission = if self.generation.output_started() {
+                HarnessEmissionState {
+                    assistant_output_started: Some(true),
+                    ..emission_state.clone()
+                }
+            } else {
+                emission_state.clone()
+            };
+            let durable_prompt_count = match &turn_client_context {
+                Some(context) if !context.messages.is_empty() => None,
+                _ => Some(call.model_messages_len),
+            };
+            handle_step_result(HandleStepResultInput {
+                config,
+                emit: emit.as_ref(),
+                emission_state: emission,
+                request_envelope_tokens: Some(call.request_envelope_tokens),
+                durable_model_prompt_message_count: durable_prompt_count,
+                prompt_messages: call.current_history.clone(),
+                result: &result,
+                session: session.clone(),
+                coordination_tools: call.model_call_coordination_tools.clone(),
+            })
+            .await
+        }
+        .await;
+        match handled {
+            Ok(step_result) => {
+                if let (Some(store), Some(history_state)) = (&store, &call.current_history_state) {
+                    store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
+                }
+                Ok(step_result)
+            }
+            Err(error) => {
+                throw_if_turn_aborted(config.abort.as_ref())?;
+                if self.generation.interrupted() {
+                    return call.finish_steered_step();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn prepare_preamble_trace(
+        &self,
+        emission_state: &HarnessEmissionState,
+    ) -> HarnessResult<Option<adam_protocol::RuntimeTraceContext>> {
+        match &self.config.instrumentation {
+            Some(instrumentation) => {
+                instrumentation
+                    .prepare_preamble(PreparePreambleInput {
+                        sequence: emission_state.sequence,
+                        session_started: emission_state.session_started,
+                        turn_id: active_turn_id(emission_state),
+                    })
+                    .await
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn fail_model_selection(
+        &self,
+        emit: Option<&HarnessEmitFn>,
+        error: HarnessError,
+        failure_state: &HarnessEmissionState,
+        session: HarnessSession,
+        has_delegated_caller: bool,
+    ) -> HarnessResult<StepResult> {
+        throw_if_turn_aborted(self.config.abort.as_ref())?;
+        if let Some(instrumentation) = &self.config.instrumentation {
+            instrumentation.record_error(&error);
+        }
+        let Some(emit) = emit else {
+            return Err(error);
+        };
+        let error_id = create_error_id();
+        let message = error.error_message();
+        tracing::error!(error = %error, error_id, session_id = %session.session_id, turn_id = %failure_state.turn_id, "model selection failed terminally");
+        let mut details = JsonObject::new();
+        details.insert("errorId".into(), JsonValue::String(error_id));
+        emit_failed_step(
+            emit,
+            failure_state,
+            "MODEL_SELECTION_FAILED",
+            Some(details),
+            &message,
+            &session.session_id,
+        )
+        .await?;
+        let next = if self.config.mode == RunMode::Task || has_delegated_caller {
+            StepDone::error(message)
+        } else {
+            StepDone::output("")
+        };
+        Ok(StepResult::new(StepNext::Done(next), session))
+    }
+
+    async fn fail_boundary_event(
+        &self,
+        emit: Option<&HarnessEmitFn>,
+        error: HarnessError,
+        failure_state: &HarnessEmissionState,
+        session: HarnessSession,
+        has_delegated_caller: bool,
+    ) -> HarnessResult<StepResult> {
+        throw_if_turn_aborted(self.config.abort.as_ref())?;
+        if is_turn_cancellation(&error) {
+            return Err(error);
+        }
+        if error.is_dynamic_model_selection() {
+            return self
+                .fail_model_selection(emit, error, failure_state, session, has_delegated_caller)
+                .await;
+        }
+        let Some(emit) = emit else {
+            return Err(error);
+        };
+        if self.config.mode != RunMode::Conversation || !error.is_boundary_hook() {
+            return Err(error);
+        }
+        if let Some(instrumentation) = &self.config.instrumentation {
+            instrumentation.record_error(&error);
+        }
+        let error_id = create_error_id();
+        let message = error.error_message();
+        tracing::error!(error = %error, error_id, session_id = %session.session_id, turn_id = %failure_state.turn_id, "turn boundary handler failed — parking session");
+        let mut details = JsonObject::new();
+        details.insert("errorId".into(), JsonValue::String(error_id));
+        let emission_state = emit_recoverable_failed_turn(
+            emit,
+            failure_state,
+            "EVENT_HANDLER_FAILED",
+            Some(details),
+            &message,
+            &session.continuation_token,
+        )
+        .await?;
+        let mut parked = session.clone();
+        parked.output_schema = None;
+        Ok(
+            StepResult::park(set_harness_emission_state(&parked, &emission_state))
+                .with_settled_turn(SettledTurn {
+                    output: JsonValue::String(message),
+                    is_error: Some(true),
+                    usage: None,
+                }),
+        )
+    }
+
+    /// Runs the compaction pipeline once if the input-token estimate is over the threshold.
+    async fn maybe_compact(
+        &self,
+        input: MaybeCompactInput<'_>,
+    ) -> HarnessResult<CompactionOutcome> {
+        let config = self.config;
+        let mut messages = input.messages.clone();
+        let mut session = input.session.clone();
+        let prompt_messages = input
+            .prompt_messages
+            .clone()
+            .unwrap_or_else(|| messages.clone());
+        let projected_prompt = validate_harness_model_messages(match &config.history_projector {
+            Some(projector) => projector(&prompt_messages, session.state.as_ref()),
+            None => prompt_messages.clone(),
+        })?;
+        let previous_envelope = get_request_envelope_tokens(&session).unwrap_or(0.0);
+        let envelope = input.request_envelope_tokens.unwrap_or(0.0);
+        let needs_summary = input.force
+            || should_compact(
+                &projected_prompt,
+                &session.compaction,
+                envelope,
+                previous_envelope,
+            );
+        let needs_memory_canonicalization = should_canonicalize_memory(&messages)?;
+        if !needs_summary && !needs_memory_canonicalization {
+            return Ok(CompactionOutcome {
+                compacted: false,
+                messages,
+                session,
+            });
+        }
+        let model_reference = require_session_model_reference(&session)?;
+        let compaction = resolve_compaction_model(
+            session.agent.compaction_model_reference.as_ref(),
+            input.model,
+            &model_reference,
+            &config.resolve_model,
+        )
+        .await?;
+        let compaction_model_reference = session
+            .agent
+            .compaction_model_reference
+            .clone()
+            .unwrap_or(model_reference);
+        let auth = current_context().and_then(|ctx| ctx.lock().get(&AUTH_KEY).cloned().flatten());
+        let provider_options = merge_provider_safety_identifier(
+            &compaction_model_reference,
+            compaction.provider_options.as_ref(),
+            auth.as_ref(),
+        );
+        let model_id =
+            adam_model::format_gateway_id(compaction.model.provider(), compaction.model.model_id());
+        if let Some(emit) = input.emit {
+            if let Some(ctx) = current_context() {
+                prepare_memory_compaction(&mut ctx.lock(), messages.clone(), session.state.clone());
+            }
+            emit(
+                StreamEventBody::CompactionRequested(CompactionRequestedData {
+                    model_id: model_id.clone(),
+                    sequence: input.emission_state.sequence,
+                    session_id: session.session_id.clone(),
+                    turn_id: input.emission_state.turn_id.clone(),
+                    usage_input_tokens: Some(get_input_token_count(
+                        &projected_prompt,
+                        &session.compaction,
+                        envelope,
+                        previous_envelope,
+                    ) as u64),
+                }),
+                Some(projected_prompt.clone()),
+            )
+            .await?;
+        }
+        let canonical = canonicalize_memory_records(&messages)?;
+        let ordinary = validate_harness_model_messages(match &config.history_projector {
+            Some(projector) => projector(&canonical.ordinary, session.state.as_ref()),
+            None => canonical.ordinary.clone(),
+        })?;
+        let history_compaction = CompactionConfig {
+            threshold: (session.compaction.threshold as f64 - envelope).max(1.0) as u64,
+            last_known_input_tokens: session
+                .compaction
+                .last_known_input_tokens
+                .map(|tokens| (tokens as f64 - previous_envelope.min(envelope)).max(0.0) as u64),
+            ..session.compaction.clone()
+        };
+        let compacted_ordinary = if needs_summary {
+            compact_messages(
+                &ordinary,
+                &compaction.model,
+                &history_compaction,
+                provider_options.as_ref(),
+                build_gateway_attribution_headers(&compaction.model, config),
+                config.abort.as_ref(),
+                input.force,
+                input.request_envelope_tokens.map(|_| {
+                    (get_input_token_count(
+                        &projected_prompt,
+                        &session.compaction,
+                        envelope,
+                        previous_envelope,
+                    ) - envelope)
+                        .max(0.0)
+                }),
+            )
+            .await?
+        } else {
+            ordinary.clone()
+        };
+        let mut next_messages = canonical.memory.clone();
+        next_messages.extend(compacted_ordinary);
+        messages = validate_harness_model_messages(next_messages)?;
+        if let Some(on_compaction) = &config.on_compaction {
+            messages.extend(on_compaction());
+        }
+        if let Some(emit) = input.emit {
+            if let Some(ctx) = current_context() {
+                prepare_memory_compaction(&mut ctx.lock(), messages.clone(), session.state.clone());
+            }
+            let projected = match &config.history_projector {
+                Some(projector) => projector(&messages, session.state.as_ref()),
+                None => messages.clone(),
+            };
+            emit(
+                StreamEventBody::CompactionCompleted(CompactionCompletedData {
+                    model_id,
+                    sequence: input.emission_state.sequence,
+                    session_id: session.session_id.clone(),
+                    turn_id: input.emission_state.turn_id.clone(),
+                }),
+                Some(projected),
+            )
+            .await?;
+            if let Some(ctx) = current_context()
+                && let Some(commit) = drain_memory_commit(&mut ctx.lock())
+            {
+                messages = validate_harness_model_messages(commit.history)?;
+                session.state = Some(commit.state);
+            }
+        }
+        let next_session = replace_session_history(&session, messages.clone());
+        Ok(CompactionOutcome {
+            compacted: true,
+            messages,
+            session: next_session,
+        })
+    }
+}
+
+/// Adapts the harness projector to the context-tier projector shape used by memory recall.
+fn context_projector(
+    config: &ToolLoopHarnessConfig,
+) -> Option<adam_context::keys::HistoryViewProjector> {
+    let projector = config.history_projector.clone()?;
+    Some(Arc::new(
+        move |input: &adam_context::keys::HistoryViewProjectionInput| {
+            projector(&input.messages, input.state.as_ref())
+        },
+    ))
+}
+
+/// Drains the preamble side channels: user-role instruction results and the memory commit.
+fn drain_store(
+    store: Option<&SharedContext>,
+) -> (
+    Vec<ModelMessage>,
+    Option<adam_context::keys::PendingMemoryCommit>,
+) {
+    let Some(store) = store else {
+        return (Vec::new(), None);
+    };
+    let mut guard = store.lock();
+    let instructions = drain_dynamic_instruction_user_messages(&mut guard);
+    let commit = drain_memory_commit(&mut guard);
+    (instructions, commit)
+}
+
+/// Per-step model call state shared by attempts and recovery stages.
+struct ModelCallState<'a> {
+    config: &'a ToolLoopHarnessConfig,
+    emit: Option<HarnessEmitFn>,
+    store: Option<SharedContext>,
+    session: HarnessSession,
+    messages: Vec<ModelMessage>,
+    projected_messages: Vec<ModelMessage>,
+    prepared_turn_input: Vec<ModelMessage>,
+    turn_client_context: Option<TurnClientContextState>,
+    emission_state: HarnessEmissionState,
+    model: SharedModel,
+    marker: Option<JsonObject>,
+    cache_path: PromptCachePath,
+    attribution_headers: BTreeMap<String, String>,
+    approved_tools: HashSet<String>,
+    delivery_instruction: Option<String>,
+    turn_id: String,
+    auth: Option<adam_protocol::SessionAuthContext>,
+    request_envelope_tokens: f64,
+    compaction_failure: Option<HarnessError>,
+    interrupted_usage: Option<TokenUsageDelta>,
+    model_call_coordination_tools: HarnessToolMap,
+    current_history: Vec<ModelMessage>,
+    current_history_state: Option<adam_context::keys::HistoryState>,
+    model_messages_len: usize,
+    empty_delivery_enabled: bool,
+    generation: GenerationSteering,
+    attempt_index: &'a mut u32,
+}
+
+impl<'a> ModelCallState<'a> {
+    fn throw_if_compaction_failed(&self) -> HarnessResult<()> {
+        match &self.compaction_failure {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn create_model_messages(&self, durable: &[ModelMessage]) -> Vec<ModelMessage> {
+        let Some(context) = self
+            .turn_client_context
+            .as_ref()
+            .filter(|c| !c.messages.is_empty())
+        else {
+            return durable.to_vec();
+        };
+        let insertion_index = context.insertion_index.min(durable.len());
+        let mut result = durable[..insertion_index].to_vec();
+        result.extend(context.messages.iter().map(|content| {
+            create_framework_user_message(UserMessageKind::ContextInstruction, content.clone())
+        }));
+        result.extend(durable[insertion_index..].iter().cloned());
+        result
+    }
+
+    fn project(&self, messages: &[ModelMessage]) -> Vec<ModelMessage> {
+        match &self.config.history_projector {
+            Some(projector) => projector(messages, self.session.state.as_ref()),
+            None => messages.to_vec(),
+        }
+    }
+
+    fn create_request_messages(&self) -> CurrentMessages {
+        let history_state = self
+            .store
+            .as_ref()
+            .and_then(|store| store.lock().get(&HISTORY_STATE_KEY).cloned());
+        let mut current = CurrentMessages::new(
+            &self.messages,
+            history_state.as_ref(),
+            &self.prepared_turn_input,
+            Some(&self.projected_messages),
+        );
+        if let Some(store) = &self.store {
+            current.add_system(
+                build_dynamic_instruction_messages(&*store.lock())
+                    .into_iter()
+                    .filter_map(|message| match message {
+                        ModelMessage::System {
+                            content,
+                            provider_options,
+                        } => Some(SystemMessage {
+                            content,
+                            provider_options,
+                        }),
+                        _ => None,
+                    }),
+            );
+        }
+        let task_context = if self.store.as_ref().is_some_and(|s| {
+            s.lock().get(&TURN_TASK_DELIVERY_KEY).copied() == Some(TaskDeliveryPhase::Initiating)
+        }) {
+            resolve_initiating_task_context(self.session.state.as_ref(), &self.turn_id)
+                .ok()
+                .flatten()
+                .map(|context| context.context)
+        } else {
+            None
+        };
+        let available_skills = self
+            .store
+            .as_ref()
+            .and_then(|store| store.lock().get(&PENDING_SKILL_ANNOUNCEMENT_KEY).cloned());
+        current.add_announcements(&adam_context::keys::HistoryState {
+            available_skills,
+            task_state: task_context,
+            delivery_instruction: self.delivery_instruction.clone(),
+        });
+        let pending_requests: Vec<adam_protocol::InputRequest> =
+            get_pending_input_batches(self.session.state.as_ref())
+                .into_iter()
+                .flat_map(|batch| batch.requests)
+                .collect();
+        if let Some(pending_approvals) = render_pending_approvals_instruction(&pending_requests) {
+            current.add(&pending_approvals, UserMessageKind::ContextState, false);
+        }
+        current
+    }
+
+    fn prepare_model_instructions(
+        &self,
+        current: &CurrentMessages,
+        extra_system_note: Option<&str>,
+    ) -> Option<SystemMessage> {
+        let mut raw: Vec<SystemMessage> = Vec::new();
+        if let Some(note) = extra_system_note {
+            raw.push(SystemMessage::new(note));
+        }
+        if !self.session.agent.system.is_empty() {
+            raw.push(SystemMessage::new(self.session.agent.system.clone()));
+        }
+        let system_messages = current.system_messages();
+        if system_messages.is_empty() && extra_system_note.is_none() {
+            return (!self.session.agent.system.is_empty())
+                .then(|| SystemMessage::new(self.session.agent.system.clone()));
+        }
+        raw.extend(system_messages);
+        if let Some(marker) = &self.marker {
+            apply_system_cache_breakpoint(&mut raw, marker);
+        }
+        merge_system_instructions(&raw)
+    }
+
+    fn finish_steered_step(&mut self) -> HarnessResult<StepResult> {
+        throw_if_turn_aborted(self.config.abort.as_ref())?;
+        if let (Some(store), Some(history_state)) = (&self.store, &self.current_history_state) {
+            store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
+        }
+        if let Some(usage) = &self.interrupted_usage {
+            let previous = get_turn_usage_state(self.session.state.as_ref());
+            self.session = set_turn_usage_state(
+                &self.session,
+                &accumulate_turn_usage(
+                    previous.as_ref(),
+                    &self.emission_state.turn_id,
+                    Some(usage),
+                ),
+            );
+        }
+        let session = set_harness_emission_state(
+            &self.session.with_history(self.current_history.clone()),
+            &advance_step(&self.emission_state),
+        );
+        let mut result = StepResult::new(StepNext::Continue, session);
+        result.steered = true;
+        Ok(result)
+    }
+
+    fn prepare_model_tools(
+        &mut self,
+        opts: &ModelCallOptions,
+    ) -> HarnessResult<PreparedModelTools> {
+        let harness_tools = build_harness_tools_with_dynamic_subagents(
+            self.config,
+            &self.config.tools,
+            self.store.as_ref(),
+        )?;
+        let background_batch = create_background_tool_call_batch();
+        let advertised_harness_tools = get_advertised_tools(&self.session, &harness_tools);
+        self.model_call_coordination_tools = advertised_harness_tools.clone();
+        let model_reference = require_session_model_reference(&self.session)?;
+        let mut flat_tools = build_tool_set_with_provider_tools(
+            BuildToolSetInput {
+                approved_tools: &self.approved_tools,
+                background_batch: &background_batch,
+                capabilities: self.config.capabilities.as_ref(),
+                disabled_provider_tools: opts.disabled_provider_tools.as_ref(),
+                tools: &advertised_harness_tools,
+            },
+            &model_reference,
+        )?;
+        if let Some(store) = &self.store {
+            let dynamic = get_advertised_tools(
+                &self.session,
+                &build_dynamic_tools(&*store.lock())?
+                    .into_iter()
+                    .map(|t| (t.name.clone(), t))
+                    .collect(),
+            );
+            let dynamic_definitions: Vec<HarnessToolDefinition> = dynamic.into_values().collect();
+            let dynamic_set = build_tool_set_from_definitions(
+                &self.approved_tools,
+                &background_batch,
+                self.config.capabilities.as_ref(),
+                opts.disabled_provider_tools.as_ref(),
+                &dynamic_definitions,
+            )?;
+            for (name, tool) in dynamic_set {
+                if let Some(advertised) = advertised_harness_tools.get(&name)
+                    && (advertised.runtime_action.is_some() || advertised.workflow_id.is_some())
+                {
+                    return Err(HarnessError::message(format!(
+                        "Dynamic tool \"{name}\" collides with a coordination-visible deferred tool."
+                    )));
+                }
+                flat_tools.insert(name, tool);
+            }
+        }
+        if let Some(schema) = &self.session.output_schema {
+            flat_tools.insert(
+                FINAL_OUTPUT_TOOL_NAME.to_string(),
+                build_final_output_tool(schema),
+            );
+        }
+        if let Some(marker) = &self.marker {
+            let mut specs: Vec<_> = flat_tools.values().map(|t| t.spec.clone()).collect();
+            apply_last_tool_cache_breakpoint(&mut specs, marker);
+            for (tool, spec) in flat_tools.values_mut().zip(specs) {
+                tool.spec = spec;
+            }
+        }
+        Ok(PreparedModelTools {
+            effective_tools: flat_tools,
+            background_batch,
+            advertised_harness_tools,
+        })
+    }
+
+    async fn run_single_model_call(
+        &mut self,
+        opts: &ModelCallOptions,
+        attempt_index: u32,
+    ) -> HarnessResult<HarnessStepResult> {
+        let config = self.config;
+        let mut prepared = self.prepare_model_tools(opts)?;
+        let mut current = self.create_request_messages();
+        let mut instructions =
+            self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
+        self.request_envelope_tokens = estimate_request_envelope(
+            &self.projected_messages,
+            instructions.as_ref(),
+            &with_trailing_user_note(
+                current.non_system_messages(),
+                opts.trailing_user_note.as_deref(),
+            ),
+            &tool_specs(&prepared.effective_tools),
+        );
+        let client_context_tail_length = self
+            .turn_client_context
+            .as_ref()
+            .map(|context| self.messages.len().saturating_sub(context.insertion_index));
+        let compaction = {
+            let input = MaybeCompactInput {
+                emit: self.emit.as_ref(),
+                emission_state: &self.emission_state,
+                force: false,
+                messages: self.messages.clone(),
+                model: &self.model,
+                prompt_messages: Some(self.create_model_messages(&self.messages)),
+                request_envelope_tokens: Some(self.request_envelope_tokens),
+                session: &self.session,
+            };
+            let execution = StepExecution {
+                config,
+                generation: self.generation.clone(),
+                attempt_index: 0,
+            };
+            match execution.maybe_compact(input).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.compaction_failure = Some(error.clone());
+                    return Err(error);
+                }
+            }
+        };
+        self.session = compaction.session;
+        if compaction.compacted {
+            self.messages = compaction.messages;
+            if let (Some(context), Some(tail_length)) =
+                (&self.turn_client_context, client_context_tail_length)
+            {
+                let updated = TurnClientContextState {
+                    insertion_index: self.messages.len().saturating_sub(tail_length),
+                    ..context.clone()
+                };
+                self.session = set_turn_client_context_state(&self.session, &updated);
+                self.turn_client_context = Some(updated);
+            }
+            self.session.compaction = self.session.compaction.without_measurements();
+            self.projected_messages = validate_harness_model_messages(normalize_model_messages(
+                &self.project(&self.create_model_messages(&self.messages)),
+            ))?;
+            current = self.create_request_messages();
+            prepared = self.prepare_model_tools(opts)?;
+            instructions =
+                self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
+            self.request_envelope_tokens = estimate_request_envelope(
+                &self.projected_messages,
+                instructions.as_ref(),
+                &with_trailing_user_note(
+                    current.non_system_messages(),
+                    opts.trailing_user_note.as_deref(),
+                ),
+                &tool_specs(&prepared.effective_tools),
+            );
+        }
+        // New announcements join durable history, so they must not inflate the envelope baseline.
+        self.request_envelope_tokens = (self.request_envelope_tokens
+            - (estimate_tokens(&current.history()) - estimate_tokens(&self.messages)))
+        .max(0.0);
+        self.generation.begin()?;
+        let model_messages = hydrate_sandbox_attachments(current.non_system_messages()).await?;
+        self.model_messages_len = model_messages.len();
+        self.current_history = current.history();
+        self.current_history_state = Some(current.history_state());
+        let mut call_messages =
+            with_trailing_user_note(model_messages, opts.trailing_user_note.as_deref());
+
+        // prepareStep: cache and provider metadata.
+        if self.cache_path == PromptCachePath::AnthropicDirect
+            && let Some(marker) = &self.marker
+        {
+            apply_conversation_cache_control(&mut call_messages, marker);
+        }
+        let model_reference = require_session_model_reference(&self.session)?;
+        let provider_options = merge_provider_safety_identifier(
+            &model_reference,
+            reference_provider_options(&model_reference).as_ref(),
+            self.auth.as_ref(),
+        );
+        let provider_options = if self.cache_path == PromptCachePath::GatewayAuto {
+            Some(merge_gateway_auto_caching(provider_options.as_ref()))
+        } else {
+            provider_options
+        };
+
+        let mut runtime_context = match &config.instrumentation {
+            Some(instrumentation) => {
+                instrumentation.resolve_runtime_context(&crate::types::RuntimeContextInput {
+                    emission_state: self.emission_state.clone(),
+                    instructions: instructions.as_ref().map(|i| i.content.clone()),
+                    message_count: call_messages.len(),
+                    session_id: self.session.session_id.clone(),
+                })
+            }
+            None => JsonObject::new(),
+        };
+        if let Some(reason) = opts.retry_reason {
+            runtime_context.insert("eve.retry.reason".into(), JsonValue::String(reason.into()));
+        }
+        let attempt = config.instrumentation.as_ref().and_then(|instrumentation| {
+            instrumentation.prepare_attempt(crate::types::PrepareAttemptInput {
+                attempt_index,
+                runtime_context,
+                step_index: self.emission_state.step_index,
+                turn_id: active_turn_id(&self.emission_state),
+            })
+        });
+
+        let settings = ModelCallSettings {
+            model: self.model.clone(),
+            instructions: instructions.clone().into_iter().collect(),
+            tools: prepared.effective_tools.clone(),
+            headers: self.attribution_headers.clone(),
+            reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
+            provider_options,
+            max_output_tokens: model_reference.model.max_output_tokens,
+            abort: self.generation.signal.clone(),
+            approvals_enabled: true,
+        };
+        let background_batch = prepared.background_batch.clone();
+        let advertised_harness_tools = prepared.advertised_harness_tools.clone();
+        let emit_step_started_flag = !opts.suppress_step_started_emission;
+
+        let outcome: HarnessResult<HarnessStepResult> = async {
+            if let Some(emit) = self.emit.clone() {
+                if emit_step_started_flag {
+                    emit_step_started(
+                        &emit,
+                        &self.emission_state,
+                        model_reference.id(),
+                        Some(call_messages.clone()),
+                    )
+                    .await?;
+                }
+                let hidden_runtime_action_tool_names: Vec<String> = config
+                    .tools
+                    .iter()
+                    .filter(|(name, tool)| {
+                        tool.runtime_action.is_some()
+                            && !advertised_harness_tools.contains_key(*name)
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                let mut excluded: HashSet<String> = HashSet::from([
+                    ASK_QUESTION_TOOL_NAME.to_string(),
+                    FINAL_OUTPUT_TOOL_NAME.to_string(),
+                ]);
+                excluded.extend(hidden_runtime_action_tool_names);
+                let (stream, outcome) =
+                    run_model_step(settings, call_messages.clone()).into_parts();
+                let emitted = emit_stream_content(
+                    &emit,
+                    &self.emission_state,
+                    stream,
+                    Some(&StreamActionEmissionOptions {
+                        excluded_action_tool_names: excluded.clone(),
+                        tools: advertised_harness_tools.clone(),
+                    }),
+                )
+                .await?;
+                throw_if_turn_aborted(config.abort.as_ref())?;
+                self.generation.check()?;
+                let step_result = outcome.wait().await?;
+                self.observe_call_end(&step_result, &background_batch)?;
+                if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
+                    return Err(HarnessError::ContentFiltered {
+                        generation_id: read_gateway_generation_id(
+                            step_result.provider_metadata.as_ref(),
+                        ),
+                    });
+                }
+                if is_empty_model_response(&step_result)
+                    && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
+                    && emitted.inline_authorization_results.is_empty()
+                    && emitted.trailing_inline_tool_result_parts.is_empty()
+                {
+                    return Err(HarnessError::EmptyModelResponse { cause: None });
+                }
+                emit_step_actions(
+                    &emit,
+                    &self.emission_state,
+                    &step_result,
+                    &emitted.emitted_action_call_ids,
+                    &emitted.invalid_input_tool_call_ids,
+                    &excluded,
+                    &emitted.handled_inline_tool_result_call_ids,
+                    &advertised_harness_tools,
+                )
+                .await?;
+                let mut result = step_result;
+                for authorization in emitted.inline_authorization_results {
+                    result
+                        .tool_results
+                        .retain(|r| r.tool_call_id != authorization.tool_call_id);
+                    result.tool_results.push(authorization);
+                }
+                result.response_messages = append_missing_tool_result_messages(
+                    &emitted.trailing_inline_tool_result_parts,
+                    &result.response_messages,
+                );
+                result
+                    .invalid_input_tool_call_ids
+                    .extend(emitted.invalid_input_tool_call_ids);
+                return Ok(result);
+            }
+            let (mut stream, outcome) =
+                run_model_step(settings, call_messages.clone()).into_parts();
+            use futures::StreamExt;
+            let mut stream_error: Option<HarnessError> = None;
+            while let Some(part) = stream.next().await {
+                if let crate::model_call::HarnessStreamPart::Error(error) = part {
+                    stream_error = Some(error);
+                }
+            }
+            if let Some(error) = stream_error {
+                return Err(error);
+            }
+            throw_if_turn_aborted(config.abort.as_ref())?;
+            self.generation.check()?;
+            let step_result = outcome.wait().await?;
+            self.observe_call_end(&step_result, &background_batch)?;
+            if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
+                return Err(HarnessError::ContentFiltered {
+                    generation_id: read_gateway_generation_id(
+                        step_result.provider_metadata.as_ref(),
+                    ),
+                });
+            }
+            if is_empty_model_response(&step_result)
+                && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
+            {
+                return Err(HarnessError::EmptyModelResponse { cause: None });
+            }
+            Ok(step_result)
+        }
+        .await;
+        match outcome {
+            Ok(result) => {
+                if let Some(attempt) = &attempt {
+                    attempt.complete().await;
+                }
+                Ok(result)
+            }
+            Err(error) => {
+                if let Some(attempt) = &attempt {
+                    if self.generation.interrupted() {
+                        attempt.complete().await;
+                    } else {
+                        attempt.fail(&error).await;
+                    }
+                }
+                self.generation.check()?;
+                Err(rethrow_no_output_as_empty_response(error))
+            }
+        }
+    }
+
+    /// `onLanguageModelCallEnd`: records interrupted usage and registers background calls.
+    fn observe_call_end(
+        &mut self,
+        result: &HarnessStepResult,
+        background_batch: &BackgroundToolCallBatch,
+    ) -> HarnessResult<()> {
+        if self.generation.interrupted() {
+            return Ok(());
+        }
+        self.interrupted_usage = extract_token_usage_delta(
+            extract_gateway_cost_usd(result.provider_metadata.as_ref()),
+            result.usage.as_ref(),
+        );
+        for call in &result.tool_calls {
+            if call.provider_executed || is_invalid_tool_call(call) {
+                continue;
+            }
+            background_batch.register(&call.tool_call_id, &call.input, &call.tool_name)?;
+        }
+        Ok(())
+    }
+
+    async fn run_one_model_call(
+        &mut self,
+        opts: ModelCallOptions,
+    ) -> HarnessResult<HarnessStepResult> {
+        let signal = self.generation.signal.clone();
+        let mut attempt: u32 = 1;
+        loop {
+            if signal.is_cancelled() {
+                return Err(if self.generation.interrupted() {
+                    HarnessError::GenerationSteered
+                } else {
+                    HarnessError::turn_cancelled()
+                });
+            }
+            let attempt_index = *self.attempt_index;
+            *self.attempt_index += 1;
+            let call_opts = ModelCallOptions {
+                suppress_step_started_emission: if attempt == 1 {
+                    opts.suppress_step_started_emission
+                } else {
+                    true
+                },
+                ..opts.clone()
+            };
+            match self.run_single_model_call(&call_opts, attempt_index).await {
+                Ok(result) => return Ok(result),
+                Err(error) => {
+                    if signal.is_cancelled() {
+                        return Err(error);
+                    }
+                    if self.compaction_failure.is_some()
+                        || attempt == MODEL_CALL_MAX_ATTEMPTS
+                        || classify_model_call_error(&error) != ModelCallErrorClass::Retry
+                    {
+                        return Err(error);
+                    }
+                    let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
+                        + (self.config.clock.random_unit() * 250.0).floor() as u64;
+                    tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
+                    self.config.clock.sleep(delay_ms).await;
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    async fn run_model_call_recovery_pipeline(&mut self, error: HarnessError) -> RecoveryResult {
+        let mut current_error = error;
+        let mut retry_call_options: Option<ModelCallOptions> = None;
+        for stage in 0..2 {
+            let outcome = if stage == 0 {
+                self.attempt_unsupported_provider_tool_recovery(&current_error)
+                    .await
+            } else {
+                self.attempt_empty_response_recovery(&current_error, retry_call_options.clone())
+                    .await
+            };
+            match outcome {
+                RecoveryResult::Recovered(result) => return RecoveryResult::Recovered(result),
+                RecoveryResult::Failed {
+                    error,
+                    retry_call_options: options,
+                } => {
+                    current_error = error;
+                    retry_call_options = options;
+                }
+                RecoveryResult::Skipped => {}
+            }
+        }
+        RecoveryResult::Failed {
+            error: current_error,
+            retry_call_options,
+        }
+    }
+
+    async fn attempt_unsupported_provider_tool_recovery(
+        &mut self,
+        error: &HarnessError,
+    ) -> RecoveryResult {
+        let unsupported_types = extract_unsupported_provider_tool_types(error);
+        if unsupported_types.is_empty() {
+            return RecoveryResult::Skipped;
+        }
+        let mut tools_to_disable: Vec<String> = Vec::new();
+        for kind in &unsupported_types {
+            if let Some(name) = resolve_framework_tool_from_upstream_type(kind)
+                && !tools_to_disable.iter().any(|n| n == name)
+            {
+                tools_to_disable.push(name.to_string());
+            }
+        }
+        if tools_to_disable.is_empty() {
+            return RecoveryResult::Skipped;
+        }
+        tracing::warn!(disabled = ?tools_to_disable, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, upstream_types = ?unsupported_types, "disabling unsupported provider tool(s); retrying step once");
+        let retry_call_options = ModelCallOptions {
+            disabled_provider_tools: Some(tools_to_disable.iter().cloned().collect()),
+            extra_system_note: Some(build_disabled_tool_note(&tools_to_disable)),
+            ..Default::default()
+        };
+        match self
+            .run_one_model_call(ModelCallOptions {
+                suppress_step_started_emission: true,
+                ..retry_call_options.clone()
+            })
+            .await
+        {
+            Ok(result) => RecoveryResult::Recovered(result),
+            Err(retry_error) => RecoveryResult::Failed {
+                error: retry_error,
+                retry_call_options: Some(retry_call_options),
+            },
+        }
+    }
+
+    async fn attempt_empty_response_recovery(
+        &mut self,
+        error: &HarnessError,
+        retry_call_options: Option<ModelCallOptions>,
+    ) -> RecoveryResult {
+        if !error.is_empty_model_response() {
+            return RecoveryResult::Skipped;
+        }
+        tracing::warn!(session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, "empty model response; reissuing the model call once");
+        let base = retry_call_options.clone().unwrap_or_default();
+        match self
+            .run_one_model_call(ModelCallOptions {
+                retry_reason: Some("empty-response"),
+                suppress_step_started_emission: true,
+                trailing_user_note: Some(build_empty_response_nudge(self.empty_delivery_enabled)),
+                ..base
+            })
+            .await
+        {
+            Ok(result) => RecoveryResult::Recovered(result),
+            Err(retry_error) => RecoveryResult::Failed {
+                error: retry_error,
+                retry_call_options,
+            },
+        }
+    }
+
+    async fn fail_model_call(
+        &mut self,
+        final_error: HarnessError,
+        _empty_delivery_enabled: bool,
+        has_delegated_caller: bool,
+    ) -> HarnessResult<StepResult> {
+        let config = self.config;
+        if let Some(instrumentation) = &config.instrumentation {
+            instrumentation.record_error(&final_error);
+        }
+        let Some(emit) = self.emit.clone() else {
+            return Err(final_error);
+        };
+        if let Some(stream_write_details) =
+            extract_workflow_stream_write_error_details(&final_error)
+        {
+            let error_id = create_error_id();
+            tracing::error!(details = ?stream_write_details, error_id, error = %final_error, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, "workflow stream write failed — parking session for retry by the user");
+            let mut details = stream_write_details;
+            details.insert("errorId".into(), JsonValue::String(error_id));
+            let emission_state = emit_recoverable_failed_turn(
+                &emit,
+                &self.emission_state,
+                "WORKFLOW_STREAM_WRITE_FAILED",
+                Some(details),
+                &final_error.error_message(),
+                &self.session.continuation_token,
+            )
+            .await?;
+            return Ok(StepResult::park(set_harness_emission_state(
+                &self.session,
+                &emission_state,
+            )));
+        }
+        let classification = classify_model_call_error(&final_error);
+        let error_id = create_error_id();
+        let catalog_summary: Option<SemanticErrorSummary> = summarize_known_error(&final_error);
+        let upstream_rejection: Option<UpstreamRejectionSummary> = if catalog_summary.is_none() {
+            extract_upstream_rejection_message(&final_error)
+        } else {
+            None
+        };
+        let error_message = catalog_summary
+            .as_ref()
+            .map(|s| s.message.clone())
+            .or_else(|| upstream_rejection.as_ref().map(|r| r.message.clone()))
+            .unwrap_or_else(|| final_error.error_message());
+        let task_failure_output = match catalog_summary.as_ref().and_then(|s| s.hint.clone()) {
+            Some(hint) => format!("{error_message} {hint}"),
+            None => error_message.clone(),
+        };
+        let model_call_details = extract_model_call_error_details(&final_error);
+        let details = build_model_call_failure_details(
+            catalog_summary.as_ref(),
+            &final_error,
+            &error_id,
+            &model_call_details,
+            upstream_rejection.as_ref(),
+        );
+        let session_id = self.session.session_id.clone();
+        let turn_id = self.emission_state.turn_id.clone();
+
+        if classification == ModelCallErrorClass::Terminal {
+            match &catalog_summary {
+                Some(summary) => {
+                    tracing::error!(error_id, hint = ?summary.hint, session_id, turn_id, "{}: {}", summary.name, summary.message)
+                }
+                None => {
+                    tracing::error!(error_id, session_id, turn_id, error = %final_error, "{}", upstream_rejection.as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "model call failed terminally".into()))
+                }
+            }
+            emit_failed_step(
+                &emit,
+                &self.emission_state,
+                "MODEL_CALL_FAILED",
+                Some(details),
+                &error_message,
+                &session_id,
+            )
+            .await?;
+            let next = if config.mode == RunMode::Task || has_delegated_caller {
+                StepDone::error(task_failure_output)
+            } else {
+                StepDone::output("")
+            };
+            return Ok(StepResult::new(StepNext::Done(next), self.session.clone()));
+        }
+
+        if config.mode == RunMode::Task {
+            if classification == ModelCallErrorClass::Recoverable
+                && !final_error.is_empty_model_response()
+                && !final_error.is_content_filtered()
+            {
+                tracing::warn!(error_id, session_id, turn_id, error = %final_error, "model call failed recoverably in task mode — rethrowing for durable step retry");
+                return Err(final_error);
+            }
+            tracing::error!(error_id, session_id, turn_id, error = %final_error, "model call failed; failing the task run");
+            emit_failed_step(
+                &emit,
+                &self.emission_state,
+                "MODEL_CALL_FAILED",
+                Some(details),
+                &error_message,
+                &session_id,
+            )
+            .await?;
+            return Ok(StepResult::new(
+                StepNext::Done(StepDone::error(task_failure_output)),
+                self.session.clone(),
+            ));
+        }
+
+        tracing::error!(error_id, session_id, turn_id, error = %final_error, "model call failed — parking session for retry by the user");
+        let emission_state = emit_recoverable_failed_turn(
+            &emit,
+            &self.emission_state,
+            "MODEL_CALL_FAILED",
+            Some(details),
+            &error_message,
+            &self.session.continuation_token,
+        )
+        .await?;
+        let mut session = self.session.clone();
+        session.output_schema = None;
+        Ok(
+            StepResult::park(set_harness_emission_state(&session, &emission_state))
+                .with_settled_turn(SettledTurn {
+                    output: JsonValue::String(task_failure_output),
+                    is_error: Some(true),
+                    usage: None,
+                }),
+        )
+    }
+}
+
+fn with_trailing_user_note(
+    mut messages: Vec<ModelMessage>,
+    note: Option<&str>,
+) -> Vec<ModelMessage> {
+    if let Some(note) = note {
+        messages.push(create_framework_user_message(
+            UserMessageKind::ExecutionRetry,
+            note,
+        ));
+    }
+    messages
+}
+
+fn build_disabled_tool_note(tool_names: &[String]) -> String {
+    let list = tool_names.join(", ");
+    let noun = if tool_names.len() == 1 {
+        "tool is"
+    } else {
+        "tools are"
+    };
+    format!(
+        "The following {noun} not available with the current model and has been removed: {list}. Proceed using the remaining tools or your training knowledge."
+    )
+}
+
+const EMPTY_RESPONSE_NUDGE: &str = "Your previous reply was empty and was not delivered. Answer now from the tool results above; do not re-run tools or mention this notice.";
+
+fn build_empty_response_nudge(empty_delivery_enabled: bool) -> String {
+    if !empty_delivery_enabled {
+        return EMPTY_RESPONSE_NUDGE.to_string();
+    }
+    format!(
+        "{EMPTY_RESPONSE_NUDGE} If the current task explicitly requires conditional delivery and there is nothing to report, reply with exactly {}.",
+        adam_tasks::EMPTY_DELIVERY_SENTINEL
+    )
+}
+
+fn build_model_call_failure_details(
+    catalog_summary: Option<&SemanticErrorSummary>,
+    error: &HarnessError,
+    error_id: &str,
+    model_call_details: &JsonObject,
+    upstream_rejection: Option<&UpstreamRejectionSummary>,
+) -> JsonObject {
+    let mut details = JsonObject::new();
+    if let Some(summary) = catalog_summary {
+        details.insert("errorId".into(), JsonValue::String(error_id.into()));
+        details.insert("message".into(), JsonValue::String(summary.message.clone()));
+        details.insert("name".into(), JsonValue::String(summary.name.clone()));
+        details.insert(
+            "semanticErrorId".into(),
+            JsonValue::String(summary.id.clone()),
+        );
+        for (key, value) in model_call_details {
+            details.insert(key.clone(), value.clone());
+        }
+        if let Some(hint) = &summary.hint {
+            details.insert("hint".into(), JsonValue::String(hint.clone()));
+        }
+        return details;
+    }
+    if let Some(rejection) = upstream_rejection {
+        details.insert("errorId".into(), JsonValue::String(error_id.into()));
+        details.insert("message".into(), JsonValue::String(error.error_message()));
+        details.insert("name".into(), JsonValue::String(rejection.name.clone()));
+        for (key, value) in model_call_details {
+            details.insert(key.clone(), value.clone());
+        }
+        return details;
+    }
+    let mut details = error.format(error_id);
+    for (key, value) in model_call_details {
+        details.insert(key.clone(), value.clone());
+    }
+    details
+}
+
+struct HandleStepResultInput<'a> {
+    config: &'a ToolLoopHarnessConfig,
+    emit: Option<&'a HarnessEmitFn>,
+    emission_state: HarnessEmissionState,
+    request_envelope_tokens: Option<f64>,
+    durable_model_prompt_message_count: Option<usize>,
+    prompt_messages: Vec<ModelMessage>,
+    result: &'a HarnessStepResult,
+    session: HarnessSession,
+    coordination_tools: HarnessToolMap,
+}
+
+/// Processes the step result: extracts input requests, decides whether to park, continue the
+/// tool loop, or terminate.
+async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<StepResult> {
+    let HandleStepResultInput {
+        config,
+        emit,
+        mut emission_state,
+        request_envelope_tokens,
+        durable_model_prompt_message_count,
+        prompt_messages,
+        result,
+        session,
+        coordination_tools,
+    } = input;
+    let resolved_step_output =
+        resolve_assistant_step_text(&result.response_messages, Some(&result.text));
+    let empty_delivery = result.finish_reason != adam_model::FinishReason::ToolCalls
+        && result.tool_calls.is_empty()
+        && adam_tasks::has_empty_delivery_sentinel(resolved_step_output.as_deref());
+    let invalid_input_tool_errors: Vec<_> = result
+        .tool_calls
+        .iter()
+        .filter(|call| call.tool_name != FINAL_OUTPUT_TOOL_NAME)
+        .filter_map(get_invalid_tool_call_input_error)
+        .collect();
+    let mut invalid_input_tool_call_ids: HashSet<String> =
+        result.invalid_input_tool_call_ids.clone();
+    invalid_input_tool_call_ids.extend(
+        result
+            .tool_calls
+            .iter()
+            .filter(|c| is_invalid_tool_call(c))
+            .map(|c| c.tool_call_id.clone()),
+    );
+    invalid_input_tool_call_ids.extend(
+        invalid_input_tool_errors
+            .iter()
+            .map(|e| e.tool_call_id.clone()),
+    );
+    let raw_response_messages: Vec<ModelMessage> = if empty_delivery {
+        Vec::new()
+    } else {
+        append_missing_tool_result_messages(
+            &invalid_input_tool_errors
+                .iter()
+                .map(crate::action_result_helpers::create_tool_result_message_part_from_tool_error)
+                .collect::<Vec<_>>(),
+            &result.response_messages,
+        )
+    };
+    let step_output = if empty_delivery {
+        None
+    } else {
+        resolved_step_output
+    };
+
+    let mut provider_executed_outcome_ids: HashSet<String> = HashSet::new();
+    for part in &result.content {
+        match part {
+            StepContentPart::ToolResult(r) if r.provider_executed => {
+                provider_executed_outcome_ids.insert(r.tool_call_id.clone());
+            }
+            StepContentPart::ToolError(e) if e.provider_executed => {
+                provider_executed_outcome_ids.insert(e.tool_call_id.clone());
+            }
+            _ => {}
+        }
+    }
+    for r in &result.tool_results {
+        if r.provider_executed {
+            provider_executed_outcome_ids.insert(r.tool_call_id.clone());
+        }
+    }
+    let normalized =
+        normalize_provider_tool_history(&raw_response_messages, &provider_executed_outcome_ids);
+    let response_messages = normalized.messages;
+
+    let base_session = set_request_envelope_tokens(
+        &HarnessSession {
+            compaction: create_next_compaction_config(
+                &session.compaction,
+                durable_model_prompt_message_count,
+                result,
+            ),
+            ..session.clone()
+        },
+        if result.usage.is_some() && durable_model_prompt_message_count.is_some() {
+            request_envelope_tokens
+        } else {
+            None
+        },
+    );
+
+    let approval_requests =
+        extract_tool_approval_input_requests(&result.content, Some(&invalid_input_tool_call_ids))?;
+    let approval_call_ids: HashSet<String> = approval_requests
+        .iter()
+        .map(|r| r.action.call_id.clone())
+        .collect();
+    let mut excluded_for_questions = invalid_input_tool_call_ids.clone();
+    excluded_for_questions.extend(approval_call_ids);
+    let question_requests = extract_question_input_requests(
+        &result.tool_calls,
+        &excluded_for_questions,
+        &coordination_tools,
+    )?;
+    let mut input_requests = approval_requests.clone();
+    input_requests.extend(question_requests);
+    let pending_approvals = render_pending_approvals_snippet(&approval_requests);
+    // Keep outcomes from resumed work ahead of the framework pending-approval message.
+    let pending_response_start = response_messages
+        .iter()
+        .position(|m| !matches!(m, ModelMessage::Tool { .. }));
+    let committed_response_messages: Vec<ModelMessage> = match pending_response_start {
+        None => response_messages.clone(),
+        Some(index) => response_messages[..index].to_vec(),
+    };
+    let pending_response_messages: Vec<ModelMessage> =
+        response_messages[committed_response_messages.len()..].to_vec();
+    let mut parked_input_history = prompt_messages.clone();
+    parked_input_history.extend(committed_response_messages.iter().cloned());
+    if let Some(snippet) = &pending_approvals {
+        parked_input_history.push(create_framework_user_message(
+            UserMessageKind::ContextState,
+            snippet.clone(),
+        ));
+    }
+    let parked_input_history = validate_harness_model_messages(parked_input_history)?;
+    let advertised_coordination_tools = get_advertised_tools(&base_session, &coordination_tools);
+    let mut pending_coordination: Vec<CoordinationRequest> = Vec::new();
+    for tool_call in &result.tool_calls {
+        if invalid_input_tool_call_ids.contains(&tool_call.tool_call_id) {
+            continue;
+        }
+        if !is_deferred_harness_tool(coordination_tools.get(&tool_call.tool_name)) {
+            continue;
+        }
+        if !is_deferred_harness_tool(advertised_coordination_tools.get(&tool_call.tool_name)) {
+            tracing::warn!(call_id = %tool_call.tool_call_id, session_id = %base_session.session_id, tool_name = %tool_call.tool_name, "deferred tool call blocked because tool is not advertised");
+            continue;
+        }
+        pending_coordination.push(create_coordination_request_from_tool_call(
+            tool_call,
+            &advertised_coordination_tools,
+        )?);
+    }
+
+    let event = PendingCoordinationEventMetadata {
+        sequence: emission_state.sequence,
+        step_index: emission_state.step_index,
+        turn_id: emission_state.turn_id.clone(),
+    };
+    let batch_event = PendingInputBatchEvent {
+        sequence: emission_state.sequence,
+        step_index: emission_state.step_index,
+        turn_id: emission_state.turn_id.clone(),
+    };
+    if !pending_coordination.is_empty() {
+        let mut runtime_actions = Vec::new();
+        let mut tasks = Vec::new();
+        for request in pending_coordination {
+            match request {
+                CoordinationRequest::RuntimeAction(action) => runtime_actions.push(action),
+                CoordinationRequest::Task(task) => tasks.push(task),
+            }
+        }
+        if input_requests.is_empty() {
+            let parked = set_pending_coordination_batch(
+                runtime_actions,
+                tasks,
+                event,
+                None,
+                response_messages,
+                &base_session.with_history(validate_harness_model_messages(prompt_messages)?),
+            )?;
+            return Ok(StepResult::park(set_harness_emission_state(
+                &parked,
+                &advance_step(&emission_state),
+            )));
+        }
+        let parked = set_pending_coordination_batch(
+            runtime_actions,
+            tasks,
+            event,
+            None,
+            pending_response_messages,
+            &base_session.with_history(parked_input_history),
+        )?;
+        let parked = append_pending_input_batch(
+            &parked,
+            Some(batch_event),
+            None,
+            input_requests.clone(),
+            None,
+            Vec::new(),
+        );
+        if let Some(emit) = emit {
+            emit(
+                StreamEventBody::InputRequested(InputRequestedData {
+                    requests: input_requests,
+                    sequence: emission_state.sequence,
+                    step_index: emission_state.step_index,
+                    turn_id: emission_state.turn_id.clone(),
+                }),
+                None,
+            )
+            .await?;
+        }
+        return Ok(StepResult::park(set_harness_emission_state(
+            &parked,
+            &advance_step(&emission_state),
+        )));
+    }
+
+    // --- Park on input requests -------------------------------------------------------
+    if !input_requests.is_empty() {
+        let response_authorization_tools = match current_context() {
+            Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
+            None => build_response_authorization_tools(&config.tools, None)?,
+        };
+        let response_auth_required: Vec<String> = approval_requests
+            .iter()
+            .filter(|request| {
+                response_authorization_tools
+                    .get(&request.action.tool_name)
+                    .and_then(|tool| tool.approval.as_ref())
+                    .is_some_and(|approval| approval.response_policy().is_some())
+            })
+            .map(|request| request.request_id.clone())
+            .collect();
+        let mut parked = append_pending_input_batch(
+            &base_session.with_history(parked_input_history),
+            Some(batch_event),
+            None,
+            input_requests.clone(),
+            Some(response_auth_required),
+            pending_response_messages,
+        );
+        if let Some(emit) = emit {
+            emit(
+                StreamEventBody::InputRequested(InputRequestedData {
+                    requests: input_requests,
+                    sequence: emission_state.sequence,
+                    step_index: emission_state.step_index,
+                    turn_id: emission_state.turn_id.clone(),
+                }),
+                None,
+            )
+            .await?;
+            if config.mode == RunMode::Conversation {
+                emission_state = emit_turn_epilogue(
+                    emit,
+                    &emission_state,
+                    config.mode,
+                    &parked.continuation_token,
+                )
+                .await?;
+                parked = set_harness_emission_state(&parked, &emission_state);
+            }
+        }
+        let next = if has_deferred_step_input(&parked) {
+            StepNext::Continue
+        } else {
+            StepNext::Park
+        };
+        return Ok(StepResult::new(next, parked));
+    }
+
+    // --- Park on authorization request ------------------------------------------------
+    let mut all_messages = prompt_messages.clone();
+    all_messages.extend(response_messages.iter().cloned());
+    if let Some(interrupt) =
+        resolve_inline_authorization_interrupt(&all_messages, &result.tool_results)
+    {
+        if let Some(emit) = emit {
+            for superseded in get_superseded_authorization_challenges(
+                base_session.state.as_ref(),
+                &interrupt.challenges,
+            ) {
+                emit(
+                    StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                        name: superseded.name.clone(),
+                        outcome: AuthorizationOutcome::Failed,
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                        attempt_id: superseded.attempt_id.clone(),
+                        authorization: Some(superseded.challenge.clone()),
+                        candidate_id: None,
+                        reason: Some("Superseded by a newer authorization attempt.".into()),
+                    }),
+                    None,
+                )
+                .await?;
+            }
+            for challenge in &interrupt.challenges {
+                emit(
+                    StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                        description: challenge.challenge.instructions.clone().unwrap_or_else(
+                            || format!("Authorization required for {}", challenge.name),
+                        ),
+                        name: challenge.name.clone(),
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                        attempt_id: challenge.attempt_id.clone(),
+                        authorization: Some(challenge.challenge.clone()),
+                        candidate_id: None,
+                        webhook_url: Some(challenge.hook_url.clone()),
+                    }),
+                    None,
+                )
+                .await?;
+            }
+            if config.mode == RunMode::Conversation {
+                emission_state = emit_turn_epilogue(
+                    emit,
+                    &emission_state,
+                    config.mode,
+                    &base_session.continuation_token,
+                )
+                .await?;
+            }
+        }
+        let parked = HarnessSession {
+            history: validate_harness_model_messages(interrupt.history)?,
+            state: Some(set_pending_authorization(
+                base_session.state.as_ref(),
+                &interrupt.challenges,
+            )),
+            ..base_session
+        };
+        return Ok(StepResult::park(set_harness_emission_state(
+            &parked,
+            &emission_state,
+        )));
+    }
+
+    // --- Continue or terminate --------------------------------------------------------
+    let continuation_messages = response_messages;
+    let mut updated_history = prompt_messages.clone();
+    updated_history.extend(continuation_messages.iter().cloned());
+    let mut next_session =
+        base_session.with_history(validate_harness_model_messages(updated_history)?);
+    let called_final_output =
+        next_session.output_schema.is_some() && extract_final_output(result).is_some();
+    let continue_loop = !called_final_output
+        && (matches!(
+            continuation_messages.last(),
+            Some(ModelMessage::Tool { .. })
+        ) || normalized.outcome_ends_response
+            || has_deferred_step_input(&next_session));
+    if continue_loop {
+        if emit.is_some() {
+            emission_state = advance_step(&emission_state);
+            next_session = set_harness_emission_state(&next_session, &emission_state);
+        }
+        return Ok(StepResult::new(StepNext::Continue, next_session));
+    }
+
+    let (has_schedule, has_pending_tasks) = match current_context() {
+        Some(ctx) => {
+            let has_schedule = ctx.lock().has(&SCHEDULE_ID_KEY);
+            let has_pending = current_background_tool_executor()
+                .is_some_and(|executor| executor.has_pending_tasks());
+            (has_schedule, has_pending)
+        }
+        None => (false, false),
+    };
+    let schema = next_session.output_schema.clone();
+    if config.mode == RunMode::Task && has_schedule && has_pending_tasks {
+        return defer_task_turn(
+            emit,
+            emission_state,
+            &prompt_messages,
+            result,
+            schema.as_ref(),
+            next_session,
+            step_output,
+        )
+        .await;
+    }
+    if config.mode == RunMode::Task {
+        return finish_task_turn(
+            emit,
+            emission_state,
+            &prompt_messages,
+            result,
+            schema.as_ref(),
+            next_session,
+            step_output,
+        )
+        .await;
+    }
+    finish_conversation_turn(
+        emit,
+        emission_state,
+        &prompt_messages,
+        result,
+        schema.as_ref(),
+        next_session,
+        step_output,
+    )
+    .await
+}
+
+/// Keeps a scheduled task session open until its background work settles.
+async fn defer_task_turn(
+    emit: Option<&HarnessEmitFn>,
+    mut emission_state: HarnessEmissionState,
+    history: &[ModelMessage],
+    result: &HarnessStepResult,
+    schema: Option<&JsonObject>,
+    session: HarnessSession,
+    step_output: Option<String>,
+) -> HarnessResult<StepResult> {
+    let mut session = clear_turn_client_context_state(&session);
+    let structured = schema.and_then(|_| extract_final_output(result));
+    if let Some(structured) = &structured {
+        session = persist_structured_assistant_turn(&session, history, structured);
+        session.output_schema = schema.cloned();
+    }
+    if let Some(emit) = emit {
+        emission_state = emit_turn_epilogue(
+            emit,
+            &emission_state,
+            RunMode::Conversation,
+            &session.continuation_token,
+        )
+        .await?;
+        session = set_harness_emission_state(&session, &emission_state);
+    }
+    Ok(StepResult::park(session).with_settled_turn(SettledTurn {
+        output: structured.unwrap_or_else(|| JsonValue::String(step_output.unwrap_or_default())),
+        is_error: None,
+        usage: None,
+    }))
+}
+
+async fn emit_structured_result(
+    emit: &HarnessEmitFn,
+    emission_state: &HarnessEmissionState,
+    structured: &JsonValue,
+    mode: RunMode,
+    continuation_token: &str,
+) -> HarnessResult<HarnessEmissionState> {
+    emit(
+        StreamEventBody::ResultCompleted(ResultCompletedData {
+            result: structured.clone(),
+            sequence: emission_state.sequence,
+            step_index: emission_state.step_index,
+            turn_id: emission_state.turn_id.clone(),
+        }),
+        None,
+    )
+    .await?;
+    emit_turn_epilogue(emit, emission_state, mode, continuation_token).await
+}
+
+/// Closes a terminal task turn. Task runs cannot park, so an unmet output schema fails.
+async fn finish_task_turn(
+    emit: Option<&HarnessEmitFn>,
+    mut emission_state: HarnessEmissionState,
+    history: &[ModelMessage],
+    result: &HarnessStepResult,
+    schema: Option<&JsonObject>,
+    session: HarnessSession,
+    step_output: Option<String>,
+) -> HarnessResult<StepResult> {
+    let mut session = clear_turn_client_context_state(&session);
+    let Some(_schema) = schema else {
+        if let Some(emit) = emit {
+            emission_state = emit_turn_epilogue(
+                emit,
+                &emission_state,
+                RunMode::Task,
+                &session.continuation_token,
+            )
+            .await?;
+            session = set_harness_emission_state(&session, &emission_state);
+        }
+        return Ok(StepResult::new(
+            StepNext::Done(StepDone::output(step_output.unwrap_or_default())),
+            session,
+        ));
+    };
+    let Some(structured) = extract_final_output(result) else {
+        session.output_schema = None;
+        if let Some(emit) = emit {
+            emit_failed_step(
+                emit,
+                &emission_state,
+                OUTPUT_SCHEMA_NOT_FULFILLED_CODE,
+                None,
+                OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE,
+                &session.session_id,
+            )
+            .await?;
+        }
+        return Ok(StepResult::new(
+            StepNext::Done(StepDone::error(OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE)),
+            session,
+        ));
+    };
+    session = persist_structured_assistant_turn(&session, history, &structured);
+    if let Some(emit) = emit {
+        emission_state = emit_structured_result(
+            emit,
+            &emission_state,
+            &structured,
+            RunMode::Task,
+            &session.continuation_token,
+        )
+        .await?;
+        session = set_harness_emission_state(&session, &emission_state);
+    }
+    Ok(StepResult::new(
+        StepNext::Done(StepDone::output(structured)),
+        session,
+    ))
+}
+
+/// Closes a terminal conversation turn. An unmet output schema parks recoverably.
+async fn finish_conversation_turn(
+    emit: Option<&HarnessEmitFn>,
+    mut emission_state: HarnessEmissionState,
+    history: &[ModelMessage],
+    result: &HarnessStepResult,
+    schema: Option<&JsonObject>,
+    session: HarnessSession,
+    step_output: Option<String>,
+) -> HarnessResult<StepResult> {
+    let mut session = clear_turn_client_context_state(&session);
+    let Some(_schema) = schema else {
+        if let Some(emit) = emit {
+            emission_state = emit_turn_epilogue(
+                emit,
+                &emission_state,
+                RunMode::Conversation,
+                &session.continuation_token,
+            )
+            .await?;
+            session = set_harness_emission_state(&session, &emission_state);
+        }
+        return Ok(StepResult::park(session).with_settled_turn(SettledTurn {
+            output: JsonValue::String(step_output.unwrap_or_default()),
+            is_error: None,
+            usage: None,
+        }));
+    };
+    let Some(structured) = extract_final_output(result) else {
+        session.output_schema = None;
+        if let Some(emit) = emit {
+            emission_state = emit_recoverable_failed_turn(
+                emit,
+                &emission_state,
+                OUTPUT_SCHEMA_NOT_FULFILLED_CODE,
+                None,
+                OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE,
+                &session.continuation_token,
+            )
+            .await?;
+            session = set_harness_emission_state(&session, &emission_state);
+        }
+        return Ok(StepResult::park(session).with_settled_turn(SettledTurn {
+            output: JsonValue::String(OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE.into()),
+            is_error: Some(true),
+            usage: None,
+        }));
+    };
+    session = persist_structured_assistant_turn(&session, history, &structured);
+    if let Some(emit) = emit {
+        emission_state = emit_structured_result(
+            emit,
+            &emission_state,
+            &structured,
+            RunMode::Conversation,
+            &session.continuation_token,
+        )
+        .await?;
+        session = set_harness_emission_state(&session, &emission_state);
+    }
+    Ok(StepResult::park(session).with_settled_turn(SettledTurn {
+        output: structured,
+        is_error: None,
+        usage: None,
+    }))
+}
+
+/// Re-exported for the session layer's steering/telemetry needs.
+pub fn tool_loop_model_call_max_attempts() -> u32 {
+    MODEL_CALL_MAX_ATTEMPTS
+}
+
+#[allow(dead_code)]
+fn _unused(
+    _: &CancelToken,
+    _: &ActionResultData,
+    _: ActionResultStatus,
+    _: &UserContent,
+    _: &AuthorizationChallenge,
+) {
+}

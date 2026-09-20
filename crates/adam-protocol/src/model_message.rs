@@ -246,6 +246,21 @@ pub enum AssistantContentPart {
         )]
         provider_options: Option<JsonObject>,
     },
+    /// A human approval gate recorded for one tool call (the AI SDK `tool-approval-request`
+    /// part). Never sent to a provider; `is_automatic` marks a policy decision recorded as a
+    /// request/response pair for history only.
+    ToolApprovalRequest {
+        #[serde(rename = "approvalId")]
+        approval_id: String,
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(
+            rename = "isAutomatic",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        is_automatic: Option<bool>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
