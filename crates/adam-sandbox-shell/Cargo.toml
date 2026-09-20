@@ -1,0 +1,33 @@
+[package]
+name = "adam-sandbox-shell"
+description = "The just-bash equivalent: a pure-Rust bash sandbox backend built on brush-core (brush-shell's interpreter) over a cap-std jailed scratch directory, with hand-rolled coreutils builtins for what brush-core leaves to external binaries. Dependency-free fallback at the bottom of decision 10's chain (docker -> microvm -> shell)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-sandbox.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { workspace = true, features = ["io"] }
+futures.workspace = true
+cap-std.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+hex.workspace = true
+clap = { workspace = true, features = ["derive"] }
+brush-core.workspace = true
+brush-builtins.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"

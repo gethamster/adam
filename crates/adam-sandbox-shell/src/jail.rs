@@ -1,0 +1,166 @@
+//! Path jailing for the shell backend: every file I/O primitive goes through a
+//! `cap_std::fs::Dir` rooted at the session's scratch directory (`adam-sandbox-process`'s
+//! `jail.rs` sibling module), plus a second helper, [`Jail::resolve_from`], that the bash
+//! interpreter itself needs: `brush-core` has no virtual-filesystem abstraction (its `Shell`
+//! tracks a real `std::path::PathBuf` working directory and touches the real filesystem
+//! directly for every builtin, redirection and glob — confirmed by reading `brush-core` 0.5's
+//! source, see the crate-level doc comment), so jailing the *interpreter's own* notion of `cd`
+//! and path arguments requires resolving a candidate path against an arbitrary current
+//! directory (not just the jail root) and rejecting anything that would land outside it,
+//! entirely in terms of real, absolute `std::path::PathBuf`s.
+
+use std::path::{Component, Path, PathBuf};
+
+use adam_definitions::BoxError;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+
+/// A sandbox session's real, on-disk root directory, opened through `cap-std` so every
+/// file-surface operation ([`crate::InternalSandboxSession::read_file`] and friends) is
+/// contained to it, plus the real path of that root for the interpreter's own working-directory
+/// tracking.
+pub struct Jail {
+    pub dir: Dir,
+    pub root_path: PathBuf,
+}
+
+impl Jail {
+    /// Creates `root_path` if missing and opens it as the jail root.
+    pub fn open(root_path: &Path) -> Result<Self, BoxError> {
+        std::fs::create_dir_all(root_path)?;
+        let dir = Dir::open_ambient_dir(root_path, ambient_authority())?;
+        Ok(Self {
+            dir,
+            root_path: root_path.to_path_buf(),
+        })
+    }
+
+    /// Converts a logical, already-resolved sandbox path (`/workspace/foo`, a bare `foo`, or an
+    /// unrelated absolute path a model tried to escape with) into a path relative to the jail
+    /// root, safe to hand to [`Jail::dir`]'s methods. Mirrors
+    /// `adam-sandbox-process`'s `Jail::relativize` exactly, so the file surface behaves
+    /// identically across both dependency-free backends.
+    pub fn relativize(&self, logical: &str) -> Result<PathBuf, BoxError> {
+        let stripped = logical
+            .strip_prefix("/workspace/")
+            .or_else(|| logical.strip_prefix("/workspace"))
+            .or_else(|| logical.strip_prefix('/'))
+            .unwrap_or(logical);
+
+        let mut relative = PathBuf::new();
+        for component in Path::new(stripped).components() {
+            match component {
+                Component::Normal(part) => relative.push(part),
+                Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+                Component::ParentDir => {
+                    return Err(
+                        format!("sandbox path escapes the workspace jail: \"{logical}\"").into(),
+                    );
+                }
+            }
+        }
+        Ok(relative)
+    }
+
+    /// Resolves `arg` (as the bash interpreter would: relative to `cwd`, or jail-root-relative
+    /// if it starts with `/`) into a real, absolute path guaranteed to stay within
+    /// [`Jail::root_path`], for callers (the jailed `cd` builtin, the hand-rolled coreutils)
+    /// that need a real `std::path::PathBuf` to hand to `brush_core::Shell::set_working_dir` or
+    /// to `std::fs`. Lexically normalizes (no symlink follow, matching `cd`'s own default
+    /// non-physical mode) and rejects any `..` that would climb above the root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error whose message is safe to show the model (used verbatim as the jailed
+    /// `cd` builtin's stderr line) when `arg` would resolve outside the jail.
+    pub fn resolve_from(&self, cwd: &Path, arg: &str) -> Result<PathBuf, BoxError> {
+        let candidate: PathBuf = if let Some(rest) = arg.strip_prefix('/') {
+            self.root_path.join(rest)
+        } else {
+            cwd.join(arg)
+        };
+
+        let mut normalized = PathBuf::new();
+        for component in candidate.components() {
+            match component {
+                Component::Normal(part) => normalized.push(part),
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => normalized.push(component.as_os_str()),
+                Component::ParentDir => {
+                    if !normalized.pop() {
+                        return Err(
+                            format!("path \"{arg}\" would escape the sandbox workspace").into()
+                        );
+                    }
+                }
+            }
+        }
+
+        if normalized != self.root_path && !normalized.starts_with(&self.root_path) {
+            return Err(format!("path \"{arg}\" would escape the sandbox workspace").into());
+        }
+        Ok(normalized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_workspace_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        assert_eq!(
+            jail.relativize("/workspace/foo/bar.txt").unwrap(),
+            PathBuf::from("foo/bar.txt")
+        );
+        assert_eq!(
+            jail.relativize("foo.txt").unwrap(),
+            PathBuf::from("foo.txt")
+        );
+    }
+
+    #[test]
+    fn rejects_parent_dir_escapes_in_relativize() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        assert!(jail.relativize("/workspace/../../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn resolve_from_keeps_relative_paths_under_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        let root = jail.root_path.clone();
+        let resolved = jail.resolve_from(&root, "sub/dir").unwrap();
+        assert_eq!(resolved, root.join("sub/dir"));
+    }
+
+    #[test]
+    fn resolve_from_treats_absolute_as_jail_root_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        let root = jail.root_path.clone();
+        let resolved = jail.resolve_from(&root, "/etc/passwd").unwrap();
+        assert_eq!(resolved, root.join("etc/passwd"));
+    }
+
+    #[test]
+    fn resolve_from_rejects_escaping_dot_dot() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        let root = jail.root_path.clone();
+        assert!(jail.resolve_from(&root, "../../etc/passwd").is_err());
+        assert!(jail.resolve_from(&root, "sub/../../escape").is_err());
+    }
+
+    #[test]
+    fn resolve_from_allows_dot_dot_that_stays_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let jail = Jail::open(dir.path()).unwrap();
+        let root = jail.root_path.clone();
+        let resolved = jail.resolve_from(&root.join("a/b"), "../c").unwrap();
+        assert_eq!(resolved, root.join("a/c"));
+    }
+}
