@@ -9,8 +9,11 @@ use adam_channel::http::ChannelRequest;
 
 use crate::BoxError;
 
-/// Header carrying the hex-encoded HMAC-SHA256 signature of the raw request body.
-pub const IMESSAGE_SIGNATURE_HEADER: &str = "photon-signature";
+/// Header carrying the hex-encoded HMAC-SHA256 signature of the raw request body
+/// (`SPECTRUM_SIGNATURE_HEADER`, verified against `@photon-ai/chat-adapter-imessage`'s
+/// `index.js`: Photon's iMessage transport is Spectrum, so it signs with Spectrum's header, not
+/// a Photon-branded one).
+pub const IMESSAGE_SIGNATURE_HEADER: &str = "x-spectrum-signature";
 
 /// Verifies an inbound Photon webhook request before its body is trusted
 /// (`iMessageWebhookVerifier`).

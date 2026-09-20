@@ -50,6 +50,7 @@ struct TestAdapterState {
 pub struct TestAdapter {
     name: String,
     user_name: String,
+    bot_user_id: Option<String>,
     channel_id: String,
     channel_visibility: ChannelVisibility,
     default_is_dm: bool,
@@ -63,6 +64,7 @@ impl TestAdapter {
         Self {
             name: name.into(),
             user_name: "bot".to_string(),
+            bot_user_id: None,
             channel_id: "C01".to_string(),
             channel_visibility: ChannelVisibility::Workspace,
             default_is_dm: false,
@@ -74,6 +76,21 @@ impl TestAdapter {
 
     pub fn with_channel(mut self, channel_id: impl Into<String>) -> Self {
         self.channel_id = channel_id.into();
+        self
+    }
+
+    /// Fixes `is_dm(_)`'s answer for every thread, mirroring the real `chat` package's
+    /// `mock-adapter.ts` `createMockAdapter`, whose `isDM` is a jest mock the caller configures
+    /// per test rather than a thread-id heuristic.
+    pub fn with_dm(mut self, is_dm: bool) -> Self {
+        self.default_is_dm = is_dm;
+        self
+    }
+
+    /// Sets `bot_user_id()`, exercised by `Chat::detect_mention`'s ID-based fallback (e.g.
+    /// Slack's `<@U123>`).
+    pub fn with_bot_user_id(mut self, bot_user_id: impl Into<String>) -> Self {
+        self.bot_user_id = Some(bot_user_id.into());
         self
     }
 
@@ -92,10 +109,12 @@ impl TestAdapter {
     fn test_author() -> Author {
         Author {
             user_id: "user-1".to_string(),
-            user_name: Some("alice".to_string()),
-            full_name: Some("Test User".to_string()),
-            is_bot: false,
+            user_name: "alice".to_string(),
+            full_name: "Test User".to_string(),
+            email: None,
+            is_bot: crate::message::IsBot::Known(false),
             is_me: false,
+            is_system: None,
         }
     }
 }
@@ -108,6 +127,10 @@ impl ChatAdapter for TestAdapter {
 
     fn user_name(&self) -> &str {
         &self.user_name
+    }
+
+    fn bot_user_id(&self) -> Option<&str> {
+        self.bot_user_id.as_deref()
     }
 
     async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
@@ -171,11 +194,12 @@ impl ChatAdapter for TestAdapter {
             .and_then(JsonValue::as_str)
             .unwrap_or("@bot hello")
             .to_string();
+        let is_mention = body.get("isMention").and_then(JsonValue::as_bool);
         let message = Message {
             id: "message-1".to_string(),
             thread_id: thread_id.clone(),
             author: Self::test_author(),
-            is_mention: true,
+            is_mention,
             formatted: parse_markdown(text.clone()),
             metadata: crate::message::MessageMetadata::default(),
             attachments: Vec::new(),

@@ -101,6 +101,12 @@ pub trait ChatAdapter: Send + Sync {
     fn name(&self) -> &str;
     /// Display name for the bot on this provider.
     fn user_name(&self) -> &str;
+    /// Bot user ID for platforms that use IDs in mentions (e.g. Slack's `<@U123>`, Discord's
+    /// `<@123456789012345678>`). `Chat::detect_mention` checks this in addition to
+    /// `user_name` when an adapter reports no definitive `Message::is_mention`.
+    fn bot_user_id(&self) -> Option<&str> {
+        None
+    }
 
     /// Runs once, before the adapter's webhook can receive traffic. Adapters that need to call
     /// back into the runtime (background delivery, token refresh scheduling, …) stash `chat`

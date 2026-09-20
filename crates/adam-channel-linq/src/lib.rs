@@ -95,10 +95,10 @@ pub struct LinqChannelConfig {
 /// `defaultLinqAuth(message)`.
 pub fn default_linq_auth(message: &Message) -> SessionAuthContext {
     let mut attributes = BTreeMap::new();
-    if let Some(user_name) = &message.author.user_name {
+    if !message.author.user_name.is_empty() {
         attributes.insert(
             "user_name".to_string(),
-            adam_protocol::AuthAttributeValue::One(user_name.clone()),
+            adam_protocol::AuthAttributeValue::One(message.author.user_name.clone()),
         );
     }
     SessionAuthContext {
@@ -106,7 +106,7 @@ pub fn default_linq_auth(message: &Message) -> SessionAuthContext {
         authenticator: "linq-message".to_string(),
         issuer: Some("linq".to_string()),
         principal_id: format!("linq:{}", message.author.user_id),
-        principal_type: if message.author.is_bot {
+        principal_type: if message.author.is_bot.is_true() {
             "service".to_string()
         } else {
             "user".to_string()
@@ -183,7 +183,6 @@ pub async fn linq_channel(config: LinqChannelConfig) -> Channel {
         credentials,
         webhook_verifier: Some(webhook_verifier),
         base_url: config.base_url,
-        user_name: config.user_name.clone(),
     });
 
     let route = config
@@ -290,10 +289,12 @@ mod tests {
         Message {
             author: Author {
                 user_id: user_id.to_string(),
-                user_name: user_name.map(str::to_string),
-                full_name: None,
-                is_bot,
+                user_name: user_name.unwrap_or_default().to_string(),
+                full_name: String::new(),
+                email: None,
+                is_bot: adam_chat_adapter::message::IsBot::Known(is_bot),
                 is_me: false,
+                is_system: None,
             },
             text: "hello".into(),
             ..Default::default()

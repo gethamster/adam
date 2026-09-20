@@ -66,30 +66,61 @@ pub fn create_imessage_adapter(config: IMessageAdapterConfig) -> Arc<IMessageAda
     })
 }
 
+/// `THREAD_PREFIX = "imessage:"` (verified against `@photon-ai/chat-adapter-imessage`'s
+/// `index.js`).
+const THREAD_PREFIX: &str = "imessage:";
+/// `LINE_SEP = "~"`: separates the chat GUID from the sending line, when present.
+const LINE_SEP: &str = "~";
+
+/// `decodeThreadId(threadId).chatGuid`: strips the `imessage:` prefix and, if present, the
+/// `~`-separated sending-line suffix, leaving the raw iMessage chat GUID.
+fn decode_imessage_chat_guid(thread_id: &str) -> &str {
+    let rest = thread_id.strip_prefix(THREAD_PREFIX).unwrap_or(thread_id);
+    match rest.find(LINE_SEP) {
+        Some(index) => &rest[..index],
+        None => rest,
+    }
+}
+
 fn parse_imessage_message(raw: &JsonValue) -> Message {
     let author_raw = raw.get("author").cloned().unwrap_or_default();
+    let user_id = author_raw
+        .get("userId")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    // `user_name`/`full_name` are required, non-optional strings on the real `chat` package's
+    // `Author` (verified against `chat`'s `types.ts`); fall back to the user id when Photon's
+    // payload has no display name.
+    let user_name = author_raw
+        .get("userName")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| user_id.clone());
+    let full_name = author_raw
+        .get("fullName")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| user_name.clone());
     let author = Author {
-        user_id: author_raw
-            .get("userId")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("unknown")
-            .to_string(),
-        user_name: author_raw
-            .get("userName")
+        user_id,
+        user_name,
+        full_name,
+        email: author_raw
+            .get("email")
             .and_then(JsonValue::as_str)
             .map(str::to_string),
-        full_name: author_raw
-            .get("fullName")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        is_bot: author_raw
-            .get("isBot")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false),
+        is_bot: adam_chat_adapter::message::IsBot::Known(
+            author_raw
+                .get("isBot")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        ),
         is_me: author_raw
             .get("isMe")
             .and_then(JsonValue::as_bool)
             .unwrap_or(false),
+        is_system: author_raw.get("isSystem").and_then(JsonValue::as_bool),
     };
     let text = raw
         .get("text")
@@ -142,7 +173,9 @@ fn parse_imessage_message(raw: &JsonValue) -> Message {
         formatted: parse_markdown(text.clone()),
         text,
         attachments,
-        is_mention: false,
+        // Photon's payload carries no definitive mention signal (iMessage has no `@mention`
+        // concept), so leave this for `Chat::process_message`'s text heuristic to resolve.
+        is_mention: None,
         raw: raw.clone(),
         ..Default::default()
     }
@@ -195,10 +228,12 @@ impl ChatAdapter for IMessageAdapter {
     }
 
     fn is_dm(&self, thread_id: Option<&str>) -> bool {
-        // Photon's iMessage surface has no group-thread encoding evidence in eve's source (the
-        // channel routes every message through both `onDirectMessage` and a catch-all
-        // `onNewMessage`), so every thread is treated as a direct message by default.
-        thread_id.is_some()
+        // `isDM(threadId) { return isDMChatGuid(decodeThreadId(threadId).chatGuid); }` where
+        // `isDMChatGuid(chatGuid) { return chatGuid.includes(";-;"); }` (verified against
+        // `@photon-ai/chat-adapter-imessage`'s `index.js`): decode the `imessage:`-prefixed,
+        // optionally `~`-suffixed thread id back to its raw chat GUID and check the DM
+        // separator iMessage embeds in every one-on-one chat GUID.
+        thread_id.is_some_and(|id| decode_imessage_chat_guid(id).contains(";-;"))
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {

@@ -1,16 +1,10 @@
 //! The `Chat` runtime: adapter registry, event-handler registration, and inbound-message
 //! dispatch (`chat`'s `Chat` class and `ChatConfig`).
 //!
-//! `chat`'s real dispatch algorithm is not available to this port (eve vendors `chat`'s type
-//! declarations from `node_modules` at build time rather than checking in source — see the
-//! module doc on `crate::adapter`), so [`Chat::process_message`] reconstructs it from the
-//! evidence in `chatSdkChannel.ts`/`.test.ts` and the Linq/Photon channels: `on_new_mention`
-//! fires for an explicitly-addressed message, `on_subscribed_message` fires for a later message
-//! on an already-subscribed thread, `on_direct_message` fires whenever the thread is a DM, and
-//! `on_new_message(pattern, handler)` fires for every message whose text matches `pattern`
-//! regardless of subscription state (the Linq/Photon channels register it as a catch-all for
-//! non-DM group routing). These are independent, not mutually exclusive: a single inbound
-//! message can satisfy more than one.
+//! [`Chat::process_message`] is a direct port of the real `chat` package's
+//! `dispatchToHandlersWithSignal` (`packages/chat/src/chat.ts`, cloned read-only from
+//! `github.com/vercel/chat` to verify this port): an **exclusive priority cascade**, not an
+//! independent fan-out. See that method's doc comment for the exact tier order.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -197,42 +191,89 @@ impl Chat {
         }
     }
 
-    /// `chat.processMessage(adapter, threadId, message, options)`: fans the inbound message out
-    /// to every handler whose predicate matches (see the module doc for the dispatch policy).
+    /// `chat.processMessage(adapter, threadId, message, options)` →
+    /// `dispatchToHandlersWithSignal`: an exclusive priority cascade, verified against the real
+    /// `chat` package's `chat.ts` (`packages/chat/src/chat.ts`, cloned read-only for this port).
+    ///
+    /// In order, the **first** matching tier fires and the rest are skipped:
+    /// 1. `on_direct_message`, if the thread is a DM and at least one handler is registered.
+    /// 2. `on_subscribed_message`, if the thread is subscribed (a DM with no direct-message
+    ///    handlers is force-marked `is_mention = true` first, exactly as the real SDK does, but
+    ///    still falls through to this tier when subscribed).
+    /// 3. `on_new_mention`, if the message is a mention (adapter-reported, force-marked DM
+    ///    fallback, or text-heuristic `detect_mention`).
+    /// 4. `on_new_message` pattern handlers — every matching pattern fires (not exclusive within
+    ///    this tier), unlike tiers 1-3 which are each exclusive.
     pub async fn process_message(
         &self,
         adapter: Arc<dyn ChatAdapter>,
         thread_id: &str,
-        message: Message,
+        mut message: Message,
         _options: &WebhookOptions,
     ) -> Result<(), BoxError> {
-        let thread = self.build_thread(&adapter, thread_id, &message);
+        let has_mention = self.set_mention_flags(&adapter, &mut message);
         let is_subscribed = self.inner.config.state.is_subscribed(thread_id).await?;
+        let is_dm = adapter.is_dm(Some(thread_id));
+        let thread = self.build_thread(&adapter, thread_id, &message);
 
-        let mut tasks: Vec<BoxFuture<'static, Result<(), BoxError>>> = Vec::new();
-        {
+        // The `MutexGuard` below is `!Send`; confine it to this synchronous block (no `.await`
+        // inside) so it is guaranteed dropped, by ordinary scope exit, before `run_tasks(...)`
+        // is awaited. Structuring this as one early-returning `if`/`else` chain that all shares
+        // the guard's scope (rather than each tier `drop`-ping it just before its own early
+        // `return ...await`) sidesteps a rustc async-lowering limitation where a conditionally
+        // dropped `!Send` guard can still poison the whole generator's `Send`-ness.
+        let tasks: Vec<BoxFuture<'static, Result<(), BoxError>>> = {
             let handlers = self.inner.handlers.lock();
-            if thread.is_dm {
-                for handler in &handlers.on_direct_message {
-                    tasks.push(handler(thread.clone(), message.clone()));
+
+            if is_dm && !handlers.on_direct_message.is_empty() {
+                handlers
+                    .on_direct_message
+                    .iter()
+                    .map(|handler| handler(thread.clone(), message.clone()))
+                    .collect()
+            } else {
+                // Backward-compat: a DM with no direct-message handlers is always addressed to
+                // the bot, whatever the adapter reported for `is_mention`.
+                if is_dm {
+                    message.is_mention = Some(true);
+                }
+
+                if is_subscribed {
+                    handlers
+                        .on_subscribed_message
+                        .iter()
+                        .map(|handler| handler(thread.clone(), message.clone()))
+                        .collect()
+                } else if message.is_mention == Some(true)
+                    || (has_mention && !handlers.on_new_mention.is_empty())
+                {
+                    handlers
+                        .on_new_mention
+                        .iter()
+                        .map(|handler| handler(thread.clone(), message.clone()))
+                        .collect()
+                } else {
+                    handlers
+                        .on_new_message
+                        .iter()
+                        .filter(|(pattern, _)| pattern.is_match(&message.text))
+                        .map(|(_, handler)| handler(thread.clone(), message.clone()))
+                        .collect()
                 }
             }
-            for (pattern, handler) in &handlers.on_new_message {
-                if pattern.is_match(&message.text) {
-                    tasks.push(handler(thread.clone(), message.clone()));
-                }
-            }
-            if message.is_mention {
-                for handler in &handlers.on_new_mention {
-                    tasks.push(handler(thread.clone(), message.clone()));
-                }
-            } else if is_subscribed {
-                for handler in &handlers.on_subscribed_message {
-                    tasks.push(handler(thread.clone(), message.clone()));
-                }
-            }
-        }
+        };
         run_tasks(self.inner.config.concurrency, tasks).await
+    }
+
+    /// `setMentionFlags`: resolves `message.is_mention`, applying the text heuristic only when
+    /// the adapter left it unset. Returns whether the message mentions the bot by any signal
+    /// (matches eve's `hasMention` return value, used by the mention tier's fallback condition).
+    fn set_mention_flags(&self, adapter: &Arc<dyn ChatAdapter>, message: &mut Message) -> bool {
+        let resolved = message
+            .is_mention
+            .unwrap_or_else(|| detect_mention(adapter.as_ref(), &message.text));
+        message.is_mention = Some(resolved);
+        resolved
     }
 
     /// `chat.processAction(event, options)`.
@@ -305,6 +346,62 @@ async fn run_tasks(
     }
 }
 
+/// `detectMention`: text-based `@mention` fallback used only when an adapter reports no
+/// definitive `Message::is_mention` (verified against the real `chat` package's
+/// `Chat.detectMention` in `chat.ts`). Primary check is `@<user_name>`; when the adapter also
+/// reports a `bot_user_id`, `@<id>` and Discord's `<@id>` / `<@!id>` forms are checked too. Every
+/// check requires a non-word character (or start/end of string) on the relevant side so
+/// `@bot-dev` does not match a bot named `bot`.
+fn detect_mention(adapter: &dyn ChatAdapter, text: &str) -> bool {
+    if has_at_mention(text, adapter.user_name()) {
+        return true;
+    }
+    let Some(bot_user_id) = adapter.bot_user_id() else {
+        return false;
+    };
+    if has_at_mention(text, bot_user_id) {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    let id_lower = bot_user_id.to_lowercase();
+    lower.contains(&format!("<@{id_lower}>")) || lower.contains(&format!("<@!{id_lower}>"))
+}
+
+/// Case-insensitive search for `@name` in `text` where the character before `@` (if any) is not
+/// a word character, and the character after `name` (if any) is neither a word character nor a
+/// hyphen. `regex`'s RE2-derived engine has no lookaround, so this is a manual scan rather than
+/// a direct port of the real SDK's `(?<!\w)@name(?![\w-])` pattern — same match set for the
+/// ASCII bot names/ids every adapter in this port uses.
+fn has_at_mention(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let text_lower = text.to_lowercase();
+    let needle = format!("@{}", name.to_lowercase());
+    let mut search_from = 0usize;
+    while let Some(offset) = text_lower[search_from..].find(&needle) {
+        let start = search_from + offset;
+        let before_ok = text_lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_word_char(c));
+        let after = start + needle.len();
+        let after_ok = text_lower[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_word_char(c) && c != '-');
+        if before_ok && after_ok {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,7 +427,18 @@ mod tests {
             id: "m1".into(),
             thread_id: "t1".into(),
             text: text.into(),
-            is_mention,
+            is_mention: Some(is_mention),
+            ..Default::default()
+        }
+    }
+
+    /// A message with no adapter-reported mention signal, letting `detect_mention`'s text
+    /// heuristic resolve `is_mention` the way a real provider payload usually does.
+    fn message_auto(text: &str) -> Message {
+        Message {
+            id: "m1".into(),
+            thread_id: "t1".into(),
+            text: text.into(),
             ..Default::default()
         }
     }
@@ -456,5 +564,336 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(*count.lock(), 3);
+    }
+
+    // The following are ports of `chat.test.ts`'s dispatch-cascade tests
+    // (`packages/chat/src/chat.test.ts`, cloned read-only from `github.com/vercel/chat` to
+    // verify this port), adapted to `TestAdapter`/`Chat::process_message`.
+
+    #[tokio::test]
+    async fn should_not_call_on_new_mention_for_mentions_in_subscribed_threads() {
+        let (chat, adapter) = build_chat();
+        let mentions = Arc::new(StdMutex::new(0));
+        let subscribed = Arc::new(StdMutex::new(0));
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+        let s = subscribed.clone();
+        chat.on_subscribed_message(move |_thread, _message| {
+            *s.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.get_state().subscribe("t1").await.unwrap();
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hey @bot are you there?"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*subscribed.lock(), 1);
+        assert_eq!(*mentions.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_call_on_new_mention_only_for_mentions_in_unsubscribed_threads() {
+        let (chat, adapter) = build_chat();
+        let mentions = Arc::new(StdMutex::new(0));
+        let subscribed = Arc::new(StdMutex::new(0));
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+        let s = subscribed.clone();
+        chat.on_subscribed_message(move |_thread, _message| {
+            *s.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hey @bot help me"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*mentions.lock(), 1);
+        assert_eq!(*subscribed.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_route_dms_to_direct_message_handler_and_not_on_new_mention() {
+        let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
+        let mut adapters: BTreeMap<String, Arc<dyn ChatAdapter>> = BTreeMap::new();
+        adapters.insert("test".to_string(), adapter.clone());
+        let chat = Chat::new(ChatConfig {
+            user_name: "bot".to_string(),
+            adapters,
+            state: Arc::new(crate::memory_state::MemoryState::new()),
+            concurrency: Concurrency::Sequential,
+        });
+        let dms = Arc::new(StdMutex::new(0));
+        let mentions = Arc::new(StdMutex::new(0));
+        let d = dms.clone();
+        chat.on_direct_message(move |_thread, _message| {
+            *d.lock() += 1;
+            async { Ok(()) }
+        });
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hello bot"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*dms.lock(), 1);
+        assert_eq!(*mentions.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_fall_through_to_on_new_mention_when_no_dm_handlers_registered() {
+        let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
+        let mut adapters: BTreeMap<String, Arc<dyn ChatAdapter>> = BTreeMap::new();
+        adapters.insert("test".to_string(), adapter.clone());
+        let chat = Chat::new(ChatConfig {
+            user_name: "bot".to_string(),
+            adapters,
+            state: Arc::new(crate::memory_state::MemoryState::new()),
+            concurrency: Concurrency::Sequential,
+        });
+        let mentions = Arc::new(StdMutex::new(0));
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hello bot"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*mentions.lock(), 1);
+    }
+
+    #[tokio::test]
+    async fn should_route_subscribed_dm_threads_to_on_direct_message_not_on_subscribed_message() {
+        let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
+        let mut adapters: BTreeMap<String, Arc<dyn ChatAdapter>> = BTreeMap::new();
+        adapters.insert("test".to_string(), adapter.clone());
+        let chat = Chat::new(ChatConfig {
+            user_name: "bot".to_string(),
+            adapters,
+            state: Arc::new(crate::memory_state::MemoryState::new()),
+            concurrency: Concurrency::Sequential,
+        });
+        let dms = Arc::new(StdMutex::new(0));
+        let subscribed = Arc::new(StdMutex::new(0));
+        let d = dms.clone();
+        chat.on_direct_message(move |_thread, _message| {
+            *d.lock() += 1;
+            async { Ok(()) }
+        });
+        let s = subscribed.clone();
+        chat.on_subscribed_message(move |_thread, _message| {
+            *s.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.get_state().subscribe("t1").await.unwrap();
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Follow up DM"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*dms.lock(), 1);
+        assert_eq!(*subscribed.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_not_route_non_dm_mentions_to_direct_message_handler() {
+        let (chat, adapter) = build_chat();
+        let dms = Arc::new(StdMutex::new(0));
+        let mentions = Arc::new(StdMutex::new(0));
+        let d = dms.clone();
+        chat.on_direct_message(move |_thread, _message| {
+            *d.lock() += 1;
+            async { Ok(()) }
+        });
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hey @bot help"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*mentions.lock(), 1);
+        assert_eq!(*dms.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_not_trigger_on_new_mention_when_a_bot_with_a_hyphen_suffixed_name_is_mentioned()
+    {
+        // @bot-dev should not trigger a bot named "bot".
+        let (chat, adapter) = build_chat();
+        let mentions = Arc::new(StdMutex::new(0));
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hey @bot-dev help me"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*mentions.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_not_trigger_on_new_mention_when_a_hyphen_suffixed_user_id_is_mentioned() {
+        // Bot with ID UBOT123 should not react to @UBOT123-canary.
+        let adapter = Arc::new(TestAdapter::new("test").with_bot_user_id("UBOT123"));
+        let mut adapters: BTreeMap<String, Arc<dyn ChatAdapter>> = BTreeMap::new();
+        adapters.insert("test".to_string(), adapter.clone());
+        let chat = Chat::new(ChatConfig {
+            user_name: "bot".to_string(),
+            adapters,
+            state: Arc::new(crate::memory_state::MemoryState::new()),
+            concurrency: Concurrency::Sequential,
+        });
+        let mentions = Arc::new(StdMutex::new(0));
+        let m = mentions.clone();
+        chat.on_new_mention(move |_thread, _message| {
+            *m.lock() += 1;
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("deploy @UBOT123-canary now"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*mentions.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn mention_handler_receives_a_message_with_is_mention_set_true() {
+        let (chat, adapter) = build_chat();
+        let received = Arc::new(StdMutex::new(None));
+        let r = received.clone();
+        chat.on_new_mention(move |_thread, message| {
+            *r.lock() = Some(message.is_mention);
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("Hey @bot help me"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*received.lock(), Some(Some(true)));
+    }
+
+    #[tokio::test]
+    async fn pattern_handler_receives_a_message_with_is_mention_set_false_when_not_addressed() {
+        let (chat, adapter) = build_chat();
+        let received = Arc::new(StdMutex::new(None));
+        let r = received.clone();
+        chat.on_new_message(Regex::new("help").unwrap(), move |_thread, message| {
+            *r.lock() = Some(message.is_mention);
+            async { Ok(()) }
+        });
+
+        chat.process_message(
+            adapter,
+            "t1",
+            message_auto("I need help"),
+            &WebhookOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*received.lock(), Some(Some(false)));
+    }
+
+    #[test]
+    fn detect_mention_ignores_at_signs_inside_emails_and_urls() {
+        let adapter = TestAdapter::new("test");
+        for text in [
+            "jane@bot.com",         // email whose domain starts with the bot name
+            "foo.bar@bot.com",      // dotted email local part
+            "foo-bar@bot.com",      // hyphenated email local part
+            "https://user@bot.com", // URL userinfo
+        ] {
+            assert!(
+                !detect_mention(&adapter, text),
+                "expected {text:?} to not be a mention"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_mention_still_finds_at_mentions_with_common_surrounding_punctuation() {
+        let adapter = TestAdapter::new("test");
+        for text in [
+            "@bot help",   // at the start
+            "hey @bot",    // after a space
+            "(@bot)",      // wrapped in parentheses
+            "cc:@bot",     // after a colon
+            "wait...@bot", // after an ellipsis
+        ] {
+            assert!(
+                detect_mention(&adapter, text),
+                "expected {text:?} to be a mention"
+            );
+        }
     }
 }

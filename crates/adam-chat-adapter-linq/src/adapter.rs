@@ -37,7 +37,6 @@ pub struct LinqAdapterConfig {
     pub credentials: Option<LinqCredentialProvider>,
     pub webhook_verifier: Option<Arc<dyn LinqWebhookVerifier>>,
     pub base_url: Option<String>,
-    pub user_name: Option<String>,
 }
 
 const DEFAULT_BASE_URL: &str = "https://api.linq.app";
@@ -46,11 +45,16 @@ const DEFAULT_BASE_URL: &str = "https://api.linq.app";
 /// payloads into [`Message`], and calls the Linq REST API for outbound posts, edits, and read
 /// receipts.
 pub struct LinqAdapter {
-    user_name: String,
     credentials: Option<LinqCredentialProvider>,
     verifier: Arc<dyn LinqWebhookVerifier>,
     client: LinqApiClient,
     chat: Mutex<Option<ChatInstance>>,
+    /// `chatId -> isGroup`, learned from webhooks and `fetch_thread`, mirroring the real
+    /// `@linqapp/chat-sdk-adapter`'s `chatKinds` cache (verified against its `adapter.js`):
+    /// `isDM()` only trusts a chat it has already seen (Linq's inbound webhooks always carry
+    /// `isGroup`, so this is warm before handlers run); an unseen thread reports "not a DM",
+    /// matching `Chat::process_message`'s own `adapter.isDM?.(threadId) ?? false` fallback.
+    chat_kinds: Mutex<std::collections::HashMap<String, bool>>,
 }
 
 /// `createLinqAdapter(config)`.
@@ -59,13 +63,13 @@ pub fn create_linq_adapter(config: LinqAdapterConfig) -> Arc<LinqAdapter> {
         .base_url
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
     Arc::new(LinqAdapter {
-        user_name: config.user_name.unwrap_or_else(|| "eve".to_string()),
         credentials: config.credentials,
         verifier: config
             .webhook_verifier
             .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
         client: LinqApiClient::new(base_url),
         chat: Mutex::new(None),
+        chat_kinds: Mutex::new(std::collections::HashMap::new()),
     })
 }
 
@@ -82,28 +86,43 @@ impl LinqAdapter {
 
 fn parse_linq_message(raw: &JsonValue) -> Message {
     let author_raw = raw.get("author").cloned().unwrap_or_default();
+    let user_id = author_raw
+        .get("userId")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    // `user_name`/`full_name` are required, non-optional strings on the real `chat` package's
+    // `Author` (verified against `chat`'s `types.ts`); Linq's payload does not always carry a
+    // display name, so fall back to the user id rather than an empty string.
+    let user_name = author_raw
+        .get("userName")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| user_id.clone());
+    let full_name = author_raw
+        .get("fullName")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| user_name.clone());
     let author = Author {
-        user_id: author_raw
-            .get("userId")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("unknown")
-            .to_string(),
-        user_name: author_raw
-            .get("userName")
+        user_id,
+        user_name,
+        full_name,
+        email: author_raw
+            .get("email")
             .and_then(JsonValue::as_str)
             .map(str::to_string),
-        full_name: author_raw
-            .get("fullName")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        is_bot: author_raw
-            .get("isBot")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false),
+        is_bot: adam_chat_adapter::message::IsBot::Known(
+            author_raw
+                .get("isBot")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        ),
         is_me: author_raw
             .get("isMe")
             .and_then(JsonValue::as_bool)
             .unwrap_or(false),
+        is_system: author_raw.get("isSystem").and_then(JsonValue::as_bool),
     };
     let text = raw
         .get("text")
@@ -156,7 +175,9 @@ fn parse_linq_message(raw: &JsonValue) -> Message {
         formatted: parse_markdown(text.clone()),
         text,
         attachments,
-        is_mention: false,
+        // Linq's payload carries no definitive mention signal (iMessage/SMS has no `@mention`
+        // concept), so leave this for `Chat::process_message`'s text heuristic to resolve.
+        is_mention: None,
         raw: raw.clone(),
         ..Default::default()
     }
@@ -169,7 +190,9 @@ impl ChatAdapter for LinqAdapter {
     }
 
     fn user_name(&self) -> &str {
-        &self.user_name
+        // Real `LinqAdapter.userName` is a hardcoded class field, not a config option
+        // (verified against `@linqapp/chat-sdk-adapter`'s `adapter.d.ts`/`adapter.js`).
+        "linq"
     }
 
     async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
@@ -198,6 +221,17 @@ impl ChatAdapter for LinqAdapter {
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
         let message = self.parse_message(&body)?;
         let thread_id = message.thread_id.clone();
+        // Linq's inbound webhooks always carry the chat kind (verified against
+        // `@linqapp/chat-sdk-adapter`'s `handleWebhook`, which seeds `chatKinds` from this same
+        // field before dispatching), so learn it here rather than requiring a `fetchThread`
+        // round-trip before `isDM()` can answer correctly.
+        if let Some(is_group) = body
+            .get("isGroup")
+            .or_else(|| body.get("is_group"))
+            .and_then(JsonValue::as_bool)
+        {
+            self.chat_kinds.lock().insert(thread_id.clone(), is_group);
+        }
         let chat = self.chat.lock().clone().ok_or_else(|| {
             ChatAdapterError::Other("Linq adapter used before initialize().".into())
         })?;
@@ -209,7 +243,11 @@ impl ChatAdapter for LinqAdapter {
     }
 
     fn is_dm(&self, thread_id: Option<&str>) -> bool {
-        thread_id.is_some_and(|id| id.starts_with("dm:") || !id.contains(':'))
+        // `isDM(threadId) { return this.decodeThreadId(threadId).isGroup === false; }` (verified
+        // against `adapter.js`): only a thread this adapter has actually seen `isGroup: false`
+        // for is a DM; an unseen thread is not a DM, matching `Chat::process_message`'s own
+        // `adapter.isDM?.(threadId) ?? false` fallback.
+        thread_id.is_some_and(|id| self.chat_kinds.lock().get(id) == Some(&false))
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
@@ -223,6 +261,15 @@ impl ChatAdapter for LinqAdapter {
             .fetch_thread(&credentials, thread_id)
             .await
             .map_err(ChatAdapterError::Other)?;
+        if let Some(is_group) = raw
+            .get("isGroup")
+            .or_else(|| raw.get("is_group"))
+            .and_then(JsonValue::as_bool)
+        {
+            self.chat_kinds
+                .lock()
+                .insert(thread_id.to_string(), is_group);
+        }
         Ok(ThreadInfo {
             id: thread_id.to_string(),
             channel_id: raw
@@ -301,7 +348,7 @@ mod tests {
         let message = parse_linq_message(&raw);
         assert_eq!(message.text, "Hello Linq");
         assert_eq!(message.author.user_id, "user");
-        assert!(!message.author.is_bot);
+        assert!(!message.author.is_bot.is_true());
     }
 
     #[tokio::test]
