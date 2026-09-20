@@ -1,0 +1,36 @@
+[package]
+name = "adam-tracing"
+description = "OpenTelemetry integration: otel()/otel_integration() definitions, the content-filtering and agent trace span processors, the local .adam/traces store with retention and a reader, span-contract helpers, and traceparent/baggage propagation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-instrumentation.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["registry"] }
+tracing-opentelemetry = "0.32"
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["grpc-tonic", "http-proto", "reqwest-client", "trace"] }
+opentelemetry-semantic-conventions = "0.31"
+tokio.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand = "0.9"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"
+filetime = "0.2"
+opentelemetry_sdk = { version = "0.31", features = ["testing"] }

@@ -1,0 +1,326 @@
+//! The OpenTelemetry authoring surface for `agent/instrumentation/` (`tracing/otel-declaration.ts`).
+//!
+//! Two halves, because OpenTelemetry has two: [`otel()`] is the settings a process can only hold
+//! one of, and an [`OtelIntegration`] is a destination, of which there may be as many as there are
+//! files.
+//!
+//! eve additionally accepts `instrumentations: readonly Instrumentation[]` (Node.js
+//! auto-instrumentation patches for HTTP/DNS/fs) and a `metricReaders` list. Node-module patching
+//! has no Rust equivalent and is intentionally omitted; `metricReaders` is deferred (see this
+//! crate's final report to its orchestrator) -- [`OtelIntegrationOptions::metric_readers_reserved`]
+//! is reserved but unused by the tracer-provider registration this crate has not built yet.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use adam_definitions::Export;
+use adam_definitions::instrumentation::InstrumentationExport;
+use opentelemetry_sdk::trace::SpanProcessor;
+
+use crate::span_export_policy::SpanExportPolicy;
+use adam_instrumentation::trace_policy::TraceCapturePolicy;
+
+/// Resource attribute values merged into adam's own (`Readonly<Record<string, unknown>>`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResourceAttributeValue {
+    String(String),
+    Int(i64),
+    Bool(bool),
+}
+
+/// Head sampling decision names eve accepts as `SamplerOrName` string presets, plus a custom
+/// closure. Head sampling is global: it decides whether a span is created at all, so it thins
+/// adam's own sinks and the `traceparent` adam propagates along with an integration's exporters.
+/// To thin one backend only, drop spans in a processor instead.
+#[derive(Clone)]
+pub enum Sampler {
+    AlwaysOn,
+    AlwaysOff,
+    TraceIdRatio(f64),
+    ParentBased(Box<Sampler>),
+}
+
+/// The process-wide OpenTelemetry settings, declared by [`otel()`].
+///
+/// Everything here is a singleton, which is why it is one type: a process has one tracer
+/// provider, so it has one resource and one sampler. Destinations are the plural half and live in
+/// [`OtelIntegration`].
+#[derive(Clone, Default)]
+pub struct OtelOptions {
+    /// The function identifier attached to telemetry spans (`ai.telemetry.functionId`). Defaults
+    /// to the agent name.
+    pub function_id: Option<String>,
+    /// Whether to emit an adam-owned HTTP `SERVER` span around each channel request. Defaults to
+    /// `false`.
+    pub trace_channel_requests: bool,
+    /// Process-wide trace and content decision (see [`adam_instrumentation::trace_policy`]).
+    pub trace_policy: Option<TraceCapturePolicy>,
+    /// Resource attributes merged into adam's own, which already carry the service name.
+    pub resource: BTreeMap<String, ResourceAttributeValue>,
+    pub sampler: Option<Sampler>,
+}
+
+/// One destination policy, or policies applied in declaration order before export
+/// (`ManagedTraceOptions`).
+#[derive(Clone, Default)]
+pub struct ManagedTraceOptions {
+    pub export_policy: Vec<SpanExportPolicy>,
+}
+
+/// Input a destination's `runtime_context` callback receives (`InstrumentationRuntimeContextInput`,
+/// trimmed to the fields every destination reads: which agent/session/turn the model call belongs
+/// to).
+#[derive(Clone, Debug, Default)]
+pub struct InstrumentationRuntimeContextInput {
+    pub agent_name: Option<String>,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+}
+
+/// A destination's `runtime_context` callback (see [`OtelIntegrationOptions::runtime_context`]).
+pub type RuntimeContextContributor = Arc<
+    dyn Fn(
+            &InstrumentationRuntimeContextInput,
+        ) -> Option<serde_json::Map<String, serde_json::Value>>
+        + Send
+        + Sync,
+>;
+
+/// Where one [`otel_integration()`] sends spans (`OtelIntegrationOptions`).
+#[derive(Clone, Default)]
+pub struct OtelIntegrationOptions {
+    pub export_policy: Vec<SpanExportPolicy>,
+    /// Merged into the pipeline in declaration order.
+    pub span_processors: Vec<Arc<dyn SpanProcessor>>,
+    /// Reserved: adam's meter provider wiring is not implemented yet (see the crate's final
+    /// report); a destination may still declare readers here for a future runtime to pick up.
+    pub metric_readers_reserved: usize,
+    /// Contributes runtime context merged into telemetry spans for each model call. Synchronous:
+    /// the harness collects from every destination before the model call.
+    pub runtime_context: Option<RuntimeContextContributor>,
+}
+
+/// The declared OpenTelemetry pipeline settings. adam collects this before building the tracer
+/// provider, so it is a value rather than a side effect (`OtelDeclaration`).
+pub struct OtelDeclaration {
+    pub options: OtelOptions,
+}
+
+impl InstrumentationExport for OtelDeclaration {
+    fn name(&self) -> &str {
+        "otel"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// One declared destination. A process may have as many as it has files (`OtelIntegration`).
+pub struct OtelIntegration {
+    pub name: String,
+    pub options: OtelIntegrationOptions,
+}
+
+impl InstrumentationExport for OtelIntegration {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Declares the process-wide OpenTelemetry settings.
+///
+/// Export it from `agent/instrumentation/otel.rs`. Omitting the file is the common case: adam
+/// registers the pipeline for whatever destinations are declared beside it, and this only names
+/// what those destinations share.
+pub fn otel(options: OtelOptions) -> Export {
+    Export::Instrumentation(Arc::new(OtelDeclaration { options }))
+}
+
+/// Declares one destination.
+///
+/// The export policy wraps every processor here, an author's included: they are this
+/// destination, and nothing beneath the policy sees what it removes (`otelIntegration`/
+/// `managedOtelIntegration`, folded into one constructor since adam has no managed backend of
+/// its own to give `managedOtelIntegration` a distinct body -- see [`crate::public_otel`]).
+pub fn otel_integration(name: impl Into<String>, options: OtelIntegrationOptions) -> Export {
+    let filtered_processors = options
+        .span_processors
+        .into_iter()
+        .map(|processor| {
+            crate::content_span_processor::content_filtering_processor(
+                processor,
+                options.export_policy.clone(),
+            )
+        })
+        .collect();
+    Export::Instrumentation(Arc::new(OtelIntegration {
+        name: name.into(),
+        options: OtelIntegrationOptions {
+            export_policy: options.export_policy,
+            span_processors: filtered_processors,
+            metric_readers_reserved: options.metric_readers_reserved,
+            runtime_context: options.runtime_context,
+        },
+    }))
+}
+
+/// What the harness reads at turn time, as opposed to at registration (`OtelHarnessSettings`).
+#[derive(Clone, Default)]
+pub struct OtelHarnessSettings {
+    pub function_id: Option<String>,
+    pub trace_channel_requests: bool,
+    pub trace_policy: Option<TraceCapturePolicy>,
+    /// Whether spans include model and tool inputs.
+    pub record_inputs: bool,
+    /// Whether spans include model and tool outputs.
+    pub record_outputs: bool,
+}
+
+pub type RuntimeContextResolver = RuntimeContextContributor;
+
+/// The one pipeline a process can register (`OtelPipeline`).
+#[derive(Clone, Default)]
+pub struct OtelPipeline {
+    pub resource: BTreeMap<String, ResourceAttributeValue>,
+    pub sampler: Option<Sampler>,
+    pub span_processors: Vec<Arc<dyn SpanProcessor>>,
+}
+
+/// Folds every declared value into the one pipeline a process can register (`CollectedOtel`).
+#[derive(Clone, Default)]
+pub struct CollectedOtel {
+    /// Whether anything declared OpenTelemetry. `false` means adam should leave the global
+    /// tracer provider slot alone rather than register an empty pipeline.
+    pub declared: bool,
+    pub pipeline: OtelPipeline,
+    pub runtime_context_resolvers: Vec<RuntimeContextResolver>,
+    pub settings: OtelHarnessSettings,
+}
+
+/// Folds the declared values into the one pipeline a process can register
+/// (`collectOtelPipeline`).
+///
+/// Destinations concatenate in declaration order. The singleton (`otel()`) cannot: two `otel()`
+/// values is a boot error rather than a silent win for whichever adam happened to visit first.
+pub fn collect_otel_pipeline(values: &[Export]) -> Result<CollectedOtel, String> {
+    let mut span_processors = Vec::new();
+    let mut runtime_context_resolvers = Vec::new();
+    let mut declaration: Option<&OtelDeclaration> = None;
+    let mut declared = false;
+    let mut captures_content = false;
+
+    for value in values {
+        if let Some(integration) = as_otel_integration(value) {
+            declared = true;
+            captures_content = true;
+            span_processors.extend(integration.options.span_processors.iter().cloned());
+            if let Some(runtime_context) = &integration.options.runtime_context {
+                runtime_context_resolvers.push(runtime_context.clone());
+            }
+            continue;
+        }
+        let Some(otel_declaration) = as_otel_declaration(value) else {
+            continue;
+        };
+        if declaration.is_some() {
+            return Err(
+                "Instrumentation declares `otel()` more than once. One process has one \
+                 OpenTelemetry tracer provider, so it has one resource, one sampler, and one \
+                 propagator set -- declare them in a single `otel()`."
+                    .to_string(),
+            );
+        }
+        declared = true;
+        declaration = Some(otel_declaration);
+    }
+
+    let options = declaration.map(|d| &d.options);
+    let settings = OtelHarnessSettings {
+        function_id: options.and_then(|o| o.function_id.clone()),
+        record_inputs: captures_content,
+        record_outputs: captures_content,
+        trace_channel_requests: options.map(|o| o.trace_channel_requests).unwrap_or(false),
+        trace_policy: options.and_then(|o| o.trace_policy.clone()),
+    };
+    Ok(CollectedOtel {
+        declared,
+        pipeline: OtelPipeline {
+            resource: options.map(|o| o.resource.clone()).unwrap_or_default(),
+            sampler: options.and_then(|o| o.sampler.clone()),
+            span_processors,
+        },
+        runtime_context_resolvers,
+        settings,
+    })
+}
+
+pub fn as_otel_declaration(export: &Export) -> Option<&OtelDeclaration> {
+    match export {
+        Export::Instrumentation(provider) => provider.as_any().downcast_ref(),
+        _ => None,
+    }
+}
+
+pub fn as_otel_integration(export: &Export) -> Option<&OtelIntegration> {
+    match export {
+        Export::Instrumentation(provider) => provider.as_any().downcast_ref(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn otel_declaration_round_trips_through_export() {
+        let export = otel(OtelOptions {
+            function_id: Some("weather-agent".to_string()),
+            ..Default::default()
+        });
+        let declaration = as_otel_declaration(&export).expect("downcasts");
+        assert_eq!(
+            declaration.options.function_id.as_deref(),
+            Some("weather-agent")
+        );
+        assert!(as_otel_integration(&export).is_none());
+    }
+
+    #[test]
+    fn otel_integration_round_trips_through_export() {
+        let export = otel_integration("local", OtelIntegrationOptions::default());
+        let integration = as_otel_integration(&export).expect("downcasts");
+        assert_eq!(integration.name, "local");
+        assert!(as_otel_declaration(&export).is_none());
+    }
+
+    #[test]
+    fn collecting_nothing_leaves_the_pipeline_undeclared() {
+        let collected = collect_otel_pipeline(&[]).unwrap();
+        assert!(!collected.declared);
+        assert!(!collected.settings.record_inputs);
+    }
+
+    #[test]
+    fn one_integration_declares_and_captures_content() {
+        let export = otel_integration("local", OtelIntegrationOptions::default());
+        let collected = collect_otel_pipeline(std::slice::from_ref(&export)).unwrap();
+        assert!(collected.declared);
+        assert!(collected.settings.record_inputs);
+        assert!(collected.settings.record_outputs);
+    }
+
+    #[test]
+    fn declaring_otel_twice_is_a_boot_error() {
+        let first = otel(OtelOptions::default());
+        let second = otel(OtelOptions::default());
+        let Err(error) = collect_otel_pipeline(&[first, second]) else {
+            panic!("expected a boot error");
+        };
+        assert!(error.contains("more than once"));
+    }
+}

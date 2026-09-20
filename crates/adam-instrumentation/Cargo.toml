@@ -1,0 +1,23 @@
+[package]
+name = "adam-instrumentation"
+description = "The instrumentation tier: the 28-event InstrumentationEvent bus, define_instrumentation/disable_instrumentation provider definitions, the bounded failure-isolated Dispatcher, native events, channel-delivery and memory instrumentation, and content policy/redaction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
