@@ -54,13 +54,13 @@ fn normalize_address(host: &str) -> String {
         .split_once('%')
         .map(|(address, _)| address)
         .unwrap_or(without_brackets);
-    if let Some(candidate) = without_zone
-        .to_ascii_lowercase()
-        .strip_prefix("::ffff:")
-        .map(str::to_string)
-        && candidate.parse::<Ipv4Addr>().is_ok()
+    // Unwrap IPv4-mapped IPv6 literals in either textual form (`::ffff:127.0.0.1` or
+    // `::ffff:7f00:1`) so they classify like the IPv4 address they carry, matching Node's
+    // `net.BlockList`, which eve relies on.
+    if let Ok(addr) = without_zone.parse::<Ipv6Addr>()
+        && let Some(mapped) = addr.to_ipv4_mapped()
     {
-        return candidate;
+        return mapped.to_string();
     }
     without_zone.to_string()
 }
@@ -138,5 +138,22 @@ mod tests {
         assert!(is_private_or_reserved_ip_address("127.0.0.1"));
         assert!(is_loopback_server_url("http://localhost:3000/x"));
         assert!(!is_loopback_server_url("https://example.com"));
+    }
+
+    #[test]
+    fn unwraps_ipv4_mapped_ipv6_in_both_textual_forms() {
+        assert!(is_loopback_hostname("::ffff:127.0.0.1"));
+        assert!(is_loopback_hostname("::ffff:7f00:1"));
+        assert!(is_loopback_hostname("[::FFFF:7F00:1]"));
+        assert!(is_loopback_server_url(
+            "http://[::ffff:7f00:1]:3000/eve/v1/task-input/token"
+        ));
+        assert!(!is_reserved_ip_address("::ffff:7f00:1"));
+        assert!(!is_reserved_ip_address("::ffff:127.0.0.1"));
+        assert!(is_reserved_ip_address("::ffff:a00:1"));
+        assert!(is_reserved_ip_address("::ffff:10.0.0.1"));
+        assert!(!is_reserved_ip_address("::ffff:808:808"));
+        assert!(!is_loopback_hostname("::ffff:808:808"));
+        assert!(is_private_or_reserved_ip_address("::ffff:7f00:1"));
     }
 }
