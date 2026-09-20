@@ -1,0 +1,407 @@
+//! The engine facade: starting runs, run handles, hooks, and attribute writes (`@workflow/core`
+//! runtime surface: `start`, `getRun`, `cancelRun`, `getHookByToken`, `resumeHook`).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+
+use crate::clock::{SharedClock, SystemClock};
+use crate::error::{WorkflowError, WorldError};
+use crate::executor::{ExecutionOutcome, execute_run};
+use crate::ids::{create_run_id, create_worker_id};
+use crate::model::*;
+use crate::registry::WorkflowRegistry;
+use crate::store::SharedStore;
+use crate::streams::{RunReadable, RunReadableOptions, RunWritable};
+use crate::worker::{Worker, WorkerHandle};
+
+/// Engine-wide settings.
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    /// The deployment this process executes. Runs are pinned to the deployment that started them.
+    pub deployment_id: String,
+    /// Claim any run regardless of its deployment id (development, single-binary upgrades).
+    pub claim_any_deployment: bool,
+    pub lease_ms: i64,
+    /// How often the worker looks for due runs when no notification arrives.
+    pub poll_interval: Duration,
+    /// How long an idle body (only hooks/timers pending) stays resident before parking.
+    pub park_after: Duration,
+    /// Delay before retrying a step that failed without a `retry_after`.
+    pub step_retry_delay: Duration,
+    /// Maximum runs one worker executes concurrently.
+    pub worker_concurrency: usize,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            deployment_id: "dev:0".into(),
+            claim_any_deployment: false,
+            lease_ms: 30_000,
+            poll_interval: Duration::from_millis(250),
+            park_after: Duration::from_secs(30),
+            step_retry_delay: Duration::from_millis(100),
+            worker_concurrency: 64,
+        }
+    }
+}
+
+impl EngineConfig {
+    pub fn for_deployment(deployment_id: impl Into<String>) -> Self {
+        Self {
+            deployment_id: deployment_id.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Options for [`Engine::start`].
+#[derive(Clone, Debug, Default)]
+pub struct StartOptions {
+    /// Deployment to start on; defaults to the engine's own. `"latest"` resolves to the engine's.
+    pub deployment_id: Option<String>,
+    pub attributes: BTreeMap<String, String>,
+    pub allow_reserved_attributes: bool,
+    pub retention: Option<RunRetention>,
+    /// Client-minted run id (defaults to a fresh `wrun_` ULID).
+    pub run_id: Option<String>,
+    pub execution_context: Option<JsonValue>,
+}
+
+/// The hook `resume_hook` delivered to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResumedHook {
+    pub run_id: String,
+    pub hook_id: String,
+    pub token: String,
+    pub metadata: Option<JsonValue>,
+    pub event: Event,
+}
+
+pub struct Engine {
+    store: SharedStore,
+    registry: WorkflowRegistry,
+    clock: SharedClock,
+    config: EngineConfig,
+    worker_id: String,
+}
+
+impl Engine {
+    pub fn new(store: SharedStore, registry: WorkflowRegistry, config: EngineConfig) -> Arc<Self> {
+        Self::with_clock(store, registry, config, Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(
+        store: SharedStore,
+        registry: WorkflowRegistry,
+        config: EngineConfig,
+        clock: SharedClock,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            registry,
+            clock,
+            config,
+            worker_id: create_worker_id(),
+        })
+    }
+
+    pub fn store(&self) -> &SharedStore {
+        &self.store
+    }
+    pub fn registry(&self) -> &WorkflowRegistry {
+        &self.registry
+    }
+    pub fn clock(&self) -> &SharedClock {
+        &self.clock
+    }
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
+    pub fn deployment_id(&self) -> &str {
+        &self.config.deployment_id
+    }
+
+    /// Starts a run of `workflow_id` (a registered id such as `workflow//adam//workflowEntry`).
+    pub async fn start(
+        self: &Arc<Self>,
+        workflow_id: &str,
+        input: JsonValue,
+        options: StartOptions,
+    ) -> Result<RunHandle, WorkflowError> {
+        let deployment_id = match options.deployment_id.as_deref() {
+            None | Some("latest") => self.config.deployment_id.clone(),
+            Some("") => {
+                return Err(WorkflowError::failed(
+                    "Workflow starts require an exact deployment id.",
+                ));
+            }
+            Some(id) => id.to_string(),
+        };
+        let mut attributes = options.attributes.clone();
+        let mut allow_reserved = options.allow_reserved_attributes;
+        if let Some(retention) = options.retention {
+            attributes.insert(
+                RETENTION_ATTRIBUTE.into(),
+                retention.attribute_value().into(),
+            );
+            allow_reserved = true;
+        }
+        let run_id = options.run_id.clone().unwrap_or_else(create_run_id);
+        let request = CreateEvent::new(
+            None,
+            EventData::RunCreated {
+                deployment_id,
+                workflow_name: workflow_id.to_string(),
+                input,
+                attributes: if attributes.is_empty() {
+                    None
+                } else {
+                    Some(attributes)
+                },
+                allow_reserved_attributes: allow_reserved,
+                execution_context: options.execution_context,
+            },
+        );
+        let result = self
+            .store
+            .create_event(
+                None,
+                request,
+                CreateEventParams {
+                    event_count: None,
+                    run_id: Some(run_id),
+                },
+            )
+            .await?;
+        Ok(RunHandle {
+            engine: Arc::clone(self),
+            run_id: result.run.run_id,
+        })
+    }
+
+    pub fn get_run(self: &Arc<Self>, run_id: &str) -> RunHandle {
+        RunHandle {
+            engine: Arc::clone(self),
+            run_id: run_id.to_string(),
+        }
+    }
+
+    /// Cancels a run. Idempotent for already-terminal runs.
+    pub async fn cancel_run(
+        &self,
+        run_id: &str,
+        cancel_reason: Option<String>,
+    ) -> Result<(), WorldError> {
+        match self
+            .store
+            .create_event(
+                Some(run_id),
+                CreateEvent::new(None, EventData::RunCancelled { cancel_reason }),
+                CreateEventParams::default(),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(WorldError::EntityConflict(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The active hook owning `token` (`getHookByToken`). Hooks of ended runs are not found.
+    pub async fn get_hook_by_token(&self, token: &str) -> Result<Hook, WorldError> {
+        self.store.get_hook_by_token(token).await
+    }
+
+    /// Delivers `payload` to the hook owning `token` (`resumeHook`). Errors with `HookNotFound`
+    /// when no active hook owns the token and `RunExpired` when its run has ended.
+    pub async fn resume_hook(
+        &self,
+        token: &str,
+        payload: JsonValue,
+    ) -> Result<ResumedHook, WorldError> {
+        self.resume_hook_with_id(token, payload, None).await
+    }
+
+    /// [`Engine::resume_hook`] with an explicit resume id so retries converge on one event.
+    pub async fn resume_hook_with_id(
+        &self,
+        token: &str,
+        payload: JsonValue,
+        resume_id: Option<String>,
+    ) -> Result<ResumedHook, WorldError> {
+        let hook = self.store.get_hook_by_token(token).await?;
+        let mut request = CreateEvent::new(
+            Some(&hook.hook_id),
+            EventData::HookReceived {
+                token: Some(token.to_string()),
+                payload,
+            },
+        );
+        if let Some(resume_id) = resume_id {
+            request = request.with_resume_id(resume_id);
+        }
+        let result = self
+            .store
+            .create_event(Some(&hook.run_id), request, CreateEventParams::default())
+            .await?;
+        Ok(ResumedHook {
+            run_id: hook.run_id,
+            hook_id: hook.hook_id,
+            token: hook.token,
+            metadata: hook.metadata,
+            event: result.event,
+        })
+    }
+
+    pub async fn set_attributes(
+        &self,
+        run_id: &str,
+        changes: Vec<AttributeChange>,
+        allow_reserved: bool,
+    ) -> Result<BTreeMap<String, String>, WorldError> {
+        self.store
+            .set_attributes(run_id, changes, allow_reserved)
+            .await
+    }
+
+    /// Claims and executes one run inline until it parks or ends. Used by tests and by
+    /// `adam dev` to drive runs without a background worker.
+    pub async fn execute_once(
+        self: &Arc<Self>,
+        run_id: &str,
+    ) -> Result<ExecutionOutcome, WorldError> {
+        let now = self.clock.now();
+        let Some(lease) = self
+            .store
+            .claim_run(run_id, &self.worker_id, now, self.config.lease_ms)
+            .await?
+        else {
+            let run = self.store.get_run(run_id).await?;
+            if run.is_terminal() {
+                return Ok(ExecutionOutcome::Terminal(run.status));
+            }
+            return Ok(ExecutionOutcome::LeaseLost);
+        };
+        execute_run(Arc::clone(self), lease).await
+    }
+
+    /// Drives a run inline until it is terminal or parked on external input. Fires due timers by
+    /// re-executing when the park is timed; returns the final outcome.
+    pub async fn drive(self: &Arc<Self>, run_id: &str) -> Result<ExecutionOutcome, WorldError> {
+        loop {
+            let outcome = self.execute_once(run_id).await?;
+            match outcome {
+                ExecutionOutcome::Parked { wake_at: Some(at) } => {
+                    let now = self.clock.now();
+                    if at > now {
+                        let wait = (at - now).to_std().unwrap_or_default();
+                        tokio::time::sleep(wait.min(Duration::from_millis(250))).await;
+                    }
+                    continue;
+                }
+                other => return Ok(other),
+            }
+        }
+    }
+
+    /// Spawns a background worker that claims and executes due runs.
+    pub fn spawn_worker(self: &Arc<Self>) -> WorkerHandle {
+        Worker::spawn(Arc::clone(self))
+    }
+
+    pub fn readable(self: &Arc<Self>, run_id: &str, options: RunReadableOptions) -> RunReadable {
+        RunReadable::new(self.store.clone(), run_id.to_string(), options)
+    }
+
+    pub fn writable(&self, run_id: &str, namespace: Option<&str>) -> RunWritable {
+        RunWritable::new(self.store.clone(), run_id.to_string(), namespace)
+    }
+
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+}
+
+/// Handle to one run (`Run` in `@workflow/core`).
+#[derive(Clone)]
+pub struct RunHandle {
+    engine: Arc<Engine>,
+    run_id: String,
+}
+
+impl std::fmt::Debug for RunHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunHandle")
+            .field("run_id", &self.run_id)
+            .finish()
+    }
+}
+
+impl RunHandle {
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    pub async fn get(&self) -> Result<WorkflowRun, WorldError> {
+        self.engine.store.get_run(&self.run_id).await
+    }
+
+    pub async fn status(&self) -> Result<RunStatus, WorldError> {
+        Ok(self.get().await?.status)
+    }
+
+    pub async fn exists(&self) -> bool {
+        self.get().await.is_ok()
+    }
+
+    /// Waits until the run is terminal, up to `timeout`, returning the latest snapshot.
+    pub async fn wait_for_terminal(&self, timeout: Duration) -> Result<WorkflowRun, WorldError> {
+        self.engine
+            .store
+            .wait_for_terminal_status(&self.run_id, timeout)
+            .await
+    }
+
+    /// The run's output once it completes; errors for failed or cancelled runs.
+    pub async fn return_value(&self) -> Result<JsonValue, WorkflowError> {
+        loop {
+            let run = self.wait_for_terminal(Duration::from_secs(30)).await?;
+            match run.status {
+                RunStatus::Completed => return Ok(run.output.unwrap_or(JsonValue::Null)),
+                RunStatus::Failed => {
+                    return Err(WorkflowError::RunFailed {
+                        run_id: self.run_id.clone(),
+                        error: run.error.unwrap_or_else(|| {
+                            crate::error::StructuredError::new("Workflow run failed")
+                        }),
+                    });
+                }
+                RunStatus::Cancelled => return Err(WorkflowError::Cancelled(self.run_id.clone())),
+                RunStatus::Pending | RunStatus::Running => continue,
+            }
+        }
+    }
+
+    pub async fn cancel(&self, cancel_reason: Option<String>) -> Result<(), WorldError> {
+        self.engine.cancel_run(&self.run_id, cancel_reason).await
+    }
+
+    pub fn readable(&self, options: RunReadableOptions) -> RunReadable {
+        self.engine.readable(&self.run_id, options)
+    }
+
+    pub fn writable(&self, namespace: Option<&str>) -> RunWritable {
+        self.engine.writable(&self.run_id, namespace)
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+}

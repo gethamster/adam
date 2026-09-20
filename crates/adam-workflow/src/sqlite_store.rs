@@ -1,0 +1,1126 @@
+//! SQLite-backed [`WorldStore`] (the single-binary default). Every append runs in one
+//! `BEGIN IMMEDIATE` transaction, so a lost race leaves nothing behind.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+};
+use sqlx::{Row, SqlitePool};
+use tokio::sync::broadcast;
+
+use crate::clock::{SharedClock, SystemClock};
+use crate::error::{StructuredError, WorldError};
+use crate::ids::create_run_id;
+use crate::materialize::{EntityView, hook_is_active, materialize_append, materialize_run_created};
+use crate::model::*;
+use crate::store::*;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    deployment_id TEXT NOT NULL,
+    workflow_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    input TEXT NOT NULL,
+    output TEXT,
+    error TEXT,
+    error_code TEXT,
+    cancel_reason TEXT,
+    attributes TEXT NOT NULL,
+    execution_context TEXT,
+    spec_version INTEGER NOT NULL,
+    retention TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    expired_at TEXT,
+    event_count INTEGER NOT NULL,
+    wake_at TEXT,
+    lease_worker TEXT,
+    lease_expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_due ON runs(status, wake_at);
+CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at);
+CREATE TABLE IF NOT EXISTS events (
+    run_id TEXT NOT NULL,
+    slot INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    correlation_id TEXT,
+    created_at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    resume_id TEXT,
+    spec_version INTEGER NOT NULL,
+    PRIMARY KEY (run_id, slot)
+);
+CREATE INDEX IF NOT EXISTS events_resume ON events(run_id, resume_id);
+CREATE TABLE IF NOT EXISTS steps (
+    run_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (run_id, step_id)
+);
+CREATE TABLE IF NOT EXISTS hooks (
+    hook_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hooks_token ON hooks(token);
+CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run_id);
+CREATE TABLE IF NOT EXISTS waits (
+    run_id TEXT NOT NULL,
+    wait_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (run_id, wait_id)
+);
+CREATE TABLE IF NOT EXISTS streams (
+    run_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, name)
+);
+CREATE TABLE IF NOT EXISTS stream_chunks (
+    run_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (run_id, name, idx)
+);
+"#;
+
+/// The SQLite store.
+pub struct SqliteStore {
+    pool: SqlitePool,
+    notices: broadcast::Sender<StoreNotice>,
+    clock: SharedClock,
+}
+
+fn storage(error: sqlx::Error) -> WorldError {
+    WorldError::Storage(error.to_string())
+}
+
+fn json<T: serde::Serialize>(value: &T) -> Result<String, WorldError> {
+    serde_json::to_string(value).map_err(|e| WorldError::Storage(e.to_string()))
+}
+
+fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, WorldError> {
+    serde_json::from_str(text).map_err(|e| WorldError::Storage(e.to_string()))
+}
+
+fn ts(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+fn opt_ts(value: Option<DateTime<Utc>>) -> Option<String> {
+    value.map(ts)
+}
+
+fn parse_ts(value: &str) -> Result<DateTime<Utc>, WorldError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| WorldError::Storage(e.to_string()))
+}
+
+fn parse_opt_ts(value: Option<String>) -> Result<Option<DateTime<Utc>>, WorldError> {
+    value.as_deref().map(parse_ts).transpose()
+}
+
+fn row_to_run(row: &SqliteRow) -> Result<WorkflowRun, WorldError> {
+    let status: String = row.try_get("status").map_err(storage)?;
+    let attributes: String = row.try_get("attributes").map_err(storage)?;
+    let retention: String = row.try_get("retention").map_err(storage)?;
+    let input: String = row.try_get("input").map_err(storage)?;
+    let output: Option<String> = row.try_get("output").map_err(storage)?;
+    let error: Option<String> = row.try_get("error").map_err(storage)?;
+    let execution_context: Option<String> = row.try_get("execution_context").map_err(storage)?;
+    Ok(WorkflowRun {
+        run_id: row.try_get("run_id").map_err(storage)?,
+        deployment_id: row.try_get("deployment_id").map_err(storage)?,
+        workflow_name: row.try_get("workflow_name").map_err(storage)?,
+        status: RunStatus::parse(&status)
+            .ok_or_else(|| WorldError::Storage(format!("invalid run status {status}")))?,
+        input: parse(&input)?,
+        output: output.as_deref().map(parse).transpose()?,
+        error: error.as_deref().map(parse::<StructuredError>).transpose()?,
+        error_code: row.try_get("error_code").map_err(storage)?,
+        cancel_reason: row.try_get("cancel_reason").map_err(storage)?,
+        attributes: parse::<BTreeMap<String, String>>(&attributes)?,
+        execution_context: execution_context.as_deref().map(parse).transpose()?,
+        spec_version: row.try_get::<i64, _>("spec_version").map_err(storage)? as u32,
+        retention: RunRetention::from_attribute(Some(&retention)),
+        created_at: parse_ts(&row.try_get::<String, _>("created_at").map_err(storage)?)?,
+        updated_at: parse_ts(&row.try_get::<String, _>("updated_at").map_err(storage)?)?,
+        started_at: parse_opt_ts(row.try_get("started_at").map_err(storage)?)?,
+        completed_at: parse_opt_ts(row.try_get("completed_at").map_err(storage)?)?,
+        expired_at: parse_opt_ts(row.try_get("expired_at").map_err(storage)?)?,
+        event_count: row.try_get::<i64, _>("event_count").map_err(storage)? as u64,
+    })
+}
+
+fn row_to_event(row: &SqliteRow) -> Result<Event, WorldError> {
+    let data: String = row.try_get("data").map_err(storage)?;
+    Ok(Event {
+        event_id: row.try_get("event_id").map_err(storage)?,
+        slot: row.try_get::<i64, _>("slot").map_err(storage)? as u64,
+        run_id: row.try_get("run_id").map_err(storage)?,
+        correlation_id: row.try_get("correlation_id").map_err(storage)?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at").map_err(storage)?)?,
+        data: parse(&data)?,
+        resume_id: row.try_get("resume_id").map_err(storage)?,
+        spec_version: row.try_get::<i64, _>("spec_version").map_err(storage)? as u32,
+    })
+}
+
+const RUN_COLUMNS: &str = "run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count";
+
+impl SqliteStore {
+    /// Opens (creating if needed) the database at `path`.
+    pub async fn open(path: impl AsRef<std::path::Path>) -> Result<Self, WorldError> {
+        let url = format!("sqlite://{}", path.as_ref().display());
+        Self::connect(&url).await
+    }
+
+    /// An in-memory database (one connection so the schema persists).
+    pub async fn in_memory() -> Result<Self, WorldError> {
+        Self::connect_with(
+            SqliteConnectOptions::from_str("sqlite::memory:").map_err(storage)?,
+            1,
+        )
+        .await
+    }
+
+    pub async fn connect(url: &str) -> Result<Self, WorldError> {
+        let options = SqliteConnectOptions::from_str(url)
+            .map_err(storage)?
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(10));
+        Self::connect_with(options, 8).await
+    }
+
+    async fn connect_with(
+        options: SqliteConnectOptions,
+        max_connections: u32,
+    ) -> Result<Self, WorldError> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with(options)
+            .await
+            .map_err(storage)?;
+        sqlx::raw_sql(SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(storage)?;
+        let (notices, _) = broadcast::channel(4096);
+        Ok(Self {
+            pool,
+            notices,
+            clock: Arc::new(SystemClock),
+        })
+    }
+
+    pub fn with_clock(mut self, clock: SharedClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    fn notify(&self, notice: StoreNotice) {
+        let _ = self.notices.send(notice);
+    }
+
+    async fn load_run<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+        executor: E,
+        run_id: &str,
+    ) -> Result<WorkflowRun, WorldError> {
+        let row = sqlx::query(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE run_id = ?"))
+            .bind(run_id)
+            .fetch_optional(executor)
+            .await
+            .map_err(storage)?
+            .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+        row_to_run(&row)
+    }
+
+    async fn write_run<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+        executor: E,
+        run: &WorkflowRun,
+        wake_at: Option<DateTime<Utc>>,
+        insert: bool,
+    ) -> Result<(), WorldError> {
+        let sql = if insert {
+            "INSERT INTO runs (run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count, wake_at, lease_worker, lease_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)"
+        } else {
+            "UPDATE runs SET deployment_id = ?2, workflow_name = ?3, status = ?4, input = ?5, output = ?6, error = ?7, error_code = ?8, cancel_reason = ?9, attributes = ?10, execution_context = ?11, spec_version = ?12, retention = ?13, created_at = ?14, updated_at = ?15, started_at = ?16, completed_at = ?17, expired_at = ?18, event_count = ?19, wake_at = CASE WHEN ?20 IS NULL THEN wake_at WHEN wake_at IS NULL THEN ?20 WHEN ?20 < wake_at THEN ?20 ELSE wake_at END WHERE run_id = ?1"
+        };
+        sqlx::query(sql)
+            .bind(&run.run_id)
+            .bind(&run.deployment_id)
+            .bind(&run.workflow_name)
+            .bind(run.status.as_str())
+            .bind(json(&run.input)?)
+            .bind(run.output.as_ref().map(json).transpose()?)
+            .bind(run.error.as_ref().map(json).transpose()?)
+            .bind(&run.error_code)
+            .bind(&run.cancel_reason)
+            .bind(json(&run.attributes)?)
+            .bind(run.execution_context.as_ref().map(json).transpose()?)
+            .bind(run.spec_version as i64)
+            .bind(run.retention.attribute_value())
+            .bind(ts(run.created_at))
+            .bind(ts(run.updated_at))
+            .bind(opt_ts(run.started_at))
+            .bind(opt_ts(run.completed_at))
+            .bind(opt_ts(run.expired_at))
+            .bind(run.event_count as i64)
+            .bind(opt_ts(wake_at))
+            .execute(executor)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    async fn write_event<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+        executor: E,
+        event: &Event,
+    ) -> Result<(), WorldError> {
+        sqlx::query("INSERT INTO events (run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(&event.run_id)
+            .bind(event.slot as i64)
+            .bind(&event.event_id)
+            .bind(event.event_type().as_str())
+            .bind(&event.correlation_id)
+            .bind(ts(event.created_at))
+            .bind(json(&event.data)?)
+            .bind(&event.resume_id)
+            .bind(event.spec_version as i64)
+            .execute(executor)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    async fn active_token_owner(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Hook>, WorldError> {
+        let rows = sqlx::query("SELECT data, run_id FROM hooks WHERE token = ?")
+            .bind(token)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+        for row in rows {
+            let data: String = row.try_get("data").map_err(storage)?;
+            let hook: Hook = parse(&data)?;
+            let run = Self::load_run(&mut *tx, &hook.run_id).await.ok();
+            if hook_is_active(&hook, run.as_ref(), now) {
+                return Ok(Some(hook));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl WorldStore for SqliteStore {
+    fn create_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            sqlx::query("SELECT 1")
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            let result = match run_id {
+                None => {
+                    let run_id = params.run_id.clone().unwrap_or_else(create_run_id);
+                    if Self::load_run(&mut *tx, &run_id).await.is_ok() {
+                        return Err(WorldError::EntityConflict(format!(
+                            "Workflow run \"{run_id}\" already exists"
+                        )));
+                    }
+                    let (event, run) = materialize_run_created(&request, run_id, now)?;
+                    Self::write_run(&mut *tx, &run, Some(now), true).await?;
+                    Self::write_event(&mut *tx, &event).await?;
+                    EventResult {
+                        event,
+                        skipped: Vec::new(),
+                        run,
+                        step: None,
+                        hook: None,
+                        wait: None,
+                    }
+                }
+                Some(run_id) => {
+                    let run = Self::load_run(&mut *tx, run_id).await?;
+                    let correlation = request.correlation_id.clone();
+                    let step = match &correlation {
+                        Some(id) => {
+                            sqlx::query("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
+                                .bind(run_id)
+                                .bind(id)
+                                .fetch_optional(&mut *tx)
+                                .await
+                                .map_err(storage)?
+                                .map(|row| {
+                                    row.try_get::<String, _>("data")
+                                        .map_err(storage)
+                                        .and_then(|d| parse::<Step>(&d))
+                                })
+                                .transpose()?
+                        }
+                        None => None,
+                    };
+                    let hook = match &correlation {
+                        Some(id) => sqlx::query("SELECT data FROM hooks WHERE hook_id = ?")
+                            .bind(id)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(storage)?
+                            .map(|row| {
+                                row.try_get::<String, _>("data")
+                                    .map_err(storage)
+                                    .and_then(|d| parse::<Hook>(&d))
+                            })
+                            .transpose()?,
+                        None => None,
+                    };
+                    let wait = match &correlation {
+                        Some(id) => {
+                            sqlx::query("SELECT data FROM waits WHERE run_id = ? AND wait_id = ?")
+                                .bind(run_id)
+                                .bind(id)
+                                .fetch_optional(&mut *tx)
+                                .await
+                                .map_err(storage)?
+                                .map(|row| {
+                                    row.try_get::<String, _>("data")
+                                        .map_err(storage)
+                                        .and_then(|d| parse::<Wait>(&d))
+                                })
+                                .transpose()?
+                        }
+                        None => None,
+                    };
+                    let token_owner = match &request.data {
+                        EventData::HookCreated { token, .. } => {
+                            self.active_token_owner(&mut tx, token, now).await?
+                        }
+                        _ => None,
+                    };
+                    let existing_resume_event = match &request.resume_id {
+                        Some(resume_id) => sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND resume_id = ? ORDER BY slot LIMIT 1")
+                            .bind(run_id)
+                            .bind(resume_id)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .map_err(storage)?
+                            .map(|row| row_to_event(&row))
+                            .transpose()?,
+                        None => None,
+                    };
+                    let view = EntityView {
+                        run: run.clone(),
+                        step,
+                        hook,
+                        token_owner,
+                        wait,
+                        existing_resume_event,
+                    };
+                    let materialized = materialize_append(view, request, now)?;
+                    if materialized.deduplicated {
+                        tx.commit().await.map_err(storage)?;
+                        return Ok(EventResult {
+                            event: materialized.event,
+                            skipped: Vec::new(),
+                            run,
+                            step: None,
+                            hook: None,
+                            wait: None,
+                        });
+                    }
+                    Self::write_run(&mut *tx, &materialized.run, materialized.wake_at, false)
+                        .await?;
+                    Self::write_event(&mut *tx, &materialized.event).await?;
+                    if let Some(step) = &materialized.step {
+                        sqlx::query("INSERT INTO steps (run_id, step_id, data) VALUES (?, ?, ?) ON CONFLICT(run_id, step_id) DO UPDATE SET data = excluded.data")
+                            .bind(run_id)
+                            .bind(&step.step_id)
+                            .bind(json(step)?)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(storage)?;
+                    }
+                    if let Some(hook) = &materialized.hook {
+                        sqlx::query("INSERT INTO hooks (hook_id, run_id, token, data) VALUES (?, ?, ?, ?) ON CONFLICT(hook_id) DO UPDATE SET data = excluded.data")
+                            .bind(&hook.hook_id)
+                            .bind(&hook.run_id)
+                            .bind(&hook.token)
+                            .bind(json(hook)?)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(storage)?;
+                    }
+                    if let Some(wait) = &materialized.wait {
+                        sqlx::query("INSERT INTO waits (run_id, wait_id, data) VALUES (?, ?, ?) ON CONFLICT(run_id, wait_id) DO UPDATE SET data = excluded.data")
+                            .bind(run_id)
+                            .bind(&wait.wait_id)
+                            .bind(json(wait)?)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(storage)?;
+                    }
+                    let skipped = match params.event_count {
+                        Some(count) if count + 1 < materialized.event.slot => {
+                            let rows = sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND slot > ? AND slot < ? ORDER BY slot")
+                                .bind(run_id)
+                                .bind(count as i64)
+                                .bind(materialized.event.slot as i64)
+                                .fetch_all(&mut *tx)
+                                .await
+                                .map_err(storage)?;
+                            rows.iter()
+                                .map(row_to_event)
+                                .collect::<Result<Vec<_>, _>>()?
+                        }
+                        _ => Vec::new(),
+                    };
+                    EventResult {
+                        event: materialized.event,
+                        skipped,
+                        run: materialized.run,
+                        step: materialized.step,
+                        hook: materialized.hook,
+                        wait: materialized.wait,
+                    }
+                }
+            };
+            tx.commit().await.map_err(storage)?;
+            self.notify(StoreNotice::RunEvent {
+                run_id: result.run.run_id.clone(),
+                slot: result.event.slot,
+                event_type: result.event.event_type(),
+            });
+            if matches!(
+                result.event.event_type(),
+                EventType::RunCreated | EventType::HookReceived | EventType::RunCancelled
+            ) {
+                self.notify(StoreNotice::RunDue {
+                    run_id: result.run.run_id.clone(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    fn list_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let run = Self::load_run(&self.pool, run_id).await?;
+            if run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            let rows = sqlx::query("SELECT run_id, slot, event_id, event_type, correlation_id, created_at, data, resume_id, spec_version FROM events WHERE run_id = ? AND slot > ? ORDER BY slot LIMIT ?")
+                .bind(run_id)
+                .bind(after_slot as i64)
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter().map(row_to_event).collect()
+        })
+    }
+
+    fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        Box::pin(async move {
+            let run = Self::load_run(&self.pool, run_id).await?;
+            if run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            Ok(run)
+        })
+    }
+
+    fn list_runs<'a>(
+        &'a self,
+        params: ListRunsParams,
+    ) -> BoxFuture<'a, StoreResult<Page<WorkflowRun>>> {
+        Box::pin(async move {
+            let limit = if params.limit == 0 { 50 } else { params.limit };
+            let rows = sqlx::query(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE expired_at IS NULL ORDER BY created_at DESC, run_id DESC"))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            let mut runs = Vec::new();
+            for row in &rows {
+                let run = row_to_run(row)?;
+                if params
+                    .workflow_name
+                    .as_deref()
+                    .is_some_and(|name| run.workflow_name != name)
+                {
+                    continue;
+                }
+                if params.status.is_some_and(|status| run.status != status) {
+                    continue;
+                }
+                if params
+                    .deployment_id
+                    .as_deref()
+                    .is_some_and(|id| run.deployment_id != id)
+                {
+                    continue;
+                }
+                runs.push(run);
+            }
+            let start = match &params.cursor {
+                Some(cursor) => runs
+                    .iter()
+                    .position(|run| &run.run_id == cursor)
+                    .map_or(runs.len(), |i| i + 1),
+                None => 0,
+            };
+            let page: Vec<WorkflowRun> = runs.iter().skip(start).take(limit).cloned().collect();
+            let has_more = runs.len() > start + page.len();
+            Ok(Page {
+                cursor: if has_more {
+                    page.last().map(|run| run.run_id.clone())
+                } else {
+                    None
+                },
+                data: page,
+                has_more,
+            })
+        })
+    }
+
+    fn wait_for_terminal_status<'a>(
+        &'a self,
+        run_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        Box::pin(async move {
+            let mut notices = self.subscribe();
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let run = self.get_run(run_id).await?;
+                if run.is_terminal() {
+                    return Ok(run);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => return self.get_run(run_id).await,
+                    notice = notices.recv() => match notice {
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return self.get_run(run_id).await,
+                    }
+                }
+            }
+        })
+    }
+
+    fn set_attributes<'a>(
+        &'a self,
+        run_id: &'a str,
+        changes: Vec<AttributeChange>,
+        allow_reserved: bool,
+    ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut run = Self::load_run(&mut *tx, run_id).await?;
+            let mut merged = run.attributes.clone();
+            apply_attribute_changes(&mut merged, &changes);
+            validate_attribute_changes(&changes, allow_reserved, merged.len())
+                .map_err(WorldError::InvalidRequest)?;
+            run.attributes = merged.clone();
+            run.updated_at = self.clock.now();
+            Self::write_run(&mut *tx, &run, None, false).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(merged)
+        })
+    }
+
+    fn get_step<'a>(
+        &'a self,
+        run_id: &'a str,
+        step_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Step>> {
+        Box::pin(async move {
+            let row = sqlx::query("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
+                .bind(run_id)
+                .bind(step_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?
+                .ok_or_else(|| WorldError::StepNotFound {
+                    run_id: run_id.to_string(),
+                    step_id: step_id.to_string(),
+                })?;
+            parse(&row.try_get::<String, _>("data").map_err(storage)?)
+        })
+    }
+
+    fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("SELECT data FROM steps WHERE run_id = ? ORDER BY step_id")
+                .bind(run_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(|row| parse(&row.try_get::<String, _>("data").map_err(storage)?))
+                .collect()
+        })
+    }
+
+    fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        Box::pin(async move {
+            let row = sqlx::query("SELECT data FROM hooks WHERE hook_id = ?")
+                .bind(hook_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?
+                .ok_or_else(|| WorldError::HookNotFound(hook_id.to_string()))?;
+            parse(&row.try_get::<String, _>("data").map_err(storage)?)
+        })
+    }
+
+    fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let mut conn = self.pool.acquire().await.map_err(storage)?;
+            self.active_token_owner(&mut conn, token, now)
+                .await?
+                .ok_or_else(|| WorldError::HookNotFound(token.to_string()))
+        })
+    }
+
+    fn list_hooks<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Hook>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("SELECT data FROM hooks WHERE run_id = ? ORDER BY hook_id")
+                .bind(run_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(|row| parse(&row.try_get::<String, _>("data").map_err(storage)?))
+                .collect()
+        })
+    }
+
+    fn list_waits<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Wait>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("SELECT data FROM waits WHERE run_id = ? ORDER BY wait_id")
+                .bind(run_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(|row| parse(&row.try_get::<String, _>("data").map_err(storage)?))
+                .collect()
+        })
+    }
+
+    fn stream_write<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            if let Ok(run) = Self::load_run(&mut *tx, run_id).await
+                && run.expired_at.is_some()
+            {
+                return Err(WorldError::StreamExpired {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                });
+            }
+            let row = sqlx::query(
+                "SELECT closed, chunk_count FROM streams WHERE run_id = ? AND name = ?",
+            )
+            .bind(run_id)
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let (closed, count) = match row {
+                Some(row) => (
+                    row.try_get::<i64, _>("closed").map_err(storage)? != 0,
+                    row.try_get::<i64, _>("chunk_count").map_err(storage)? as u64,
+                ),
+                None => (false, 0),
+            };
+            if closed {
+                return Err(WorldError::EntityConflict(format!(
+                    "Stream \"{name}\" of run \"{run_id}\" is closed"
+                )));
+            }
+            let first = count;
+            let mut index = count;
+            for chunk in &chunks {
+                sqlx::query(
+                    "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
+                )
+                .bind(run_id)
+                .bind(name)
+                .bind(index as i64)
+                .bind(chunk.as_ref())
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+                index += 1;
+            }
+            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+                .bind(run_id)
+                .bind(name)
+                .bind(index as i64)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            for i in first..index {
+                self.notify(StoreNotice::StreamChunk {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                    index: i,
+                });
+            }
+            Ok(first)
+        })
+    }
+
+    fn stream_close<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
+                .bind(run_id)
+                .bind(name)
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+            self.notify(StoreNotice::StreamClosed {
+                run_id: run_id.to_string(),
+                name: name.to_string(),
+            });
+            Ok(())
+        })
+    }
+
+    fn stream_info<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<StreamInfo>> {
+        Box::pin(async move {
+            if let Ok(run) = Self::load_run(&self.pool, run_id).await
+                && run.expired_at.is_some()
+            {
+                return Err(WorldError::StreamExpired {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                });
+            }
+            let row = sqlx::query(
+                "SELECT closed, chunk_count FROM streams WHERE run_id = ? AND name = ?",
+            )
+            .bind(run_id)
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage)?;
+            Ok(match row {
+                Some(row) => StreamInfo {
+                    tail_index: row.try_get::<i64, _>("chunk_count").map_err(storage)? - 1,
+                    done: row.try_get::<i64, _>("closed").map_err(storage)? != 0,
+                },
+                None => StreamInfo {
+                    tail_index: -1,
+                    done: false,
+                },
+            })
+        })
+    }
+
+    fn stream_chunks<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        start_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
+        Box::pin(async move {
+            let info = self.stream_info(run_id, name).await?;
+            let rows = sqlx::query("SELECT bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? ORDER BY idx LIMIT ?")
+                .bind(run_id)
+                .bind(name)
+                .bind(start_index as i64)
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            let chunks: Vec<Bytes> = rows
+                .iter()
+                .map(|row| {
+                    row.try_get::<Vec<u8>, _>("bytes")
+                        .map(Bytes::from)
+                        .map_err(storage)
+                })
+                .collect::<Result<_, _>>()?;
+            let total = (info.tail_index + 1) as u64;
+            Ok(StreamChunks {
+                done: info.done && start_index + limit as u64 >= total,
+                chunks,
+                start_index,
+            })
+        })
+    }
+
+    fn list_streams<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("SELECT name FROM streams WHERE run_id = ?")
+                .bind(run_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(|row| row.try_get::<String, _>("name").map_err(storage))
+                .collect()
+        })
+    }
+
+    fn claim_due_runs<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployment_id: Option<&'a str>,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let now_text = ts(now);
+            let rows = sqlx::query(
+                "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
+            )
+            .bind(&now_text)
+            .bind((limit * 4) as i64)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            let mut claimed = Vec::new();
+            for row in rows {
+                if claimed.len() >= limit {
+                    break;
+                }
+                let run_id: String = row.try_get("run_id").map_err(storage)?;
+                let run_deployment: String = row.try_get("deployment_id").map_err(storage)?;
+                if deployment_id.is_some_and(|id| run_deployment != id) {
+                    continue;
+                }
+                sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
+                    .bind(worker_id)
+                    .bind(ts(expires_at))
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                claimed.push(RunLease {
+                    run_id,
+                    worker_id: worker_id.to_string(),
+                    expires_at,
+                });
+            }
+            tx.commit().await.map_err(storage)?;
+            Ok(claimed)
+        })
+    }
+
+    fn claim_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let run = Self::load_run(&mut *tx, run_id).await?;
+            if run.is_terminal() || run.expired_at.is_some() {
+                return Ok(None);
+            }
+            let row =
+                sqlx::query("SELECT lease_worker, lease_expires_at FROM runs WHERE run_id = ?")
+                    .bind(run_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            let owner: Option<String> = row.try_get("lease_worker").map_err(storage)?;
+            let expires: Option<DateTime<Utc>> =
+                parse_opt_ts(row.try_get("lease_expires_at").map_err(storage)?)?;
+            if owner.as_deref().is_some_and(|o| o != worker_id) && expires.is_some_and(|e| e > now)
+            {
+                return Ok(None);
+            }
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
+                .bind(worker_id)
+                .bind(ts(expires_at))
+                .bind(run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            Ok(Some(RunLease {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                expires_at,
+            }))
+        })
+    }
+
+    fn renew_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(async move {
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            let result = sqlx::query("UPDATE runs SET lease_expires_at = ? WHERE run_id = ? AND lease_worker = ? AND lease_expires_at > ?")
+                .bind(ts(expires_at))
+                .bind(run_id)
+                .bind(worker_id)
+                .bind(ts(now))
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+            Ok(result.rows_affected() == 1)
+        })
+    }
+
+    fn release_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        wake_at: Option<DateTime<Utc>>,
+        seen_event_count: u64,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let Ok(run) = Self::load_run(&mut *tx, run_id).await else {
+                return Ok(());
+            };
+            // Events the worker never saw mean the run must run again right away.
+            let next_wake = if run.event_count > seen_event_count {
+                Some(now)
+            } else {
+                wake_at
+            };
+            sqlx::query("UPDATE runs SET lease_worker = NULL, lease_expires_at = NULL, wake_at = ?3 WHERE run_id = ?1 AND (lease_worker = ?2 OR lease_worker IS NULL)")
+                .bind(run_id)
+                .bind(worker_id)
+                .bind(opt_ts(next_wake))
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            if next_wake.is_some_and(|at| at <= now) {
+                self.notify(StoreNotice::RunDue {
+                    run_id: run_id.to_string(),
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn wake_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        at: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let result = sqlx::query("UPDATE runs SET wake_at = CASE WHEN wake_at IS NULL OR ?2 < wake_at THEN ?2 ELSE wake_at END WHERE run_id = ?1")
+                .bind(run_id)
+                .bind(ts(at))
+                .execute(&self.pool)
+                .await
+                .map_err(storage)?;
+            if result.rows_affected() == 0 {
+                return Err(WorldError::RunNotFound(run_id.to_string()));
+            }
+            self.notify(StoreNotice::RunDue {
+                run_id: run_id.to_string(),
+            });
+            Ok(())
+        })
+    }
+
+    fn purge_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(storage)?;
+            sqlx::query(
+                "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
+            )
+            .bind(ts(now))
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+            for table in [
+                "events",
+                "steps",
+                "waits",
+                "hooks",
+                "streams",
+                "stream_chunks",
+            ] {
+                sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
+                    .bind(run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            }
+            tx.commit().await.map_err(storage)?;
+            Ok(())
+        })
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
+        self.notices.subscribe()
+    }
+}

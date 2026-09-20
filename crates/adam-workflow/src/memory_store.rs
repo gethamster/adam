@@ -1,0 +1,844 @@
+//! In-memory [`WorldStore`] for tests and development. Every method holds one lock for its whole
+//! body, so each call is atomic.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use indexmap::IndexMap;
+use parking_lot::Mutex;
+use tokio::sync::broadcast;
+
+use crate::clock::{SharedClock, SystemClock};
+use crate::error::WorldError;
+use crate::ids::create_run_id;
+use crate::materialize::{EntityView, hook_is_active, materialize_append, materialize_run_created};
+use crate::model::*;
+use crate::store::*;
+
+#[derive(Clone, Debug)]
+struct StreamRecord {
+    chunks: Vec<Bytes>,
+    closed: bool,
+}
+
+#[derive(Debug)]
+struct RunRecord {
+    run: WorkflowRun,
+    events: Vec<Event>,
+    steps: IndexMap<String, Step>,
+    hook_ids: Vec<String>,
+    waits: IndexMap<String, Wait>,
+    wake_at: Option<DateTime<Utc>>,
+    lease: Option<(String, DateTime<Utc>)>,
+}
+
+#[derive(Default)]
+struct State {
+    runs: IndexMap<String, RunRecord>,
+    hooks: HashMap<String, Hook>,
+    streams: HashMap<(String, String), StreamRecord>,
+}
+
+/// The in-memory store.
+pub struct MemoryStore {
+    state: Mutex<State>,
+    notices: broadcast::Sender<StoreNotice>,
+    clock: SharedClock,
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::with_clock(Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(clock: SharedClock) -> Self {
+        let (notices, _) = broadcast::channel(4096);
+        Self {
+            state: Mutex::new(State::default()),
+            notices,
+            clock,
+        }
+    }
+
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self::new())
+    }
+
+    fn notify(&self, notice: StoreNotice) {
+        let _ = self.notices.send(notice);
+    }
+
+    /// Total events across all runs (diagnostics).
+    pub fn event_count(&self) -> usize {
+        self.state
+            .lock()
+            .runs
+            .values()
+            .map(|record| record.events.len())
+            .sum()
+    }
+}
+
+/// The event and touched entities one append produced.
+type AppendOutcome = (Event, Option<Step>, Option<Hook>, Option<Wait>);
+
+fn append_event(
+    state: &mut State,
+    run_id: &str,
+    request: CreateEvent,
+    now: DateTime<Utc>,
+) -> Result<AppendOutcome, WorldError> {
+    let record = state
+        .runs
+        .get(run_id)
+        .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+    let correlation = request.correlation_id.clone();
+    let view = EntityView {
+        run: record.run.clone(),
+        step: correlation
+            .as_ref()
+            .and_then(|id| record.steps.get(id).cloned()),
+        hook: correlation
+            .as_ref()
+            .and_then(|id| state.hooks.get(id).cloned()),
+        token_owner: match &request.data {
+            EventData::HookCreated { token, .. } => state
+                .hooks
+                .values()
+                .find(|candidate| {
+                    candidate.token == *token
+                        && hook_is_active(
+                            candidate,
+                            state.runs.get(&candidate.run_id).map(|r| &r.run),
+                            now,
+                        )
+                })
+                .cloned(),
+            _ => None,
+        },
+        wait: correlation
+            .as_ref()
+            .and_then(|id| record.waits.get(id).cloned()),
+        existing_resume_event: request.resume_id.as_ref().and_then(|resume_id| {
+            record
+                .events
+                .iter()
+                .find(|event| event.resume_id.as_deref() == Some(resume_id))
+                .cloned()
+        }),
+    };
+    let materialized = materialize_append(view, request, now)?;
+    if materialized.deduplicated {
+        return Ok((materialized.event, None, None, None));
+    }
+    let record = state.runs.get_mut(run_id).expect("run present");
+    record.run = materialized.run;
+    record.events.push(materialized.event.clone());
+    if let Some(step) = &materialized.step {
+        record.steps.insert(step.step_id.clone(), step.clone());
+    }
+    if let Some(wait) = &materialized.wait {
+        record.waits.insert(wait.wait_id.clone(), wait.clone());
+    }
+    if let Some(at) = materialized.wake_at {
+        record.wake_at = Some(record.wake_at.map_or(at, |current| current.min(at)));
+    }
+    if let Some(hook) = &materialized.hook {
+        if !state.hooks.contains_key(&hook.hook_id) {
+            state
+                .runs
+                .get_mut(run_id)
+                .expect("run present")
+                .hook_ids
+                .push(hook.hook_id.clone());
+        }
+        state.hooks.insert(hook.hook_id.clone(), hook.clone());
+    }
+    Ok((
+        materialized.event,
+        materialized.step,
+        materialized.hook,
+        materialized.wait,
+    ))
+}
+
+fn create_run(
+    state: &mut State,
+    request: &CreateEvent,
+    params: &CreateEventParams,
+    now: DateTime<Utc>,
+) -> Result<(Event, WorkflowRun), WorldError> {
+    let run_id = params.run_id.clone().unwrap_or_else(create_run_id);
+    if state.runs.contains_key(&run_id) {
+        return Err(WorldError::EntityConflict(format!(
+            "Workflow run \"{run_id}\" already exists"
+        )));
+    }
+    let (event, run) = materialize_run_created(request, run_id.clone(), now)?;
+    state.runs.insert(
+        run_id,
+        RunRecord {
+            run: run.clone(),
+            events: vec![event.clone()],
+            steps: IndexMap::new(),
+            hook_ids: Vec::new(),
+            waits: IndexMap::new(),
+            wake_at: Some(now),
+            lease: None,
+        },
+    );
+    Ok((event, run))
+}
+
+impl WorldStore for MemoryStore {
+    fn create_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let result = {
+                let mut state = self.state.lock();
+                match run_id {
+                    None => {
+                        let (event, run) = create_run(&mut state, &request, &params, now)?;
+                        EventResult {
+                            event,
+                            skipped: Vec::new(),
+                            run,
+                            step: None,
+                            hook: None,
+                            wait: None,
+                        }
+                    }
+                    Some(run_id) => {
+                        let (event, step, hook, wait) =
+                            append_event(&mut state, run_id, request, now)?;
+                        let record = state.runs.get(run_id).expect("run present");
+                        let skipped = match params.event_count {
+                            Some(count) if count + 1 < event.slot => record
+                                .events
+                                .iter()
+                                .filter(|e| e.slot > count && e.slot < event.slot)
+                                .cloned()
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        EventResult {
+                            event,
+                            skipped,
+                            run: record.run.clone(),
+                            step,
+                            hook,
+                            wait,
+                        }
+                    }
+                }
+            };
+            self.notify(StoreNotice::RunEvent {
+                run_id: result.run.run_id.clone(),
+                slot: result.event.slot,
+                event_type: result.event.event_type(),
+            });
+            if matches!(
+                result.event.event_type(),
+                EventType::RunCreated | EventType::HookReceived | EventType::RunCancelled
+            ) {
+                self.notify(StoreNotice::RunDue {
+                    run_id: result.run.run_id.clone(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    fn list_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            if record.run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            Ok(record
+                .events
+                .iter()
+                .filter(|event| event.slot > after_slot)
+                .take(limit)
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            if record.run.expired_at.is_some() {
+                return Err(WorldError::RunExpired(run_id.to_string()));
+            }
+            Ok(record.run.clone())
+        })
+    }
+
+    fn list_runs<'a>(
+        &'a self,
+        params: ListRunsParams,
+    ) -> BoxFuture<'a, StoreResult<Page<WorkflowRun>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let limit = if params.limit == 0 { 50 } else { params.limit };
+            let mut runs: Vec<&WorkflowRun> = state
+                .runs
+                .values()
+                .map(|record| &record.run)
+                .filter(|run| run.expired_at.is_none())
+                .filter(|run| {
+                    params
+                        .workflow_name
+                        .as_deref()
+                        .is_none_or(|name| run.workflow_name == name)
+                })
+                .filter(|run| params.status.is_none_or(|status| run.status == status))
+                .filter(|run| {
+                    params
+                        .deployment_id
+                        .as_deref()
+                        .is_none_or(|id| run.deployment_id == id)
+                })
+                .collect();
+            runs.sort_by(|a, b| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| b.run_id.cmp(&a.run_id))
+            });
+            let start = match &params.cursor {
+                Some(cursor) => runs
+                    .iter()
+                    .position(|run| &run.run_id == cursor)
+                    .map_or(runs.len(), |i| i + 1),
+                None => 0,
+            };
+            let page: Vec<WorkflowRun> = runs
+                .iter()
+                .skip(start)
+                .take(limit)
+                .map(|run| (*run).clone())
+                .collect();
+            let has_more = runs.len() > start + page.len();
+            Ok(Page {
+                cursor: if has_more {
+                    page.last().map(|run| run.run_id.clone())
+                } else {
+                    None
+                },
+                data: page,
+                has_more,
+            })
+        })
+    }
+
+    fn wait_for_terminal_status<'a>(
+        &'a self,
+        run_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        Box::pin(async move {
+            let mut notices = self.subscribe();
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                let run = self.get_run(run_id).await?;
+                if run.is_terminal() {
+                    return Ok(run);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => return self.get_run(run_id).await,
+                    notice = notices.recv() => {
+                        match notice {
+                            Ok(StoreNotice::RunEvent { run_id: id, .. }) if id == run_id => continue,
+                            Ok(_) => continue,
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => return self.get_run(run_id).await,
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn set_attributes<'a>(
+        &'a self,
+        run_id: &'a str,
+        changes: Vec<AttributeChange>,
+        allow_reserved: bool,
+    ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
+        Box::pin(async move {
+            let mut state = self.state.lock();
+            let record = state
+                .runs
+                .get_mut(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            let mut merged = record.run.attributes.clone();
+            apply_attribute_changes(&mut merged, &changes);
+            validate_attribute_changes(&changes, allow_reserved, merged.len())
+                .map_err(WorldError::InvalidRequest)?;
+            record.run.attributes = merged.clone();
+            record.run.updated_at = self.clock.now();
+            Ok(merged)
+        })
+    }
+
+    fn get_step<'a>(
+        &'a self,
+        run_id: &'a str,
+        step_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Step>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            record
+                .steps
+                .get(step_id)
+                .cloned()
+                .ok_or_else(|| WorldError::StepNotFound {
+                    run_id: run_id.to_string(),
+                    step_id: step_id.to_string(),
+                })
+        })
+    }
+
+    fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            Ok(record.steps.values().cloned().collect())
+        })
+    }
+
+    fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            state
+                .hooks
+                .get(hook_id)
+                .cloned()
+                .ok_or_else(|| WorldError::HookNotFound(hook_id.to_string()))
+        })
+    }
+
+    fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let state = self.state.lock();
+            state
+                .hooks
+                .values()
+                .find(|hook| {
+                    hook.token == token
+                        && hook_is_active(hook, state.runs.get(&hook.run_id).map(|r| &r.run), now)
+                })
+                .cloned()
+                .ok_or_else(|| WorldError::HookNotFound(token.to_string()))
+        })
+    }
+
+    fn list_hooks<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Hook>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            Ok(record
+                .hook_ids
+                .iter()
+                .filter_map(|id| state.hooks.get(id).cloned())
+                .collect())
+        })
+    }
+
+    fn list_waits<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Wait>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let record = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            Ok(record.waits.values().cloned().collect())
+        })
+    }
+
+    fn stream_write<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async move {
+            let (first, last) = {
+                let mut state = self.state.lock();
+                if let Some(record) = state.runs.get(run_id)
+                    && record.run.expired_at.is_some()
+                {
+                    return Err(WorldError::StreamExpired {
+                        run_id: run_id.to_string(),
+                        name: name.to_string(),
+                    });
+                }
+                let stream = state
+                    .streams
+                    .entry((run_id.to_string(), name.to_string()))
+                    .or_insert_with(|| StreamRecord {
+                        chunks: Vec::new(),
+                        closed: false,
+                    });
+                if stream.closed {
+                    return Err(WorldError::EntityConflict(format!(
+                        "Stream \"{name}\" of run \"{run_id}\" is closed"
+                    )));
+                }
+                let first = stream.chunks.len() as u64;
+                stream.chunks.extend(chunks);
+                (first, stream.chunks.len() as u64)
+            };
+            for index in first..last {
+                self.notify(StoreNotice::StreamChunk {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                    index,
+                });
+            }
+            Ok(first)
+        })
+    }
+
+    fn stream_close<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            {
+                let mut state = self.state.lock();
+                let stream = state
+                    .streams
+                    .entry((run_id.to_string(), name.to_string()))
+                    .or_insert_with(|| StreamRecord {
+                        chunks: Vec::new(),
+                        closed: false,
+                    });
+                stream.closed = true;
+            }
+            self.notify(StoreNotice::StreamClosed {
+                run_id: run_id.to_string(),
+                name: name.to_string(),
+            });
+            Ok(())
+        })
+    }
+
+    fn stream_info<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<StreamInfo>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            if let Some(record) = state.runs.get(run_id)
+                && record.run.expired_at.is_some()
+            {
+                return Err(WorldError::StreamExpired {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                });
+            }
+            Ok(
+                match state.streams.get(&(run_id.to_string(), name.to_string())) {
+                    Some(stream) => StreamInfo {
+                        tail_index: stream.chunks.len() as i64 - 1,
+                        done: stream.closed,
+                    },
+                    None => StreamInfo {
+                        tail_index: -1,
+                        done: false,
+                    },
+                },
+            )
+        })
+    }
+
+    fn stream_chunks<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        start_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            if let Some(record) = state.runs.get(run_id)
+                && record.run.expired_at.is_some()
+            {
+                return Err(WorldError::StreamExpired {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                });
+            }
+            Ok(
+                match state.streams.get(&(run_id.to_string(), name.to_string())) {
+                    Some(stream) => StreamChunks {
+                        chunks: stream
+                            .chunks
+                            .iter()
+                            .skip(start_index as usize)
+                            .take(limit)
+                            .cloned()
+                            .collect(),
+                        start_index,
+                        done: stream.closed && start_index as usize + limit >= stream.chunks.len(),
+                    },
+                    None => StreamChunks {
+                        chunks: Vec::new(),
+                        start_index,
+                        done: false,
+                    },
+                },
+            )
+        })
+    }
+
+    fn list_streams<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            Ok(state
+                .streams
+                .keys()
+                .filter(|(id, _)| id == run_id)
+                .map(|(_, name)| name.clone())
+                .collect())
+        })
+    }
+
+    fn claim_due_runs<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployment_id: Option<&'a str>,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
+        Box::pin(async move {
+            let mut state = self.state.lock();
+            let mut claimed = Vec::new();
+            for record in state.runs.values_mut() {
+                if claimed.len() >= limit {
+                    break;
+                }
+                if record.run.is_terminal() || record.run.expired_at.is_some() {
+                    continue;
+                }
+                if deployment_id.is_some_and(|id| record.run.deployment_id != id) {
+                    continue;
+                }
+                // Due when its wake time passed, or when a worker died holding it (a lapsed
+                // lease is a crashed attempt that must be recovered).
+                let lease_lapsed = record
+                    .lease
+                    .as_ref()
+                    .is_some_and(|(_, expires)| *expires <= now);
+                let woken = record.wake_at.is_some_and(|at| at <= now);
+                if record
+                    .lease
+                    .as_ref()
+                    .is_some_and(|(_, expires)| *expires > now)
+                {
+                    continue;
+                }
+                if !woken && !lease_lapsed {
+                    continue;
+                }
+                let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+                record.lease = Some((worker_id.to_string(), expires_at));
+                record.wake_at = None;
+                claimed.push(RunLease {
+                    run_id: record.run.run_id.clone(),
+                    worker_id: worker_id.to_string(),
+                    expires_at,
+                });
+            }
+            Ok(claimed)
+        })
+    }
+
+    fn claim_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
+        Box::pin(async move {
+            let mut state = self.state.lock();
+            let record = state
+                .runs
+                .get_mut(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            if record.run.is_terminal() || record.run.expired_at.is_some() {
+                return Ok(None);
+            }
+            if record
+                .lease
+                .as_ref()
+                .is_some_and(|(owner, expires)| owner != worker_id && *expires > now)
+            {
+                return Ok(None);
+            }
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            record.lease = Some((worker_id.to_string(), expires_at));
+            record.wake_at = None;
+            Ok(Some(RunLease {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                expires_at,
+            }))
+        })
+    }
+
+    fn renew_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(async move {
+            let mut state = self.state.lock();
+            let Some(record) = state.runs.get_mut(run_id) else {
+                return Ok(false);
+            };
+            match &mut record.lease {
+                Some((owner, expires)) if owner == worker_id && *expires > now => {
+                    *expires = now + chrono::Duration::milliseconds(lease_ms);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        })
+    }
+
+    fn release_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        wake_at: Option<DateTime<Utc>>,
+        seen_event_count: u64,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let due = {
+                let mut state = self.state.lock();
+                let Some(record) = state.runs.get_mut(run_id) else {
+                    return Ok(());
+                };
+                if record
+                    .lease
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == worker_id)
+                {
+                    record.lease = None;
+                }
+                // Events the worker never saw mean the run must run again right away.
+                record.wake_at = if record.run.event_count > seen_event_count {
+                    Some(now)
+                } else {
+                    wake_at
+                };
+                record.wake_at.is_some_and(|at| at <= now)
+            };
+            if due {
+                self.notify(StoreNotice::RunDue {
+                    run_id: run_id.to_string(),
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn wake_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        at: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            {
+                let mut state = self.state.lock();
+                let record = state
+                    .runs
+                    .get_mut(run_id)
+                    .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+                record.wake_at = Some(record.wake_at.map_or(at, |current| current.min(at)));
+            }
+            self.notify(StoreNotice::RunDue {
+                run_id: run_id.to_string(),
+            });
+            Ok(())
+        })
+    }
+
+    fn purge_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let mut state = self.state.lock();
+            let Some(record) = state.runs.get_mut(run_id) else {
+                return Ok(());
+            };
+            record.run.expired_at = Some(now);
+            record.run.input = serde_json::Value::Null;
+            record.run.output = None;
+            record.events.clear();
+            record.steps.clear();
+            record.waits.clear();
+            let hook_ids = std::mem::take(&mut record.hook_ids);
+            for id in hook_ids {
+                state.hooks.remove(&id);
+            }
+            state.streams.retain(|(id, _), _| id != run_id);
+            Ok(())
+        })
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
+        self.notices.subscribe()
+    }
+}
