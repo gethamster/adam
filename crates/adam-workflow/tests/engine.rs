@@ -389,12 +389,9 @@ async fn hook_tokens_conflict_across_active_runs_and_free_after_completion() {
                     token: Some(input["token"].as_str().unwrap().to_string()),
                     ..Default::default()
                 });
-                match hook.get_conflict().await? {
-                    Some(owner) => {
-                        let next = hook.next().await;
-                        return Ok(json!({"conflict": owner, "next_is_conflict": next.as_ref().err().is_some_and(|e| e.is_hook_conflict())}));
-                    }
-                    None => {}
+                if let Some(owner) = hook.get_conflict().await? {
+                    let next = hook.next().await;
+                    return Ok(json!({"conflict": owner, "next_is_conflict": next.as_ref().err().is_some_and(|e| e.is_hook_conflict())}));
                 }
                 let payload = hook.next().await?;
                 Ok(json!({"payload": payload}))
