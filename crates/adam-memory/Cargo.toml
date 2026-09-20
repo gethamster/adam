@@ -1,0 +1,31 @@
+[package]
+name = "adam-memory"
+description = "Memory providers: define_memory/MemoryProvider consumption, MemoryDocumentBackend (in-memory/lazy/fs/sqlite/object_store), the bounded memory file format v1 and its save_memory/remove_memory tools, memory operation instrumentation shapes, and the memory lifecycle dispatchers over adam-context::ContextContainer (packages/eve/src/public/memory/*, the memory-lifecycle slice of context/memory-lifecycle.ts, context/memory-event-lifecycle.ts)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sqlx.workspace = true
+object_store.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tempfile = "3"
