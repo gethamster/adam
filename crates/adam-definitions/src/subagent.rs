@@ -101,6 +101,17 @@ pub enum RemoteAgentUrl {
     Resolver(Arc<dyn Fn() -> BoxFuture<'static, Result<String, BoxError>> + Send + Sync>),
 }
 
+impl From<&str> for RemoteAgentUrl {
+    fn from(value: &str) -> Self {
+        RemoteAgentUrl::Static(value.to_string())
+    }
+}
+impl From<String> for RemoteAgentUrl {
+    fn from(value: String) -> Self {
+        RemoteAgentUrl::Static(value)
+    }
+}
+
 impl RemoteAgentUrl {
     pub fn static_url(&self) -> Option<&str> {
         match self {

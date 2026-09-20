@@ -194,6 +194,36 @@ impl From<&str> for AgentModel {
         AgentModel::Static(StaticModel::Id(value.to_string()))
     }
 }
+impl From<String> for AgentModel {
+    fn from(value: String) -> Self {
+        AgentModel::Static(StaticModel::Id(value))
+    }
+}
+impl From<StaticModel> for AgentModel {
+    fn from(value: StaticModel) -> Self {
+        AgentModel::Static(value)
+    }
+}
+impl From<ModelInstance> for AgentModel {
+    fn from(value: ModelInstance) -> Self {
+        AgentModel::Static(StaticModel::Instance(value))
+    }
+}
+impl From<Arc<DynamicDefinition<DynamicModelResult>>> for AgentModel {
+    fn from(value: Arc<DynamicDefinition<DynamicModelResult>>) -> Self {
+        AgentModel::Dynamic(value)
+    }
+}
+impl From<DynamicDefinition<DynamicModelResult>> for AgentModel {
+    fn from(value: DynamicDefinition<DynamicModelResult>) -> Self {
+        AgentModel::Dynamic(Arc::new(value))
+    }
+}
+impl From<ModelInstance> for StaticModel {
+    fn from(value: ModelInstance) -> Self {
+        StaticModel::Instance(value)
+    }
+}
 
 /// Conversation compaction configuration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

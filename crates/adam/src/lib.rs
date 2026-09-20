@@ -1,0 +1,42 @@
+//! `adam`: the facade crate an agent depends on.
+//!
+//! An agent crate authors its slots under `agent/` with the macros re-exported here
+//! (`adam::agent!`, `#[adam::tool]`, ...), links them with `adam_build::agent()` in `build.rs`,
+//! and starts with `adam::main!()`. This crate re-exports the definition types, the framework
+//! tools, model helpers and the binary entry point.
+#![allow(clippy::disallowed_methods)]
+// `CompileAgentFailure` is the compiler's own error type; callers see it once per process.
+#![allow(clippy::result_large_err)]
+
+#[doc(hidden)]
+pub mod __private;
+pub mod approval;
+pub mod channels;
+pub mod compile;
+pub mod entry;
+pub mod link;
+pub mod models;
+
+pub use adam_context as context;
+pub use adam_definitions::*;
+pub use adam_macros::*;
+pub use adam_model as model;
+pub use adam_protocol::{False, JsonObject, JsonValue, Limit, ModelMessage, UserContent};
+pub use adam_tools as tools;
+pub use adam_tools::web_search;
+
+/// Everything an agent crate typically needs in scope.
+pub mod prelude {
+    pub use crate::{
+        AgentDefinition, AgentModel, Approval, Export, InstructionsDefinition, JsonObject,
+        JsonValue, Reasoning, ScheduleDefinition, SkillDefinition, ToolContext, ToolDefinition,
+        ToolError, WorkflowToolContext,
+    };
+    pub use adam_macros::*;
+    pub use schemars::JsonSchema;
+    pub use serde::{Deserialize, Serialize};
+}
+
+pub use schemars;
+pub use serde;
+pub use serde_json;

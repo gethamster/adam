@@ -11,12 +11,18 @@ pub struct LinkedManifest {
     pub discovery_json: &'static str,
     /// The generated module map source, kept verbatim so compile metadata can hash and republish it.
     pub module_map_source: &'static str,
+    /// Crate name → package root for every extension crate the agent depends on, so the
+    /// compile step can resolve `extensions/<ns>.rs` mounts without invoking cargo.
+    pub packages: &'static [(&'static str, &'static str)],
     /// Root node first, then every local subagent node (recursively) in discovery order.
     pub nodes: &'static [LinkedNode],
 }
 
 /// One agent node (the root or a local subagent directory).
 pub struct LinkedNode {
+    /// Absolute path of this node's authored root at build time (`<agent_root>` for the root
+    /// node, `<agent_root>/subagents/<id>` for a local subagent package).
+    pub root: &'static str,
     /// Agent-root-relative logical path of the node directory (`""` for the root,
     /// `subagents/researcher` for a child).
     pub logical_path: &'static str,

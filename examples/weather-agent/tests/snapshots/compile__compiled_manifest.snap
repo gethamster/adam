@@ -1,0 +1,2361 @@
+---
+source: examples/weather-agent/tests/compile.rs
+assertion_line: 25
+expression: normalized
+---
+{
+  "agentRoot": "<app>/agent",
+  "appRoot": "<app>",
+  "bindings": {
+    "eve:defaults:sandbox.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "sandbox.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50",
+        "semanticRevision": "eve:default-sandbox:v1"
+      },
+      "logicalPath": "sandbox.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/bash.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/bash.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/bash.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/read_file.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/read_file.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/read_file.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/write_file.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/write_file.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/write_file.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/todo.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/todo.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/todo.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/web_fetch.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/web_fetch.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/web_fetch.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/load_skill.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/load_skill.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/load_skill.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/connection_search.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/connection_search.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/connection_search.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:defaults:tools/ask_question.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/ask_question.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/ask_question.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/task_cancel.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/task_cancel.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/task_cancel.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/web_search.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/web_search.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/web_search.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:root-defaults:tools/agent.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/agent.rs",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/agent.rs",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:root-defaults:channels/eve.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "channels/eve.rs",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "channels/eve.rs",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "eve:root-defaults:channels/home.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "channels/home.rs",
+        "registryId": "eve:root-defaults",
+        "revision": "adam@0.1.0:compiled-manifest-v50"
+      },
+      "logicalPath": "channels/home.rs",
+      "owner": {
+        "feature": "eve:root-defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "agent.rs": {
+      "backing": {
+        "externalDependencies": [],
+        "kind": "filesystem",
+        "sourcePath": "<app>/agent/agent.rs"
+      },
+      "logicalPath": "agent.rs",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "hooks/audit.rs": {
+      "backing": {
+        "externalDependencies": [],
+        "kind": "filesystem",
+        "sourcePath": "<app>/agent/hooks/audit.rs"
+      },
+      "logicalPath": "hooks/audit.rs",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    },
+    "tools/get_weather.rs": {
+      "backing": {
+        "externalDependencies": [],
+        "kind": "filesystem",
+        "sourcePath": "<app>/agent/tools/get_weather.rs"
+      },
+      "logicalPath": "tools/get_weather.rs",
+      "owner": {
+        "kind": "application"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": true
+      }
+    }
+  },
+  "channelRoutes": {
+    "effective": [
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/health",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/info",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/cancel",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/compact",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/clear",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/reset",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:sessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/callback/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/task-input/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "eve"
+      },
+      {
+        "kind": "channel",
+        "name": "home",
+        "logicalPath": "channels/home.rs",
+        "method": "GET",
+        "urlPath": "/",
+        "sourceId": "eve:root-defaults:channels/home.rs",
+        "sourceKind": "module",
+        "adapterKind": "home"
+      },
+      {
+        "kind": "channel",
+        "name": "home",
+        "logicalPath": "channels/home.rs",
+        "method": "HEAD",
+        "urlPath": "/",
+        "sourceId": "eve:root-defaults:channels/home.rs",
+        "sourceKind": "module",
+        "adapterKind": "home"
+      }
+    ],
+    "preflight": [],
+    "shadowed": []
+  },
+  "connections": [],
+  "dynamicConnections": [],
+  "diagnosticsSummary": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "sourceComposition": {
+    "entries": [
+      {
+        "kind": "shadowed",
+        "source": {
+          "backing": {
+            "kind": "programmatic",
+            "moduleId": "agent.rs",
+            "registryId": "eve:defaults",
+            "revision": "adam@0.1.0:compiled-manifest-v50"
+          },
+          "form": "direct",
+          "layer": "framework-default",
+          "logicalPath": "agent.rs",
+          "owner": {
+            "feature": "eve:defaults",
+            "kind": "framework"
+          },
+          "sourceId": "eve:defaults:agent.rs"
+        },
+        "winnerSourceId": "agent.rs"
+      }
+    ]
+  },
+  "dynamicInstructions": [],
+  "dynamicSkills": [],
+  "dynamicTools": [
+    {
+      "eventNames": [
+        "step.started"
+      ],
+      "logicalPath": "tools/connection_search.rs",
+      "slug": "connection_search",
+      "sourceId": "eve:defaults:tools/connection_search.rs",
+      "sourceKind": "module"
+    }
+  ],
+  "extensionMounts": [],
+  "hooks": [
+    {
+      "eventNames": [
+        "turn.completed"
+      ],
+      "logicalPath": "hooks/audit.rs",
+      "slug": "audit",
+      "sourceId": "hooks/audit.rs",
+      "sourceKind": "module"
+    }
+  ],
+  "memories": [],
+  "instructions": [
+    {
+      "name": "instructions",
+      "logicalPath": "instructions.md",
+      "owner": {
+        "kind": "application"
+      },
+      "content": "You are a concise weather assistant. Use the get_weather tool for current conditions.\n",
+      "role": "system",
+      "sourceId": "instructions.md",
+      "sourceKind": "markdown"
+    }
+  ],
+  "remoteAgents": [],
+  "sandbox": {
+    "logicalPath": "sandbox.rs",
+    "sourceHash": "eae6a7d7d54bba9fc9e3011a004c70aaf6d359a89858f02e218573f29a588af1",
+    "sourceId": "eve:defaults:sandbox.rs",
+    "sourceKind": "module"
+  },
+  "sandboxWorkspaces": [],
+  "schedules": [
+    {
+      "cron": "0 9 * * 1",
+      "hasRun": false,
+      "logicalPath": "schedules/weekly.md",
+      "name": "weekly",
+      "sourceId": "schedules/weekly.md",
+      "sourceKind": "markdown",
+      "markdown": "Send the weekly outlook for the default city.",
+      "owner": {
+        "kind": "application"
+      }
+    }
+  ],
+  "skills": [
+    {
+      "description": "How to produce a three-day forecast summary.",
+      "logicalPath": "skills/forecasting/SKILL.md",
+      "owner": {
+        "kind": "application"
+      },
+      "markdown": "# Forecasting\n\nSummarize highs, lows and precipitation chance per day.\n",
+      "name": "forecasting",
+      "rootPath": "<app>/agent/skills/forecasting",
+      "skillId": "forecasting",
+      "skillFilePath": "<app>/agent/skills/forecasting/SKILL.md",
+      "sourceId": "skills/forecasting/SKILL.md",
+      "sourceKind": "skill-package"
+    }
+  ],
+  "tools": [
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Execute a shell command in the shared workspace environment.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "description": "The shell command to execute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/bash.rs",
+      "name": "bash",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "exitCode": {
+            "type": "number"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "exitCode",
+          "stderr",
+          "stdout",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/bash.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "description": "The absolute path to the file to read. A leading $HOME is supported.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum number of lines to return. Defaults to 2000.",
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "description": "1-based line number to start from. Defaults to 1.",
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "filePath"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/read_file.rs",
+      "name": "read_file",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "nextOffset": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "path": {
+            "type": "string"
+          },
+          "totalLines": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "path",
+          "totalLines",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/read_file.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the read_file tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "description": "Complete replacement file contents.",
+            "type": "string"
+          },
+          "filePath": {
+            "description": "The absolute path to the file to write. A leading $HOME is supported.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "filePath"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/write_file.rs",
+      "name": "write_file",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "existed": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "existed",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/write_file.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Use this tool to create and manage a structured task list for the current session.\nThis helps you track progress, organize complex tasks, and demonstrate thoroughness.\n\nWhen to use:\n- Complex multistep tasks requiring 3 or more distinct steps\n- When the user provides multiple tasks or a numbered list\n- After receiving new instructions, to capture requirements\n- After completing a task, to mark it complete and add follow-ups\n\nWhen NOT to use:\n- Single, straightforward tasks that need no tracking\n- Purely conversational or informational requests\n\nUsage:\n- Call with `todos` to replace the entire list (full replacement write)\n- Call without `todos` to read the current list\n- Both return the full current list with status counts\n- Mark tasks in_progress when you start, completed when done\n- Only have ONE task in_progress at a time",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "todos": {
+            "description": "The updated todo list. Omit to read the current list without modifying it.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "description": "Brief description of the task.",
+                  "type": "string"
+                },
+                "priority": {
+                  "description": "Priority level of the task.",
+                  "type": "string",
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "status": {
+                  "description": "Current status of the task.",
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed",
+                    "cancelled"
+                  ]
+                }
+              },
+              "required": [
+                "content",
+                "priority",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/todo.rs",
+      "name": "todo",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "counts": {
+            "type": "object",
+            "properties": {
+              "cancelled": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "completed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "in_progress": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pending": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "cancelled",
+              "completed",
+              "in_progress",
+              "pending",
+              "total"
+            ],
+            "additionalProperties": false
+          },
+          "todos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "description": "Brief description of the task.",
+                  "type": "string"
+                },
+                "priority": {
+                  "description": "Priority level of the task.",
+                  "type": "string",
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "status": {
+                  "description": "Current status of the task.",
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed",
+                    "cancelled"
+                  ]
+                }
+              },
+              "required": [
+                "content",
+                "priority",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "counts",
+          "todos"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/todo.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Fetch a webpage and return its content in the requested format. Use this to retrieve and analyze content from URLs.\n\nUsage notes:\n- The URL must be a fully-formed valid URL starting with https://\n- HTML responses are automatically converted to markdown or plain text based on the requested format\n- Format options: \"markdown\" (default), \"text\", or \"html\"\n- Default timeout is 30 seconds (max 120 seconds)\n- Maximum response size is 5 MB; content is further capped at the shared tool-output budget (50 KB / 2000 lines)\n- This tool is read-only and does not modify any files",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "description": "The format to return the content in (text, markdown, or html). HTML responses are automatically converted to the requested format. Defaults to \"markdown\".",
+            "type": "string",
+            "enum": [
+              "markdown",
+              "text",
+              "html"
+            ]
+          },
+          "timeout": {
+            "description": "Optional timeout in seconds. Defaults to 30, max 120.",
+            "type": "number"
+          },
+          "url": {
+            "description": "The fully-formed URL to fetch content from. Must start with https://.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/web_fetch.rs",
+      "name": "web_fetch",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "contentType",
+          "truncated",
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/web_fetch.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "presentation": "load-skill",
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Load the full instructions for one available skill by name or id. Use this tool when the request clearly matches a listed skill description or when the user explicitly asks for that skill. Loading adds the skill instructions to the current turn. Choose the \"skill\" value from the Available skills block.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "skill": {
+            "description": "Available skill name or id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/load_skill.rs",
+      "name": "load_skill",
+      "outputSchema": {
+        "type": "string"
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/load_skill.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [
+          "requires-request-input"
+        ],
+        "handling": {
+          "kind": "request-input",
+          "request": "question"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Ask the user a question and wait for their response before continuing. Use this when you need clarification or a choice from the user.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "allowFreeform": {
+            "description": "Whether the user may answer with freeform text instead of selecting one of the provided options.",
+            "type": "boolean"
+          },
+          "options": {
+            "description": "Selectable answer options to present to the user.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "description": "Optional additional context for this option.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stable identifier for the option.",
+                  "type": "string"
+                },
+                "label": {
+                  "description": "User-facing label for the option.",
+                  "type": "string"
+                },
+                "style": {
+                  "description": "Visual treatment hint for the option.",
+                  "type": "string",
+                  "enum": [
+                    "primary",
+                    "danger",
+                    "default"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "prompt": {
+            "description": "The prompt to present to the user.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/ask_question.rs",
+      "name": "ask_question",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "optionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "answered",
+              "ignored"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/ask_question.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [
+          "root-session"
+        ],
+        "handling": {
+          "action": "task-cancel",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Request cooperative cancellation of one or more background tasks. Cancellation is final: a task that finishes after you cancel it stays cancelled. Cancelling an already-finished task changes nothing.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "taskIds": {
+            "description": "Task ids from earlier subagent task receipts.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "taskIds"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/task_cancel.rs",
+      "name": "task_cancel",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "inputRequests": {
+                  "type": "array",
+                  "items": {}
+                },
+                "lastOutput": {
+                  "type": "object",
+                  "properties": {
+                    "data": {},
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "result",
+                        "error"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "additionalProperties": false
+                },
+                "metadata": {
+                  "type": "object",
+                  "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "local",
+                        "remote"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "working",
+                    "input_required",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "taskId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "metadata",
+                "status",
+                "taskId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/task_cancel.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "handling": {
+          "kind": "provider-tool",
+          "provider": "exa"
+        }
+      },
+      "description": "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": null,
+      "logicalPath": "tools/web_search.rs",
+      "name": "web_search",
+      "sourceId": "eve:defaults:tools/web_search.rs",
+      "sourceKind": "module",
+      "requiresApproval": false
+    },
+    {
+      "behavior": {
+        "availability": [
+          "root-session"
+        ],
+        "handling": {
+          "action": "self-agent",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "task",
+          "suspend": "none"
+        }
+      },
+      "description": "Delegate a focused subtask to a copy of yourself, or continue or steer a previous delegation with `agentId`. Use it to isolate complex work or split a large task into independent pieces. Issue multiple `agent` calls in one response to run a small fixed set in parallel. A new child has fresh history and state but shares your tools and sandbox, so include essential context in `message` and give parallel writers non-overlapping scopes. This call starts a background task and returns a task receipt immediately.",
+      "execution": "background",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentId": {
+            "description": "The id of an existing agent from the <agents> list or a task receipt. A message to a busy agent steers it: its previous task is cancelled and the updated work runs in the same child session. Omit this field (or pass null or an empty string) to start a new agent.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "description": "The message to send to the subagent. Provide all context the subagent needs to complete the task; the subagent does not see the parent's history.",
+            "type": "string"
+          },
+          "outputSchema": {
+            "description": "Only provide a non-empty JSON Schema when the caller explicitly requests structured output; otherwise omit this field. The subagent must match a provided schema, and that structured output becomes the tool result.",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "logicalPath": "tools/agent.rs",
+      "name": "agent",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "const": "working"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "status",
+          "taskId"
+        ],
+        "additionalProperties": false
+      },
+      "requiresApproval": false,
+      "sourceId": "eve:root-defaults:tools/agent.rs",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Look up the current weather for a city.",
+      "hasExecute": true,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "description": "City to look up.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Temperature unit; defaults to celsius.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "logicalPath": "tools/get_weather.rs",
+      "name": "get_weather",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "temperature": {
+            "type": "number",
+            "format": "double"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city",
+          "temperature",
+          "unit",
+          "condition"
+        ]
+      },
+      "requiresApproval": true,
+      "sourceId": "tools/get_weather.rs",
+      "sourceKind": "module"
+    }
+  ],
+  "workspaceResourceRoot": {
+    "contentHash": "a07ae3d13b0810a7c95f7cdc6116bc5e318c99cd30fef6d2e22440f181308d8b",
+    "logicalPath": "workspace-resources/__root__",
+    "rootEntries": []
+  },
+  "config": {
+    "compaction": {},
+    "description": "Answers weather questions and forecasts.",
+    "experimental": {
+      "workflow": {
+        "modelCallsPerStep": 1,
+        "retention": "default"
+      }
+    },
+    "name": "weather-agent",
+    "reasoning": "medium",
+    "limits": {
+      "maxInputTokensPerSession": false,
+      "sessionTimeoutMs": 3600000
+    },
+    "source": {
+      "sourceKind": "module",
+      "logicalPath": "agent.rs",
+      "sourceId": "agent.rs"
+    },
+    "model": {
+      "id": "anthropic/claude-sonnet-5",
+      "routing": {
+        "kind": "gateway",
+        "target": "anthropic"
+      },
+      "contextWindowTokens": 1000000,
+      "maxOutputTokens": 128000
+    }
+  },
+  "kind": "eve-agent-compiled-manifest",
+  "subagents": [
+    {
+      "backing": {
+        "kind": "resource",
+        "sourcePath": "<app>/agent/subagents/researcher"
+      },
+      "entryPath": "<app>/agent/subagents/researcher",
+      "logicalPath": "subagents/researcher",
+      "name": "researcher",
+      "nodeId": "subagents/researcher",
+      "owner": {
+        "kind": "application"
+      },
+      "parentNodeId": "__root__",
+      "rootPath": "<app>/agent/subagents/researcher",
+      "sourceId": "subagents/researcher",
+      "sourceKind": "module",
+      "agent": {
+        "agentRoot": "<app>/agent/subagents/researcher",
+        "appRoot": "<app>",
+        "bindings": {
+          "eve:defaults:sandbox.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "sandbox.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50",
+              "semanticRevision": "eve:default-sandbox:v1"
+            },
+            "logicalPath": "sandbox.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/bash.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/bash.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/bash.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/read_file.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/read_file.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/read_file.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/write_file.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/write_file.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/write_file.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/todo.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/todo.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/todo.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/web_fetch.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/web_fetch.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/web_fetch.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/load_skill.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/load_skill.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/load_skill.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/connection_search.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/connection_search.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/connection_search.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": true
+            }
+          },
+          "eve:defaults:tools/ask_question.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/ask_question.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/ask_question.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          },
+          "eve:defaults:tools/task_cancel.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/task_cancel.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/task_cancel.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          },
+          "eve:defaults:tools/web_search.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/web_search.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@0.1.0:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/web_search.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          },
+          "agent.rs": {
+            "backing": {
+              "externalDependencies": [],
+              "kind": "filesystem",
+              "sourcePath": "<app>/agent/subagents/researcher/agent.rs"
+            },
+            "logicalPath": "agent.rs",
+            "owner": {
+              "kind": "application"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          }
+        },
+        "channelRoutes": {
+          "effective": [],
+          "preflight": [],
+          "shadowed": []
+        },
+        "connections": [],
+        "dynamicConnections": [],
+        "diagnosticsSummary": {
+          "errors": 0,
+          "warnings": 0
+        },
+        "sourceComposition": {
+          "entries": [
+            {
+              "kind": "shadowed",
+              "source": {
+                "backing": {
+                  "kind": "programmatic",
+                  "moduleId": "agent.rs",
+                  "registryId": "eve:defaults",
+                  "revision": "adam@0.1.0:compiled-manifest-v50"
+                },
+                "form": "direct",
+                "layer": "framework-default",
+                "logicalPath": "agent.rs",
+                "owner": {
+                  "feature": "eve:defaults",
+                  "kind": "framework"
+                },
+                "sourceId": "eve:defaults:agent.rs"
+              },
+              "winnerSourceId": "agent.rs"
+            }
+          ]
+        },
+        "dynamicInstructions": [],
+        "dynamicSkills": [],
+        "dynamicTools": [
+          {
+            "eventNames": [
+              "step.started"
+            ],
+            "logicalPath": "tools/connection_search.rs",
+            "slug": "connection_search",
+            "sourceId": "eve:defaults:tools/connection_search.rs",
+            "sourceKind": "module"
+          }
+        ],
+        "extensionMounts": [],
+        "hooks": [],
+        "memories": [],
+        "instructions": [
+          {
+            "name": "instructions",
+            "logicalPath": "instructions.md",
+            "owner": {
+              "kind": "application"
+            },
+            "content": "Research climate data thoroughly and cite sources.\n",
+            "role": "system",
+            "sourceId": "instructions.md",
+            "sourceKind": "markdown"
+          }
+        ],
+        "remoteAgents": [],
+        "sandbox": {
+          "logicalPath": "sandbox.rs",
+          "sourceHash": "eae6a7d7d54bba9fc9e3011a004c70aaf6d359a89858f02e218573f29a588af1",
+          "sourceId": "eve:defaults:sandbox.rs",
+          "sourceKind": "module"
+        },
+        "sandboxWorkspaces": [],
+        "schedules": [],
+        "skills": [],
+        "tools": [
+          {
+            "behavior": {
+              "availability": [],
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Execute a shell command in the shared workspace environment.",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "description": "The shell command to execute.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/bash.rs",
+            "name": "bash",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "exitCode": {
+                  "type": "number"
+                },
+                "stderr": {
+                  "type": "string"
+                },
+                "stdout": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "exitCode",
+                "stderr",
+                "stdout",
+                "truncated"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/bash.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "filePath": {
+                  "description": "The absolute path to the file to read. A leading $HOME is supported.",
+                  "type": "string"
+                },
+                "limit": {
+                  "description": "Maximum number of lines to return. Defaults to 2000.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "offset": {
+                  "description": "1-based line number to start from. Defaults to 1.",
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "filePath"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/read_file.rs",
+            "name": "read_file",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "nextOffset": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "path": {
+                  "type": "string"
+                },
+                "totalLines": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "content",
+                "path",
+                "totalLines",
+                "truncated"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/read_file.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the read_file tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "description": "Complete replacement file contents.",
+                  "type": "string"
+                },
+                "filePath": {
+                  "description": "The absolute path to the file to write. A leading $HOME is supported.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "content",
+                "filePath"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/write_file.rs",
+            "name": "write_file",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "existed": {
+                  "type": "boolean"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "existed",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/write_file.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Use this tool to create and manage a structured task list for the current session.\nThis helps you track progress, organize complex tasks, and demonstrate thoroughness.\n\nWhen to use:\n- Complex multistep tasks requiring 3 or more distinct steps\n- When the user provides multiple tasks or a numbered list\n- After receiving new instructions, to capture requirements\n- After completing a task, to mark it complete and add follow-ups\n\nWhen NOT to use:\n- Single, straightforward tasks that need no tracking\n- Purely conversational or informational requests\n\nUsage:\n- Call with `todos` to replace the entire list (full replacement write)\n- Call without `todos` to read the current list\n- Both return the full current list with status counts\n- Mark tasks in_progress when you start, completed when done\n- Only have ONE task in_progress at a time",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "todos": {
+                  "description": "The updated todo list. Omit to read the current list without modifying it.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "content": {
+                        "description": "Brief description of the task.",
+                        "type": "string"
+                      },
+                      "priority": {
+                        "description": "Priority level of the task.",
+                        "type": "string",
+                        "enum": [
+                          "high",
+                          "medium",
+                          "low"
+                        ]
+                      },
+                      "status": {
+                        "description": "Current status of the task.",
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "in_progress",
+                          "completed",
+                          "cancelled"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "content",
+                      "priority",
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/todo.rs",
+            "name": "todo",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "counts": {
+                  "type": "object",
+                  "properties": {
+                    "cancelled": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "completed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "in_progress": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "pending": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "cancelled",
+                    "completed",
+                    "in_progress",
+                    "pending",
+                    "total"
+                  ],
+                  "additionalProperties": false
+                },
+                "todos": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "content": {
+                        "description": "Brief description of the task.",
+                        "type": "string"
+                      },
+                      "priority": {
+                        "description": "Priority level of the task.",
+                        "type": "string",
+                        "enum": [
+                          "high",
+                          "medium",
+                          "low"
+                        ]
+                      },
+                      "status": {
+                        "description": "Current status of the task.",
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "in_progress",
+                          "completed",
+                          "cancelled"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "content",
+                      "priority",
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "counts",
+                "todos"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/todo.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Fetch a webpage and return its content in the requested format. Use this to retrieve and analyze content from URLs.\n\nUsage notes:\n- The URL must be a fully-formed valid URL starting with https://\n- HTML responses are automatically converted to markdown or plain text based on the requested format\n- Format options: \"markdown\" (default), \"text\", or \"html\"\n- Default timeout is 30 seconds (max 120 seconds)\n- Maximum response size is 5 MB; content is further capped at the shared tool-output budget (50 KB / 2000 lines)\n- This tool is read-only and does not modify any files",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "description": "The format to return the content in (text, markdown, or html). HTML responses are automatically converted to the requested format. Defaults to \"markdown\".",
+                  "type": "string",
+                  "enum": [
+                    "markdown",
+                    "text",
+                    "html"
+                  ]
+                },
+                "timeout": {
+                  "description": "Optional timeout in seconds. Defaults to 30, max 120.",
+                  "type": "number"
+                },
+                "url": {
+                  "description": "The fully-formed URL to fetch content from. Must start with https://.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/web_fetch.rs",
+            "name": "web_fetch",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "content",
+                "contentType",
+                "truncated",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/web_fetch.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "presentation": "load-skill",
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Load the full instructions for one available skill by name or id. Use this tool when the request clearly matches a listed skill description or when the user explicitly asks for that skill. Loading adds the skill instructions to the current turn. Choose the \"skill\" value from the Available skills block.",
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "skill": {
+                  "description": "Available skill name or id.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "skill"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/load_skill.rs",
+            "name": "load_skill",
+            "outputSchema": {
+              "type": "string"
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/load_skill.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [
+                "requires-request-input"
+              ],
+              "handling": {
+                "kind": "request-input",
+                "request": "question"
+              },
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Ask the user a question and wait for their response before continuing. Use this when you need clarification or a choice from the user.",
+            "hasExecute": false,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "allowFreeform": {
+                  "description": "Whether the user may answer with freeform text instead of selecting one of the provided options.",
+                  "type": "boolean"
+                },
+                "options": {
+                  "description": "Selectable answer options to present to the user.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "description": {
+                        "description": "Optional additional context for this option.",
+                        "type": "string"
+                      },
+                      "id": {
+                        "description": "Stable identifier for the option.",
+                        "type": "string"
+                      },
+                      "label": {
+                        "description": "User-facing label for the option.",
+                        "type": "string"
+                      },
+                      "style": {
+                        "description": "Visual treatment hint for the option.",
+                        "type": "string",
+                        "enum": [
+                          "primary",
+                          "danger",
+                          "default"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "prompt": {
+                  "description": "The prompt to present to the user.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "prompt"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/ask_question.rs",
+            "name": "ask_question",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "optionId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "answered",
+                    "ignored"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/ask_question.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [
+                "root-session"
+              ],
+              "handling": {
+                "action": "task-cancel",
+                "kind": "dispatch"
+              },
+              "shape": {
+                "lifetime": "step",
+                "suspend": "none"
+              }
+            },
+            "description": "Request cooperative cancellation of one or more background tasks. Cancellation is final: a task that finishes after you cancel it stays cancelled. Cancelling an already-finished task changes nothing.",
+            "hasExecute": false,
+            "hasModelOutputProjection": false,
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "taskIds": {
+                  "description": "Task ids from earlier subagent task receipts.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "taskIds"
+              ],
+              "additionalProperties": false
+            },
+            "logicalPath": "tools/task_cancel.rs",
+            "name": "task_cancel",
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "inputRequests": {
+                        "type": "array",
+                        "items": {}
+                      },
+                      "lastOutput": {
+                        "type": "object",
+                        "properties": {
+                          "data": {},
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "result",
+                              "error"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "metadata": {
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "local",
+                              "remote"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "working",
+                          "input_required",
+                          "completed",
+                          "failed",
+                          "cancelled"
+                        ]
+                      },
+                      "taskId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "metadata",
+                      "status",
+                      "taskId"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "tasks"
+              ],
+              "additionalProperties": false
+            },
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/task_cancel.rs",
+            "sourceKind": "module"
+          },
+          {
+            "behavior": {
+              "availability": [],
+              "handling": {
+                "kind": "provider-tool",
+                "provider": "exa"
+              }
+            },
+            "description": "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.",
+            "hasExecute": false,
+            "hasModelOutputProjection": false,
+            "inputSchema": null,
+            "logicalPath": "tools/web_search.rs",
+            "name": "web_search",
+            "sourceId": "eve:defaults:tools/web_search.rs",
+            "sourceKind": "module",
+            "requiresApproval": false
+          }
+        ],
+        "workspaceResourceRoot": {
+          "logicalPath": "workspace-resources/subagents/researcher",
+          "rootEntries": []
+        },
+        "config": {
+          "compaction": {},
+          "description": "Researches climate data for a region.",
+          "name": "researcher",
+          "source": {
+            "sourceKind": "module",
+            "logicalPath": "agent.rs",
+            "sourceId": "agent.rs"
+          },
+          "model": {
+            "id": "openai/gpt-5.6",
+            "routing": {
+              "kind": "gateway",
+              "target": "openai"
+            },
+            "contextWindowTokens": 400000,
+            "maxOutputTokens": 128000
+          }
+        }
+      },
+      "description": "Researches climate data for a region."
+    }
+  ],
+  "version": 50
+}

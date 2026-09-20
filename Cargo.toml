@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "xtask", "examples/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,10 @@ adam-context = { path = "crates/adam-context" }
 adam-workflow = { path = "crates/adam-workflow" }
 adam-model = { path = "crates/adam-model" }
 adam-tools = { path = "crates/adam-tools" }
+adam-macros = { path = "crates/adam-macros" }
+adam-build = { path = "crates/adam-build" }
+adam = { path = "crates/adam" }
+adam-source-change = { path = "crates/adam-source-change" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -53,6 +57,11 @@ futures = "0.3"
 async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "macros"] }
+
+# proc macros and source editing
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+quote = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # testing
 insta = { version = "1", features = ["json", "yaml"] }

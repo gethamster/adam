@@ -14,7 +14,7 @@ use crate::memory::MemoryDefinition;
 use crate::sandbox::SandboxDefinition;
 use crate::schedule::ScheduleDefinition;
 use crate::skill::{DynamicSkillResult, SkillDefinition};
-use crate::subagent::SubagentExport;
+use crate::subagent::{RemoteAgentDefinition, SubagentExport};
 use crate::tool::{DynamicToolResult, ToolDefinition, WebSearchProvider};
 
 /// What a slot module's `__adam_default()` returns. The slot directory decides which variants are
@@ -43,6 +43,56 @@ pub enum Export {
     Extension(Arc<MountedExtension>),
     Instrumentation(Arc<dyn InstrumentationExport>),
     DisabledInstrumentation,
+}
+
+macro_rules! export_from {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl From<$ty> for Export {
+                fn from(value: $ty) -> Self {
+                    Export::$variant(Arc::new(value))
+                }
+            }
+            impl From<Arc<$ty>> for Export {
+                fn from(value: Arc<$ty>) -> Self {
+                    Export::$variant(value)
+                }
+            }
+        )*
+    };
+}
+
+export_from! {
+    AgentDefinition => Agent,
+    ToolDefinition => Tool,
+    ScheduleDefinition => Schedule,
+    SkillDefinition => Skill,
+    InstructionsDefinition => Instructions,
+    HookDefinition => Hook,
+    MemoryDefinition => Memory,
+    SandboxDefinition => Sandbox,
+    ConnectionDefinition => Connection,
+    MountedExtension => Extension,
+    DynamicDefinition<DynamicToolResult> => DynamicTools,
+    DynamicDefinition<DynamicSkillResult> => DynamicSkills,
+    DynamicDefinition<DynamicInstructionsResult> => DynamicInstructions,
+    DynamicDefinition<DynamicConnectionResult> => DynamicConnections,
+}
+
+impl From<SubagentExport> for Export {
+    fn from(value: SubagentExport) -> Self {
+        Export::Subagent(value)
+    }
+}
+impl From<WebSearchProvider> for Export {
+    fn from(value: WebSearchProvider) -> Self {
+        Export::WebSearch(value)
+    }
+}
+impl From<RemoteAgentDefinition> for Export {
+    fn from(value: RemoteAgentDefinition) -> Self {
+        Export::Subagent(SubagentExport::Remote(Arc::new(value)))
+    }
 }
 
 impl Export {

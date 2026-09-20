@@ -1,0 +1,20 @@
+[package]
+name = "weather-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+anyhow = "1"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

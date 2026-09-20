@@ -15,6 +15,7 @@ const PURE_CRATES: &[&str] = &[
     "adam-tasks",
     "adam-context",
     "adam-macros",
+    "adam-build",
     "adam-source-change",
     "adam-protocol",
     "adam-catalog",

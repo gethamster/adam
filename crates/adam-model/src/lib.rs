@@ -14,6 +14,7 @@
 // classify failures; boxing it would push that cost into every provider client instead.
 #![allow(clippy::result_large_err)]
 
+pub mod approval;
 pub mod auto;
 pub mod bootstrap;
 pub mod catalog;
@@ -31,6 +32,7 @@ pub mod types;
 pub mod usage;
 pub mod web_search;
 
+pub use approval::{AutoApprovalOptions, always, auto as auto_approval, never, once};
 pub use auto::*;
 pub use bootstrap::*;
 pub use catalog::*;

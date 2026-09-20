@@ -1,0 +1,261 @@
+//! Build-script support for adam crates.
+//!
+//! An agent crate's `build.rs` calls [`agent`]; an extension crate's calls [`extension`]. Both run
+//! `adam-discover` over the authored tree (pure filesystem scanning, no authored code executes)
+//! and generate a Rust source file into `OUT_DIR`:
+//!
+//! - `adam_modules.rs` (agents): a `#[path]` module tree for every slot file plus
+//!   `static ADAM_MANIFEST: adam::LinkedManifest` with markdown, skill packages and the sandbox
+//!   workspace embedded via `include_str!`/`include_bytes!`. `adam::main!()` includes it.
+//! - `adam_extension.rs` (extensions): the same tree plus `pub static PACKAGE: adam::ExtensionPackage`,
+//!   included by `adam::extension!()`. The build script also publishes `cargo:root=<crate dir>`
+//!   and `cargo:crate=<crate name>` (the crate must declare a `links` key) so consuming agents can
+//!   resolve `extensions/<ns>.rs` mounts.
+//!
+//! Discovery diagnostics surface as `cargo:warning=` lines; errors fail the build with eve's
+//! wording.
+
+mod codegen;
+mod idents;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use adam_discover::DiscoverContext;
+use adam_discover::diagnostics::{DiscoverDiagnostic, DiscoverDiagnosticSeverity};
+use adam_discover::discover_agent::{DiscoverAgentInput, DiscoverRole, discover_agent};
+use adam_discover::module_grammar::ModuleGrammar;
+use adam_discover::package_manifest::PackageManifest;
+use adam_discover::project::resolve_discovery_project;
+use adam_discover::project_source::DiskProjectSource;
+
+pub use codegen::{GeneratedSource, generate_agent_source, generate_extension_source};
+
+/// Options for [`agent_with`] / [`extension_with`].
+#[derive(Clone, Debug, Default)]
+pub struct BuildOptions {
+    /// The crate directory; defaults to `CARGO_MANIFEST_DIR`.
+    pub manifest_dir: Option<PathBuf>,
+    /// Where to write the generated source; defaults to `OUT_DIR`.
+    pub out_dir: Option<PathBuf>,
+    /// Extension packages (crate identifier → package root) in addition to the ones published
+    /// by dependency build scripts.
+    pub packages: BTreeMap<String, String>,
+    /// Suppress `cargo:` directives (for tests outside a build script).
+    pub quiet: bool,
+}
+
+#[derive(Debug)]
+pub struct BuildError(pub String);
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+/// Links the agent crate under `CARGO_MANIFEST_DIR`. Panics with the discovery report on failure
+/// so cargo prints it.
+pub fn agent() {
+    if let Err(error) = agent_with(BuildOptions::default()) {
+        panic!("{error}");
+    }
+}
+
+/// Links the extension crate under `CARGO_MANIFEST_DIR`.
+pub fn extension() {
+    if let Err(error) = extension_with(BuildOptions::default()) {
+        panic!("{error}");
+    }
+}
+
+fn env_path(name: &str) -> Result<PathBuf, BuildError> {
+    std::env::var_os(name).map(PathBuf::from).ok_or_else(|| {
+        BuildError(format!(
+            "{name} is not set; call adam_build from a build script"
+        ))
+    })
+}
+
+/// Extension packages published by dependency build scripts (`cargo:root=` + `cargo:crate=`).
+pub fn dependency_packages() -> BTreeMap<String, String> {
+    let mut packages = BTreeMap::new();
+    let vars: Vec<(String, String)> = std::env::vars().collect();
+    for (name, value) in &vars {
+        let Some(links) = name
+            .strip_prefix("DEP_")
+            .and_then(|rest| rest.strip_suffix("_ROOT"))
+        else {
+            continue;
+        };
+        let crate_name = vars
+            .iter()
+            .find(|(candidate, _)| candidate.as_str() == format!("DEP_{links}_CRATE"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| links.to_ascii_lowercase());
+        packages.insert(crate_name.replace('-', "_"), value.clone());
+        packages.insert(crate_name.clone(), value.clone());
+    }
+    packages
+}
+
+fn emit(quiet: bool, line: &str) {
+    if !quiet {
+        println!("{line}");
+    }
+}
+
+/// Runs discovery and writes `adam_modules.rs`.
+pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
+    let manifest_dir = match &options.manifest_dir {
+        Some(dir) => dir.clone(),
+        None => env_path("CARGO_MANIFEST_DIR")?,
+    };
+    let out_dir = match &options.out_dir {
+        Some(dir) => dir.clone(),
+        None => env_path("OUT_DIR")?,
+    };
+    let mut packages = dependency_packages();
+    packages.extend(options.packages.clone());
+    let grammar = ModuleGrammar::rust_with_packages(packages.clone());
+    let source = DiskProjectSource;
+    let cx = DiscoverContext::new(&source, &grammar);
+    let start = manifest_dir.to_string_lossy().into_owned();
+    let project =
+        resolve_discovery_project(cx, &start).map_err(|error| BuildError(error.to_string()))?;
+    let result = discover_agent(
+        DiscoverAgentInput::new(&project.agent_root, &project.app_root)
+            .source(&source)
+            .grammar(&grammar)
+            .role(DiscoverRole::Agent),
+    )
+    .map_err(|error| BuildError(error.to_string()))?;
+    report_diagnostics(&result.diagnostics, options.quiet)?;
+    let generated = generate_agent_source(&result.manifest, &packages).map_err(BuildError)?;
+    let target = out_dir.join("adam_modules.rs");
+    std::fs::write(&target, &generated.source)
+        .map_err(|error| BuildError(format!("cannot write {}: {error}", target.display())))?;
+    emit(
+        options.quiet,
+        &format!("cargo:rerun-if-changed={}", project.agent_root),
+    );
+    emit(
+        options.quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("Cargo.toml").display()
+        ),
+    );
+    for root in packages.values() {
+        emit(options.quiet, &format!("cargo:rerun-if-changed={root}"));
+    }
+    for path in &generated.watched_paths {
+        emit(options.quiet, &format!("cargo:rerun-if-changed={path}"));
+    }
+    Ok(generated)
+}
+
+/// Runs discovery over the extension's source root and writes `adam_extension.rs`.
+pub fn extension_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
+    let manifest_dir = match &options.manifest_dir {
+        Some(dir) => dir.clone(),
+        None => env_path("CARGO_MANIFEST_DIR")?,
+    };
+    let out_dir = match &options.out_dir {
+        Some(dir) => dir.clone(),
+        None => env_path("OUT_DIR")?,
+    };
+    let grammar = ModuleGrammar::rust_with_packages(options.packages.clone());
+    let cargo_toml = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
+        .map_err(|error| BuildError(format!("cannot read Cargo.toml: {error}")))?;
+    let package = PackageManifest::parse(&grammar, &cargo_toml).map_err(BuildError)?;
+    let package_name = package
+        .name()
+        .ok_or_else(|| BuildError("Cargo.toml has no [package] name".into()))?
+        .to_string();
+    let roots = package.extension_roots().ok_or_else(|| {
+        BuildError(
+            "extension crates declare their roots under [package.metadata.adam.extension] (source = \"agent\", dist = \"dist\")".into(),
+        )
+    })?;
+    let source_root = manifest_dir.join(roots.source.as_deref().unwrap_or("agent"));
+    let source = DiskProjectSource;
+    let source_root_text = source_root.to_string_lossy().into_owned();
+    let manifest_dir_text = manifest_dir.to_string_lossy().into_owned();
+    let result = discover_agent(
+        DiscoverAgentInput::new(&source_root_text, &manifest_dir_text)
+            .source(&source)
+            .grammar(&grammar)
+            .role(DiscoverRole::Extension),
+    )
+    .map_err(|error| BuildError(error.to_string()))?;
+    report_diagnostics(&result.diagnostics, options.quiet)?;
+    let config_schema = read_optional(&manifest_dir.join("adam-extension.schema.json"));
+    let generated =
+        generate_extension_source(&result.manifest, &package_name, config_schema.as_deref())
+            .map_err(BuildError)?;
+    let target = out_dir.join("adam_extension.rs");
+    std::fs::write(&target, &generated.source)
+        .map_err(|error| BuildError(format!("cannot write {}: {error}", target.display())))?;
+    emit(
+        options.quiet,
+        &format!("cargo:rerun-if-changed={}", source_root.display()),
+    );
+    emit(
+        options.quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("Cargo.toml").display()
+        ),
+    );
+    emit(
+        options.quiet,
+        &format!("cargo:root={}", manifest_dir.display()),
+    );
+    emit(options.quiet, &format!("cargo:crate={package_name}"));
+    Ok(generated)
+}
+
+fn read_optional(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+fn report_diagnostics(diagnostics: &[DiscoverDiagnostic], quiet: bool) -> Result<(), BuildError> {
+    let errors: Vec<&DiscoverDiagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.severity == DiscoverDiagnosticSeverity::Error)
+        .collect();
+    let warnings = diagnostics
+        .iter()
+        .filter(|d| d.severity == DiscoverDiagnosticSeverity::Warning)
+        .count();
+    for warning in diagnostics
+        .iter()
+        .filter(|d| d.severity == DiscoverDiagnosticSeverity::Warning)
+    {
+        emit(
+            quiet,
+            &format!("cargo:warning=[{}] {}", warning.code, warning.message),
+        );
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let mut lines = vec![format!(
+        "Discovery failed with {} error(s) and {} warning(s).",
+        errors.len(),
+        warnings
+    )];
+    lines.push("Discovery diagnostics:".to_string());
+    for diagnostic in diagnostics {
+        let severity = match diagnostic.severity {
+            DiscoverDiagnosticSeverity::Error => "Error",
+            DiscoverDiagnosticSeverity::Warning => "Warning",
+        };
+        lines.push(format!("- {severity}: {}", diagnostic.message));
+        lines.push(format!("  source: {}", diagnostic.source_path));
+    }
+    Err(BuildError(lines.join("\n")))
+}
