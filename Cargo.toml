@@ -39,11 +39,14 @@ adam-channel-linear = { path = "crates/adam-channel-linear" }
 adam-runtime = { path = "crates/adam-runtime" }
 adam-harness = { path = "crates/adam-harness" }
 adam-instrumentation = { path = "crates/adam-instrumentation" }
+adam-instrumentation-runtime = { path = "crates/adam-instrumentation-runtime" }
 adam-tracing = { path = "crates/adam-tracing" }
 adam-host = { path = "crates/adam-host" }
 adam-session = { path = "crates/adam-session" }
 adam-client = { path = "crates/adam-client" }
 adam-acp = { path = "crates/adam-acp" }
+adam-acp-buzz = { path = "crates/adam-acp-buzz" }
+adam-axum = { path = "crates/adam-axum" }
 adam-sandbox = { path = "crates/adam-sandbox" }
 adam-sandbox-docker = { path = "crates/adam-sandbox-docker" }
 adam-sandbox-process = { path = "crates/adam-sandbox-process" }
@@ -146,7 +149,7 @@ minijinja = "2"
 
 # adam-setup: OS credential store, ssh deploy driver
 keyring = "4"
-russh = "0.63"
+russh = { version = "0.63", default-features = false, features = ["ring", "flate2", "rsa"] }
 dirs = "6"
 
 # tui (adam-tui)

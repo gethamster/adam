@@ -189,6 +189,37 @@ pub mod mock {
         pub output_tokens: Option<u64>,
     }
 
+    /// Appends one JSON line describing `request` to [`crate::serve::MOCK_CAPTURE_ENV`], when
+    /// set. Best-effort: a test seam never fails a real server over a missing/unwritable path.
+    fn append_mock_capture(model_name: &str, request: &adam_model::mock::MockModelRequest) {
+        let Some(path) = std::env::var(crate::serve::MOCK_CAPTURE_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        else {
+            return;
+        };
+        let line = serde_json::json!({
+            "model": model_name,
+            "messages": request
+                .messages
+                .iter()
+                .map(|message| serde_json::json!({
+                    "role": message.role,
+                    "text": message.text,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            && let Ok(serialized) = serde_json::to_string(&line)
+        {
+            let _ = writeln!(file, "{serialized}");
+        }
+    }
+
     /// A mock model that answers the Nth model call of a session with the Nth scripted reply,
     /// repeating the last one once the script runs out.
     ///
@@ -199,7 +230,9 @@ pub mod mock {
     /// before this one — one per user turn, plus one per tool result fed back in.
     pub fn scripted_model(name: &str, replies: Vec<ScriptedReply>) -> MockModel {
         let replies = Arc::new(replies);
+        let model_name = name.to_string();
         MockModel::respond(move |request| {
+            append_mock_capture(&model_name, &request);
             let index = request
                 .user_message_count
                 .saturating_sub(1)

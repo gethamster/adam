@@ -23,6 +23,7 @@ pub use adam_context as context;
 pub use adam_definitions::*;
 pub use adam_host as host;
 pub use adam_macros::*;
+pub use adam_memory as memory;
 pub use adam_model as model;
 pub use adam_protocol::{False, JsonObject, JsonValue, Limit, ModelMessage, UserContent};
 pub use adam_runtime as runtime;

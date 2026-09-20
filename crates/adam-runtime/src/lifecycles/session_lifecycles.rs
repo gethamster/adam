@@ -54,8 +54,10 @@ use crate::lifecycles::memory_event_lifecycle::{
     DispatchMemoryLifecycleEventInput, dispatch_memory_lifecycle_stream_event,
     to_memory_definitions, with_owned_context,
 };
+use crate::lifecycles::memory_tool_lifecycle::create_memory_tool_dynamic_resolver;
 use crate::lifecycles::resolve_context::active_channel_kind;
 use crate::model::RuntimeModelResolutionScope;
+use crate::types::ResolvedDynamicToolResolver;
 
 /// Inputs to [`SessionLifecycles::new`].
 pub struct SessionLifecyclesInput {
@@ -85,6 +87,11 @@ pub struct SessionLifecycles {
     prepared_tool_lowering: Option<PreparedToolLoweringFn>,
     memories: Vec<MemoryResolvedDefinition>,
     memory_instrumentation: Option<Arc<dyn MemoryInstrumentation>>,
+    /// The agent's authored dynamic tool resolvers, plus one synthetic `turn.started` resolver
+    /// per memory slot that advertises its provider's `tools()` (`createMemoryToolDynamicDefinition`
+    /// in `context/memory-tools.ts`, compiled in eve as a `tools/<slot>.ts` module per memory
+    /// definition — see `memory_tool_lifecycle`).
+    dynamic_tool_resolvers: Vec<ResolvedDynamicToolResolver>,
 }
 
 impl std::fmt::Debug for SessionLifecycles {
@@ -105,6 +112,13 @@ impl SessionLifecycles {
             input.connection_registry,
         );
         let memories = to_memory_definitions(&agent.memories);
+        let mut dynamic_tool_resolvers = agent.dynamic_tool_resolvers.clone();
+        dynamic_tool_resolvers.extend(
+            agent
+                .memories
+                .iter()
+                .map(create_memory_tool_dynamic_resolver),
+        );
         SessionLifecycles {
             turn_agent: input.turn_agent,
             catalog: input.catalog,
@@ -114,6 +128,7 @@ impl SessionLifecycles {
             prepared_tool_lowering: input.prepared_tool_lowering,
             memories,
             memory_instrumentation: input.memory_instrumentation,
+            dynamic_tool_resolvers,
             bundle: input.bundle,
         }
     }
@@ -204,7 +219,7 @@ impl SessionLifecycles {
 
         dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
             ctx,
-            resolvers: &self.bundle.resolved_agent().dynamic_tool_resolvers,
+            resolvers: &self.dynamic_tool_resolvers,
             event,
             messages: &lifecycle_messages,
             channel_kind: channel_kind.clone(),
@@ -257,7 +272,7 @@ impl SessionLifecycles {
         let channel_kind = active_channel_kind(ctx);
         rebind_missing_compiled_dynamic_tool_callbacks(DispatchDynamicToolEventInput {
             ctx,
-            resolvers: &self.bundle.resolved_agent().dynamic_tool_resolvers,
+            resolvers: &self.dynamic_tool_resolvers,
             event,
             messages,
             channel_kind,
@@ -277,7 +292,7 @@ impl SessionLifecycles {
         let body = StreamEventBody::SessionStarted(event.clone());
         refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
             ctx,
-            resolvers: &self.bundle.resolved_agent().dynamic_tool_resolvers,
+            resolvers: &self.dynamic_tool_resolvers,
             event: &body,
             messages,
             runtime_revision: &self.runtime_revision,
@@ -318,7 +333,7 @@ impl SessionLifecycles {
     /// `resolveStepDynamicTools`: converts persisted step metadata before an approval policy
     /// reads it, resolving the step's dynamic tools once per step coordinate.
     pub fn resolve_step_dynamic_tools_fn(&self) -> adam_harness::types::ResolveStepDynamicToolsFn {
-        let resolvers = self.bundle.resolved_agent().dynamic_tool_resolvers.clone();
+        let resolvers = self.dynamic_tool_resolvers.clone();
         Arc::new(move |input: ResolveStepDynamicToolsInput| {
             let resolvers = resolvers.clone();
             Box::pin(async move {

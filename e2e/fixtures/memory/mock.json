@@ -1,0 +1,14 @@
+{
+  "memory": [
+    { "text": "Hello! I can remember things for you." },
+    {
+      "toolCalls": [
+        {
+          "name": "profile__save_memory",
+          "input": { "text": "The user's favorite color is teal." }
+        }
+      ]
+    },
+    { "text": "Saved that for next time." }
+  ]
+}

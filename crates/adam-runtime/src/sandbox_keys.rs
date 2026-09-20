@@ -1,11 +1,14 @@
 //! Sandbox template and session key derivation (`runtime/sandbox/keys.ts`).
 
 use adam_compiler::artifacts::{CompileMetadata, GENERATOR_VERSION};
+use adam_compiler::manifest::CompiledWorkspaceResourceRoot;
 use sha2::{Digest, Sha256};
 
+use crate::BoxError;
 use crate::artifacts_source::RuntimeCompiledArtifactsSource;
 use crate::loaders::load_compile_metadata;
 use crate::runtime_session::RuntimeSession;
+use crate::types::ResolvedSandboxDefinition;
 
 /// Template keys include this version for sandbox runtime contract changes not captured by
 /// source or resource hashes. Version 7 writes static skill seed files to `$HOME/.agents/skills`.
@@ -24,6 +27,38 @@ pub enum RuntimeSandboxTemplatePlan {
     },
     /// Only workspace content is seeded.
     WorkspaceContent { content_hash: Option<String> },
+}
+
+/// Chooses the template strategy for one resolved sandbox definition
+/// (`runtime/sandbox/template-plan.ts` `createRuntimeSandboxTemplatePlan`).
+pub fn create_runtime_sandbox_template_plan(
+    definition: &ResolvedSandboxDefinition,
+    workspace_resource_root: &CompiledWorkspaceResourceRoot,
+) -> Result<RuntimeSandboxTemplatePlan, BoxError> {
+    if definition.bootstrap.is_some() {
+        let Some(source_hash) = definition.source_hash.clone() else {
+            return Err(format!(
+                "Sandbox \"{}\" defines bootstrap() but has no compiled sourceHash.",
+                definition.source.logical_path
+            )
+            .into());
+        };
+        return Ok(RuntimeSandboxTemplatePlan::Bootstrap {
+            content_hash: workspace_resource_root.content_hash.clone(),
+            revalidation_key: definition.revalidation_key.clone(),
+            source_hash,
+        });
+    }
+
+    if workspace_resource_root.content_hash.is_none()
+        && workspace_resource_root.root_entries.is_empty()
+    {
+        return Ok(RuntimeSandboxTemplatePlan::None);
+    }
+
+    Ok(RuntimeSandboxTemplatePlan::WorkspaceContent {
+        content_hash: workspace_resource_root.content_hash.clone(),
+    })
 }
 
 /// Input for deriving the stable runtime keys for one sandbox definition.
@@ -255,5 +290,88 @@ mod tests {
             &RuntimeSandboxTemplatePlan::None,
         );
         assert_eq!(none, None);
+    }
+
+    fn sandbox_definition(bootstrap: bool, source_hash: Option<&str>) -> ResolvedSandboxDefinition {
+        ResolvedSandboxDefinition {
+            backend: None,
+            bootstrap: if bootstrap {
+                Some(std::sync::Arc::new(|_ctx| {
+                    Box::pin(async { Ok(()) })
+                        as adam_definitions::BoxFuture<'static, Result<(), BoxError>>
+                }))
+            } else {
+                None
+            },
+            on_session: None,
+            description: None,
+            inherits_parent: false,
+            revalidation_key: None,
+            source_hash: source_hash.map(str::to_string),
+            source: adam_definitions::source_ref::ModuleSourceRef::new("sandbox", "sandbox.rs"),
+        }
+    }
+
+    fn workspace_root(
+        content_hash: Option<&str>,
+        root_entries: &[&str],
+    ) -> CompiledWorkspaceResourceRoot {
+        CompiledWorkspaceResourceRoot {
+            content_hash: content_hash.map(str::to_string),
+            logical_path: "workspace-resources/__root__".to_string(),
+            root_entries: root_entries.iter().map(|entry| entry.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn template_plan_is_none_without_bootstrap_or_workspace_content() {
+        let plan = create_runtime_sandbox_template_plan(
+            &sandbox_definition(false, None),
+            &workspace_root(None, &[]),
+        )
+        .unwrap();
+        assert_eq!(plan, RuntimeSandboxTemplatePlan::None);
+    }
+
+    #[test]
+    fn template_plan_is_workspace_content_without_bootstrap() {
+        let plan = create_runtime_sandbox_template_plan(
+            &sandbox_definition(false, None),
+            &workspace_root(Some("hash1"), &["README.md"]),
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            RuntimeSandboxTemplatePlan::WorkspaceContent {
+                content_hash: Some("hash1".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn template_plan_is_bootstrap_when_defined() {
+        let plan = create_runtime_sandbox_template_plan(
+            &sandbox_definition(true, Some("src-hash")),
+            &workspace_root(Some("hash1"), &["README.md"]),
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            RuntimeSandboxTemplatePlan::Bootstrap {
+                content_hash: Some("hash1".to_string()),
+                revalidation_key: None,
+                source_hash: "src-hash".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn template_plan_errors_when_bootstrap_has_no_source_hash() {
+        let error = create_runtime_sandbox_template_plan(
+            &sandbox_definition(true, None),
+            &workspace_root(None, &[]),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("bootstrap()"));
     }
 }
