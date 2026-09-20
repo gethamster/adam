@@ -1,0 +1,6 @@
+---
+source: crates/adam-channel-twilio/src/twiml.rs
+assertion_line: 266
+expression: body
+---
+<Response><Gather input="speech" action="https://example.com/eve/v1/twilio/voice/transcription" language="en-US" profanityFilter="false" speechModel="phone_call" speechTimeout="2" timeout="5" hints="yes,no"><Say voice="Polly.Joanna-Neural" language="en-US">How can I help?</Say></Gather></Response>

@@ -1,0 +1,6 @@
+---
+source: crates/adam-channel-twilio/src/twiml.rs
+assertion_line: 249
+expression: body
+---
+<Response><Gather input="speech" action="https://example.com/eve/v1/twilio/voice/transcription" speechTimeout="auto"><Say>Please say your message after the tone.</Say></Gather></Response>

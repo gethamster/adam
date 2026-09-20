@@ -1,0 +1,6 @@
+---
+source: crates/adam-channel-twilio/src/twiml.rs
+assertion_line: 279
+expression: say
+---
+<Response><Say>Thanks. I&apos;ll follow up by text.</Say></Response>

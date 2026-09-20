@@ -1,0 +1,34 @@
+[package]
+name = "adam-channel-telegram"
+description = "The Telegram Bot API channel: secret-token webhook verification, Bot API client, inline-keyboard HITL, forum topics, attachments, and live activity edits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+http = "1"
+url = "2"
+subtle = "2"
+parking_lot.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"

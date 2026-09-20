@@ -1,0 +1,41 @@
+[package]
+name = "adam-channel-twilio"
+description = "Twilio channel: HMAC-SHA1 request signature verification, SMS/voice TwiML routes, the REST client for outbound messages, and audience/turn policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-catalog.workspace = true
+adam-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+http = "1"
+url = "2"
+sha2.workspace = true
+hex.workspace = true
+hmac = "0.12"
+sha1 = "0.10"
+base64 = "0.22"
+bytes.workspace = true
+subtle = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+insta.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+async-trait.workspace = true

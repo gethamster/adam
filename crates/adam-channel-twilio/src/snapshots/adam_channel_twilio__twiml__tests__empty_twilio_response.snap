@@ -1,0 +1,6 @@
+---
+source: crates/adam-channel-twilio/src/twiml.rs
+assertion_line: 272
+expression: empty
+---
+<Response></Response>

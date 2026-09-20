@@ -1,0 +1,36 @@
+[package]
+name = "adam-channel-discord"
+description = "The Discord channel: ed25519 interaction verification, application commands, message components for HITL, and the REST client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+http = "1"
+url = "2"
+hex.workspace = true
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+base64 = "0.22"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+rand_core = { version = "0.6", features = ["getrandom"] }
