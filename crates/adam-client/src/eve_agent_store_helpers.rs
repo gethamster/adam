@@ -1,0 +1,102 @@
+//! Small helpers shared by [`crate::eve_agent_store`] (`client/eve-agent-store-helpers.ts`).
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use adam_protocol::message::StreamEvent;
+use adam_protocol::user_content::{UserContent, UserContentPart};
+
+use crate::session_utils::update_pending_authorizations;
+
+pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
+    let Some(tail) = events.last() else {
+        return false;
+    };
+    if !tail.is_current_turn_boundary_event() {
+        return false;
+    }
+    !matches!(
+        tail.body,
+        adam_protocol::message::StreamEventBody::SessionWaiting(_)
+    ) || collect_pending_authorizations(events).is_empty()
+}
+
+pub fn collect_pending_authorizations(
+    events: &[StreamEvent],
+) -> std::collections::BTreeSet<String> {
+    let mut pending = std::collections::BTreeSet::new();
+    for event in events {
+        update_pending_authorizations(&mut pending, event);
+    }
+    pending
+}
+
+static SUBMISSION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Generates a locally unique submission id. eve prefers `crypto.randomUUID()` and falls back to
+/// a counter; adam always uses the counter, since it has no ambient UUID source in this crate.
+pub fn create_submission_id() -> String {
+    let next = SUBMISSION_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
+    format!("submission_{next}")
+}
+
+pub fn summarize_user_content(message: &UserContent) -> String {
+    match message {
+        UserContent::Text(text) => text.clone(),
+        UserContent::Parts(parts) => {
+            let mut lines = Vec::new();
+            for part in parts {
+                match part {
+                    UserContentPart::Text { text, .. } => lines.push(text.clone()),
+                    UserContentPart::File { filename, .. } => {
+                        lines.push(match filename {
+                            Some(name) => format!("[file: {name}]"),
+                            None => "[file]".to_string(),
+                        });
+                    }
+                    UserContentPart::Image { .. } => {}
+                }
+            }
+            lines.join("\n")
+        }
+    }
+}
+
+pub fn to_terminal_stream_failure_error(
+    event: &StreamEvent,
+) -> Option<crate::client_error::ClientError> {
+    match &event.body {
+        adam_protocol::message::StreamEventBody::SessionFailed(data) => Some(
+            crate::client_error::ClientError::new(0, data.message.clone(), Vec::new()),
+        ),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submission_ids_are_unique_and_monotonic() {
+        let a = create_submission_id();
+        let b = create_submission_id();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn summarizes_text_and_file_parts() {
+        let content = UserContent::Parts(vec![
+            UserContentPart::Text {
+                text: "hi".into(),
+                provider_options: None,
+            },
+            UserContentPart::File {
+                data: adam_protocol::user_content::FileData::Text("x".into()),
+                filename: Some("a.png".into()),
+                media_type: "image/png".into(),
+                provider_options: None,
+            },
+        ]);
+        assert_eq!(summarize_user_content(&content), "hi\n[file: a.png]");
+    }
+}

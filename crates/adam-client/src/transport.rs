@@ -1,0 +1,376 @@
+//! `HttpTransport`: the seam between the client's request/stream logic and the wire.
+//!
+//! eve's client calls the platform `fetch()` directly; adam factors that call behind a trait so
+//! `open_stream`, `session`, and `client` can be driven in tests by [`ScriptedTransport`] with
+//! canned statuses, headers, and NDJSON bodies instead of a live server. [`ReqwestTransport`] is
+//! the production implementation.
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::Stream;
+use futures::stream::{self, StreamExt};
+use tokio::sync::Mutex;
+
+use crate::cancel::CancelSignal;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+impl Method {
+    fn as_reqwest(self) -> reqwest::Method {
+        match self {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+        }
+    }
+}
+
+/// Redirect policy for a transport request, mirroring `RequestInit.redirect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RedirectPolicy {
+    #[default]
+    Follow,
+    Error,
+    Manual,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransportRequest {
+    pub method: Method,
+    pub url: String,
+    /// Header names are sent verbatim; callers normalize casing as needed.
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Bytes>,
+    pub redirect: RedirectPolicy,
+    pub signal: Option<CancelSignal>,
+}
+
+impl TransportRequest {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            method: Method::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+            redirect: RedirectPolicy::default(),
+            signal: None,
+        }
+    }
+
+    pub fn post(url: impl Into<String>) -> Self {
+        Self {
+            method: Method::Post,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+            redirect: RedirectPolicy::default(),
+            signal: None,
+        }
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub fn body(mut self, body: Bytes) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn redirect(mut self, policy: RedirectPolicy) -> Self {
+        self.redirect = policy;
+        self
+    }
+
+    pub fn signal(mut self, signal: CancelSignal) -> Self {
+        self.signal = Some(signal);
+        self
+    }
+}
+
+pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, TransportError>> + Send>>;
+
+pub struct TransportResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: ByteStream,
+}
+
+impl TransportResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Buffers the full body. Used for the small JSON responses (health/info/session commands).
+    pub async fn text(mut self) -> Result<String, TransportError> {
+        let mut buf = Vec::new();
+        while let Some(chunk) = self.body.next().await {
+            buf.extend_from_slice(&chunk?);
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
+/// Classifies a transport failure the way `client/ndjson.ts::isStreamDisconnectError` does,
+/// so callers can decide whether a failure is worth reconnecting over.
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("request was aborted")]
+    Aborted,
+    #[error("stream disconnected: {0}")]
+    Disconnected(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl TransportError {
+    /// Mirrors `isStreamDisconnectError`: true for aborts and transport-level disconnects that
+    /// are safe to retry, false for anything else (which callers must propagate).
+    pub fn is_stream_disconnect(&self) -> bool {
+        matches!(
+            self,
+            TransportError::Aborted | TransportError::Disconnected(_)
+        )
+    }
+}
+
+#[async_trait::async_trait]
+pub trait HttpTransport: Send + Sync {
+    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError>;
+}
+
+/// Production transport backed by `reqwest`.
+pub struct ReqwestTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestTransport {
+    pub fn new(client: reqwest::Client) -> Self {
+        Self { client }
+    }
+}
+
+impl Default for ReqwestTransport {
+    fn default() -> Self {
+        Self::new(reqwest::Client::new())
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for ReqwestTransport {
+    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
+        if request
+            .signal
+            .as_ref()
+            .is_some_and(CancelSignal::is_cancelled)
+        {
+            return Err(TransportError::Aborted);
+        }
+
+        let mut builder = self
+            .client
+            .request(request.method.as_reqwest(), &request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        }
+        // `reqwest::RequestBuilder` has no per-request redirect override (only a client-level
+        // one); credential-bearing callers should build their `reqwest::Client` with
+        // `redirect(Policy::none())` and interpret 3xx responses themselves. `request.redirect`
+        // is carried on the request for callers that build such a client, but this default
+        // transport does not act on it.
+        let _ = request.redirect;
+
+        let signal = request.signal.clone();
+        let send = builder.send();
+        let response = match signal {
+            Some(signal) => tokio::select! {
+                biased;
+                _ = signal.cancelled() => return Err(TransportError::Aborted),
+                result = send => result,
+            },
+            None => send.await,
+        }
+        .map_err(classify_reqwest_error)?;
+
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect();
+
+        let byte_stream = response
+            .bytes_stream()
+            .map(|item| item.map_err(classify_reqwest_error));
+        let body: ByteStream = if let Some(signal) = request.signal {
+            Box::pin(abortable(byte_stream, signal))
+        } else {
+            Box::pin(byte_stream)
+        };
+
+        Ok(TransportResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+fn classify_reqwest_error(error: reqwest::Error) -> TransportError {
+    if error.is_timeout() || error.is_connect() || error.is_request() {
+        TransportError::Disconnected(error.to_string())
+    } else {
+        TransportError::Other(error.to_string())
+    }
+}
+
+fn abortable<S>(
+    stream: S,
+    signal: CancelSignal,
+) -> impl Stream<Item = Result<Bytes, TransportError>>
+where
+    S: Stream<Item = Result<Bytes, TransportError>> + Send + 'static,
+{
+    stream::unfold(
+        (Box::pin(stream), signal),
+        |(mut stream, signal)| async move {
+            if signal.is_cancelled() {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                _ = signal.cancelled() => None,
+                next = stream.next() => next.map(|item| (item, (stream, signal))),
+            }
+        },
+    )
+}
+
+/// A scripted, in-memory transport for tests: replays a queue of canned responses (or invokes a
+/// handler) instead of making real network calls.
+pub struct ScriptedTransport {
+    responses: Mutex<VecDeque<ScriptedResponse>>,
+    handler: Option<Arc<dyn Fn(&TransportRequest) -> ScriptedResponse + Send + Sync>>,
+    pub requests: Mutex<Vec<TransportRequest>>,
+}
+
+pub struct ScriptedResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    /// Body chunks yielded one at a time; an `Err` chunk simulates a mid-stream disconnect.
+    pub chunks: Vec<Result<Bytes, TransportError>>,
+}
+
+impl ScriptedResponse {
+    pub fn json(status: u16, body: impl serde::Serialize) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            chunks: vec![Ok(Bytes::from(serde_json::to_vec(&body).unwrap()))],
+        }
+    }
+
+    pub fn text(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            chunks: vec![Ok(Bytes::from(body.into()))],
+        }
+    }
+
+    pub fn ndjson(status: u16, headers: Vec<(String, String)>, lines: Vec<&str>) -> Self {
+        let chunks = lines
+            .into_iter()
+            .map(|line| Ok(Bytes::from(format!("{line}\n"))))
+            .collect();
+        Self {
+            status,
+            headers,
+            chunks,
+        }
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
+impl ScriptedTransport {
+    pub fn new(responses: Vec<ScriptedResponse>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into()),
+            handler: None,
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::new(Vec::new())
+    }
+
+    pub fn with_handler(
+        handler: impl Fn(&TransportRequest) -> ScriptedResponse + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            responses: Mutex::new(VecDeque::new()),
+            handler: Some(Arc::new(handler)),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn push(&self, response: ScriptedResponse) {
+        // Only meaningful before concurrent use; tests build the queue up front.
+        if let Ok(mut guard) = self.responses.try_lock() {
+            guard.push_back(response);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for ScriptedTransport {
+    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
+        if request
+            .signal
+            .as_ref()
+            .is_some_and(CancelSignal::is_cancelled)
+        {
+            return Err(TransportError::Aborted);
+        }
+        let scripted = if let Some(handler) = &self.handler {
+            handler(&request)
+        } else {
+            let mut queue = self.responses.lock().await;
+            queue.pop_front().unwrap_or(ScriptedResponse {
+                status: 500,
+                headers: Vec::new(),
+                chunks: vec![Ok(Bytes::from_static(b"no scripted response"))],
+            })
+        };
+        self.requests.lock().await.push(request);
+        let body: ByteStream = Box::pin(stream::iter(scripted.chunks));
+        Ok(TransportResponse {
+            status: scripted.status,
+            headers: scripted.headers,
+            body,
+        })
+    }
+}

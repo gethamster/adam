@@ -1,0 +1,25 @@
+[package]
+name = "adam-client"
+description = "Rust client SDK for eve's /eve/v1 HTTP surface: NDJSON parsing, reconnect/lease/resume, the message reducer, and the framework-agnostic AgentStore (packages/eve/src/client/*)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+bytes.workspace = true
+url = "2"
+async-stream = "0.3"
+base64 = "0.22"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
