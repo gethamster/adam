@@ -1,0 +1,44 @@
+---
+source: crates/adam-discover/tests/agent_integration.rs
+expression: text
+---
+{
+  "agentId": "memory-agent",
+  "agentRoot": "/memory/app/agent",
+  "appRoot": "/memory/app",
+  "channels": [],
+  "connections": [],
+  "diagnosticsSummary": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "extensions": [],
+  "resolvedExtensions": [],
+  "hooks": [],
+  "memories": [],
+  "instructions": [
+    {
+      "definition": {
+        "content": "Hi.",
+        "role": "system"
+      },
+      "sourceKind": "markdown",
+      "logicalPath": "instructions.md",
+      "sourceId": "instructions.md"
+    }
+  ],
+  "lib": [],
+  "kind": "eve-agent-discovery-manifest",
+  "sandbox": null,
+  "sandboxWorkspaces": [],
+  "schedules": [],
+  "skills": [],
+  "tools": [],
+  "version": 15,
+  "subagents": [],
+  "configModule": {
+    "sourceKind": "module",
+    "logicalPath": "agent.ts",
+    "sourceId": "agent.ts"
+  }
+}

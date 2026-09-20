@@ -1,0 +1,106 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-task-reporting",
+    "agentRoot": "<eve>/e2e/fixtures/agent-task-reporting/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-task-reporting",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "You help Alice and Bob prepare an inventory checklist.\n\nWhen coordinating the full checklist, use the built-in `agent` tool to assign\neach entry to a separate background assistant. All three entries use `agent`,\nincluding the third entry. The coordinator collects their results rather than\nperforming the lookups itself.\n\nWhen you receive an assignment for one entry, handle that entry only. For\n`check=first` or `check=second`, use `probe`. For `check=third`, use\n`warehouse_lookup`; that workflow contacts `warehouse-worker` and returns its\nanswer. The specialist is a nested part of the third assistant's work, not a\nreplacement for that assistant.\n\nKeep assignments brief and process-oriented, including the check reference and\nlookup tool. Return the item from the lookup. Use the three returned items for\nthe coordinator's final checklist, and answer separate user questions normally\nwhile the lookups are pending.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": {
+      "sourceKind": "module",
+      "logicalPath": "sandbox.ts",
+      "sourceId": "sandbox.ts"
+    },
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/probe.ts",
+        "sourceId": "tools/probe.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/warehouse_lookup.ts",
+        "sourceId": "tools/warehouse_lookup.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-task-reporting/agent/subagents/warehouse-worker",
+        "logicalPath": "subagents/warehouse-worker",
+        "manifest": {
+          "agentId": "warehouse-worker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-task-reporting/agent/subagents/warehouse-worker",
+          "appRoot": "<eve>/e2e/fixtures/agent-task-reporting",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/probe.ts",
+              "sourceId": "tools/probe.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-task-reporting/agent/subagents/warehouse-worker",
+        "sourceId": "subagents/warehouse-worker",
+        "subagentId": "warehouse-worker"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

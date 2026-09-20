@@ -20,19 +20,19 @@ pub struct SourceRef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownSourceRef<T> {
-    pub source_id: String,
-    pub logical_path: String,
-    pub source_kind: MarkdownSourceKind,
     pub definition: T,
+    pub source_kind: MarkdownSourceKind,
+    pub logical_path: String,
+    pub source_id: String,
 }
 
 /// Source ref of kind `module`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleSourceRef {
-    pub source_id: String,
-    pub logical_path: String,
     pub source_kind: ModuleSourceKind,
+    pub logical_path: String,
+    pub source_id: String,
     /// Optional module export name. Omitted values default to the module's default export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
@@ -53,9 +53,9 @@ impl ModuleSourceRef {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillPackageSourceRef {
-    pub source_id: String,
-    pub logical_path: String,
     pub source_kind: SkillPackageSourceKind,
+    pub logical_path: String,
+    pub source_id: String,
     pub skill_id: String,
     pub skill_file_path: String,
     pub root_path: String,

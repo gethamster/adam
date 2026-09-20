@@ -1,0 +1,58 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-compaction-envelope",
+    "agentRoot": "<eve>/e2e/fixtures/agent-compaction-envelope/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-compaction-envelope",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "Use the scripted fixture model to verify request-envelope compaction.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "instructions/catalog-policy.ts",
+        "sourceId": "instructions/catalog-policy.ts"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/catalog.ts",
+        "sourceId": "tools/catalog.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

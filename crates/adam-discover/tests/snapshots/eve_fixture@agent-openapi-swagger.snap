@@ -1,0 +1,78 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-openapi-swagger",
+    "agentRoot": "<eve>/e2e/fixtures/agent-openapi-swagger/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-openapi-swagger",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/petstore.ts",
+        "sourceId": "channels/petstore.ts"
+      }
+    ],
+    "connections": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "connections/dynamic-catalog.ts",
+        "sourceId": "connections/dynamic-catalog.ts",
+        "connectionName": "dynamic-catalog"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "connections/dynamic-mcp.ts",
+        "sourceId": "connections/dynamic-mcp.ts",
+        "connectionName": "dynamic-mcp"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "connections/petstore.ts",
+        "sourceId": "connections/petstore.ts",
+        "connectionName": "petstore"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "connections/petstore-approval.ts",
+        "sourceId": "connections/petstore-approval.ts",
+        "connectionName": "petstore-approval"
+      }
+    ],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant. Use the Petstore connection whenever the user asks for Swagger Petstore API data.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

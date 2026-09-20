@@ -1,0 +1,53 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-tools-hitl-openai",
+    "agentRoot": "<eve>/e2e/fixtures/agent-tools-hitl-openai/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-tools-hitl-openai",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/guarded-echo.ts",
+        "sourceId": "tools/guarded-echo.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

@@ -1,0 +1,154 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-subagents-hitl",
+    "agentRoot": "<eve>/e2e/fixtures/agent-subagents-hitl/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-subagents-hitl",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant. When the user explicitly asks you to use a named\nsubagent, call that subagent exactly once. After it returns, include its result\nin your final reply without calling any subagent again unless the user explicitly\nrequested multiple calls.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/collision-gate.ts",
+        "sourceId": "tools/collision-gate.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/collision-child",
+        "logicalPath": "subagents/collision-child",
+        "manifest": {
+          "agentId": "collision-child",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/collision-child",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents-hitl",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "Return the marker from the request without calling any tools.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/collision-child",
+        "sourceId": "subagents/collision-child",
+        "subagentId": "collision-child"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/stock-price",
+        "logicalPath": "subagents/stock-price",
+        "manifest": {
+          "agentId": "stock-price",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/stock-price",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents-hitl",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are a stock price lookup agent. When given a ticker symbol, call the\nget_stock_price tool exactly once, then return a concise summary without calling\nany tool again.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/get_stock_price.ts",
+              "sourceId": "tools/get_stock_price.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/stock-price",
+        "sourceId": "subagents/stock-price",
+        "subagentId": "stock-price"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

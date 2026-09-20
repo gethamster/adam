@@ -1,0 +1,196 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-tools",
+    "agentRoot": "<eve>/e2e/fixtures/agent-tools/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-tools",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/action-narration.ts",
+        "sourceId": "channels/action-narration.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/anchored.ts",
+        "sourceId": "channels/anchored.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/metadata-provider.ts",
+        "sourceId": "channels/metadata-provider.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "hooks/tool-result-narrowing.ts",
+        "sourceId": "hooks/tool-result-narrowing.ts"
+      }
+    ],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/dynamic-import-marker.ts",
+        "sourceId": "lib/dynamic-import-marker.ts"
+      }
+    ],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/always-throws.ts",
+        "sourceId": "tools/always-throws.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-callback-identity.ts",
+        "sourceId": "tools/dynamic-callback-identity.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-channel-action-narration.ts",
+        "sourceId": "tools/dynamic-channel-action-narration.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-channel-metadata.ts",
+        "sourceId": "tools/dynamic-channel-metadata.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-conditional.ts",
+        "sourceId": "tools/dynamic-conditional.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-counted.ts",
+        "sourceId": "tools/dynamic-counted.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-echo.ts",
+        "sourceId": "tools/dynamic-echo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-loop.ts",
+        "sourceId": "tools/dynamic-loop.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-messages.ts",
+        "sourceId": "tools/dynamic-messages.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-model-output.ts",
+        "sourceId": "tools/dynamic-model-output.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-nested.ts",
+        "sourceId": "tools/dynamic-nested.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-null.ts",
+        "sourceId": "tools/dynamic-null.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-overwrite.ts",
+        "sourceId": "tools/dynamic-overwrite.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-schema-validation.ts",
+        "sourceId": "tools/dynamic-schema-validation.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/fanout-barrier.ts",
+        "sourceId": "tools/fanout-barrier.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/lookup-step-a.ts",
+        "sourceId": "tools/lookup-step-a.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/lookup-step-b.ts",
+        "sourceId": "tools/lookup-step-b.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/override-provider.ts",
+        "sourceId": "tools/override-provider.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/override-target.ts",
+        "sourceId": "tools/override-target.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/read-dynamic-dependency.ts",
+        "sourceId": "tools/read-dynamic-dependency.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/render-stripes.ts",
+        "sourceId": "tools/render-stripes.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/streamed-action.ts",
+        "sourceId": "tools/streamed-action.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/structured-echo.ts",
+        "sourceId": "tools/structured-echo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/web_search.ts",
+        "sourceId": "tools/web_search.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

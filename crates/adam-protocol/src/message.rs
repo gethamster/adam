@@ -984,20 +984,19 @@ pub fn summarize_user_content(message: &UserContent) -> String {
         UserContent::Text(text) => text.clone(),
         UserContent::Parts(parts) => parts
             .iter()
-            .filter_map(|part| match part {
-                UserContentPart::Text { text, .. } => Some(text.clone()),
+            .map(|part| match part {
+                UserContentPart::Text { text, .. } => text.clone(),
                 UserContentPart::File {
                     filename,
                     media_type,
                     ..
-                } => Some(format!(
+                } => format!(
                     "[file: {} ({media_type})]",
                     filename.as_deref().unwrap_or(media_type)
-                )),
-                UserContentPart::Image { media_type, .. } => Some(format!(
-                    "[image: {}]",
-                    media_type.as_deref().unwrap_or("image")
-                )),
+                ),
+                UserContentPart::Image { media_type, .. } => {
+                    format!("[image: {}]", media_type.as_deref().unwrap_or("image"))
+                }
             })
             .collect::<Vec<_>>()
             .join("\n"),

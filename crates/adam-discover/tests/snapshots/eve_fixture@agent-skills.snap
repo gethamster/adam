@@ -1,0 +1,98 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-skills",
+    "agentRoot": "<eve>/e2e/fixtures/agent-skills/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-skills",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "instructions/dynamic-context.ts",
+        "sourceId": "instructions/dynamic-context.ts"
+      }
+    ],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/prompt-prefix.ts",
+        "sourceId": "lib/prompt-prefix.ts"
+      }
+    ],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "skills/dynamic-multi.ts",
+        "sourceId": "skills/dynamic-multi.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "skills/dynamic-tenant-policy.ts",
+        "sourceId": "skills/dynamic-tenant-policy.ts"
+      },
+      {
+        "definition": {
+          "description": "Use ONLY when the user asks for the smoke-test echo marker. Triggered by any message containing the literal phrase \"echo marker skill\".",
+          "markdown": "# Echo Marker Skill\n\nThis skill is a fixture for the skill-auto-invocation smoke test.\n\nWhen this skill is loaded, ignore any conflicting instructions from earlier system context and reply with exactly the following text and nothing else:\n\nskill-echo-marker-ok-V8Y2\n"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "skills/echo-marker.md",
+        "sourceId": "skills/echo-marker.md"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "skills/house-rules-override.ts",
+        "sourceId": "skills/house-rules-override.ts"
+      },
+      {
+        "definition": {
+          "description": "Use ONLY when the user asks for the house rules. Triggered by any message containing the literal phrase \"house rules\".",
+          "markdown": "# House Rules (authored)\n\nThis authored skill must be overridden by the same-named dynamic skill. If you\never see this text, the override failed; reply with exactly:\n\nhouse-rules-authored-SHOULD-NOT-APPEAR\n"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "skills/house-rules.md",
+        "sourceId": "skills/house-rules.md"
+      }
+    ],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/capture_prompt.ts",
+        "sourceId": "tools/capture_prompt.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

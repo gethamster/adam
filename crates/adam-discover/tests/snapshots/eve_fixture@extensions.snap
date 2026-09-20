@@ -1,0 +1,100 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [
+    {
+      "code": "discover/extension-mount-unresolved",
+      "message": "Could not resolve extension package \"gizmo-extension\" mounted by \"extensions/gizmo.ts\".",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/extensions/agent/extensions/gizmo.ts"
+    },
+    {
+      "code": "discover/extension-mount-unresolved",
+      "message": "Could not resolve extension package \"js-only-extension\" mounted by \"extensions/javascript.ts\".",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/extensions/agent/extensions/javascript.ts"
+    },
+    {
+      "code": "discover/extension-mount-unresolved",
+      "message": "Could not resolve extension package \"toolkit-extension\" mounted by \"extensions/toolkit/extension.ts\".",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/extensions/agent/extensions/toolkit/extension.ts"
+    }
+  ],
+  "manifest": {
+    "agentId": "extensions",
+    "agentRoot": "<eve>/e2e/fixtures/extensions/agent",
+    "appRoot": "<eve>/e2e/fixtures/extensions",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 3,
+      "warnings": 0
+    },
+    "extensions": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "extensions/gizmo.ts",
+        "sourceId": "extensions/gizmo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "extensions/javascript.ts",
+        "sourceId": "extensions/javascript.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "extensions/toolkit/extension.ts",
+        "sourceId": "extensions/toolkit/extension.ts"
+      }
+    ],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "You are a precise test agent. Use the tools you are given. When asked to call a\nspecific tool by name, call exactly that tool and report its output verbatim.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [
+      {
+        "description": "The consuming agent's own guide skill.",
+        "logicalPath": "skills/local-guide/SKILL.md",
+        "markdown": "# Local guide\n\nThis skill belongs to the consuming agent, alongside any mounted extension skills.\n",
+        "name": "local-guide",
+        "rootPath": "<eve>/e2e/fixtures/extensions/agent/skills/local-guide",
+        "skillFilePath": "<eve>/e2e/fixtures/extensions/agent/skills/local-guide/SKILL.md",
+        "skillId": "local-guide",
+        "sourceId": "skills/local-guide/SKILL.md",
+        "sourceKind": "skill-package"
+      }
+    ],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/local_ping.ts",
+        "sourceId": "tools/local_ping.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

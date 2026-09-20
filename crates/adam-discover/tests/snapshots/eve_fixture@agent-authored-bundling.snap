@@ -1,0 +1,55 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-authored-bundling",
+    "agentRoot": "<eve>/e2e/fixtures/agent-authored-bundling/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-authored-bundling",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "instructions.ts",
+        "sourceId": "instructions.ts"
+      }
+    ],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/mock-responder.ts",
+        "sourceId": "lib/mock-responder.ts"
+      }
+    ],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/bundle_probe.ts",
+        "sourceId": "tools/bundle_probe.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

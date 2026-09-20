@@ -1,0 +1,291 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-workflow-tools",
+    "agentRoot": "<eve>/e2e/fixtures/agent-workflow-tools/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-workflow-tools",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/catalog.ts",
+        "sourceId": "channels/catalog.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/eve.ts",
+        "sourceId": "channels/eve.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/fake-service.ts",
+        "sourceId": "channels/fake-service.ts"
+      }
+    ],
+    "connections": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "connections/private-catalog.ts",
+        "sourceId": "connections/private-catalog.ts",
+        "connectionName": "private-catalog"
+      }
+    ],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "You are a test agent for workflow tools. Follow the mock model script.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/deploy.ts",
+        "sourceId": "lib/deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/fake-auth-provider.ts",
+        "sourceId": "lib/fake-auth-provider.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/fake-service.ts",
+        "sourceId": "lib/fake-service.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/fanout.ts",
+        "sourceId": "lib/fanout.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/plan.ts",
+        "sourceId": "lib/plan.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/webhook.ts",
+        "sourceId": "lib/webhook.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/workflow-agent-probe.ts",
+        "sourceId": "lib/workflow-agent-probe.ts"
+      }
+    ],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/authorize_service.ts",
+        "sourceId": "tools/authorize_service.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/background_agent.ts",
+        "sourceId": "tools/background_agent.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/blocking_agent.ts",
+        "sourceId": "tools/blocking_agent.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/blocking_agent_probe.ts",
+        "sourceId": "tools/blocking_agent_probe.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/confirm_deploy.ts",
+        "sourceId": "tools/confirm_deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/deploy_service.ts",
+        "sourceId": "tools/deploy_service.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/escalate_deploy.ts",
+        "sourceId": "tools/escalate_deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/fanout_agents.ts",
+        "sourceId": "tools/fanout_agents.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/fanout_deploy.ts",
+        "sourceId": "tools/fanout_deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/hold_deploy.ts",
+        "sourceId": "tools/hold_deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/report_deploy.ts",
+        "sourceId": "tools/report_deploy.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/webhook_deploy.ts",
+        "sourceId": "tools/webhook_deploy.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-auth",
+        "logicalPath": "subagents/workflow-auth",
+        "manifest": {
+          "agentId": "workflow-auth",
+          "agentRoot": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-auth",
+          "appRoot": "<eve>/e2e/fixtures/agent-workflow-tools",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/auth-gate.ts",
+              "sourceId": "tools/auth-gate.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-auth",
+        "sourceId": "subagents/workflow-auth",
+        "subagentId": "workflow-auth"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-hitl",
+        "logicalPath": "subagents/workflow-hitl",
+        "manifest": {
+          "agentId": "workflow-hitl",
+          "agentRoot": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-hitl",
+          "appRoot": "<eve>/e2e/fixtures/agent-workflow-tools",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/approval-gate.ts",
+              "sourceId": "tools/approval-gate.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-hitl",
+        "sourceId": "subagents/workflow-hitl",
+        "subagentId": "workflow-hitl"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-marker",
+        "logicalPath": "subagents/workflow-marker",
+        "manifest": {
+          "agentId": "workflow-marker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-marker",
+          "appRoot": "<eve>/e2e/fixtures/agent-workflow-tools",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-workflow-tools/agent/subagents/workflow-marker",
+        "sourceId": "subagents/workflow-marker",
+        "subagentId": "workflow-marker"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "adam-discover"
+description = "Filesystem discovery for adam agents: a pure scan of an authored agent directory into the versioned discovery manifest (eve `discover/*`), with Rust and eve module grammars."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+toml.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+regex = "1"
+icu_collator = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+insta.workspace = true

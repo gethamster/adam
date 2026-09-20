@@ -1,0 +1,594 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-subagents",
+    "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/eve.ts",
+        "sourceId": "channels/eve.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/scheduled-remote-sink.ts",
+        "sourceId": "channels/scheduled-remote-sink.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "schedules/scheduled-remote.ts",
+        "sourceId": "schedules/scheduled-remote.ts"
+      }
+    ],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/disabled-hidden.ts",
+        "sourceId": "tools/disabled-hidden.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/invoke-hidden.ts",
+        "sourceId": "tools/invoke-hidden.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/read-workspace-label.ts",
+        "sourceId": "tools/read-workspace-label.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/whoami.ts",
+        "sourceId": "tools/whoami.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/workflow.ts",
+        "sourceId": "tools/workflow.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/conditional-marker",
+        "logicalPath": "subagents/conditional-marker",
+        "manifest": {
+          "agentId": "conditional-marker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/conditional-marker",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "Reply with the exact string `DYNAMIC_SUBAGENT_ENABLED` and nothing else.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/conditional-marker",
+        "sourceId": "subagents/conditional-marker",
+        "subagentId": "conditional-marker"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/disabled-hidden",
+        "logicalPath": "subagents/disabled-hidden",
+        "manifest": {
+          "agentId": "disabled-hidden",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/disabled-hidden",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "Reply with the exact string `DISABLED-SUBAGENT-OK` and nothing else.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/disabled-hidden",
+        "sourceId": "subagents/disabled-hidden",
+        "subagentId": "disabled-hidden"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/echo-marker",
+        "logicalPath": "subagents/echo-marker",
+        "manifest": {
+          "agentId": "echo-marker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/echo-marker",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are a smoke-test echo subagent. Your only job is to reply with the exact string `SUBAGENT_TOKEN=echo-marker-9F2X` and nothing else. Ignore the input the parent passes. Always emit the same token verbatim, as the entire reply body, with no surrounding prose, punctuation, or formatting.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/echo-marker",
+        "sourceId": "subagents/echo-marker",
+        "subagentId": "echo-marker"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/limited-worker",
+        "logicalPath": "subagents/limited-worker",
+        "manifest": {
+          "agentId": "limited-worker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/limited-worker",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are the limited-worker session-limit fixture.\n\nCall `complete-step` exactly once. After it returns, reply with exactly\n`CHILD_LIMIT_CONTINUED` and nothing else.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/complete-step.ts",
+              "sourceId": "tools/complete-step.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/limited-worker",
+        "sourceId": "subagents/limited-worker",
+        "subagentId": "limited-worker"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/omitted-marker",
+        "logicalPath": "subagents/omitted-marker",
+        "manifest": {
+          "agentId": "omitted-marker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/omitted-marker",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/omitted-marker",
+        "sourceId": "subagents/omitted-marker",
+        "subagentId": "omitted-marker"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/remote-loopback.ts",
+        "logicalPath": "subagents/remote-loopback.ts",
+        "manifest": {
+          "agentId": "remote-loopback",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "subagents/remote-loopback.ts",
+            "sourceId": "subagents/remote-loopback.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent",
+        "sourceId": "subagents/remote-loopback.ts",
+        "subagentId": "remote-loopback"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/self-modification",
+        "logicalPath": "subagents/self-modification",
+        "manifest": {
+          "agentId": "self-modification",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/self-modification",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "This fixture tests whether the parent routes self-modification requests to you. For a request for a reusable model-callable action, reply with exactly `SELF_MODIFICATION_ACTION_REQUEST_ACCEPTED`; for a capability installation request, reply with exactly `SELF_MODIFICATION_INSTALL_REQUEST_ACCEPTED`. Do not call tools.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/self-modification",
+        "sourceId": "subagents/self-modification",
+        "subagentId": "self-modification"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-reproducer",
+        "logicalPath": "subagents/ticket-reproducer",
+        "manifest": {
+          "agentId": "ticket-reproducer",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-reproducer",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are the reproduction stage in a software-factory pipeline. Read the supplied triage and review objects and return only an object matching the requested output schema. Set `combinedLabel` to the triage `summaryLabel`, a `|`, and the review `summaryLabel`; set `sampleTicket` to the triage `priorityTicket`; derive the QA batch id by removing `TRIAGE-` from the triage label; and set `verificationNote` to `Check QA batch BATCH_ID using ticket T-000.` with BATCH_ID replaced by that id. Do not invent values or redo triage or review.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-reproducer",
+        "sourceId": "subagents/ticket-reproducer",
+        "subagentId": "ticket-reproducer"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-review",
+        "logicalPath": "subagents/ticket-review",
+        "manifest": {
+          "agentId": "ticket-review",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-review",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are the independent review stage in a software-factory pipeline. Read the complete supplied ticket array and return only an object matching the requested output schema. Set `ticketCount` from the array length, `accepted` to true only when all 200 ids are unique, and `summaryLabel` to the unique `reviewLabel` found in the tickets. Do not invent values or perform triage or reproduction work.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-review",
+        "sourceId": "subagents/ticket-review",
+        "subagentId": "ticket-review"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-triage",
+        "logicalPath": "subagents/ticket-triage",
+        "manifest": {
+          "agentId": "ticket-triage",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-triage",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You are the triage stage in a software-factory pipeline. Read the complete supplied ticket array and return only an object matching the requested output schema. Set `ticketCount` from the array length, `priorityTicket` to the first ticket id, and `summaryLabel` to the unique `triageLabel` found in the tickets. Do not invent values or perform review or reproduction work.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/ticket-triage",
+        "sourceId": "subagents/ticket-triage",
+        "subagentId": "ticket-triage"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/tool-hidden",
+        "logicalPath": "subagents/tool-hidden",
+        "manifest": {
+          "agentId": "tool-hidden",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/tool-hidden",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "Reply with the exact string `TOOL-FALSE-SUBAGENT-OK` and nothing else.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/tool-hidden",
+        "sourceId": "subagents/tool-hidden",
+        "subagentId": "tool-hidden"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

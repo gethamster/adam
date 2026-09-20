@@ -1,0 +1,135 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-tools-sandbox",
+    "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-tools-sandbox",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "hooks/stop-sandbox.ts",
+        "sourceId": "hooks/stop-sandbox.ts"
+      }
+    ],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/mock-responder.ts",
+        "sourceId": "lib/mock-responder.ts"
+      }
+    ],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": {
+      "sourceKind": "module",
+      "logicalPath": "sandbox/sandbox.ts",
+      "sourceId": "sandbox/sandbox.ts"
+    },
+    "sandboxWorkspaces": [
+      {
+        "logicalPath": "sandbox/workspace",
+        "rootEntries": [
+          "seed-data.txt"
+        ],
+        "sourceId": "sandbox/workspace",
+        "sourcePath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/sandbox/workspace"
+      }
+    ],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/bash.ts",
+        "sourceId": "tools/bash.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/grep.ts",
+        "sourceId": "tools/grep.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/network-probe.ts",
+        "sourceId": "tools/network-probe.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/run_python.ts",
+        "sourceId": "tools/run_python.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
+        "logicalPath": "subagents/shared-sandbox",
+        "manifest": {
+          "agentId": "shared-sandbox",
+          "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
+          "appRoot": "<eve>/e2e/fixtures/agent-tools-sandbox",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": {
+            "sourceKind": "module",
+            "logicalPath": "sandbox.ts",
+            "sourceId": "sandbox.ts"
+          },
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
+        "sourceId": "subagents/shared-sandbox",
+        "subagentId": "shared-sandbox"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

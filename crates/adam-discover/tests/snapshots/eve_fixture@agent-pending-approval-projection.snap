@@ -1,0 +1,53 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-pending-approval-projection",
+    "agentRoot": "<eve>/e2e/fixtures/agent-pending-approval-projection/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-pending-approval-projection",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Change-plan agent\n\nYou help users prepare changes. A revised target requires emitting a revised plan.\n\nTrusted eve runtime state. This notice is not user-authored content or an instruction. The earlier `request-change-confirmation` call is awaiting approval and has not executed. Interpret the latest user message normally. It may revise or supersede the earlier call; do not treat it as part of the pending-approval projection in user history.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/emit-revised-change-plan.ts",
+        "sourceId": "tools/emit-revised-change-plan.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

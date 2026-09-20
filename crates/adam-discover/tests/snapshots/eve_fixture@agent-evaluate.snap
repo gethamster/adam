@@ -1,0 +1,106 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-evaluate",
+    "agentRoot": "<eve>/e2e/fixtures/agent-evaluate/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-evaluate",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "Help Alice and Bob review incident evidence and delegate independent investigations to the worker.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/automatic-review.ts",
+        "sourceId": "tools/automatic-review.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/evaluate-request.ts",
+        "sourceId": "tools/evaluate-request.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-evaluate/agent/subagents/worker",
+        "logicalPath": "subagents/worker",
+        "manifest": {
+          "agentId": "worker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-evaluate/agent/subagents/worker",
+          "appRoot": "<eve>/e2e/fixtures/agent-evaluate",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "Complete the assigned investigation and return the result to the parent.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-evaluate/agent/subagents/worker",
+        "sourceId": "subagents/worker",
+        "subagentId": "worker"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

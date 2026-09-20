@@ -1,0 +1,99 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-tools-hitl",
+    "agentRoot": "<eve>/e2e/fixtures/agent-tools-hitl/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-tools-hitl",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/eve.ts",
+        "sourceId": "channels/eve.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/auth-probe.ts",
+        "sourceId": "tools/auth-probe.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/authorized-gate.ts",
+        "sourceId": "tools/authorized-gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-guarded-echo.ts",
+        "sourceId": "tools/dynamic-guarded-echo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/dynamic-scoped-approval.ts",
+        "sourceId": "tools/dynamic-scoped-approval.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/gate.ts",
+        "sourceId": "tools/gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/guarded-echo.ts",
+        "sourceId": "tools/guarded-echo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/guarded-slow-echo.ts",
+        "sourceId": "tools/guarded-slow-echo.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/oauth-authorized-gate.ts",
+        "sourceId": "tools/oauth-authorized-gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/responder-gate.ts",
+        "sourceId": "tools/responder-gate.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

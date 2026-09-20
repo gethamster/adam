@@ -1,0 +1,58 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-channels",
+    "agentRoot": "<eve>/e2e/fixtures/agent-channels/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-channels",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/target.ts",
+        "sourceId": "channels/target.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/webhook.ts",
+        "sourceId": "channels/webhook.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

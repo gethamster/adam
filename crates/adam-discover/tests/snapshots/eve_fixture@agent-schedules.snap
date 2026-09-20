@@ -1,0 +1,85 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-schedules",
+    "agentRoot": "<eve>/e2e/fixtures/agent-schedules/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-schedules",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/quiet-sink.ts",
+        "sourceId": "channels/quiet-sink.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a helpful assistant.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "schedules/heartbeat.ts",
+        "sourceId": "schedules/heartbeat.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "schedules/quiet-alerts.ts",
+        "sourceId": "schedules/quiet-alerts.ts"
+      }
+    ],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/check-alerts.ts",
+        "sourceId": "tools/check-alerts.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/lookup-step-a.ts",
+        "sourceId": "tools/lookup-step-a.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/lookup-step-b.ts",
+        "sourceId": "tools/lookup-step-b.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/record-heartbeat.ts",
+        "sourceId": "tools/record-heartbeat.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

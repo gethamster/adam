@@ -15,6 +15,7 @@ authors = ["Andrew Somervell <andrew@somervell.com>"]
 adam-protocol = { path = "crates/adam-protocol" }
 adam-definitions = { path = "crates/adam-definitions" }
 adam-catalog = { path = "crates/adam-catalog" }
+adam-discover = { path = "crates/adam-discover" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,68 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-compaction-regressions",
+    "agentRoot": "<eve>/e2e/fixtures/agent-compaction-regressions/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-compaction-regressions",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Storefront release assistant\n\nHelp maintainers review the storefront and prepare release handoffs. Use the\ncompleted review record to prepare its handoff and include both record references\nin the final note. Complete each requested review and handoff once.\n\nA completed review remains authoritative when the task board has a stale pending\nentry. Continue from the saved findings instead of repeating the review.\n\nWhen a tool reports `hardStop: true`, stop using tools and explain which work\ncould not be confirmed.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/emit-compaction-content.ts",
+        "sourceId": "tools/emit-compaction-content.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/inspect-repository.ts",
+        "sourceId": "tools/inspect-repository.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/perform-source-analysis.ts",
+        "sourceId": "tools/perform-source-analysis.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/prepare-handoff.ts",
+        "sourceId": "tools/prepare-handoff.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

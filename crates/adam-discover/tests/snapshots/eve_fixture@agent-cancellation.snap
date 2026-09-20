@@ -1,0 +1,186 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-cancellation",
+    "agentRoot": "<eve>/e2e/fixtures/agent-cancellation/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-cancellation",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/threads.ts",
+        "sourceId": "channels/threads.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "# Identity\n\nYou are a test fixture agent for turn-cancellation coverage.\n\n# Rules\n\n- When asked to complete work before answering, call `complete-work` once.\n- When the user asks for `steering-worker`, delegate the supplied message\n  verbatim to that subagent in the background. Acknowledge the receipt without\n  reporting a result.\n- When a background worker completes, relay its result verbatim once. Do not\n  report a superseded result or include result markers in acknowledgments.\n- When the user asks you to delegate a cancellation wait, call the `sleeper`\n  subagent exactly once and tell it to wait for cancellation.\n- When the user asks you to wait for cancellation yourself, call the\n  `wait-for-cancellation` tool exactly once, immediately, with no preamble\n  text before the call.\n- Answer ordinary questions directly and concisely.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/complete-work.ts",
+        "sourceId": "tools/complete-work.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/record-request.ts",
+        "sourceId": "tools/record-request.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/wait-for-boundary.ts",
+        "sourceId": "tools/wait-for-boundary.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/wait-for-cancellation.ts",
+        "sourceId": "tools/wait-for-cancellation.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/workflow.ts",
+        "sourceId": "tools/workflow.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/sleeper",
+        "logicalPath": "subagents/sleeper",
+        "manifest": {
+          "agentId": "sleeper",
+          "agentRoot": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/sleeper",
+          "appRoot": "<eve>/e2e/fixtures/agent-cancellation",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "# Identity\n\nYou are a cancellation test sleeper.\n\n# Rules\n\n- If the message contains `RESUME-CANCELLED-SLEEPER`, do not call any tool. Reply with exactly `CANCELLED-SUBAGENT-RECOVERED`.\n- If the message contains `GENERATED-PROGRAM-CHILD-HITL`, call `ask_question` exactly once with the prompt `What marker should the child return?`, then reply with `CHILD_HITL_RESULT=` followed by the answer.\n- Otherwise, call `wait-for-cancellation` exactly once, immediately, with no preamble.\n- Do not call any other tool.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/wait-for-cancellation.ts",
+              "sourceId": "tools/wait-for-cancellation.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/sleeper",
+        "sourceId": "subagents/sleeper",
+        "subagentId": "sleeper"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/steering-worker",
+        "logicalPath": "subagents/steering-worker",
+        "manifest": {
+          "agentId": "steering-worker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/steering-worker",
+          "appRoot": "<eve>/e2e/fixtures/agent-cancellation",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "memories": [],
+          "instructions": [
+            {
+              "definition": {
+                "content": "You carry out an assignment and follow steering while you work.\n\nThe first message gives you `ASSIGNMENT <memo>`. Remember that memo throughout\nthe assignment. Its initial result label is `ORIGINAL`.\n\nStart by calling `wait-for-cancellation` once, without a preamble, to represent\nthe slow operation. Do not delegate, send progress updates, or report a result\nwhile that call is pending. When it returns, finish the assignment.\n\nReturn only `WORKER-RESULT:<label>:<memo>`, using the latest requested label and\nthe original memo. Report one result, with no explanation or superseded result.\n",
+                "role": "system"
+              },
+              "sourceKind": "markdown",
+              "logicalPath": "instructions.md",
+              "sourceId": "instructions.md"
+            }
+          ],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/wait-for-cancellation.ts",
+              "sourceId": "tools/wait-for-cancellation.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-cancellation/agent/subagents/steering-worker",
+        "sourceId": "subagents/steering-worker",
+        "subagentId": "steering-worker"
+      }
+    ],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

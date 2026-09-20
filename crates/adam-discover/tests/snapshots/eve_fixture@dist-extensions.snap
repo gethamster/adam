@@ -1,0 +1,71 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [
+    {
+      "code": "discover/extension-mount-unresolved",
+      "message": "Could not resolve extension package \"gadget-extension\" mounted by \"extensions/gadget.ts\".",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/dist-extensions/agent/extensions/gadget.ts"
+    },
+    {
+      "code": "discover/extension-mount-unresolved",
+      "message": "Could not resolve extension package \"gizmo-extension\" mounted by \"extensions/gizmo.ts\".",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/dist-extensions/agent/extensions/gizmo.ts"
+    }
+  ],
+  "manifest": {
+    "agentId": "dist-extensions",
+    "agentRoot": "<eve>/e2e/fixtures/dist-extensions/agent",
+    "appRoot": "<eve>/e2e/fixtures/dist-extensions",
+    "channels": [],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 2,
+      "warnings": 0
+    },
+    "extensions": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "extensions/gadget.ts",
+        "sourceId": "extensions/gadget.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "extensions/gizmo.ts",
+        "sourceId": "extensions/gizmo.ts"
+      }
+    ],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "You are a precise test agent. Use the tools you are given. When asked to call a\nspecific tool by name, call exactly that tool and report its output verbatim.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [],
+    "skills": [],
+    "tools": [],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}

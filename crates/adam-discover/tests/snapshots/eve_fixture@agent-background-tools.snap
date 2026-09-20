@@ -1,0 +1,65 @@
+---
+source: crates/adam-discover/tests/eve_fixtures.rs
+expression: text
+---
+{
+  "diagnostics": [],
+  "manifest": {
+    "agentId": "agent-background-tools",
+    "agentRoot": "<eve>/e2e/fixtures/agent-background-tools/agent",
+    "appRoot": "<eve>/e2e/fixtures/agent-background-tools",
+    "channels": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/schedule-sink.ts",
+        "sourceId": "channels/schedule-sink.ts"
+      }
+    ],
+    "connections": [],
+    "diagnosticsSummary": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "extensions": [],
+    "resolvedExtensions": [],
+    "hooks": [],
+    "memories": [],
+    "instructions": [
+      {
+        "definition": {
+          "content": "You are a test agent for generic background tools. Follow the mock model script.\n",
+          "role": "system"
+        },
+        "sourceKind": "markdown",
+        "logicalPath": "instructions.md",
+        "sourceId": "instructions.md"
+      }
+    ],
+    "lib": [],
+    "kind": "eve-agent-discovery-manifest",
+    "sandbox": null,
+    "sandboxWorkspaces": [],
+    "schedules": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "schedules/scheduled-export.ts",
+        "sourceId": "schedules/scheduled-export.ts"
+      }
+    ],
+    "skills": [],
+    "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/export.ts",
+        "sourceId": "tools/export.ts"
+      }
+    ],
+    "version": 15,
+    "subagents": [],
+    "configModule": {
+      "sourceKind": "module",
+      "logicalPath": "agent.ts",
+      "sourceId": "agent.ts"
+    }
+  }
+}
