@@ -292,6 +292,13 @@ pub struct DeliverPayload {
     pub output_schema: Option<JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<DeliverTaskEnvelope>,
+    /// Adapter-state patch (`ChannelRespondOptions.state` / `ChannelSendOptions.state`): a
+    /// partial of the channel's durable state, shallow-merged onto the session's channel adapter
+    /// state. Travels unchanged to an existing running session through this field; a new
+    /// session merges the options-level patch before creation instead (see
+    /// `ChannelAddress::deliver` in `adam-channel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<JsonObject>,
     #[serde(flatten)]
     pub extra: JsonObject,
 }
@@ -797,6 +804,44 @@ mod tests {
             })
         );
         assert!(serde_json::from_value::<SessionCommand>(json!({"kind": "explode"})).is_err());
+    }
+
+    #[test]
+    fn deliver_payload_state_round_trips_as_a_dedicated_field() {
+        // `ChannelRespondOptions.state` / `ChannelSendOptions.state`: an adapter-state patch
+        // carried on the wire under the plain `state` key (channel/types.ts `DeliverPayload`),
+        // distinct from arbitrary adapter fields that fall into `extra`.
+        let wire = json!({
+            "message": "hi",
+            "state": {"pendingApprovalCards": {"req-1": {"activityId": "a1"}}},
+            "slackThread": "T1",
+        });
+        let payload: DeliverPayload = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            payload.state,
+            Some(
+                json!({"pendingApprovalCards": {"req-1": {"activityId": "a1"}}})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            )
+        );
+        assert_eq!(
+            payload.extra.get("state"),
+            None,
+            "state is a typed field, not extra"
+        );
+        assert_eq!(payload.extra.get("slackThread"), Some(&json!("T1")));
+        assert_eq!(serde_json::to_value(&payload).unwrap(), wire);
+
+        let without_state: DeliverPayload =
+            serde_json::from_value(json!({"message": "hi"})).unwrap();
+        assert_eq!(without_state.state, None);
+        assert_eq!(
+            serde_json::to_value(&without_state).unwrap(),
+            json!({"message": "hi"}),
+            "an absent state patch is omitted, not serialized as null"
+        );
     }
 
     #[test]

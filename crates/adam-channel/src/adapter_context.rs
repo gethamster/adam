@@ -53,6 +53,19 @@ impl AdapterContext {
         self.state.lock().clone()
     }
 
+    /// Shallow-merges an adapter-state patch onto the live state: `{ ...state, ...patch }`.
+    ///
+    /// `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
+    /// session (a `DeliverPayload.state` on the inbox `deliver` payload) apply here, with the
+    /// same semantics [`crate::adapter::ChannelAdapter::merge_state`] applies when the same patch
+    /// instead creates a new session.
+    pub fn merge_state(&self, patch: &JsonObject) {
+        let mut state = self.state.lock();
+        for (key, value) in patch {
+            state.insert(key.clone(), value.clone());
+        }
+    }
+
     /// Returns the channel-owned context value of type `C`, building it on first use within
     /// this step.
     pub fn extension<C: Send + Sync + 'static>(
@@ -78,4 +91,43 @@ impl AdapterContext {
 /// boundaries; the adapter seeds it in whatever shape its handlers expect.
 pub fn build_adapter_context(adapter: &ChannelAdapter, ctx: SharedContext) -> AdapterContext {
     AdapterContext::new(adapter.state.clone().unwrap_or_default(), ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_context::{ContextContainer, share};
+    use serde_json::json;
+
+    use super::*;
+
+    fn adapter_context(initial: JsonObject) -> AdapterContext {
+        AdapterContext::new(initial, share(ContextContainer::new()))
+    }
+
+    #[test]
+    fn merge_state_shallow_merges_the_patch_over_the_live_state() {
+        let ctx = adapter_context(
+            json!({"pendingApprovalCards": {"r1": "old"}, "untouched": true})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let patch = json!({"pendingApprovalCards": {"r2": "new"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        ctx.merge_state(&patch);
+        assert_eq!(
+            ctx.state_snapshot(),
+            json!({
+                // The whole `pendingApprovalCards` value is replaced (top-level shallow merge),
+                // not deep-merged key by key.
+                "pendingApprovalCards": {"r2": "new"},
+                "untouched": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        );
+    }
 }

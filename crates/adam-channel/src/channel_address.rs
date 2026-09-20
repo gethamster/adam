@@ -140,6 +140,7 @@ impl ChannelAddress {
                 context: payload.context.clone(),
                 output_schema: payload.output_schema.clone(),
                 task: None,
+                state: options.state.clone(),
                 extra: payload.extra.clone(),
             },
             request_id: self.metadata.as_ref().and_then(|m| m.request_id.clone()),
@@ -278,5 +279,129 @@ impl ChannelAddress {
             .resolve_continuation(&self.namespaced_token)
             .await?
             .map(|owner| self.session(&owner.session_id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use adam_protocol::{
+        GetEventStreamOptions, JsonValue, SessionCommand, SessionCommandResult,
+        SessionSendCommandResult,
+    };
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::adapter::ChannelAdapter;
+    use crate::runtime::{EventStream, ResolvedContinuation, RunHandle, Runtime};
+
+    /// Records every command dispatched to an already-owned continuation token and always
+    /// answers as if a session already owns it, so `deliver` never falls through to
+    /// `create_session`.
+    #[derive(Default)]
+    struct RecordingRuntime {
+        received: Mutex<Vec<SessionCommand>>,
+    }
+
+    #[async_trait]
+    impl Runtime for RecordingRuntime {
+        async fn create_session(&self, _input: RunInput) -> Result<RunHandle, BoxError> {
+            unreachable!("the existing-session branch must not create a new session")
+        }
+
+        async fn dispatch_continuation(
+            &self,
+            _continuation_token: &str,
+            command: SessionCommand,
+        ) -> Result<SessionCommandResult, BoxError> {
+            self.received.lock().unwrap().push(command);
+            Ok(SessionCommandResult::Send(
+                SessionSendCommandResult::Accepted {
+                    session_id: "sess_existing".to_string(),
+                    delivery_id: None,
+                },
+            ))
+        }
+
+        async fn dispatch_session(
+            &self,
+            _session_id: &str,
+            _command: SessionCommand,
+        ) -> Result<SessionCommandResult, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn resolve_continuation(
+            &self,
+            _continuation_token: &str,
+        ) -> Result<Option<ResolvedContinuation>, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn get_event_stream(
+            &self,
+            _session_id: &str,
+            _options: GetEventStreamOptions,
+        ) -> Result<EventStream, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+    }
+
+    fn state_patch() -> JsonObject {
+        let mut patch = JsonObject::new();
+        patch.insert(
+            "pendingApprovalCards".to_string(),
+            JsonValue::String("req-1".to_string()),
+        );
+        patch
+    }
+
+    #[tokio::test]
+    async fn deliver_forwards_the_state_patch_to_an_existing_session() {
+        let recorder = Arc::new(RecordingRuntime::default());
+        let runtime: SharedRuntime = recorder.clone();
+        let input = ChannelAddressInput {
+            adapter: ChannelAdapter::bare("teams"),
+            channel_name: "teams".to_string(),
+            metadata: None,
+            runtime,
+            turn_policy: None,
+        };
+        let address = create_channel_address(&input, "thread-1").unwrap();
+
+        let options = ChannelAddressDeliveryOptions {
+            auth: None,
+            state: Some(state_patch()),
+            ..Default::default()
+        };
+        let session = address
+            .respond(
+                vec![adam_protocol::InputResponse {
+                    request_id: "req-1".to_string(),
+                    text: None,
+                    option_id: Some("approve".to_string()),
+                }],
+                options,
+            )
+            .await
+            .expect("existing session accepts the delivery");
+        assert_eq!(session.id, "sess_existing");
+
+        let received = recorder.received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        let SessionCommand::Send(sent) = &received[0] else {
+            panic!("expected a send command, got {:?}", received[0]);
+        };
+        assert_eq!(
+            sent.payload.state,
+            Some(state_patch()),
+            "the adapter-state patch must reach the existing session's send command, \
+             not only the branch that creates a new one"
+        );
     }
 }

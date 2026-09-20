@@ -532,6 +532,57 @@ async fn a_session_answers_on_its_channel_address() {
 }
 
 #[tokio::test]
+async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
+    // `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
+    // session rides the inbox `deliver` payload's `state` field end to end through the real
+    // `SessionRuntime` (dispatch, inbox admission, turn selection) without being rejected or
+    // dropped before it ever reaches the channel adapter. `deliver_payloads::apply_state_patch`
+    // below is the unit test for the merge itself, exercised the same way `turn_step.rs` calls it.
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+
+    let state_patch: adam_protocol::JsonObject =
+        serde_json::from_value(serde_json::json!({"pendingApprovalCards": {"req-1": "card"}}))
+            .unwrap();
+    let result = harness
+        .runtime
+        .dispatch_continuation(
+            "http:conversation-1",
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("approved")),
+                    state: Some(state_patch),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("send");
+    assert!(matches!(
+        result,
+        SessionCommandResult::Send(SessionSendCommandResult::Accepted { ref session_id, .. })
+            if *session_id == handle.session_id
+    ));
+    drive(&harness.engine, &handle.session_id).await;
+    let events = recorded_events(&harness.runtime, &handle.session_id).await;
+    assert_eq!(
+        event_types(&events)
+            .iter()
+            .filter(|kind| **kind == "turn.completed")
+            .count(),
+        2,
+        "both the initial turn and the state-carrying delivery ran to completion"
+    );
+}
+
+#[tokio::test]
 async fn commands_to_an_unknown_session_report_it_inactive() {
     install_bundle();
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
