@@ -196,6 +196,31 @@ const AXUM_ALLOWED: &[&str] = &["adam-host", "adam-channel", "adam-protocol"];
 /// reach into the host/runtime/session tier those crates already sit below.
 const ACP_BUZZ_ALLOWED: &[&str] = &["adam-acp", "adam-client", "adam-protocol"];
 
+/// `adam-self-modification` is the packaged extension the agent edits its own source through: a
+/// git workspace in a sandbox, agent-only proposals, `cargo check` validation and a GitHub
+/// draft-PR publisher. It programs against the definition/context contracts and the sandbox,
+/// registry, extension, catalog and model tiers it composes, and must never reach up into the
+/// session/host/harness/runtime tier that mounts it.
+const SELF_MODIFICATION_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-context",
+    "adam-tools",
+    "adam-approval",
+    "adam-sandbox",
+    "adam-sandbox-egress",
+    "adam-registry",
+    "adam-extension",
+    "adam-catalog",
+    "adam-model",
+];
+const SELF_MODIFICATION_FORBIDDEN: &[&str] = &[
+    "adam-session",
+    "adam-host",
+    "adam-harness",
+    "adam-runtime",
+];
+
 fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     match cmd.as_str() {
@@ -406,6 +431,22 @@ fn check_deps() -> Result<()> {
                 if d.starts_with("adam-") && !SUBAGENTS_ALLOWED.contains(d) {
                     errors.push(format!(
                         "adam-subagents may only depend on {SUBAGENTS_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-self-modification" {
+            for d in &deps {
+                if d.starts_with("adam-") && !SELF_MODIFICATION_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-self-modification may only depend on {SELF_MODIFICATION_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+            for f in SELF_MODIFICATION_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "adam-self-modification is mounted by the runtime tier and must not depend on {f}"
                     ));
                 }
             }

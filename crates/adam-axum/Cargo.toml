@@ -1,0 +1,34 @@
+[package]
+name = "adam-axum"
+description = "Embed an adam agent's router inside an existing axum/tower application at a mount path (eve's next/nuxt/sveltekit/vercel framework adapters, replaced: adam has no separate process to proxy to, so this crate mounts the same in-process router those adapters routed requests toward)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-host.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tower = { version = "0.5", features = ["util"] }
+http = "1"
+
+[dev-dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
+adam-compiler.workspace = true
+adam-discover.workspace = true
+adam-runtime.workspace = true
+adam-workflow.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+bytes.workspace = true
+http-body-util = "0.1"
+async-trait.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+pretty_assertions.workspace = true

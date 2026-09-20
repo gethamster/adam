@@ -1,0 +1,33 @@
+[package]
+name = "adam-acp-buzz"
+description = "Proxy that presents an adam agent to Buzz over ACP: install/doctor/run as library functions plus a thin adam-acp-buzz binary (packages/eve-buzz-acp-adapter, ported)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "adam-acp-buzz"
+path = "src/main.rs"
+
+[dependencies]
+adam-acp.workspace = true
+adam-client.workspace = true
+adam-protocol.workspace = true
+tokio = { workspace = true, features = ["full"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+clap.workspace = true
+chrono.workspace = true
+url = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true

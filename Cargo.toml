@@ -70,6 +70,7 @@ adam-registry = { path = "crates/adam-registry" }
 adam-extension = { path = "crates/adam-extension" }
 adam-self-modification = { path = "crates/adam-self-modification" }
 adam-setup = { path = "crates/adam-setup" }
+adam-web = { path = "crates/adam-web" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -168,6 +169,22 @@ insta = { version = "1", features = ["json", "yaml"] }
 proptest = "1"
 pretty_assertions = "1"
 tempfile = "3"
+
+# web (adam-web Leptos CSR chat UI + adam-client's additive wasm32 transport, decision 12)
+leptos = "0.7"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = "0.3"
+js-sys = "0.3"
+gloo-net = "0.6"
+gloo-timers = "0.3"
+wasm-streams = "0.4"
+send_wrapper = "0.6"
+console_error_panic_hook = "0.1"
+console_log = "1"
+log = "0.4"
+rust-embed = "8"
+mime_guess = "2"
 
 [profile.adam-dev]
 inherits = "dev"
