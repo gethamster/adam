@@ -1,0 +1,7 @@
+{
+  "hello": [
+    { "text": "Hello from the hello fixture." },
+    { "toolCalls": [{ "name": "echo", "input": { "text": "pong" } }] },
+    { "text": "Echoed." }
+  ]
+}

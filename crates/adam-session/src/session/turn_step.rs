@@ -144,6 +144,27 @@ pub async fn run_session_step(
     }
 
     let ctx = share(container);
+    // The runtime's resolver-driven lifecycles for this node: the per-event dispatcher the sink
+    // routes `observe` through, and the four resolver hooks the harness config takes.
+    let lifecycles = Arc::new(adam_runtime::lifecycles::SessionLifecycles::new(
+        adam_runtime::lifecycles::SessionLifecyclesInput {
+            bundle: bundle.clone(),
+            turn_agent: effective_agent.turn_agent.clone(),
+            catalog: crate::node_step::default_model_catalog()
+                .unwrap_or_else(|| Arc::new(adam_model::catalog::GatewayModelCatalog::new(None))),
+            // The deployed code revision: the compiled-artifact cache key, which folds in the
+            // source-graph hash, so a rebuild invalidates session-scoped dynamic resolutions.
+            runtime_revision:
+                adam_runtime::loaders::resolve_runtime_compiled_artifacts_versioned_cache_key(
+                    &adam_runtime::runtime_session::get_active_runtime_session(),
+                    &bundle.compiled_artifacts_source,
+                ),
+            abort: input.abort.clone(),
+            connection_registry: None,
+            prepared_tool_lowering: None,
+            memory_instrumentation: None,
+        },
+    ));
     let sink = create_session_event_sink(SessionEventSinkInput {
         adapter: adapter.clone(),
         ctx: ctx.clone(),
@@ -156,7 +177,10 @@ pub async fn run_session_step(
         hook_registry: Arc::new(bundle.hook_registry().clone()),
         session_writable: deps.session_writable.clone(),
         session_id: initial_session.session_id.clone(),
-        extensions: deps.extensions.clone(),
+        extensions: Arc::new(LifecycleEventSinkExtensions {
+            lifecycles: lifecycles.clone(),
+            inner: deps.extensions.clone(),
+        }),
     });
 
     // Run the adapter's deliver hook for each queued payload and coalesce the resulting step
@@ -169,6 +193,7 @@ pub async fn run_session_step(
     if let Some(delivery) = &delivery {
         let mut results: Vec<StepInput> = Vec::new();
         for payload in &delivery.payloads {
+            crate::deliver_payloads::apply_state_patch(payload, &sink.adapter_ctx);
             let outcome = if adapter.behavior.has_deliver() {
                 scoped(
                     ctx.clone(),
@@ -314,8 +339,12 @@ pub async fn run_session_step(
         node: bundle.node.clone(),
         turn_agent: effective_agent.turn_agent.clone(),
         tasks_enabled: None,
+        lifecycles: Some(lifecycles.clone()),
     });
 
+    // `runStep`: the harness step runs inside the framework context scope, so the session
+    // provider has published `eve.session` before any tool executes.
+    let harness = Arc::new(harness);
     let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
     let emit = sink.handle_event.clone();
     // The checkpoint of the last model call that committed inside the batch: cancellation
@@ -334,7 +363,7 @@ pub async fn run_session_step(
             initial_session.clone(),
             deps.model_calls_per_step,
             |batch| {
-                let harness = &harness;
+                let harness = harness.clone();
                 let ctx = ctx.clone();
                 let agent_output_schema = agent_output_schema.clone();
                 let resolved_for_batch = resolved_for_batch.clone();
@@ -360,12 +389,26 @@ pub async fn run_session_step(
                         )
                         .await?;
                     }
+                    let step_input = batch.step_input;
+                    let harness_for_step = harness.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
-                        Box::pin(harness.run_step(session, batch.step_input)),
+                        adam_runtime::lifecycles::run_step::run_harness_step(
+                            ctx.clone(),
+                            session,
+                            &[],
+                            move |session| {
+                                Box::pin(async move {
+                                    harness_for_step
+                                        .run_step(session, step_input)
+                                        .await
+                                        .map_err(adam_channel::BoxError::from)
+                                })
+                            },
+                        ),
                     )
                     .await
-                    .map_err(SessionError::from);
+                    .map_err(SessionError::from_box);
                     let result = result?;
                     // The waiting boundary may reach the client before this step returns; its
                     // settled result wins over a cancellation of that completed turn.
@@ -442,4 +485,28 @@ fn hydrate(
 /// session (`harness/active-turn-id.ts`).
 pub fn step_turn_id(state: &adam_context::emission_state::HarnessEmissionState) -> String {
     active_turn_id(state)
+}
+
+/// Routes the event sink's `observe` hook to the runtime's resolver lifecycles, then on to
+/// whatever the host installed (instrumentation, the activity collector).
+struct LifecycleEventSinkExtensions {
+    lifecycles: Arc<adam_runtime::lifecycles::SessionLifecycles>,
+    inner: Arc<dyn SessionEventSinkExtensions>,
+}
+
+impl SessionEventSinkExtensions for LifecycleEventSinkExtensions {
+    fn observe<'a>(
+        &'a self,
+        ctx: &'a adam_context::SharedContext,
+        event: &'a adam_protocol::StreamEvent,
+        messages: Option<&'a [adam_protocol::ModelMessage]>,
+    ) -> adam_definitions::BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            self.lifecycles
+                .observe(ctx, &event.body, messages)
+                .await
+                .map_err(SessionError::from_box)?;
+            self.inner.observe(ctx, event, messages).await
+        })
+    }
 }

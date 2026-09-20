@@ -1,6 +1,5 @@
 ---
 source: examples/weather-agent/tests/compile.rs
-assertion_line: 25
 expression: normalized
 ---
 {
@@ -302,7 +301,17 @@ expression: normalized
         "urlPath": "/eve/v1/health",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "HEAD",
+        "urlPath": "/eve/v1/health",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
@@ -312,87 +321,57 @@ expression: normalized
         "urlPath": "/eve/v1/info",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session/:sessionId",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session/:sessionId/cancel",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session/:sessionId/compact",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session/:sessionId/clear",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
-      },
-      {
-        "kind": "channel",
-        "name": "eve",
-        "logicalPath": "channels/eve.rs",
-        "method": "POST",
-        "urlPath": "/eve/v1/session/:sessionId/reset",
-        "sourceId": "eve:root-defaults:channels/eve.rs",
-        "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
         "name": "eve",
         "logicalPath": "channels/eve.rs",
         "method": "GET",
-        "urlPath": "/eve/v1/session/:sessionId/stream",
+        "urlPath": "/eve/v1/connections/:name/callback/:token",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/connections/:name/callback/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
         "name": "eve",
         "logicalPath": "channels/eve.rs",
         "method": "GET",
-        "urlPath": "/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream",
+        "urlPath": "/eve/v1/connections/:name/callback/:attemptId/:token",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/connections/:name/callback/:attemptId/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/activity/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
@@ -402,7 +381,7 @@ expression: normalized
         "urlPath": "/eve/v1/callback/:token",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
@@ -412,7 +391,137 @@ expression: normalized
         "urlPath": "/eve/v1/task-input/:token",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
-        "adapterKind": "eve"
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/.well-known/workflow/v1/webhook/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/.well-known/workflow/v1/webhook/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "PUT",
+        "urlPath": "/.well-known/workflow/v1/webhook/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "PATCH",
+        "urlPath": "/.well-known/workflow/v1/webhook/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "DELETE",
+        "urlPath": "/.well-known/workflow/v1/webhook/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/cancel",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/compact",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/clear",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/reset",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:sessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
@@ -422,7 +531,7 @@ expression: normalized
         "urlPath": "/",
         "sourceId": "eve:root-defaults:channels/home.rs",
         "sourceKind": "module",
-        "adapterKind": "home"
+        "adapterKind": "http"
       },
       {
         "kind": "channel",
@@ -432,7 +541,7 @@ expression: normalized
         "urlPath": "/",
         "sourceId": "eve:root-defaults:channels/home.rs",
         "sourceKind": "module",
-        "adapterKind": "home"
+        "adapterKind": "http"
       }
     ],
     "preflight": [],

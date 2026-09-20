@@ -13,9 +13,7 @@ use std::sync::Arc;
 use adam_channel::adapter::{ChannelAdapter, call_adapter_event_handler};
 use adam_channel::adapter_context::{AdapterContext, build_adapter_context};
 use adam_context::SharedContext;
-use adam_context::callback_context::build_callback_context_from;
 use adam_definitions::BoxFuture;
-use adam_definitions::hook::{HookAgentInfo, HookChannelInfo, HookContext};
 use adam_harness::types::HarnessEmitFn;
 use adam_protocol::{
     JsonObject, ModelMessage, StreamEvent, StreamEventBody, encode_message_stream_event,
@@ -58,6 +56,8 @@ pub struct SessionEventSink {
 pub struct SessionEventSinkInput {
     pub adapter: ChannelAdapter,
     pub ctx: SharedContext,
+    /// Retained for callers and diagnostics; the hook context itself is rebuilt per event from
+    /// the runtime bundle on the context (`adam_runtime::lifecycles::hook_lifecycle`).
     pub agent_id: String,
     pub agent_name: Option<String>,
     pub hook_registry: Arc<RuntimeHookRegistry>,
@@ -75,9 +75,6 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let emit_adapter_ctx = adapter_ctx.clone();
     let hook_registry = input.hook_registry.clone();
     let extensions = input.extensions.clone();
-    let agent_id = input.agent_id.clone();
-    let agent_name = input.agent_name.clone();
-    let session_id = input.session_id.clone();
     let stream = writable.clone();
 
     let handle_event: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
@@ -87,9 +84,6 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let hook_registry = hook_registry.clone();
         let extensions = extensions.clone();
         let stream = stream.clone();
-        let agent_id = agent_id.clone();
-        let agent_name = agent_name.clone();
-        let session_id = session_id.clone();
         Box::pin(async move {
             let to_emit = call_adapter_event_handler(&adapter, &event, &adapter_ctx).await;
             let state = adapter_ctx.state_snapshot();
@@ -113,16 +107,17 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
             {
                 tracing::warn!(%error, "session event observer failed");
             }
-            dispatch_stream_event_hooks(
-                &hook_registry,
-                &ctx,
-                &stamped,
-                &agent_id,
-                agent_name.as_deref(),
-                &adapter.kind,
-                &session_id,
+            // Authored hook failures propagate (eve's `hook-lifecycle.ts`): the harness turns a
+            // `turn.started` / `step.started` failure into the recoverable boundary-hook cascade
+            // and any other failure into the turn's own error path.
+            adam_runtime::lifecycles::hook_lifecycle::dispatch_stream_event_hooks(
+                adam_runtime::lifecycles::hook_lifecycle::DispatchStreamEventHooksInput {
+                    ctx: &ctx,
+                    registry: &hook_registry,
+                    event: &stamped,
+                },
             )
-            .await;
+            .await?;
             Ok(())
         })
     });
@@ -139,58 +134,6 @@ impl SessionEventSink {
     pub async fn close(&self) -> SessionResult<()> {
         self.writable.close().await?;
         Ok(())
-    }
-}
-
-/// Dispatches one recorded event to the authored stream-event hooks. Handler failures are
-/// logged and swallowed: a hook can never corrupt the event stream.
-async fn dispatch_stream_event_hooks(
-    registry: &RuntimeHookRegistry,
-    ctx: &SharedContext,
-    event: &StreamEvent,
-    agent_id: &str,
-    agent_name: Option<&str>,
-    channel_kind: &str,
-    session_id: &str,
-) {
-    let subscribers = registry.subscribers(event.event_type());
-    if subscribers.is_empty() {
-        return;
-    }
-    let (session_context, continuation_token) = {
-        let guard = ctx.lock();
-        let session_context = match build_callback_context_from(&*guard) {
-            Ok(context) => Arc::new(context) as Arc<dyn adam_definitions::context::SessionContext>,
-            Err(error) => {
-                tracing::error!(%error, session_id, "cannot build the hook session context");
-                return;
-            }
-        };
-        let continuation_token = adam_context::ContextReaderExt::get(
-            &*guard,
-            &adam_context::keys::CONTINUATION_TOKEN_KEY,
-        )
-        .cloned();
-        (session_context, continuation_token)
-    };
-    for entry in subscribers {
-        let handler = entry.handler.clone();
-        let event = event.clone();
-        let hook_context = HookContext {
-            session: session_context.clone(),
-            agent: HookAgentInfo {
-                name: agent_name.unwrap_or(agent_id).to_string(),
-                node_id: None,
-            },
-            channel: HookChannelInfo {
-                kind: Some(channel_kind.to_string()),
-                continuation_token: continuation_token.clone(),
-            },
-        };
-        let outcome = adam_context::scoped(ctx.clone(), handler(event, hook_context)).await;
-        if let Err(error) = outcome {
-            tracing::error!(slug = %entry.slug, %error, "stream event hook failed");
-        }
     }
 }
 

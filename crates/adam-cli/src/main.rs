@@ -8,6 +8,7 @@ mod info;
 mod init;
 mod project;
 mod set;
+mod start;
 mod ui;
 
 use clap::{Parser, Subcommand};
@@ -62,6 +63,33 @@ enum Command {
         #[arg(long)]
         no_build: bool,
     },
+    /// Build the agent and serve it in the foreground.
+    Start {
+        /// Build with the release profile
+        #[arg(long)]
+        release: bool,
+        /// Port to listen on
+        #[arg(long)]
+        port: Option<String>,
+        /// Bind address (host:port); overrides --port
+        #[arg(long)]
+        bind: Option<String>,
+        /// Skip freezing the compiled manifest and run the built binary as-is
+        #[arg(long)]
+        no_build: bool,
+    },
+    /// Build the agent and serve it as a development server.
+    Dev {
+        /// Port to listen on
+        #[arg(long)]
+        port: Option<String>,
+        /// Bind address (host:port); overrides --port
+        #[arg(long)]
+        bind: Option<String>,
+        /// Skip freezing the compiled manifest and run the built binary as-is
+        #[arg(long)]
+        no_build: bool,
+    },
     /// Change root agent model settings.
     Set {
         /// Set the agent model (provider/model-id)
@@ -82,7 +110,7 @@ fn main() {
     });
     let outcome = match cli.command {
         None => {
-            eprintln!("usage: adam <init|build|info|set> (run `adam --help`)");
+            eprintln!("usage: adam <init|build|start|dev|info|set> (run `adam --help`)");
             Ok(2)
         }
         Some(Command::Init {
@@ -106,6 +134,31 @@ fn main() {
             })
         }
         Some(Command::Build { release }) => build::run(&root, release),
+        Some(Command::Start {
+            release,
+            port,
+            bind,
+            no_build,
+        }) => start::run(start::StartOptions {
+            root: root.clone(),
+            development: false,
+            release,
+            port,
+            bind,
+            no_build,
+        }),
+        Some(Command::Dev {
+            port,
+            bind,
+            no_build,
+        }) => start::run(start::StartOptions {
+            root: root.clone(),
+            development: true,
+            release: false,
+            port,
+            bind,
+            no_build,
+        }),
         Some(Command::Info { json, no_build }) => info::run(&root, json, no_build),
         Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
     };

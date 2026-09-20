@@ -65,7 +65,10 @@ pub use child_session_runtime::{
 };
 pub use durable_session_store::{DURABLE_SESSION_VERSION, DurableSession, DurableSessionState};
 pub use error::{SessionError, SessionResult};
-pub use node_step::{default_model_resolver, install_default_model_resolver};
+pub use node_step::{
+    default_model_catalog, default_model_resolver, install_default_model_catalog,
+    install_default_model_resolver,
+};
 pub use session::entry::workflow_entry;
 pub use session::event_sink::{NoSessionEventSinkExtensions, SessionEventSinkExtensions};
 pub use session::timeout::DEFAULT_SESSION_TIMEOUT_MS;

@@ -120,3 +120,144 @@ mod tests {
         assert_eq!(chatgpt("openai/gpt-5.6").id(), "codex/gpt-5.6");
     }
 }
+
+/// Scripted mock models (`evals/mock-model.ts`, the authored half).
+///
+/// `adam::models::mock("hello")` authors a model served by the process-local mock registry
+/// (`ModelInstance { provider: "eve-mock", model_id }`), which the binary fills at boot from a
+/// **mock catalog file** named by `ADAM_MOCK_SCRIPT`:
+///
+/// ```json
+/// { "hello": [ { "text": "Hi!" },
+///               { "toolCalls": [ { "name": "echo", "input": { "text": "hi" } } ] },
+///               { "text": "Done." } ] }
+/// ```
+///
+/// Each entry is one model call, consumed in order; the last entry repeats once the script runs
+/// out, so a session can keep taking turns. `{ "text": ... }` and `{ "toolCalls": [...] }` may be
+/// combined in one entry, and `{ "usage": { "inputTokens": n, "outputTokens": n } }` pins usage.
+/// This is the deterministic seam Phase 3's HTTP gate and the e2e fixtures run on; it never
+/// reaches a provider.
+pub mod mock {
+    use std::sync::Arc;
+
+    use adam_definitions::agent::{ModelInstance, StaticModel};
+    use adam_model::mock::{
+        MOCK_DEFAULT_PROVIDER, MockModel, MockModelResponse, MockModelToolCall, MockModelUsage,
+    };
+
+    /// Authors a model served by the scripted mock registry under `name`.
+    pub fn mock(name: &str) -> StaticModel {
+        StaticModel::Instance(ModelInstance {
+            provider: MOCK_DEFAULT_PROVIDER.to_string(),
+            model_id: name.to_string(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        })
+    }
+
+    /// One scripted reply.
+    #[derive(Clone, Debug, Default, serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ScriptedReply {
+        #[serde(default)]
+        pub text: Option<String>,
+        #[serde(default)]
+        pub tool_calls: Vec<ScriptedToolCall>,
+        #[serde(default)]
+        pub usage: Option<ScriptedUsage>,
+    }
+
+    #[derive(Clone, Debug, serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ScriptedToolCall {
+        pub name: String,
+        #[serde(default)]
+        pub input: Option<adam_protocol::JsonValue>,
+        #[serde(default)]
+        pub id: Option<String>,
+    }
+
+    #[derive(Clone, Copy, Debug, serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ScriptedUsage {
+        #[serde(default)]
+        pub input_tokens: Option<u64>,
+        #[serde(default)]
+        pub output_tokens: Option<u64>,
+    }
+
+    /// A mock model that answers the Nth model call of a session with the Nth scripted reply,
+    /// repeating the last one once the script runs out.
+    ///
+    /// The index is derived from the prompt rather than kept in a counter, so it is a pure
+    /// function of the request: every session starts at reply 0 no matter how many other
+    /// sessions the process has served, and a replayed durable step re-derives the same answer.
+    /// `user_messages - 1 + tool_results` counts exactly the model calls this session has made
+    /// before this one — one per user turn, plus one per tool result fed back in.
+    pub fn scripted_model(name: &str, replies: Vec<ScriptedReply>) -> MockModel {
+        let replies = Arc::new(replies);
+        MockModel::respond(move |request| {
+            let index = request
+                .user_message_count
+                .saturating_sub(1)
+                .saturating_add(request.tool_results.len());
+            let index = index.min(replies.len().saturating_sub(1));
+            let Some(reply) = replies.get(index) else {
+                return MockModelResponse::from("Mock response");
+            };
+            MockModelResponse {
+                text: reply.text.clone(),
+                tool_calls: reply
+                    .tool_calls
+                    .iter()
+                    .map(|call| MockModelToolCall {
+                        name: call.name.clone(),
+                        input: call.input.clone(),
+                        id: call.id.clone(),
+                    })
+                    .collect(),
+                usage: reply.usage.map(|usage| MockModelUsage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                }),
+            }
+        })
+        .with_model_id(name)
+    }
+
+    /// Registers every model in the `ADAM_MOCK_SCRIPT` catalog. A missing variable registers
+    /// nothing; an unreadable or malformed catalog is reported and otherwise ignored so a server
+    /// never fails to boot over a test seam.
+    pub fn register_scripted_mock_models() {
+        let Some(path) = std::env::var(crate::serve::MOCK_SCRIPT_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("cannot read the mock catalog {path:?}: {error}");
+                return;
+            }
+        };
+        let catalog: indexmap::IndexMap<String, Vec<ScriptedReply>> =
+            match serde_json::from_str(&text) {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    eprintln!("the mock catalog {path:?} does not parse: {error}");
+                    return;
+                }
+            };
+        for (name, replies) in catalog {
+            let model = scripted_model(&name, replies);
+            adam_model::resolve::register_mock_model(name, model);
+        }
+    }
+}
+
+pub use mock::{mock, register_scripted_mock_models};

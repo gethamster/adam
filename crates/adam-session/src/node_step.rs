@@ -53,6 +53,11 @@ pub struct CreateExecutionNodeStepInput {
     pub node: Arc<ResolvedRuntimeAgentNode>,
     pub turn_agent: adam_runtime::bootstrap::RuntimeTurnAgent,
     pub tasks_enabled: Option<bool>,
+    /// The runtime's resolver-driven lifecycles for this session. Installing them fills in the
+    /// four resolver hooks on the harness config (`resolve_step_dynamic_tools`,
+    /// `dispatch_dynamic_model_event`, `dynamic_subagent_tools`, `on_compaction`); a node with
+    /// no dynamic resolvers behaves identically without them.
+    pub lifecycles: Option<Arc<adam_runtime::lifecycles::SessionLifecycles>>,
 }
 
 /// Builds the tool-loop harness for one resolved runtime node.
@@ -75,6 +80,9 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
     config.tasks_enabled = input.tasks_enabled;
     config.on_compaction = Some(Arc::new(preserve_framework_state_on_compaction));
     config.runtime_identity = Some(build_runtime_identity(&input.node, &input.turn_agent));
+    if let Some(lifecycles) = &input.lifecycles {
+        lifecycles.install(&mut config);
+    }
     ToolLoopHarness::new(config)
 }
 
@@ -246,6 +254,27 @@ fn create_runtime_model_resolver(
             }
         })
     })
+}
+
+static DEFAULT_MODEL_CATALOG: std::sync::RwLock<
+    Option<Arc<dyn adam_model::catalog::RuntimeModelCatalog>>,
+> = std::sync::RwLock::new(None);
+
+/// Installs the process-wide model catalog the dynamic-model lifecycle consults for
+/// context-window metadata. Like the resolver, it cannot cross a durable boundary, so the host
+/// installs one at boot.
+pub fn install_default_model_catalog(catalog: Arc<dyn adam_model::catalog::RuntimeModelCatalog>) {
+    *DEFAULT_MODEL_CATALOG
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(catalog);
+}
+
+/// The installed process-wide model catalog, if any.
+pub fn default_model_catalog() -> Option<Arc<dyn adam_model::catalog::RuntimeModelCatalog>> {
+    DEFAULT_MODEL_CATALOG
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 static DEFAULT_MODEL_RESOLVER: std::sync::RwLock<Option<Arc<dyn ModelResolver>>> =

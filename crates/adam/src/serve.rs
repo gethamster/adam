@@ -1,0 +1,615 @@
+//! Standing up one deployment from the linked manifest: `<bin> serve`, `<bin> adam-worker` and
+//! `<bin> adam-invoke`.
+//!
+//! This is the assembly point the plan's `adam` facade row describes. Everything below already
+//! exists in a lower crate; this module only decides *which* pieces one process runs and in what
+//! order:
+//!
+//! | step | crate |
+//! |---|---|
+//! | compiled manifest + live module map | [`adam_compiler`] over [`crate::link::LinkedLoader`] |
+//! | installed bundled artifacts | [`adam_runtime::runtime_session`] |
+//! | durable store (`.adam/adam.db` / `ADAM_STORE=memory`) | [`adam_workflow`] |
+//! | session workflows, framework workflow tools, model resolver | [`adam_session`] |
+//! | sandbox backend selection | [`adam_sandbox`] + the linked backend crates |
+//! | HTTP surface, worker, cron, drain | [`adam_host`] |
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use adam_compiler::artifacts::CompileMetadata;
+use adam_compiler::manifest::CompiledAgentManifest;
+use adam_compiler::module_map::{CompiledModuleMap, create_programmatic_compiled_module_map};
+use adam_definitions::link::LinkedManifest;
+use adam_host::config::{HostConfig, HostMode};
+use adam_model::resolve::DefaultModelResolver;
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
+use adam_session::workflow_registry::{
+    register_framework_workflow_tools, register_session_workflows,
+};
+use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
+use adam_workflow::{
+    Engine, EngineConfig, MemoryStore, SharedStore, SqliteStore, WorkflowRegistry,
+};
+use sha2::{Digest, Sha256};
+
+use crate::channels::framework_channel_export;
+use crate::compile::{compile_linked, linked_grammar};
+use crate::link::LinkedLoader;
+
+type BoxError = adam_definitions::BoxError;
+
+/// Environment variable selecting the durable store: `memory` for a volatile engine, anything
+/// else (or unset) opens `<app_root>/.adam/adam.db`.
+pub const STORE_ENV: &str = "ADAM_STORE";
+/// Overrides the application root the server compiles and stores under.
+pub const APP_ROOT_ENV: &str = "ADAM_APP_ROOT";
+/// Overrides the bind address (`host:port`); `PORT` alone is also honoured.
+pub const BIND_ENV: &str = "ADAM_BIND";
+/// Public origin used for absolute callback URLs.
+pub const PUBLIC_URL_ENV: &str = "ADAM_PUBLIC_URL";
+/// Dev-generation label folded into `dev:<generation>` deployment ids.
+pub const GENERATION_ENV: &str = "ADAM_GENERATION";
+/// Scripted mock-model catalog (see [`crate::models::mock`]).
+pub const MOCK_SCRIPT_ENV: &str = "ADAM_MOCK_SCRIPT";
+/// Overrides the SQLite database path (default `<app_root>/.adam/adam.db`).
+pub const DB_ENV: &str = "ADAM_DB";
+/// Overrides the authored `limits.sessionTimeoutMs`; `off` disables the deadline.
+pub const SESSION_TIMEOUT_ENV: &str = "ADAM_SESSION_TIMEOUT_MS";
+
+/// Parsed `serve` / `adam-worker` / `adam-invoke` options.
+#[derive(Clone, Debug, Default)]
+pub struct ServeOptions {
+    /// Application root; defaults to `ADAM_APP_ROOT`, else the recorded build-time root when it
+    /// still exists, else the current directory.
+    pub app_root: Option<String>,
+    pub bind: Option<String>,
+    pub public_url: Option<String>,
+    pub development: bool,
+    /// `adam-invoke` only: the message to send.
+    pub message: Option<String>,
+}
+
+impl ServeOptions {
+    /// Parses the flags `serve`/`adam-worker`/`adam-invoke` share.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut options = ServeOptions::default();
+        let mut index = 0;
+        while index < args.len() {
+            let arg = args[index].as_str();
+            let mut take = |name: &str| -> Result<String, String> {
+                index += 1;
+                args.get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("{name} needs a value"))
+            };
+            match arg {
+                "--dev" | "--development" => options.development = true,
+                "--cwd" | "--app-root" => options.app_root = Some(take(arg)?),
+                "--bind" | "--host" => options.bind = Some(take(arg)?),
+                "--port" => {
+                    let port = take(arg)?;
+                    options.bind = Some(format!("127.0.0.1:{port}"));
+                }
+                "--public-url" => options.public_url = Some(take(arg)?),
+                "--message" | "-m" => options.message = Some(take(arg)?),
+                other if other.starts_with('-') => {
+                    return Err(format!("unknown option `{other}`"));
+                }
+                other => {
+                    if options.message.is_none() {
+                        options.message = Some(other.to_string());
+                    } else {
+                        return Err(format!("unexpected argument `{other}`"));
+                    }
+                }
+            }
+            index += 1;
+        }
+        Ok(options)
+    }
+}
+
+/// Resolves the application root this process serves.
+pub fn resolve_app_root(manifest: &LinkedManifest, options: &ServeOptions) -> String {
+    if let Some(root) = &options.app_root {
+        return normalize(root);
+    }
+    if let Ok(root) = std::env::var(APP_ROOT_ENV)
+        && !root.trim().is_empty()
+    {
+        return normalize(&root);
+    }
+    // The build-time agent root (`<app>/agent`); its parent is the application root.
+    if let Some(node) = manifest.root() {
+        let agent_root = Path::new(node.root);
+        if let Some(app_root) = agent_root.parent()
+            && app_root.join("Cargo.toml").exists()
+        {
+            return normalize(&app_root.to_string_lossy());
+        }
+    }
+    std::env::current_dir()
+        .map(|path| normalize(&path.to_string_lossy()))
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+fn normalize(path: &str) -> String {
+    let trimmed = path.replace('\\', "/");
+    let trimmed = trimmed.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The compiled artifacts one process serves, plus where they came from.
+pub struct PreparedArtifacts {
+    pub app_root: String,
+    pub manifest: Arc<CompiledAgentManifest>,
+    pub metadata: Option<Arc<CompileMetadata>>,
+    pub module_map: Arc<CompiledModuleMap>,
+}
+
+/// Compiles the linked slots (writing `.adam/`) when the authored tree is present, otherwise
+/// loads the already-frozen manifest beside the binary, and builds the live module map from the
+/// linked constructors either way.
+pub fn prepare_artifacts(
+    manifest: &LinkedManifest,
+    app_root: &str,
+) -> Result<PreparedArtifacts, BoxError> {
+    let authored_tree_present = manifest
+        .root()
+        .map(|node| Path::new(node.root).is_dir())
+        .unwrap_or(false);
+    let (compiled, metadata) = if authored_tree_present {
+        let result = compile_linked(manifest, app_root)
+            .map_err(|error| -> BoxError { format!("{error}").into() })?;
+        for line in adam_compiler::compile_agent::format_discover_warnings(&result.diagnostics) {
+            eprintln!("{line}");
+        }
+        (Arc::new(result.manifest), Some(Arc::new(result.metadata)))
+    } else {
+        let session = adam_runtime::runtime_session::get_active_runtime_session();
+        let source = RuntimeCompiledArtifactsSource::disk(app_root);
+        let compiled = adam_runtime::loaders::load_compiled_manifest(&session, &source)
+            .map_err(|error| -> BoxError {
+                format!(
+                    "{error}\nRun `<agent> adam-compile <app root>` (or `adam build`) before serving from a tree without authored sources."
+                ).into()
+            })?;
+        let metadata = adam_runtime::loaders::load_compile_metadata(&session, &source)
+            .ok()
+            .flatten();
+        (compiled, metadata)
+    };
+    let module_map = Arc::new(build_module_map(manifest, &compiled)?);
+    Ok(PreparedArtifacts {
+        app_root: app_root.to_string(),
+        manifest: compiled,
+        metadata,
+        module_map,
+    })
+}
+
+/// Loads every runtime binding the compiled manifest requires out of the linked constructors.
+pub fn build_module_map(
+    manifest: &LinkedManifest,
+    compiled: &CompiledAgentManifest,
+) -> Result<CompiledModuleMap, BoxError> {
+    let grammar = linked_grammar(manifest);
+    let framework_registry =
+        adam_tools::framework_registry(grammar.primary_extension, &framework_channel_export)
+            .map_err(|error| -> BoxError { format!("{error}").into() })?;
+    let loader = LinkedLoader::new(manifest);
+    create_programmatic_compiled_module_map(compiled, &[&framework_registry], &loader)
+        .map_err(|error| -> BoxError { format!("{error}").into() })
+}
+
+/// Installs the prepared artifacts as this process's bundled snapshot and returns the matching
+/// runtime artifacts source.
+pub fn install_artifacts(artifacts: &PreparedArtifacts) -> RuntimeCompiledArtifactsSource {
+    install_bundled_compiled_artifacts(BundledCompiledArtifacts {
+        manifest: artifacts.manifest.clone(),
+        metadata: artifacts.metadata.clone(),
+        module_map: artifacts.module_map.clone(),
+    });
+    RuntimeCompiledArtifactsSource::Bundled
+}
+
+/// The deployment id runs are pinned to (decision 5).
+///
+/// Production: `build:<sha256(compiled manifest hash + binary identity)>` — a rebuilt binary with
+/// an unchanged manifest gets a *different* id, and `claim_any_deployment` (set in development)
+/// decides whether it may adopt the previous one's runs. Development: `dev:<generation>`.
+pub fn deployment_id(artifacts: &PreparedArtifacts, options: &ServeOptions) -> String {
+    if options.development {
+        let generation = std::env::var(GENERATION_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "0".to_string());
+        return format!("dev:{generation}");
+    }
+    let manifest_hash = artifacts
+        .metadata
+        .as_ref()
+        .map(|metadata| metadata.discovery.source_graph_hash.clone())
+        .filter(|hash| !hash.is_empty())
+        .unwrap_or_else(|| {
+            adam_compiler::artifacts::create_content_hash(
+                &adam_compiler::artifacts::serialize_artifact_json(&*artifacts.manifest),
+            )
+        });
+    let binary_identity = binary_identity();
+    let mut hasher = Sha256::new();
+    hasher.update(manifest_hash.as_bytes());
+    hasher.update(b":");
+    hasher.update(binary_identity.as_bytes());
+    format!("build:{}", &hex::encode(hasher.finalize())[..32])
+}
+
+/// A cheap, stable fingerprint of the running executable (path + size + mtime).
+fn binary_identity() -> String {
+    let Ok(path) = std::env::current_exe() else {
+        return "unknown-binary".to_string();
+    };
+    let mut identity = path.to_string_lossy().into_owned();
+    if let Ok(metadata) = std::fs::metadata(&path) {
+        identity.push(':');
+        identity.push_str(&metadata.len().to_string());
+        if let Ok(modified) = metadata.modified()
+            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            identity.push(':');
+            identity.push_str(&duration.as_millis().to_string());
+        }
+    }
+    identity
+}
+
+/// Opens the durable store: `<app_root>/.adam/adam.db`, or an in-memory engine under
+/// `ADAM_STORE=memory`.
+pub async fn open_store(app_root: &str) -> Result<SharedStore, BoxError> {
+    let kind = std::env::var(STORE_ENV).unwrap_or_default();
+    if kind.eq_ignore_ascii_case("memory") {
+        return Ok(Arc::new(MemoryStore::new()) as SharedStore);
+    }
+    let path = match std::env::var(DB_ENV).ok().filter(|v| !v.trim().is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from(app_root).join(".adam").join("adam.db"),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(Arc::new(SqliteStore::open(&path).await?) as SharedStore)
+}
+
+/// Registers every workflow and process-wide hook a session needs, exactly once per process.
+pub fn install_session_registrations(registry: &WorkflowRegistry) {
+    register_session_workflows(registry);
+    register_framework_workflow_tools();
+    install_model_resolver();
+}
+
+/// Installs the process-wide model resolver: direct provider keys and the AI gateway from the
+/// environment (`adam_model::DefaultModelResolver`), plus any scripted mock catalog.
+pub fn install_model_resolver() {
+    crate::models::register_scripted_mock_models();
+    adam_session::install_default_model_resolver(Arc::new(DefaultModelResolver::from_env()));
+    // The dynamic-model lifecycle reads context-window metadata from the same AI Gateway catalog
+    // the compiler uses; an unkeyed catalog still answers for public models.
+    adam_session::install_default_model_catalog(Arc::new(
+        adam_model::catalog::GatewayModelCatalog::new(
+            std::env::var(adam_model::resolve::AI_GATEWAY_API_KEY_ENV)
+                .ok()
+                .filter(|value| !value.trim().is_empty()),
+        ),
+    ));
+}
+
+/// Selects the sandbox backend for this process and reports it. Selection is `docker` by default
+/// and the host-subprocess `process` backend under `ADAM_SANDBOX=process` or a dev server
+/// (decision 10). A missing backend is not fatal at boot: only a turn that actually reaches for a
+/// sandbox needs one, and reporting the gap here is more useful than refusing to serve.
+pub fn install_sandbox_access(development: bool) -> Option<String> {
+    // Backends register themselves with `inventory::submit!`, which only reaches the final
+    // binary if the crate is actually linked; a dependency nothing names is dropped. Naming one
+    // type from each backend crate is what pulls its registration in.
+    let _linked: [&str; 2] = [
+        std::any::type_name::<adam_sandbox_process::ProcessBackend>(),
+        std::any::type_name::<adam_sandbox_docker::DockerBackend>(),
+    ];
+    struct Env(bool);
+    impl adam_sandbox::env::SandboxEnv for Env {
+        fn var(&self, name: &str) -> Option<String> {
+            if self.0 && name == adam_sandbox::env::DEV_SERVER_ENV {
+                return Some("1".to_string());
+            }
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        }
+    }
+    let env = Env(development);
+    // Decision 10's dev rule: `adam dev` / `serve --dev` runs the dependency-free host-subprocess
+    // backend unless `ADAM_SANDBOX` names something else, so a developer never needs Docker
+    // running to take a turn. Production falls through to the availability chain
+    // (docker -> microvm -> shell).
+    if development
+        && adam_sandbox::env::forced_backend_name(&env).is_none()
+        && let Some(process) = adam_sandbox::backend_registry::find_backend(
+            adam_sandbox::backend_registry::PROCESS_BACKEND_NAME,
+        )
+    {
+        let name = process.name().to_string();
+        tracing::info!(sandbox_backend = %name, "sandbox backend selected");
+        return Some(name);
+    }
+    match adam_sandbox::backend_registry::default_backend(&env) {
+        Ok(backend) => {
+            let name = backend.name().to_string();
+            tracing::info!(sandbox_backend = %name, "sandbox backend selected");
+            Some(name)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "no sandbox backend is available");
+            None
+        }
+    }
+}
+
+/// One fully assembled deployment: the engine, the session runtime and the host config.
+pub struct Deployment {
+    pub engine: Arc<Engine>,
+    pub runtime: Arc<SessionRuntime>,
+    pub host: HostConfig,
+    pub deployment_id: String,
+    pub sandbox_backend: Option<String>,
+    pub app_root: String,
+}
+
+/// Builds everything one `serve`/`adam-worker`/`adam-invoke` process needs.
+pub async fn build_deployment(
+    manifest: &'static LinkedManifest,
+    options: &ServeOptions,
+) -> Result<Deployment, BoxError> {
+    crate::channels::set_development_mode(options.development);
+    let app_root = resolve_app_root(manifest, options);
+    let artifacts = prepare_artifacts(manifest, &app_root)?;
+    let source = install_artifacts(&artifacts);
+    let deployment_id = deployment_id(&artifacts, options);
+    let sandbox_backend = install_sandbox_access(options.development);
+
+    let store = open_store(&app_root).await?;
+    let registry = WorkflowRegistry::new();
+    install_session_registrations(&registry);
+    let engine = Engine::new(
+        store,
+        registry,
+        EngineConfig {
+            // A development binary is rebuilt constantly; adopting the previous generation's runs
+            // is the whole point of `dev:<generation>` (decision 5).
+            claim_any_deployment: options.development,
+            ..EngineConfig::for_deployment(deployment_id.clone())
+        },
+    );
+    let runtime = SessionRuntime::new(
+        engine.clone(),
+        SessionRuntimeConfig {
+            compiled_artifacts_source: source.clone(),
+            node_id: None,
+            session_timeout_ms: session_timeout_ms(&artifacts.manifest),
+            model_calls_per_step: model_calls_per_step(&artifacts.manifest),
+        },
+    );
+
+    let bind_addr = resolve_bind_addr(options)?;
+    let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
+    let mut host = HostConfig::new(
+        source,
+        runtime.clone() as adam_channel::runtime::SharedRuntime,
+        bind_addr,
+        clock,
+    )
+    .with_engine(engine.clone())
+    .with_mode(if options.development {
+        HostMode::Development
+    } else {
+        HostMode::Production
+    });
+    if let Some(url) = options
+        .public_url
+        .clone()
+        .or_else(|| std::env::var(PUBLIC_URL_ENV).ok())
+        .filter(|value| !value.trim().is_empty())
+    {
+        host = host.with_public_url(url);
+    }
+
+    Ok(Deployment {
+        engine,
+        runtime,
+        host,
+        deployment_id,
+        sandbox_backend,
+        app_root,
+    })
+}
+
+/// The authored `limits.sessionTimeoutMs`, in [`SessionRuntimeConfig`]'s nested-option shape,
+/// with an environment override for tests and short-lived deployments.
+fn session_timeout_ms(manifest: &CompiledAgentManifest) -> Option<Option<i64>> {
+    if let Ok(raw) = std::env::var(SESSION_TIMEOUT_ENV)
+        && !raw.trim().is_empty()
+    {
+        return Some(if raw.eq_ignore_ascii_case("off") {
+            None
+        } else {
+            raw.trim().parse::<i64>().ok()
+        });
+    }
+    let limits = manifest.config.limits.as_ref()?;
+    match limits.session_timeout_ms {
+        Some(adam_protocol::Limit::Value(value)) => Some(Some(value as i64)),
+        Some(adam_protocol::Limit::Off(_)) => Some(None),
+        None => None,
+    }
+}
+
+/// The authored `experimental.workflow.modelCallsPerStep`, defaulting to one.
+fn model_calls_per_step(manifest: &CompiledAgentManifest) -> u32 {
+    manifest
+        .config
+        .experimental
+        .as_ref()
+        .and_then(|experimental| experimental.workflow.as_ref())
+        .and_then(|workflow| workflow.model_calls_per_step)
+        .unwrap_or(1)
+}
+
+fn resolve_bind_addr(options: &ServeOptions) -> Result<std::net::SocketAddr, BoxError> {
+    let raw = options
+        .bind
+        .clone()
+        .or_else(|| {
+            std::env::var(BIND_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("PORT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|port| format!("127.0.0.1:{port}"))
+        })
+        .unwrap_or_else(|| "127.0.0.1:3000".to_string());
+    let raw = if raw.contains(':') {
+        raw
+    } else {
+        format!("127.0.0.1:{raw}")
+    };
+    raw.parse()
+        .map_err(|error| -> BoxError { format!("invalid bind address {raw:?}: {error}").into() })
+}
+
+/// `<bin> serve`: the full HTTP deployment.
+pub async fn run_serve(
+    manifest: &'static LinkedManifest,
+    options: &ServeOptions,
+) -> Result<(), BoxError> {
+    let deployment = build_deployment(manifest, options).await?;
+    let routes = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+        &deployment.host.artifacts_source,
+        None,
+    )
+    .await
+    .map(|bundle| bundle.all_channels().len())
+    .unwrap_or(0);
+    eprintln!(
+        "adam serve: deployment {} on {} (app root {}, sandbox {}, {routes} channel routes)",
+        deployment.deployment_id,
+        deployment.host.bind_addr,
+        deployment.app_root,
+        deployment.sandbox_backend.as_deref().unwrap_or("none")
+    );
+    adam_host::serve(deployment.host).await
+}
+
+/// `<bin> adam-worker`: the durable worker and the sweeper, with no HTTP listener.
+pub async fn run_worker(
+    manifest: &'static LinkedManifest,
+    options: &ServeOptions,
+) -> Result<(), BoxError> {
+    let deployment = build_deployment(manifest, options).await?;
+    eprintln!(
+        "adam worker: deployment {} (app root {})",
+        deployment.deployment_id, deployment.app_root
+    );
+    let worker = deployment.engine.spawn_worker();
+    adam_host::drain::shutdown_signal().await;
+    worker.shutdown().await;
+    Ok(())
+}
+
+/// `<bin> adam-invoke MESSAGE`: one session through the in-process runtime, printing the NDJSON
+/// event stream the HTTP `/stream` route would have served.
+pub async fn run_invoke(
+    manifest: &'static LinkedManifest,
+    options: &ServeOptions,
+) -> Result<(), BoxError> {
+    use adam_channel::adapter::ChannelAdapter;
+    use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
+    use adam_protocol::{RunMode, UserContent};
+    use futures::StreamExt;
+
+    let message = options
+        .message
+        .clone()
+        .ok_or_else(|| -> BoxError { "adam-invoke needs a message".into() })?;
+    let deployment = build_deployment(manifest, options).await?;
+    let worker = deployment.engine.spawn_worker();
+    let handle = deployment
+        .runtime
+        .create_session(RunInput::new(
+            // The framework `http` adapter: a one-shot invocation is an ordinary stateless HTTP
+            // -shaped session, and only registered adapter kinds survive the durable context
+            // round-trip (`framework_adapters()`).
+            ChannelAdapter::bare("http"),
+            None,
+            RunInputMessage {
+                message: Some(UserContent::text(message)),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        ))
+        .await?;
+    eprintln!("session {}", handle.session_id);
+    let mut events = handle.events;
+    while let Some(event) = events.next().await {
+        let event = event?;
+        let terminal = matches!(
+            event.event_type(),
+            "session.waiting" | "session.completed" | "session.failed" | "session.ended"
+        );
+        println!("{}", serde_json::to_string(&event)?);
+        if terminal {
+            break;
+        }
+    }
+    worker.shutdown().await;
+    Ok(())
+}
+
+/// Installs the process log subscriber (`RUST_LOG`, defaulting to `info`). A second call is a
+/// no-op, so embedding hosts that set up their own subscriber keep it.
+pub fn install_tracing() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn,hyper=warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+/// Runs an async entry point on a fresh multi-thread runtime.
+pub fn block_on<F: std::future::Future<Output = Result<(), BoxError>>>(future: F) -> i32 {
+    install_tracing();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("cannot start the tokio runtime: {error}");
+            return 1;
+        }
+    };
+    match runtime.block_on(future) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}

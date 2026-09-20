@@ -16,14 +16,20 @@ pub mod compile;
 pub mod entry;
 pub mod link;
 pub mod models;
+pub mod serve;
 
+pub use adam_channel as channel;
 pub use adam_context as context;
 pub use adam_definitions::*;
+pub use adam_host as host;
 pub use adam_macros::*;
 pub use adam_model as model;
 pub use adam_protocol::{False, JsonObject, JsonValue, Limit, ModelMessage, UserContent};
+pub use adam_runtime as runtime;
+pub use adam_session as session;
 pub use adam_tools as tools;
 pub use adam_tools::web_search;
+pub use adam_workflow as workflow;
 
 /// Everything an agent crate typically needs in scope.
 pub mod prelude {

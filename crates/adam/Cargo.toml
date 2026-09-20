@@ -17,15 +17,30 @@ adam-tasks.workspace = true
 adam-model.workspace = true
 adam-tools.workspace = true
 adam-macros.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
+adam-host.workspace = true
+adam-memory.workspace = true
+adam-runtime.workspace = true
+adam-sandbox.workspace = true
+adam-sandbox-docker.workspace = true
+adam-sandbox-process.workspace = true
+adam-session.workspace = true
+adam-workflow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 futures.workspace = true
 tokio.workspace = true
+sha2.workspace = true
+hex.workspace = true
 futures-core = "0.3"
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+tempfile = "3"

@@ -1,6 +1,11 @@
 //! Repo tooling: `cargo xtask <command>`.
 //!
 //! - `check-deps`: enforce the crate dependency DAG and import-direction rules from the plan.
+//! - `e2e`: build the `e2e/fixtures/*` agents and run their HTTP gates.
+
+// Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
+// workflow bodies, which this is not.
+#![allow(clippy::disallowed_methods)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +43,18 @@ const HARNESS_FORBIDDEN: &[&str] = &["adam-runtime", "adam-host", "adam-session"
 /// The session tier sits below the host and above the runtime: it may use the runtime, the
 /// harness, the channel tier and the workflow engine, but never the host or the CLI.
 const SESSION_FORBIDDEN: &[&str] = &["adam-host", "adam-cli"];
+
+/// `adam-registry` and `adam-extension` are library entry points for a future `adam-cli` to wrap;
+/// they must never reach up into the runtime/session/host tier that consumes them.
+const REGISTRY_EXTENSION_FORBIDDEN: &[&str] =
+    &["adam-runtime", "adam-session", "adam-host", "adam-harness"];
+
+/// Channel crates (`adam-channel`, `adam-channel-auth`, and every `adam-channel-<name>`
+/// integration) sit in the integrations slice: they may depend on `adam-protocol`,
+/// `adam-definitions`, `adam-context`, `adam-channel`, `adam-channel-auth`, `adam-catalog`, and
+/// `adam-tasks`, but never reach upward into the runtime/session/host/harness tier that consumes
+/// them through the `adam_channel::Runtime` trait object.
+const CHANNEL_FORBIDDEN: &[&str] = &["adam-runtime", "adam-session", "adam-host", "adam-harness"];
 
 /// Nothing in the integrations slice may depend on `adam-host`.
 const NO_HOST_PREFIXES: &[&str] = &[
@@ -77,6 +94,26 @@ const MEMORY_ALLOWED: &[&str] = &[
 /// into it (the memory lifecycle dispatchers only ever see `adam_context::ContextContainer`).
 const MEMORY_FORBIDDEN: &[&str] = &["adam-harness", "adam-runtime", "adam-session", "adam-host"];
 
+/// `adam-subagents` sits above the session tier: it implements `ChildSessionRuntime` and starts
+/// child sessions through `adam-session`'s runtime. Only these adam crates may sit below it, and
+/// `adam-session` must never depend back on it (the session installs the child runtime through a
+/// context key).
+const SUBAGENTS_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-context",
+    "adam-tasks",
+    "adam-approval",
+    "adam-model",
+    "adam-tools",
+    "adam-compiler",
+    "adam-workflow",
+    "adam-harness",
+    "adam-runtime",
+    "adam-channel",
+    "adam-session",
+];
+
 /// `adam-host` is the axum HTTP host at the top of the runtime slice: it mounts an already-
 /// resolved agent graph and dispatches through the `adam_channel::Runtime` trait object, so it
 /// must never depend on the concrete session/durable-engine-orchestration crates that implement
@@ -84,12 +121,69 @@ const MEMORY_FORBIDDEN: &[&str] = &["adam-harness", "adam-runtime", "adam-sessio
 /// siblings, not the reverse) or on higher-level developer-tooling crates that embed it.
 const HOST_FORBIDDEN: &[&str] = &["adam-session", "adam-cli", "adam-tui", "adam-axum"];
 
+/// `adam-tui` is the presentation tier: it renders a transcript and reads keys. It may use the
+/// client SDK, the wire protocol, the agent definitions, the model catalog and the AST-surgical
+/// source editor, but never the host/session/runtime/harness tiers that actually run an agent —
+/// the setup wizard and `/deploy` reach it through the `SetupBridge` trait object `adam-cli`
+/// supplies, and `/traces` through `TraceStore`.
+const TUI_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-client",
+    "adam-model",
+    "adam-catalog",
+    "adam-source-change",
+    "adam-context",
+];
+const TUI_FORBIDDEN: &[&str] = &["adam-host", "adam-session", "adam-runtime", "adam-harness"];
+
 fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     match cmd.as_str() {
         "check-deps" => check_deps(),
-        _ => bail!("usage: cargo xtask check-deps"),
+        "e2e" => e2e(&std::env::args().skip(2).collect::<Vec<_>>()),
+        _ => bail!("usage: cargo xtask <check-deps|e2e>"),
     }
+}
+
+/// Builds and exercises the end-to-end fixture agents (`e2e/fixtures/*`): each one is an ordinary
+/// workspace member whose integration tests spawn its own `serve` binary over real HTTP.
+fn e2e(extra: &[String]) -> Result<()> {
+    let meta = MetadataCommand::new().exec().context("cargo metadata")?;
+    let workspace: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
+    let mut fixtures: Vec<&str> = meta
+        .packages
+        .iter()
+        .filter(|package| workspace.contains(&package.id))
+        .filter(|package| {
+            package
+                .manifest_path
+                .as_str()
+                .replace('\\', "/")
+                .contains("/e2e/fixtures/")
+        })
+        .map(|package| package.name.as_str())
+        .collect();
+    fixtures.sort_unstable();
+    if fixtures.is_empty() {
+        bail!("no e2e fixture packages found under e2e/fixtures/*");
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    for fixture in fixtures {
+        println!("xtask e2e: cargo test -p {fixture}");
+        let status = std::process::Command::new(&cargo)
+            .arg("test")
+            .arg("-p")
+            .arg(fixture)
+            .args(extra)
+            .status()
+            .with_context(|| format!("running the {fixture} e2e tests"))?;
+        if !status.success() {
+            bail!("e2e fixture `{fixture}` failed");
+        }
+    }
+    println!("xtask e2e: ok");
+    Ok(())
 }
 
 fn check_deps() -> Result<()> {
@@ -139,8 +233,26 @@ fn check_deps() -> Result<()> {
                 }
             }
         }
+        if *name == "adam-registry" || *name == "adam-extension" {
+            for f in REGISTRY_EXTENSION_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "{name} is a library entry point for a future adam-cli and must not depend on {f}"
+                    ));
+                }
+            }
+        }
         if NO_HOST_PREFIXES.iter().any(|p| name.starts_with(p)) && deps.contains(&"adam-host") {
             errors.push(format!("{name} must not depend on adam-host"));
+        }
+        if name.starts_with("adam-channel") {
+            for f in CHANNEL_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "{name} is a channel crate and must not depend on {f}"
+                    ));
+                }
+            }
         }
         if *name == "adam-host" {
             for f in HOST_FORBIDDEN {
@@ -168,6 +280,37 @@ fn check_deps() -> Result<()> {
                     ));
                 }
             }
+        }
+        if *name == "adam-tui" {
+            for d in &deps {
+                if d.starts_with("adam-") && !TUI_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-tui may only depend on {TUI_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+            for f in TUI_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "adam-tui is the presentation tier and must not depend on {f}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-subagents" {
+            for d in &deps {
+                if d.starts_with("adam-") && !SUBAGENTS_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-subagents may only depend on {SUBAGENTS_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-session" && deps.contains(&"adam-subagents") {
+            errors.push(
+                "adam-session must not depend on adam-subagents; the session installs the child runtime through a context key"
+                    .to_string(),
+            );
         }
         if *name == "adam-memory" {
             for d in &deps {

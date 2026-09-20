@@ -45,10 +45,12 @@ CREATE TABLE IF NOT EXISTS runs (
     event_count INTEGER NOT NULL,
     wake_at TEXT,
     lease_worker TEXT,
-    lease_expires_at TEXT
+    lease_expires_at TEXT,
+    retention_expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_due ON runs(status, wake_at);
 CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at);
+CREATE INDEX IF NOT EXISTS runs_retention_due ON runs(retention_expires_at) WHERE retention_expires_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS events (
     run_id TEXT NOT NULL,
     slot INTEGER NOT NULL,
@@ -103,6 +105,7 @@ pub struct SqliteStore {
     pool: SqlitePool,
     notices: broadcast::Sender<StoreNotice>,
     clock: SharedClock,
+    retention_ttl: chrono::Duration,
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -164,6 +167,7 @@ fn row_to_run(row: &SqliteRow) -> Result<WorkflowRun, WorldError> {
         completed_at: parse_opt_ts(row.try_get("completed_at").map_err(storage)?)?,
         expired_at: parse_opt_ts(row.try_get("expired_at").map_err(storage)?)?,
         event_count: row.try_get::<i64, _>("event_count").map_err(storage)? as u64,
+        retention_expires_at: parse_opt_ts(row.try_get("retention_expires_at").map_err(storage)?)?,
     })
 }
 
@@ -181,7 +185,7 @@ fn row_to_event(row: &SqliteRow) -> Result<Event, WorldError> {
     })
 }
 
-const RUN_COLUMNS: &str = "run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count";
+const RUN_COLUMNS: &str = "run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count, retention_expires_at";
 
 impl SqliteStore {
     /// Opens (creating if needed) the database at `path`.
@@ -227,6 +231,7 @@ impl SqliteStore {
             pool,
             notices,
             clock: Arc::new(SystemClock),
+            retention_ttl: DEFAULT_RETENTION_TTL,
         })
     }
 
@@ -235,8 +240,32 @@ impl SqliteStore {
         self
     }
 
+    /// Overrides how long a terminal run survives before the retention sweep may purge it.
+    pub fn with_retention_ttl(mut self, ttl: chrono::Duration) -> Self {
+        self.retention_ttl = ttl;
+        self
+    }
+
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Opens a write transaction.
+    ///
+    /// SQLite's default `BEGIN` is *deferred*: the transaction starts as a reader and upgrades to
+    /// a writer on its first write. Two connections that both hold a deferred read snapshot and
+    /// then try to upgrade cannot both win, and the loser gets `SQLITE_BUSY` **immediately** —
+    /// `busy_timeout` does not apply to a snapshot that can no longer be upgraded. Every
+    /// transaction in this store writes, so each one takes the write lock up front with
+    /// `BEGIN IMMEDIATE`, which *is* covered by `busy_timeout` and therefore queues instead of
+    /// failing. Without this, a durable step that starts a child run (the session tier's
+    /// `startSessionTimeout`) races the parent run's own journal append and dies with
+    /// "database is locked".
+    async fn write_transaction(&self) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>, WorldError> {
+        self.pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage)
     }
 
     fn notify(&self, notice: StoreNotice) {
@@ -263,9 +292,9 @@ impl SqliteStore {
         insert: bool,
     ) -> Result<(), WorldError> {
         let sql = if insert {
-            "INSERT INTO runs (run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count, wake_at, lease_worker, lease_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)"
+            "INSERT INTO runs (run_id, deployment_id, workflow_name, status, input, output, error, error_code, cancel_reason, attributes, execution_context, spec_version, retention, created_at, updated_at, started_at, completed_at, expired_at, event_count, retention_expires_at, wake_at, lease_worker, lease_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)"
         } else {
-            "UPDATE runs SET deployment_id = ?2, workflow_name = ?3, status = ?4, input = ?5, output = ?6, error = ?7, error_code = ?8, cancel_reason = ?9, attributes = ?10, execution_context = ?11, spec_version = ?12, retention = ?13, created_at = ?14, updated_at = ?15, started_at = ?16, completed_at = ?17, expired_at = ?18, event_count = ?19, wake_at = CASE WHEN ?20 IS NULL THEN wake_at WHEN wake_at IS NULL THEN ?20 WHEN ?20 < wake_at THEN ?20 ELSE wake_at END WHERE run_id = ?1"
+            "UPDATE runs SET deployment_id = ?2, workflow_name = ?3, status = ?4, input = ?5, output = ?6, error = ?7, error_code = ?8, cancel_reason = ?9, attributes = ?10, execution_context = ?11, spec_version = ?12, retention = ?13, created_at = ?14, updated_at = ?15, started_at = ?16, completed_at = ?17, expired_at = ?18, event_count = ?19, retention_expires_at = ?20, wake_at = CASE WHEN ?21 IS NULL THEN wake_at WHEN wake_at IS NULL THEN ?21 WHEN ?21 < wake_at THEN ?21 ELSE wake_at END WHERE run_id = ?1"
         };
         sqlx::query(sql)
             .bind(&run.run_id)
@@ -287,6 +316,7 @@ impl SqliteStore {
             .bind(opt_ts(run.completed_at))
             .bind(opt_ts(run.expired_at))
             .bind(run.event_count as i64)
+            .bind(opt_ts(run.retention_expires_at))
             .bind(opt_ts(wake_at))
             .execute(executor)
             .await
@@ -346,7 +376,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             let now = self.clock.now();
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             sqlx::query("SELECT 1")
                 .execute(&mut *tx)
                 .await
@@ -447,7 +477,7 @@ impl WorldStore for SqliteStore {
                         wait,
                         existing_resume_event,
                     };
-                    let materialized = materialize_append(view, request, now)?;
+                    let materialized = materialize_append(view, request, now, self.retention_ttl)?;
                     if materialized.deduplicated {
                         tx.commit().await.map_err(storage)?;
                         return Ok(EventResult {
@@ -649,7 +679,7 @@ impl WorldStore for SqliteStore {
         allow_reserved: bool,
     ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
         Box::pin(async move {
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             let mut run = Self::load_run(&mut *tx, run_id).await?;
             let mut merged = run.attributes.clone();
             apply_attribute_changes(&mut merged, &changes);
@@ -751,7 +781,7 @@ impl WorldStore for SqliteStore {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             if let Ok(run) = Self::load_run(&mut *tx, run_id).await
                 && run.expired_at.is_some()
             {
@@ -925,7 +955,7 @@ impl WorldStore for SqliteStore {
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
         Box::pin(async move {
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             let now_text = ts(now);
             let rows = sqlx::query(
                 "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
@@ -972,7 +1002,7 @@ impl WorldStore for SqliteStore {
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
         Box::pin(async move {
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             let run = Self::load_run(&mut *tx, run_id).await?;
             if run.is_terminal() || run.expired_at.is_some() {
                 return Ok(None);
@@ -1037,7 +1067,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
             let now = self.clock.now();
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             let Ok(run) = Self::load_run(&mut *tx, run_id).await else {
                 return Ok(());
             };
@@ -1086,13 +1116,31 @@ impl WorldStore for SqliteStore {
         })
     }
 
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        Box::pin(async move {
+            let rows = sqlx::query("SELECT run_id FROM runs WHERE expired_at IS NULL AND retention_expires_at IS NOT NULL AND retention_expires_at <= ? ORDER BY retention_expires_at LIMIT ?")
+                .bind(ts(now))
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage)?;
+            rows.iter()
+                .map(|row| row.try_get::<String, _>("run_id").map_err(storage))
+                .collect()
+        })
+    }
+
     fn purge_run<'a>(
         &'a self,
         run_id: &'a str,
         now: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
-            let mut tx = self.pool.begin().await.map_err(storage)?;
+            let mut tx = self.write_transaction().await?;
             sqlx::query(
                 "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
             )

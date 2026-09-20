@@ -93,3 +93,19 @@ pub fn adam_compile(executable: &Path, app_root: &Path) -> anyhow::Result<PathBu
 fn cargo() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
+
+/// Runs `<exe> serve` with the given extra arguments, inheriting stdio, and returns its exit
+/// code. This is the minimal `adam start` / `adam dev` path: build, freeze the manifest, then
+/// hand the process over to the agent binary's own runtime entry point. The full `adam dev`
+/// supervisor (proxy, watcher, rebuild transaction, TUI) arrives with its own tier.
+pub fn exec_serve(executable: &Path, app_root: &Path, args: &[String]) -> anyhow::Result<i32> {
+    let status = Command::new(executable)
+        .arg("serve")
+        .args(args)
+        .arg("--app-root")
+        .arg(app_root)
+        .stdin(Stdio::inherit())
+        .status()
+        .with_context(|| format!("failed to run {}", executable.display()))?;
+    Ok(status.code().unwrap_or(1))
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask", "examples/*"]
+members = ["crates/*", "xtask", "examples/*", "e2e/fixtures/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,16 +30,52 @@ adam-cli = { path = "crates/adam-cli" }
 adam-channel = { path = "crates/adam-channel" }
 adam-channel-auth = { path = "crates/adam-channel-auth" }
 adam-channel-eve = { path = "crates/adam-channel-eve" }
+adam-channel-twilio = { path = "crates/adam-channel-twilio" }
+adam-channel-teams = { path = "crates/adam-channel-teams" }
+adam-channel-telegram = { path = "crates/adam-channel-telegram" }
+adam-channel-discord = { path = "crates/adam-channel-discord" }
+adam-channel-github = { path = "crates/adam-channel-github" }
+adam-channel-linear = { path = "crates/adam-channel-linear" }
 adam-runtime = { path = "crates/adam-runtime" }
 adam-harness = { path = "crates/adam-harness" }
+adam-instrumentation = { path = "crates/adam-instrumentation" }
+adam-tracing = { path = "crates/adam-tracing" }
+adam-host = { path = "crates/adam-host" }
+adam-session = { path = "crates/adam-session" }
+adam-client = { path = "crates/adam-client" }
+adam-acp = { path = "crates/adam-acp" }
+adam-sandbox = { path = "crates/adam-sandbox" }
+adam-sandbox-docker = { path = "crates/adam-sandbox-docker" }
+adam-sandbox-process = { path = "crates/adam-sandbox-process" }
+adam-sandbox-shell = { path = "crates/adam-sandbox-shell" }
+adam-sandbox-egress = { path = "crates/adam-sandbox-egress" }
+adam-memory = { path = "crates/adam-memory" }
+adam-subagents = { path = "crates/adam-subagents" }
+adam-oauth = { path = "crates/adam-oauth" }
+adam-connections = { path = "crates/adam-connections" }
+adam-chat-adapter = { path = "crates/adam-chat-adapter" }
+adam-channel-chat = { path = "crates/adam-channel-chat" }
+adam-chat-adapter-linq = { path = "crates/adam-chat-adapter-linq" }
+adam-channel-linq = { path = "crates/adam-channel-linq" }
+adam-chat-adapter-imessage = { path = "crates/adam-chat-adapter-imessage" }
+adam-channel-photon = { path = "crates/adam-channel-photon" }
+adam-channel-mcp = { path = "crates/adam-channel-mcp" }
+adam-evals = { path = "crates/adam-evals" }
+adam-channel-slack = { path = "crates/adam-channel-slack" }
+adam-tui = { path = "crates/adam-tui" }
+adam-registry = { path = "crates/adam-registry" }
+adam-extension = { path = "crates/adam-extension" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 serde_yaml = "0.9"
 toml = "0.8"
+toml_edit = "0.22"
+semver = "1"
 indexmap = { version = "2", features = ["serde"] }
 schemars = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
 
 # ids, time, bytes
 ulid = { version = "1", features = ["serde"] }
@@ -63,6 +99,32 @@ futures = "0.3"
 async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "macros"] }
+object_store = { version = "0.11", features = ["aws", "gcp"] }
+
+# sandbox
+cap-std = "4"
+fs4 = { version = "1", features = ["tokio"] }
+blake3 = "1"
+bollard = "0.21"
+
+# adam-sandbox-shell: pure-Rust bash interpreter (the just-bash equivalent, decision 10)
+brush-core = "0.5"
+brush-builtins = "0.2"
+regex = "1"
+
+# adam-sandbox-egress: TLS-terminating egress proxy (decision 10)
+rcgen = { version = "0.14", features = ["x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-pemfile = "2"
+rustls-pki-types = "1"
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "webpki-roots", "logging", "tls12"] }
+http-body-util = "0.1"
+url = "2"
+webpki-roots = "1"
+wiremock = "0.6"
 
 # proc macros and source editing
 syn = { version = "2", features = ["full", "extra-traits", "visit"] }
@@ -71,6 +133,20 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # cli
 clap = { version = "4", features = ["derive", "env"] }
+
+# templating (adam-extension scaffolding)
+minijinja = "2"
+
+# tui (adam-tui)
+ratatui = { version = "0.29", default-features = false, features = ["crossterm", "unstable-widget-ref"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+pulldown-cmark = { version = "0.12", default-features = false }
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing", "plist-load"] }
+unicode-width = "0.2"
+unicode-segmentation = "1"
+
+# evals
+quick-xml = "0.37"
 
 # testing
 insta = { version = "1", features = ["json", "yaml"] }

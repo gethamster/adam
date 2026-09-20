@@ -1,8 +1,10 @@
 //! The agent binary entry point (`adam::main!()`).
 //!
-//! Subcommands: `adam-compile [START_PATH]` writes the compiled manifest under `.adam/`;
-//! `adam-info` prints the linked slots; `serve` starts the runtime (arrives with the runtime
-//! tier).
+//! Subcommands: `serve` stands up the full HTTP deployment (compiled artifacts, durable store,
+//! session runtime, worker, cron); `adam-worker` runs the durable worker with no listener;
+//! `adam-invoke MESSAGE` runs one session in-process and prints its NDJSON stream;
+//! `adam-compile [START_PATH]` writes the compiled manifest under `.adam/`; `adam-info` prints
+//! the linked slots.
 
 use adam_definitions::link::LinkedManifest;
 
@@ -75,18 +77,32 @@ pub fn run(manifest: &'static LinkedManifest, args: &[String]) -> i32 {
             }
             0
         }
-        Some("serve") | Some("adam-worker") => {
+        Some(command @ ("serve" | "adam-worker" | "adam-invoke")) => {
+            let options = match crate::serve::ServeOptions::parse(&args[1..]) {
+                Ok(options) => options,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return 2;
+                }
+            };
+            match command {
+                "serve" => crate::serve::block_on(crate::serve::run_serve(manifest, &options)),
+                "adam-worker" => {
+                    crate::serve::block_on(crate::serve::run_worker(manifest, &options))
+                }
+                _ => crate::serve::block_on(crate::serve::run_invoke(manifest, &options)),
+            }
+        }
+        Some(other) => {
             eprintln!(
-                "The adam runtime is not linked into this build yet; only `adam-compile` and `adam-info` are available."
+                "unknown command `{other}`; expected serve, adam-compile, adam-worker, adam-info or adam-invoke"
             );
             2
         }
-        Some(other) => {
-            eprintln!("unknown command `{other}`; expected adam-compile, adam-info or serve");
-            2
-        }
         None => {
-            eprintln!("usage: <agent> adam-compile [START_PATH] | adam-info | serve");
+            eprintln!(
+                "usage: <agent> serve [--dev] [--port N] [--bind HOST:PORT] [--app-root DIR]\n       <agent> adam-compile [START_PATH] | adam-worker | adam-info | adam-invoke MESSAGE"
+            );
             2
         }
     }
