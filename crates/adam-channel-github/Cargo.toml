@@ -1,0 +1,40 @@
+[package]
+name = "adam-channel-github"
+description = "The GitHub App channel: App JWT (RS256) + installation token cache, webhook HMAC-SHA256 verification, issue/PR/issue-comment/review-comment/check events, reactions, comment threading, PR diff context, and sandbox checkout instructions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-catalog.workspace = true
+adam-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+http = "1"
+url = "2"
+jsonwebtoken = "9"
+hmac = "0.12"
+base64 = "0.22"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+bytes.workspace = true
