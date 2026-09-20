@@ -1,0 +1,435 @@
+//! The encrypted SQLite token vault, keyed by session principal.
+//!
+//! Tokens are sealed with XChaCha20-Poly1305 under a key derived from an injected secret, so a
+//! stolen database file is useless without the deployment's secret. The plaintext never touches
+//! the durable workflow payload: connections read through the per-step cache in
+//! `adam-connections`, and this vault is the only cross-step store.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chacha20poly1305::aead::{Aead, KeyInit, OsRng, rand_core::RngCore};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::db::OAuthPool;
+use crate::error::OAuthError;
+use crate::registration::RegisteredClient;
+
+/// One stored credential.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredToken {
+    pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Absolute expiry in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_type: Option<String>,
+}
+
+impl StoredToken {
+    /// Whether the access token is expired at `now_ms`, with a skew allowance.
+    pub fn is_expired(&self, now_ms: u64, skew_ms: u64) -> bool {
+        self.expires_at
+            .is_some_and(|expires_at| expires_at.saturating_sub(skew_ms) <= now_ms)
+    }
+}
+
+/// The AEAD key for the vault, derived from the deployment secret.
+#[derive(Clone)]
+pub struct VaultKey([u8; 32]);
+
+impl std::fmt::Debug for VaultKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VaultKey(<redacted>)")
+    }
+}
+
+impl VaultKey {
+    /// Derives the key as `SHA-256("adam.oauth.vault.v1" || secret)`.
+    pub fn derive(secret: &str) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"adam.oauth.vault.v1");
+        hasher.update(secret.as_bytes());
+        Self(hasher.finalize().into())
+    }
+
+    fn cipher(&self) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305::new((&self.0).into())
+    }
+
+    /// Seals `value` as `(nonce, ciphertext)`.
+    pub fn seal<T: Serialize>(&self, value: &T) -> Result<(Vec<u8>, Vec<u8>), OAuthError> {
+        let plaintext =
+            serde_json::to_vec(value).map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let mut nonce_bytes = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = XNonce::from_slice(&nonce_bytes);
+        let ciphertext = self
+            .cipher()
+            .encrypt(nonce, plaintext.as_ref())
+            .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        Ok((nonce_bytes.to_vec(), ciphertext))
+    }
+
+    /// Opens a sealed value.
+    pub fn open<T: for<'de> Deserialize<'de>>(
+        &self,
+        nonce: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<T, OAuthError> {
+        if nonce.len() != 24 {
+            return Err(OAuthError::Vault("malformed nonce".into()));
+        }
+        let plaintext = self
+            .cipher()
+            .decrypt(XNonce::from_slice(nonce), ciphertext)
+            .map_err(|_| OAuthError::Vault("the vault key does not open this record".into()))?;
+        serde_json::from_slice(&plaintext).map_err(|error| OAuthError::Vault(error.to_string()))
+    }
+
+    /// A stable, non-secret fingerprint of the key, for diagnostics.
+    pub fn fingerprint(&self) -> String {
+        URL_SAFE_NO_PAD.encode(&Sha256::digest(self.0)[..8])
+    }
+}
+
+/// The encrypted token store.
+pub struct TokenVault {
+    pool: OAuthPool,
+    key: VaultKey,
+}
+
+impl TokenVault {
+    pub fn new(pool: OAuthPool, key: VaultKey) -> Self {
+        Self { pool, key }
+    }
+
+    pub fn pool(&self) -> &OAuthPool {
+        &self.pool
+    }
+
+    /// Reads the credential for `(scope, principal_key)`.
+    pub async fn get(
+        &self,
+        scope: &str,
+        principal_key: &str,
+    ) -> Result<Option<StoredToken>, OAuthError> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
+        )
+        .bind(scope)
+        .bind(principal_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        row.map(|(nonce, ciphertext)| self.key.open(&nonce, &ciphertext))
+            .transpose()
+    }
+
+    /// Writes (or replaces) the credential for `(scope, principal_key)`.
+    pub async fn put(
+        &self,
+        scope: &str,
+        principal_key: &str,
+        token: &StoredToken,
+        now_ms: u64,
+    ) -> Result<(), OAuthError> {
+        let (nonce, ciphertext) = self.key.seal(token)?;
+        sqlx::query(
+            "INSERT INTO oauth_tokens (scope, principal_key, nonce, ciphertext, expires_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (scope, principal_key) DO UPDATE SET
+               nonce = excluded.nonce,
+               ciphertext = excluded.ciphertext,
+               expires_at = excluded.expires_at,
+               updated_at = excluded.updated_at",
+        )
+        .bind(scope)
+        .bind(principal_key)
+        .bind(nonce)
+        .bind(ciphertext)
+        .bind(token.expires_at.map(|value| value as i64))
+        .bind(now_ms as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Drops the credential for `(scope, principal_key)`.
+    pub async fn delete(&self, scope: &str, principal_key: &str) -> Result<bool, OAuthError> {
+        let result = sqlx::query("DELETE FROM oauth_tokens WHERE scope = ? AND principal_key = ?")
+            .bind(scope)
+            .bind(principal_key)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Reads a cached dynamically-registered client.
+    pub async fn get_client(
+        &self,
+        issuer: &str,
+        redirect_uri: &str,
+    ) -> Result<Option<RegisteredClient>, OAuthError> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT nonce, ciphertext FROM oauth_clients WHERE issuer = ? AND redirect_uri = ?",
+        )
+        .bind(issuer)
+        .bind(redirect_uri)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        row.map(|(nonce, ciphertext)| self.key.open(&nonce, &ciphertext))
+            .transpose()
+    }
+
+    /// Caches a dynamically-registered client.
+    pub async fn put_client(
+        &self,
+        issuer: &str,
+        redirect_uri: &str,
+        client: &RegisteredClient,
+        now_ms: u64,
+    ) -> Result<(), OAuthError> {
+        let (nonce, ciphertext) = self.key.seal(client)?;
+        sqlx::query(
+            "INSERT INTO oauth_clients (issuer, redirect_uri, nonce, ciphertext, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (issuer, redirect_uri) DO UPDATE SET
+               nonce = excluded.nonce,
+               ciphertext = excluded.ciphertext,
+               updated_at = excluded.updated_at",
+        )
+        .bind(issuer)
+        .bind(redirect_uri)
+        .bind(nonce)
+        .bind(ciphertext)
+        .bind(now_ms as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::open_in_memory;
+
+    use super::*;
+
+    fn token(access: &str, expires_at: Option<u64>) -> StoredToken {
+        StoredToken {
+            access_token: access.into(),
+            refresh_token: Some("refresh".into()),
+            expires_at,
+            scope: Some("read".into()),
+            provider_subject: Some("user-1".into()),
+            token_type: Some("Bearer".into()),
+        }
+    }
+
+    async fn vault(secret: &str) -> TokenVault {
+        TokenVault::new(
+            open_in_memory().await.expect("a database"),
+            VaultKey::derive(secret),
+        )
+    }
+
+    #[test]
+    fn derives_a_stable_key_from_the_secret() {
+        assert_eq!(
+            VaultKey::derive("s3cret").fingerprint(),
+            VaultKey::derive("s3cret").fingerprint()
+        );
+        assert_ne!(
+            VaultKey::derive("s3cret").fingerprint(),
+            VaultKey::derive("other").fingerprint()
+        );
+    }
+
+    #[test]
+    fn never_prints_the_key() {
+        assert_eq!(
+            format!("{:?}", VaultKey::derive("s3cret")),
+            "VaultKey(<redacted>)"
+        );
+    }
+
+    #[test]
+    fn seals_and_opens_a_round_trip() {
+        let key = VaultKey::derive("s3cret");
+        let (nonce, ciphertext) = key.seal(&token("at", Some(10))).expect("sealed");
+        assert_eq!(nonce.len(), 24);
+        assert_eq!(
+            key.open::<StoredToken>(&nonce, &ciphertext)
+                .expect("opened"),
+            token("at", Some(10))
+        );
+    }
+
+    #[test]
+    fn the_ciphertext_never_contains_the_plaintext() {
+        let key = VaultKey::derive("s3cret");
+        let (_nonce, ciphertext) = key
+            .seal(&token("super-secret-token", None))
+            .expect("sealed");
+        assert!(
+            !String::from_utf8_lossy(&ciphertext).contains("super-secret-token"),
+            "the access token leaked into the ciphertext"
+        );
+    }
+
+    #[test]
+    fn refuses_to_open_with_the_wrong_key() {
+        let (nonce, ciphertext) = VaultKey::derive("a")
+            .seal(&token("at", None))
+            .expect("sealed");
+        let error = VaultKey::derive("b")
+            .open::<StoredToken>(&nonce, &ciphertext)
+            .expect_err("rejected");
+        assert!(
+            error.to_string().contains("does not open this record"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_malformed_nonce() {
+        let error = VaultKey::derive("a")
+            .open::<StoredToken>(&[0u8; 3], &[0u8; 8])
+            .expect_err("rejected");
+        assert!(error.to_string().contains("malformed nonce"), "{error}");
+    }
+
+    #[test]
+    fn reports_expiry_with_a_skew_allowance() {
+        let expiring = token("at", Some(10_000));
+        assert!(!expiring.is_expired(8_000, 1_000));
+        assert!(expiring.is_expired(9_000, 1_000));
+        assert!(!token("at", None).is_expired(u64::MAX, 0));
+    }
+
+    #[tokio::test]
+    async fn stores_and_reads_a_token_per_principal() {
+        let vault = vault("s3cret").await;
+        vault
+            .put("linear", "app", &token("app-token", None), 0)
+            .await
+            .expect("stored");
+        vault
+            .put(
+                "linear",
+                "[\"user\",null,\"u1\"]",
+                &token("user-token", None),
+                0,
+            )
+            .await
+            .expect("stored");
+
+        assert_eq!(
+            vault
+                .get("linear", "app")
+                .await
+                .expect("read")
+                .map(|t| t.access_token),
+            Some("app-token".to_string())
+        );
+        assert_eq!(
+            vault
+                .get("linear", "[\"user\",null,\"u1\"]")
+                .await
+                .expect("read")
+                .map(|t| t.access_token),
+            Some("user-token".to_string())
+        );
+        assert_eq!(vault.get("notion", "app").await.expect("read"), None);
+    }
+
+    #[tokio::test]
+    async fn replaces_an_existing_token() {
+        let vault = vault("s3cret").await;
+        vault
+            .put("linear", "app", &token("first", None), 0)
+            .await
+            .expect("stored");
+        vault
+            .put("linear", "app", &token("second", None), 1)
+            .await
+            .expect("stored");
+        assert_eq!(
+            vault
+                .get("linear", "app")
+                .await
+                .expect("read")
+                .map(|t| t.access_token),
+            Some("second".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn deletes_only_the_named_principal() {
+        let vault = vault("s3cret").await;
+        vault
+            .put("linear", "app", &token("app", None), 0)
+            .await
+            .expect("stored");
+        vault
+            .put("linear", "user", &token("user", None), 0)
+            .await
+            .expect("stored");
+        assert!(vault.delete("linear", "app").await.expect("deleted"));
+        assert!(!vault.delete("linear", "app").await.expect("deleted"));
+        assert!(vault.get("linear", "user").await.expect("read").is_some());
+    }
+
+    #[tokio::test]
+    async fn rows_are_unreadable_with_a_different_secret() {
+        let pool = open_in_memory().await.expect("a database");
+        let writer = TokenVault::new(pool.clone(), VaultKey::derive("a"));
+        writer
+            .put("linear", "app", &token("at", None), 0)
+            .await
+            .expect("stored");
+        let reader = TokenVault::new(pool, VaultKey::derive("b"));
+        assert!(reader.get("linear", "app").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn caches_a_registered_client() {
+        let vault = vault("s3cret").await;
+        let client = RegisteredClient {
+            client_id: "client-1".into(),
+            client_secret: Some("shh".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            vault
+                .get_client("https://idp.example", "https://a/cb")
+                .await
+                .expect("read"),
+            None
+        );
+        vault
+            .put_client("https://idp.example", "https://a/cb", &client, 0)
+            .await
+            .expect("stored");
+        assert_eq!(
+            vault
+                .get_client("https://idp.example", "https://a/cb")
+                .await
+                .expect("read"),
+            Some(client)
+        );
+    }
+}

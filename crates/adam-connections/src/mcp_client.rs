@@ -1,0 +1,718 @@
+//! The MCP connection client (`runtime/connections/mcp-client.ts`).
+//!
+//! Created lazily per-connection per-session. Connects with Streamable HTTP first and falls back
+//! to the legacy HTTP+SSE transport for transport-compatibility failures, caches tool metadata
+//! after the first listing, and translates a server rejection of the bearer (`401`) into
+//! [`ConnectionAuthError::Required`] so callers re-enter the authorization flow.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use adam_definitions::BoxFuture;
+use adam_definitions::connection::{
+    Authorization, ConnectionAuthError, ConnectionToolMetadata, HeadersDefinition, ToolFilter,
+};
+use adam_protocol::{JsonObject, JsonValue};
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::service::{RoleClient, RunningService};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransportConfig, StreamableHttpError,
+};
+
+use crate::client::{ConnectionClient, ConnectionToolError, ConnectionToolExecuteOptions};
+use crate::errors::{
+    ConnectionAuthorizationRequiredErrorOptions, connection_authorization_required,
+};
+use crate::mcp_sse_transport::{SseClientTransport, SseTransportError};
+use crate::provided_arguments::{omit_provided_arguments_from_schema, resolve_provided_arguments};
+use crate::resolve_authorization::resolve_connection_authorization;
+use crate::resolved::ResolvedConnection;
+use crate::scoped_authorization::{ScopedAuthorization, evict_scoped_token, resolve_scoped_token};
+use crate::session_context::connection_callback_context;
+
+/// Cached tool metadata for one connection.
+#[derive(Clone, Debug, Default)]
+struct McpToolCache {
+    metadata: Vec<ConnectionToolMetadata>,
+}
+
+/// The live MCP session, whichever transport carried it.
+enum McpSession {
+    Http(RunningService<RoleClient, ()>),
+}
+
+impl McpSession {
+    fn service(&self) -> &RunningService<RoleClient, ()> {
+        match self {
+            McpSession::Http(service) => service,
+        }
+    }
+}
+
+/// Wraps one live MCP session for a single connection.
+pub struct McpConnectionClient {
+    connection: ResolvedConnection,
+    client: reqwest::Client,
+    session: tokio::sync::Mutex<Option<McpSession>>,
+    tools: tokio::sync::Mutex<Option<McpToolCache>>,
+}
+
+impl McpConnectionClient {
+    pub fn new(connection: ResolvedConnection) -> Self {
+        Self {
+            connection,
+            client: reqwest::Client::new(),
+            session: tokio::sync::Mutex::new(None),
+            tools: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Connects to the MCP server, trying Streamable HTTP first and falling back to the legacy
+    /// SSE transport for transport-compatibility failures. Concurrent callers share the same
+    /// connection.
+    async fn connect(&self) -> Result<(), ConnectionToolError> {
+        let mut guard = self.session.lock().await;
+        if guard.is_some() {
+            return Ok(());
+        }
+        let headers = resolve_headers(&self.connection)
+            .await
+            .map_err(ConnectionToolError::Authorization)?;
+        let session = self.create_session(headers).await?;
+        *guard = Some(session);
+        Ok(())
+    }
+
+    async fn create_session(
+        &self,
+        headers: BTreeMap<String, String>,
+    ) -> Result<McpSession, ConnectionToolError> {
+        let url = self.connection.url();
+        let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
+        let mut custom_headers = std::collections::HashMap::new();
+        for (name, value) in &headers {
+            if name.eq_ignore_ascii_case("authorization") {
+                config = config.auth_header(value.clone());
+                continue;
+            }
+            let (Ok(name), Ok(value)) = (
+                reqwest_mcp::header::HeaderName::from_bytes(name.as_bytes()),
+                reqwest_mcp::header::HeaderValue::from_str(value),
+            ) else {
+                continue;
+            };
+            custom_headers.insert(name, value);
+        }
+        config = config.custom_headers(custom_headers);
+
+        let transport =
+            StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config);
+        match ().serve(transport).await {
+            Ok(service) => Ok(McpSession::Http(service)),
+            Err(error) => {
+                if !is_mcp_http_fallback_retryable_error(&error) {
+                    // The session lock is held by `connect`, so classification must not tear the
+                    // session down here: nothing was stored yet.
+                    return Err(self.classify_without_teardown(Box::new(error)).await);
+                }
+                let transport =
+                    SseClientTransport::connect(self.client.clone(), &url, headers.clone())
+                        .await
+                        .map_err(|error| ConnectionToolError::Other(Box::new(error)))?;
+                match ().serve(transport).await {
+                    Ok(service) => Ok(McpSession::Http(service)),
+                    Err(error) => Err(self.classify_without_teardown(Box::new(error)).await),
+                }
+            }
+        }
+    }
+
+    async fn ensure_tools(&self) -> Result<Vec<ConnectionToolMetadata>, ConnectionToolError> {
+        if let Some(cache) = self.tools.lock().await.as_ref() {
+            return Ok(cache.metadata.clone());
+        }
+        let metadata = self.fetch_tools().await?;
+        *self.tools.lock().await = Some(McpToolCache {
+            metadata: metadata.clone(),
+        });
+        Ok(metadata)
+    }
+
+    async fn fetch_tools(&self) -> Result<Vec<ConnectionToolMetadata>, ConnectionToolError> {
+        self.connect().await?;
+        let listed = {
+            let guard = self.session.lock().await;
+            let Some(session) = guard.as_ref() else {
+                return Err(ConnectionToolError::Other("the MCP session closed".into()));
+            };
+            session.service().list_all_tools().await
+        };
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(error) => return Err(self.classify(Box::new(error)).await),
+        };
+
+        let filter = self.connection.tools().cloned();
+        let provided = self.connection.provided_argument_names();
+        Ok(listed
+            .into_iter()
+            .filter(|tool| passes_tool_filter(&tool.name, filter.as_ref()))
+            .map(|tool| ConnectionToolMetadata {
+                annotations: tool
+                    .annotations
+                    .as_ref()
+                    .and_then(|annotations| serde_json::to_value(annotations).ok())
+                    .and_then(|value| value.as_object().cloned()),
+                description: tool
+                    .description
+                    .map(|text| text.to_string())
+                    .unwrap_or_default(),
+                input_schema: omit_provided_arguments_from_schema(&tool.input_schema, &provided),
+                name: tool.name.to_string(),
+                output_schema: tool
+                    .output_schema
+                    .as_ref()
+                    .map(|schema| schema.as_ref().clone()),
+            })
+            .collect())
+    }
+
+    async fn call_tool(
+        &self,
+        tool_name: &str,
+        args: JsonValue,
+        options: ConnectionToolExecuteOptions,
+    ) -> Result<JsonValue, ConnectionToolError> {
+        let metadata = self.ensure_tools().await?;
+        if !metadata.iter().any(|tool| tool.name == tool_name) {
+            return Err(ConnectionToolError::Other(
+                format!(
+                    "Tool \"{tool_name}\" not found in connection \"{}\".",
+                    self.connection.connection_name
+                )
+                .into(),
+            ));
+        }
+
+        let arguments =
+            resolve_provided_arguments(&args, &options.call_id, &self.connection, tool_name)
+                .await
+                .map_err(ConnectionToolError::Other)?;
+
+        let call = {
+            let guard = self.session.lock().await;
+            let Some(session) = guard.as_ref() else {
+                return Err(ConnectionToolError::Other("the MCP session closed".into()));
+            };
+            session
+                .service()
+                .call_tool(
+                    CallToolRequestParams::new(tool_name.to_string()).with_arguments(arguments),
+                )
+                .await
+        };
+        match call {
+            Ok(result) => Ok(project_call_tool_result(result)),
+            Err(error) => Err(self.classify(Box::new(error)).await),
+        }
+    }
+
+    /// Classifies a transport failure. A non-auth error is returned unchanged. Only a server
+    /// rejection of the bearer (`401`) is translated: evict the stale cached token, tear down
+    /// the connection so the retry reconnects with a fresh bearer, and report
+    /// [`ConnectionAuthError::Required`] so the re-authorization flow takes over.
+    async fn classify(
+        &self,
+        error: Box<dyn std::error::Error + Send + Sync>,
+    ) -> ConnectionToolError {
+        if !is_mcp_auth_required_error(error.as_ref()) {
+            return ConnectionToolError::Other(error);
+        }
+        self.close_session().await;
+        self.classify_without_teardown(error).await
+    }
+
+    /// The classification half, without tearing the session down: used from the connect path,
+    /// which already holds the session lock.
+    async fn classify_without_teardown(
+        &self,
+        error: Box<dyn std::error::Error + Send + Sync>,
+    ) -> ConnectionToolError {
+        if !is_mcp_auth_required_error(error.as_ref()) {
+            return ConnectionToolError::Other(error);
+        }
+        self.evict_cached_token().await;
+        ConnectionToolError::Authorization(connection_authorization_required(
+            &self.connection.connection_name,
+            ConnectionAuthorizationRequiredErrorOptions {
+                message: Some(format!(
+                    "Connection \"{}\" requires authorization (the server rejected the token).",
+                    self.connection.connection_name
+                )),
+            },
+        ))
+    }
+
+    /// Best-effort removal of the rejected bearer for this connection's resolved principal,
+    /// across both adam's per-step cache and the strategy's own cache.
+    async fn evict_cached_token(&self) {
+        let Ok(Some(authorization)) =
+            resolve_connection_authorization(&self.connection, None).await
+        else {
+            return;
+        };
+        evict_scoped_token(&ScopedAuthorization {
+            bound_responder: None,
+            instance_id: self.connection.instance_id.clone(),
+            scope: self.connection.connection_name.clone(),
+            authorization,
+            connection: self.connection.authorization_context(),
+        })
+        .await;
+    }
+
+    async fn close_session(&self) {
+        let session = self.session.lock().await.take();
+        if let Some(McpSession::Http(service)) = session {
+            let _ = service.cancel().await;
+        }
+        *self.tools.lock().await = None;
+    }
+}
+
+impl ConnectionClient for McpConnectionClient {
+    fn get_tool_metadata(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<ConnectionToolMetadata>, ConnectionToolError>> {
+        Box::pin(self.ensure_tools())
+    }
+
+    fn execute_tool(
+        &self,
+        tool_name: &str,
+        args: JsonValue,
+        options: ConnectionToolExecuteOptions,
+    ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>> {
+        let tool_name = tool_name.to_string();
+        Box::pin(async move { self.call_tool(&tool_name, args, options).await })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.close_session())
+    }
+}
+
+/// Projects one `tools/call` result: the structured result when the server returned one, else
+/// the full content envelope.
+pub fn project_call_tool_result(result: CallToolResult) -> JsonValue {
+    if let Some(structured) = result.structured_content.clone()
+        && result.is_error != Some(true)
+    {
+        return structured;
+    }
+    serde_json::to_value(result).unwrap_or(JsonValue::Null)
+}
+
+/// Returns `true` when an error from the MCP transport indicates the bearer was rejected by the
+/// remote server — an HTTP `401`. A `403` is an insufficient-scope problem and is intentionally
+/// left to propagate, since re-running the same grant would not help.
+pub fn is_mcp_auth_required_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    read_http_status(error) == Some(401)
+}
+
+/// Decides whether an error thrown while creating a Streamable-HTTP MCP client should trigger a
+/// fallback attempt against the legacy SSE transport.
+///
+/// Per the MCP backwards-compatibility rules, clients fall back to SSE when the Streamable-HTTP
+/// probe returns `400 Bad Request`, `404 Not Found` or `405 Method Not Allowed`. All other
+/// failures propagate so the caller sees the real problem.
+pub fn is_mcp_http_fallback_retryable_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(read_http_status(error), Some(400) | Some(404) | Some(405))
+}
+
+/// Walks an error chain for an HTTP status: a typed transport status first, then an
+/// `HTTP <code>` fragment in any message.
+pub fn read_http_status(error: &(dyn std::error::Error + 'static)) -> Option<u16> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(candidate) = current {
+        if let Some(error) = candidate.downcast_ref::<SseTransportError>()
+            && let Some(status) = error.status()
+        {
+            return Some(status);
+        }
+        if let Some(error) = candidate.downcast_ref::<reqwest::Error>()
+            && let Some(status) = error.status()
+        {
+            return Some(status.as_u16());
+        }
+        if let Some(error) = candidate.downcast_ref::<reqwest_mcp::Error>()
+            && let Some(status) = error.status()
+        {
+            return Some(status.as_u16());
+        }
+        if let Some(error) = candidate.downcast_ref::<StreamableHttpError<reqwest_mcp::Error>>()
+            && let Some(status) = streamable_http_status(error)
+        {
+            return Some(status);
+        }
+        if let Some(status) = read_status_fragment(&candidate.to_string()) {
+            return Some(status);
+        }
+        current = candidate.source();
+    }
+    None
+}
+
+fn streamable_http_status(error: &StreamableHttpError<reqwest_mcp::Error>) -> Option<u16> {
+    match error {
+        StreamableHttpError::AuthRequired(_) => Some(401),
+        StreamableHttpError::InsufficientScope(_) => Some(403),
+        StreamableHttpError::SessionExpired => Some(404),
+        StreamableHttpError::Client(error) => error.status().map(|status| status.as_u16()),
+        _ => None,
+    }
+}
+
+/// `\bHTTP\s+(\d{3})\b`, plus reqwest's own `status code: <code>` phrasing.
+fn read_status_fragment(message: &str) -> Option<u16> {
+    let bytes = message.as_bytes();
+    for (index, _) in message.match_indices("HTTP") {
+        let rest = &message[index + 4..];
+        let digits: String = rest
+            .trim_start_matches(|character: char| character.is_whitespace())
+            .chars()
+            .take(3)
+            .collect();
+        let consumed = rest.len() - rest.trim_start().len();
+        if consumed > 0
+            && digits.len() == 3
+            && digits.chars().all(|character| character.is_ascii_digit())
+            && rest[consumed + 3..]
+                .chars()
+                .next()
+                .is_none_or(|character| !character.is_ascii_alphanumeric())
+        {
+            return digits.parse().ok();
+        }
+    }
+    let marker = "status code: ";
+    if let Some(index) = message.find(marker) {
+        let digits: String = message[index + marker.len()..]
+            .chars()
+            .take(3)
+            .filter(char::is_ascii_digit)
+            .collect();
+        if digits.len() == 3 {
+            return digits.parse().ok();
+        }
+    }
+    let _ = bytes;
+    None
+}
+
+/// Returns `true` when a tool name passes the configured filter.
+pub fn passes_tool_filter(tool_name: &str, filter: Option<&ToolFilter>) -> bool {
+    match filter {
+        None => true,
+        Some(filter) => filter.permits(tool_name),
+    }
+}
+
+/// Merges the resolved bearer and the authored `headers` into one flat map for the transport.
+pub async fn resolve_headers(
+    connection: &ResolvedConnection,
+) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
+    let mut merged = BTreeMap::new();
+    let authorization = resolve_connection_authorization(connection, None).await?;
+
+    if let Some(authorization) = &authorization {
+        let result = resolve_token(connection, Arc::clone(authorization)).await?;
+        merged.insert("Authorization".into(), format!("Bearer {}", result.token));
+    }
+
+    if let Some(headers) = connection.headers() {
+        let resolved = resolve_headers_definition(headers).await?;
+        for (key, value) in resolved {
+            if authorization.is_some() && key.eq_ignore_ascii_case("authorization") {
+                return Err(ConnectionAuthError::Other(format!(
+                    "Connection \"{}\" headers must not include an \"Authorization\" key when \"authorization\" is also provided.",
+                    connection.connection_name
+                )));
+            }
+            merged.insert(key, value);
+        }
+    }
+
+    Ok(merged)
+}
+
+/// Resolves a connection's bearer token via the shared scoped-token path, keyed by the resolved
+/// connection instance.
+async fn resolve_token(
+    connection: &ResolvedConnection,
+    authorization: Arc<dyn Authorization>,
+) -> Result<adam_definitions::connection::TokenResult, ConnectionAuthError> {
+    resolve_scoped_token(&ScopedAuthorization {
+        bound_responder: None,
+        instance_id: connection.instance_id.clone(),
+        scope: connection.connection_name.clone(),
+        authorization,
+        connection: connection.authorization_context(),
+    })
+    .await
+}
+
+async fn resolve_headers_definition(
+    headers: &HeadersDefinition,
+) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
+    headers
+        .resolve(connection_callback_context())
+        .await
+        .map_err(|error| ConnectionAuthError::Other(error.to_string()))
+}
+
+/// The JSON object form of an authored MCP tool's input schema.
+pub fn tool_input_schema(schema: &JsonObject) -> JsonObject {
+    schema.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use adam_context::{ContextContainer, share};
+    use adam_definitions::connection::{
+        ConnectionAuthDefinition, ConnectionDefinition, CredentialOwner, GetTokenFn, HeaderValue,
+        McpClientConnectionDefinition, StaticAuthorization, TokenResult,
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    fn get_token_fn(token: &'static str) -> GetTokenFn {
+        Arc::new(move |_request| {
+            Box::pin(async move {
+                Ok(TokenResult {
+                    token: token.into(),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        })
+    }
+
+    fn provider(token: &'static str) -> ConnectionAuthDefinition {
+        ConnectionAuthDefinition::Provider(Arc::new(StaticAuthorization {
+            credential_owner: CredentialOwner::App,
+            display_name: None,
+            connector: None,
+            get_token: get_token_fn(token),
+            evict: None,
+        }))
+    }
+
+    fn connection(
+        auth: Option<ConnectionAuthDefinition>,
+        headers: Option<HeadersDefinition>,
+        tools: Option<ToolFilter>,
+    ) -> ResolvedConnection {
+        ResolvedConnection::new(
+            "linear",
+            "Linear",
+            Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+                url: "https://mcp.linear.app/mcp".into(),
+                protocol_version_discovery: None,
+                description: "Linear".into(),
+                auth,
+                instance_key: None,
+                approval: None,
+                headers,
+                tool_call: None,
+                tools,
+            })),
+        )
+    }
+
+    // --- tool filters ---
+
+    #[test]
+    fn passes_every_tool_without_a_filter() {
+        assert!(passes_tool_filter("anything", None));
+    }
+
+    #[test]
+    fn honours_an_allow_filter() {
+        let filter = ToolFilter::Allow(vec!["list_issues".into()]);
+        assert!(passes_tool_filter("list_issues", Some(&filter)));
+        assert!(!passes_tool_filter("delete_issue", Some(&filter)));
+    }
+
+    #[test]
+    fn honours_a_block_filter() {
+        let filter = ToolFilter::Block(vec!["delete_issue".into()]);
+        assert!(passes_tool_filter("list_issues", Some(&filter)));
+        assert!(!passes_tool_filter("delete_issue", Some(&filter)));
+    }
+
+    // --- error classification ---
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("{message}")]
+    struct Wrapped {
+        message: String,
+        #[source]
+        source: Option<Box<Wrapped>>,
+    }
+
+    fn wrapped(message: &str, source: Option<Wrapped>) -> Wrapped {
+        Wrapped {
+            message: message.into(),
+            source: source.map(Box::new),
+        }
+    }
+
+    #[test]
+    fn reads_a_status_from_a_typed_transport_error() {
+        assert_eq!(read_http_status(&SseTransportError::Status(401)), Some(401));
+    }
+
+    #[test]
+    fn reads_a_status_from_an_http_fragment_in_the_message() {
+        assert_eq!(
+            read_http_status(&wrapped("failed with HTTP 404", None)),
+            Some(404)
+        );
+    }
+
+    #[test]
+    fn walks_the_cause_chain() {
+        let error = wrapped("outer", Some(wrapped("inner: HTTP 405", None)));
+        assert_eq!(read_http_status(&error), Some(405));
+    }
+
+    #[test]
+    fn returns_none_without_a_status() {
+        assert_eq!(read_http_status(&wrapped("network down", None)), None);
+    }
+
+    #[test]
+    fn ignores_an_http_fragment_that_is_not_a_bare_status() {
+        assert_eq!(
+            read_http_status(&wrapped("HTTP 4040 is not a status", None)),
+            None
+        );
+    }
+
+    #[test]
+    fn treats_401_as_authorization_required() {
+        assert!(is_mcp_auth_required_error(&SseTransportError::Status(401)));
+        assert!(!is_mcp_auth_required_error(&SseTransportError::Status(403)));
+        assert!(!is_mcp_auth_required_error(&SseTransportError::Status(500)));
+    }
+
+    #[test]
+    fn falls_back_to_sse_only_for_transport_compatibility_statuses() {
+        for status in [400, 404, 405] {
+            assert!(
+                is_mcp_http_fallback_retryable_error(&SseTransportError::Status(status)),
+                "{status}"
+            );
+        }
+        for status in [401, 403, 500, 502] {
+            assert!(
+                !is_mcp_http_fallback_retryable_error(&SseTransportError::Status(status)),
+                "{status}"
+            );
+        }
+    }
+
+    // --- header resolution ---
+
+    #[tokio::test]
+    async fn sends_the_resolved_token_as_a_bearer_header() {
+        let headers = resolve_headers(&connection(Some(provider("secret")), None, None))
+            .await
+            .expect("headers");
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Bearer secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn merges_static_and_resolved_headers() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([
+            ("X-Static".to_string(), HeaderValue::Static("v".into())),
+            (
+                "X-Dynamic".to_string(),
+                HeaderValue::Resolver(Arc::new(|_ctx| Box::pin(async { Ok("d".to_string()) }))),
+            ),
+        ]));
+        let headers = resolve_headers(&connection(None, Some(definition), None))
+            .await
+            .expect("headers");
+        assert_eq!(headers.get("X-Static").map(String::as_str), Some("v"));
+        assert_eq!(headers.get("X-Dynamic").map(String::as_str), Some("d"));
+        assert!(!headers.contains_key("Authorization"));
+    }
+
+    #[tokio::test]
+    async fn rejects_an_authorization_header_alongside_authorization() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([(
+            "Authorization".to_string(),
+            HeaderValue::Static("Bearer other".into()),
+        )]));
+        let error = resolve_headers(&connection(
+            Some(provider("secret")),
+            Some(definition),
+            None,
+        ))
+        .await
+        .expect_err("rejected");
+        assert!(
+            error.to_string().contains(
+                "headers must not include an \"Authorization\" key when \"authorization\" is also provided"
+            ),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn caches_the_resolved_token_for_the_step() {
+        let ctx = share(ContextContainer::new());
+        let connection = connection(Some(provider("secret")), None, None);
+        let first = adam_context::scoped(ctx.clone(), resolve_headers(&connection))
+            .await
+            .expect("headers");
+        let second = adam_context::scoped(ctx.clone(), resolve_headers(&connection))
+            .await
+            .expect("headers");
+        assert_eq!(first, second);
+        let guard = ctx.lock();
+        assert!(
+            crate::authorization_tokens::read_cached_token(&guard, "linear", "app", 0).is_some()
+        );
+    }
+
+    // --- tool call results ---
+
+    #[test]
+    fn prefers_the_structured_result() {
+        let mut result = CallToolResult::success(vec![]);
+        result.structured_content = Some(json!({ "issues": [] }));
+        result.is_error = None;
+        assert_eq!(project_call_tool_result(result), json!({ "issues": [] }));
+    }
+
+    #[test]
+    fn falls_back_to_the_content_envelope() {
+        let mut result = CallToolResult::success(vec![]);
+        result.is_error = Some(true);
+        let projected = project_call_tool_result(result);
+        assert_eq!(projected.get("isError"), Some(&json!(true)));
+        assert!(projected.get("content").is_some());
+    }
+}

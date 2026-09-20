@@ -14,6 +14,7 @@ dependencies = [
  "adam-definitions",
  "adam-discover",
  "adam-host",
+ "adam-instrumentation-runtime",
  "adam-macros",
  "adam-memory",
  "adam-model",
@@ -97,6 +98,7 @@ dependencies = [
  "adam-workflow",
  "async-trait",
  "axum",
+ "bytes",
  "futures",
  "http",
  "http-body-util",
@@ -650,15 +652,12 @@ dependencies = [
 name = "adam-connections"
 version = "0.1.0"
 dependencies = [
- "adam-catalog",
  "adam-channel",
  "adam-context",
  "adam-definitions",
  "adam-harness",
- "adam-model",
  "adam-protocol",
  "adam-tools",
- "async-trait",
  "base64 0.22.1",
  "chrono",
  "futures",
@@ -744,12 +743,10 @@ name = "adam-evals"
 version = "0.1.0"
 dependencies = [
  "adam-client",
- "adam-context",
  "adam-definitions",
  "adam-macros",
  "adam-model",
  "adam-protocol",
- "adam-tasks",
  "anyhow",
  "async-trait",
  "bytes",
@@ -767,7 +764,6 @@ dependencies = [
  "serde_yaml",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
  "url",
 ]
 
@@ -3269,6 +3265,8 @@ dependencies = [
  "adam-catalog",
  "adam-channel",
  "adam-channel-auth",
+ "adam-channel-eve",
+ "adam-channel-mcp",
  "adam-client",
  "adam-connections",
  "adam-context",

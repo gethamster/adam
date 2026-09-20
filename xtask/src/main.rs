@@ -185,6 +185,17 @@ const TUI_ALLOWED: &[&str] = &[
 ];
 const TUI_FORBIDDEN: &[&str] = &["adam-host", "adam-session", "adam-runtime", "adam-harness"];
 
+/// `adam-axum` embeds an already-resolved adam router (built on `adam-host`) inside a larger
+/// axum/tower application (eve's next/nuxt/sveltekit/vercel adapters). Its production dependency
+/// surface stays this narrow; dev-dependencies used only to exercise `adam-host`'s own
+/// fake-runtime test pattern are exempt (see the kind filter around this constant's use).
+const AXUM_ALLOWED: &[&str] = &["adam-host", "adam-channel", "adam-protocol"];
+
+/// `adam-acp-buzz` is the Buzz ACP compatibility proxy (`packages/eve-buzz-acp-adapter`,
+/// ported): it drives `adam-acp`'s `run_acp_on_streams` and `adam-client` directly and must never
+/// reach into the host/runtime/session tier those crates already sit below.
+const ACP_BUZZ_ALLOWED: &[&str] = &["adam-acp", "adam-client", "adam-protocol"];
+
 fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     match cmd.as_str() {
@@ -247,6 +258,35 @@ fn check_deps() -> Result<()> {
     let mut errors = Vec::new();
     for (name, pkg) in &by_name {
         let deps: Vec<&str> = pkg.dependencies.iter().map(|d| d.name.as_str()).collect();
+        // Only a package's real (non-dev, non-build) dependencies count toward its
+        // import-direction allowlist: a dev-dependency never ships, so a crate's own tests
+        // (`adam-axum`'s in particular, which exercises `adam-host`'s fake-runtime pattern with
+        // helper crates like `adam-channel-eve`/`adam-compiler`) may reach wider than its
+        // production surface without violating the rule the allowlist exists to enforce.
+        let normal_deps: Vec<&str> = pkg
+            .dependencies
+            .iter()
+            .filter(|d| d.kind == cargo_metadata::DependencyKind::Normal)
+            .map(|d| d.name.as_str())
+            .collect();
+        if *name == "adam-axum" {
+            for d in &normal_deps {
+                if d.starts_with("adam-") && !AXUM_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-axum may only depend on {AXUM_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-acp-buzz" {
+            for d in &normal_deps {
+                if d.starts_with("adam-") && !ACP_BUZZ_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-acp-buzz may only depend on {ACP_BUZZ_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
         if PURE_CRATES.contains(name) {
             for f in PURE_FORBIDDEN {
                 if deps.contains(f) {

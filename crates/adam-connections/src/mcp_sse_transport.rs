@@ -1,0 +1,270 @@
+//! The legacy HTTP+SSE MCP client transport (MCP `2024-11-05`).
+//!
+//! `rmcp` ships only the Streamable-HTTP client transport, but the MCP backwards-compatibility
+//! rules require a client to fall back to the HTTP+SSE transport when the Streamable-HTTP probe
+//! answers `400`, `404` or `405`. This module implements that transport against `rmcp`'s
+//! [`Transport`] contract: open the SSE stream, read the server's `endpoint` event to learn the
+//! POST URL, then post client messages there while server messages arrive as `message` events.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
+use rmcp::transport::Transport;
+use tokio::sync::mpsc;
+
+/// Failures of the legacy SSE transport.
+#[derive(Debug, thiserror::Error)]
+pub enum SseTransportError {
+    #[error("MCP SSE transport error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("MCP SSE transport error: HTTP {0}")]
+    Status(u16),
+    #[error("MCP SSE transport error: {0}")]
+    Protocol(String),
+    #[error("MCP SSE transport error: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+impl SseTransportError {
+    /// The HTTP status this failure carries, when it has one.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            SseTransportError::Status(status) => Some(*status),
+            SseTransportError::Http(error) => error.status().map(|status| status.as_u16()),
+            _ => None,
+        }
+    }
+}
+
+/// One parsed SSE frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SseFrame {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+/// Splits an SSE wire buffer into complete frames, returning the unconsumed tail.
+pub fn parse_sse_frames(buffer: &str) -> (Vec<SseFrame>, String) {
+    let mut frames = Vec::new();
+    let mut rest = buffer;
+    while let Some(index) = find_frame_boundary(rest) {
+        let (block, tail) = rest.split_at(index.0);
+        frames.extend(parse_sse_frame(block));
+        rest = &tail[index.1..];
+    }
+    (frames, rest.to_string())
+}
+
+fn find_frame_boundary(buffer: &str) -> Option<(usize, usize)> {
+    let lf = buffer.find("\n\n").map(|index| (index, 2));
+    let crlf = buffer.find("\r\n\r\n").map(|index| (index, 4));
+    match (lf, crlf) {
+        (Some(lf), Some(crlf)) => Some(if lf.0 <= crlf.0 { lf } else { crlf }),
+        (Some(lf), None) => Some(lf),
+        (None, Some(crlf)) => Some(crlf),
+        (None, None) => None,
+    }
+}
+
+fn parse_sse_frame(block: &str) -> Option<SseFrame> {
+    let mut frame = SseFrame::default();
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in block.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => frame.event = Some(value.to_string()),
+            "data" => data_lines.push(value),
+            _ => {}
+        }
+    }
+    if frame.event.is_none() && data_lines.is_empty() {
+        return None;
+    }
+    frame.data = data_lines.join("\n");
+    Some(frame)
+}
+
+/// A connected legacy HTTP+SSE MCP client transport.
+pub struct SseClientTransport {
+    client: reqwest::Client,
+    endpoint: Arc<str>,
+    headers: BTreeMap<String, String>,
+    incoming: mpsc::Receiver<RxJsonRpcMessage<RoleClient>>,
+    stream_task: tokio::task::JoinHandle<()>,
+}
+
+impl SseClientTransport {
+    /// Opens the SSE stream and waits for the server's `endpoint` event.
+    pub async fn connect(
+        client: reqwest::Client,
+        url: &str,
+        headers: BTreeMap<String, String>,
+    ) -> Result<Self, SseTransportError> {
+        let mut request = client.get(url).header("accept", "text/event-stream");
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SseTransportError::Status(status.as_u16()));
+        }
+
+        let base =
+            url::Url::parse(url).map_err(|error| SseTransportError::Protocol(error.to_string()))?;
+        let (sender, incoming) = mpsc::channel(64);
+        let (endpoint_tx, endpoint_rx) = tokio::sync::oneshot::channel::<String>();
+
+        let mut stream = response.bytes_stream();
+        let stream_task = tokio::spawn(async move {
+            let mut buffer = String::new();
+            let mut endpoint_tx = Some(endpoint_tx);
+            while let Some(chunk) = stream.next().await {
+                let Ok(chunk) = chunk else { break };
+                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                let (frames, rest) = parse_sse_frames(&buffer);
+                buffer = rest;
+                for frame in frames {
+                    match frame.event.as_deref() {
+                        Some("endpoint") => {
+                            if let Some(tx) = endpoint_tx.take() {
+                                let _ = tx.send(frame.data);
+                            }
+                        }
+                        Some("message") | None => {
+                            match serde_json::from_str::<RxJsonRpcMessage<RoleClient>>(&frame.data)
+                            {
+                                Ok(message) => {
+                                    if sender.send(message).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::debug!(%error, "dropping an unparseable MCP SSE frame");
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let endpoint = endpoint_rx.await.map_err(|_| {
+            SseTransportError::Protocol(
+                "the server closed the SSE stream before announcing its message endpoint".into(),
+            )
+        })?;
+        let endpoint = base
+            .join(&endpoint)
+            .map_err(|error| SseTransportError::Protocol(error.to_string()))?
+            .to_string();
+
+        Ok(Self {
+            client,
+            endpoint: endpoint.into(),
+            headers,
+            incoming,
+            stream_task,
+        })
+    }
+
+    /// The resolved POST endpoint announced by the server.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
+impl Transport<RoleClient> for SseClientTransport {
+    type Error = SseTransportError;
+
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        let client = self.client.clone();
+        let endpoint = self.endpoint.to_string();
+        let headers = self.headers.clone();
+        async move {
+            let mut request = client
+                .post(endpoint)
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&item)?);
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(SseTransportError::Status(status.as_u16()));
+            }
+            Ok(())
+        }
+    }
+
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+        self.incoming.recv().await
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        self.stream_task.abort();
+        self.incoming.close();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_one_frame_with_an_event_and_data() {
+        let (frames, rest) = parse_sse_frames("event: endpoint\ndata: /messages?id=1\n\n");
+        assert_eq!(
+            frames,
+            vec![SseFrame {
+                event: Some("endpoint".into()),
+                data: "/messages?id=1".into(),
+            }]
+        );
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn keeps_an_incomplete_frame_in_the_buffer() {
+        let (frames, rest) = parse_sse_frames("event: message\ndata: {\"jsonrpc\"");
+        assert!(frames.is_empty());
+        assert_eq!(rest, "event: message\ndata: {\"jsonrpc\"");
+    }
+
+    #[test]
+    fn joins_multi_line_data_and_ignores_comments() {
+        let (frames, _rest) =
+            parse_sse_frames(": keep-alive\nevent: message\ndata: a\ndata: b\n\n");
+        assert_eq!(frames[0].data, "a\nb");
+    }
+
+    #[test]
+    fn accepts_crlf_frame_boundaries() {
+        let (frames, rest) = parse_sse_frames("event: message\r\ndata: x\r\n\r\nevent: ping\n\n");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].data, "x");
+        assert_eq!(frames[1].event.as_deref(), Some("ping"));
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn reports_the_status_carried_by_a_failure() {
+        assert_eq!(SseTransportError::Status(405).status(), Some(405));
+        assert_eq!(SseTransportError::Protocol("nope".into()).status(), None);
+    }
+}

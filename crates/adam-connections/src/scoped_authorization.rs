@@ -1,0 +1,504 @@
+//! Scope-parameterized authorization flow shared by connections, authored tools and workflow
+//! steps using inline providers (`runtime/connections/scoped-authorization.ts`).
+//!
+//! A *scope* names the framework-owned callback URL — a connection name for a connection, a
+//! tool name for tool-hosted auth. Connection-hosted authorization also carries an opaque
+//! instance id that keys its token cache and pins callback completion to the exact resolved
+//! connection. Everything else (principal resolution, the park/resume webhook dance, the loop
+//! guard) is identical across both, so it lives here once.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use adam_context::current_context;
+use adam_definitions::authorization::{AuthorizationChallenge, AuthorizationSignal};
+use adam_definitions::connection::{
+    Authorization, CompleteAuthorizationRequest, ConnectionAuthError,
+    ConnectionAuthorizationContext, ConnectionPrincipal, TokenRequest, TokenResult,
+    supports_interactive_authorization,
+};
+use adam_definitions::tool::{ToolError, ToolOutcome};
+use adam_definitions::{BoxError, BoxFuture};
+use adam_harness::authorization::{
+    consume_authorization_result, create_authorization_attempt, request_authorization,
+};
+use adam_protocol::{ConnectionAuthorizationChallenge, SessionAuthContext};
+use parking_lot::Mutex;
+
+use crate::authorization_tokens::{evict_cached_token, read_cached_token, write_cached_token};
+use crate::clock::now_ms;
+use crate::errors::{
+    ConnectionAuthorizationFailedErrorOptions, connection_authorization_failed,
+    connection_authorization_required, is_connection_authorization_required_error,
+};
+use crate::principal::{
+    principal_key, resolve_connection_principal, resolve_connection_principal_from_auth,
+};
+
+/// Loopback hosts a connector-marked provider requires to be spelled `localhost`.
+const LOCAL_HTTP_CONNECTOR_HOSTNAMES: [&str; 2] = ["127.0.0.1", "[::1]"];
+
+/// Everything the scoped authorization helpers need to drive one authorization strategy.
+#[derive(Clone)]
+pub struct ScopedAuthorization {
+    pub bound_responder: Option<SessionAuthContext>,
+    /// Opaque resolved instance identity for connection-hosted authorization.
+    pub instance_id: Option<String>,
+    pub scope: String,
+    pub authorization: Arc<dyn Authorization>,
+    pub connection: ConnectionAuthorizationContext,
+}
+
+impl std::fmt::Debug for ScopedAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopedAuthorization")
+            .field("scope", &self.scope)
+            .field("instance_id", &self.instance_id)
+            .field("connection", &self.connection)
+            .finish()
+    }
+}
+
+impl ScopedAuthorization {
+    pub fn new(scope: impl Into<String>, authorization: Arc<dyn Authorization>) -> Self {
+        Self {
+            bound_responder: None,
+            instance_id: None,
+            scope: scope.into(),
+            authorization,
+            connection: ConnectionAuthorizationContext::default(),
+        }
+    }
+
+    /// The cache key: the resolved instance identity, else the scope.
+    pub fn cache_scope(&self) -> &str {
+        self.instance_id.as_deref().unwrap_or(&self.scope)
+    }
+}
+
+/// The error raised when a scope needs authorization; carries enough state for
+/// [`handle_authorization_error`] to mint the challenge.
+#[derive(Debug)]
+pub struct ScopedAuthorizationRequiredError {
+    pub scoped: ScopedAuthorization,
+    pub just_authorized: bool,
+    pub cause: Option<ConnectionAuthError>,
+}
+
+impl std::fmt::Display for ScopedAuthorizationRequiredError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Authorization required.")
+    }
+}
+
+impl std::error::Error for ScopedAuthorizationRequiredError {}
+
+/// Whether an error is a [`ScopedAuthorizationRequiredError`].
+pub fn is_scoped_authorization_required_error(error: &BoxError) -> bool {
+    error
+        .downcast_ref::<ScopedAuthorizationRequiredError>()
+        .is_some()
+}
+
+/// Resolves a bearer token for one scope, consulting the per-step token cache before invoking
+/// the authored `get_token`.
+///
+/// The cache is keyed by `(instance_id ?? scope, principal_key(principal))` so concurrent users
+/// and resolved connection instances never alias onto each other's bearer. Outside a runtime
+/// scope the cache is unavailable, but `get_token` still runs with a framework-resolved
+/// principal.
+pub async fn resolve_scoped_token(
+    input: &ScopedAuthorization,
+) -> Result<TokenResult, ConnectionAuthError> {
+    let principal = resolve_scoped_principal(input)?;
+    let request = TokenRequest {
+        principal: principal.clone(),
+        connection: input.connection.clone(),
+    };
+
+    let Some(ctx) = current_context() else {
+        return input.authorization.get_token(request).await;
+    };
+
+    let key = principal_key(&principal);
+    let cache_scope = input.cache_scope().to_string();
+    // `now_ms()` reads the context-bound clock, so it must not run while the context lock is
+    // held: `parking_lot::Mutex` is not reentrant.
+    let now = now_ms();
+    let cached = {
+        let guard = ctx.lock();
+        read_cached_token(&guard, &cache_scope, &key, now)
+    };
+    if let Some(cached) = cached {
+        return Ok(cached);
+    }
+
+    let result = input.authorization.get_token(request).await?;
+    {
+        let mut guard = ctx.lock();
+        write_cached_token(&mut guard, &cache_scope, &key, result.clone());
+    }
+    Ok(result)
+}
+
+/// Best-effort removal of a rejected bearer for one scope's resolved principal, across every
+/// cache layer: adam's per-step cache and the strategy's own `evict` hook.
+pub async fn evict_scoped_token(input: &ScopedAuthorization) {
+    let Some(ctx) = current_context() else {
+        return;
+    };
+    let Ok(principal) = resolve_scoped_principal(input) else {
+        // Eviction is best-effort; without a principal we can drop neither cache layer, so bail
+        // rather than mask the authorization error.
+        return;
+    };
+    {
+        let mut guard = ctx.lock();
+        evict_cached_token(&mut guard, input.cache_scope(), &principal_key(&principal));
+    }
+    input
+        .authorization
+        .evict(TokenRequest {
+            principal,
+            connection: input.connection.clone(),
+        })
+        .await;
+}
+
+/// Completes an authorization whose callback arrived this turn, caching the freshly minted
+/// token under the scope.
+///
+/// Returns `true` when a token was minted. Callers use the boolean as a loop guard: a scope
+/// authorized this turn that still reports `Required` on the immediately following call has a
+/// token the server itself rejected, so it must fail terminally rather than re-challenge
+/// forever.
+pub async fn complete_scoped_authorization(
+    input: &ScopedAuthorization,
+) -> Result<bool, ConnectionAuthError> {
+    let Some(interactive) = input.authorization.interactive() else {
+        return Ok(false);
+    };
+
+    let result = consume_authorization_result(&input.scope, input.instance_id.as_deref())
+        .map_err(|error| ConnectionAuthError::Other(error.to_string()))?;
+    let Some(result) = result else {
+        return Ok(false);
+    };
+
+    let principal = match result.principal.clone() {
+        Some(principal) => principal,
+        None => resolve_scoped_principal(input)?,
+    };
+    let token = interactive
+        .complete_authorization(CompleteAuthorizationRequest {
+            principal: principal.clone(),
+            connection: input.connection.clone(),
+            callback_url: result.hook_url.clone(),
+            resume: result.resume.clone(),
+            callback: result.callback.clone(),
+        })
+        .await?;
+
+    if let Some(ctx) = current_context() {
+        let mut guard = ctx.lock();
+        write_cached_token(
+            &mut guard,
+            input.cache_scope(),
+            &principal_key(&principal),
+            token,
+        );
+    }
+    Ok(true)
+}
+
+/// Starts an interactive authorization for one scope and returns the [`AuthorizationSignal`] a
+/// tool returns to park the turn.
+///
+/// Returns `None` when the strategy is not interactive or no callback URL can be minted (for
+/// example outside a deployment), so callers fall through to rethrowing the original error.
+pub async fn start_scoped_authorization(
+    input: &ScopedAuthorization,
+) -> Result<Option<AuthorizationSignal>, ConnectionAuthError> {
+    let Some(interactive) = input.authorization.interactive() else {
+        return Ok(None);
+    };
+    let Some((attempt_id, hook_url)) = create_authorization_attempt(&input.scope) else {
+        return Ok(None);
+    };
+
+    let principal = resolve_scoped_principal(input)?;
+    let callback_url = resolve_authorization_callback_url(input.authorization.as_ref(), &hook_url);
+    let started = interactive
+        .start_authorization(
+            TokenRequest {
+                principal: principal.clone(),
+                connection: input.connection.clone(),
+            },
+            callback_url.clone(),
+        )
+        .await?;
+
+    Ok(Some(request_authorization(vec![AuthorizationChallenge {
+        attempt_id: Some(attempt_id),
+        candidate_id: None,
+        instance_id: input.instance_id.clone(),
+        name: input.scope.clone(),
+        challenge: stamp_challenge_display_name(started.challenge, input.authorization.as_ref()),
+        hook_url: callback_url,
+        principal: Some(principal),
+        resume: started.resume,
+    }])))
+}
+
+/// Produces the shared challenge; the caller owns parking and resumption.
+pub async fn handle_authorization_error(
+    error: ScopedAuthorizationRequiredError,
+    evict_token: bool,
+) -> Result<AuthorizationSignal, ConnectionAuthError> {
+    let scoped = error.scoped;
+    if error.just_authorized {
+        return Err(connection_authorization_failed(
+            &scoped.scope,
+            ConnectionAuthorizationFailedErrorOptions {
+                message: Some(format!(
+                    "Authorization for \"{}\" failed: the service rejected the token immediately after authorization.",
+                    scoped.scope
+                )),
+                reason: Some("token_rejected_after_authorization".into()),
+                retryable: Some(false),
+            },
+        ));
+    }
+
+    if evict_token {
+        evict_scoped_token(&scoped).await;
+    }
+    if let Some(signal) = start_scoped_authorization(&scoped).await? {
+        return Ok(signal);
+    }
+
+    if supports_interactive_authorization(scoped.authorization.as_ref()) {
+        return Err(connection_authorization_failed(
+            &scoped.scope,
+            ConnectionAuthorizationFailedErrorOptions {
+                message: Some(format!(
+                    "Authorization for \"{}\" requires sign-in, but no authorization callback URL could be minted for this run (missing session context).",
+                    scoped.scope
+                )),
+                reason: Some("authorization_callback_unavailable".into()),
+                retryable: Some(false),
+            },
+        ));
+    }
+    Err(error
+        .cause
+        .unwrap_or_else(|| connection_authorization_required(&scoped.scope, Default::default())))
+}
+
+fn resolve_scoped_principal(
+    input: &ScopedAuthorization,
+) -> Result<ConnectionPrincipal, ConnectionAuthError> {
+    match &input.bound_responder {
+        None => resolve_connection_principal(&input.scope, input.authorization.as_ref()),
+        Some(responder) => resolve_connection_principal_from_auth(
+            &input.scope,
+            input.authorization.as_ref(),
+            Some(responder),
+            current_context().is_some(),
+        ),
+    }
+}
+
+/// Normalizes callback URLs for providers with localhost requirements.
+pub fn resolve_authorization_callback_url(
+    authorization: &dyn Authorization,
+    callback_url: &str,
+) -> String {
+    if authorization.connector().is_none() {
+        return callback_url.to_string();
+    }
+    let Ok(mut url) = url::Url::parse(callback_url) else {
+        return callback_url.to_string();
+    };
+    let hostname = url.host_str().unwrap_or_default().to_string();
+    let bracketed = format!("[{hostname}]");
+    if url.scheme() != "http"
+        || !(LOCAL_HTTP_CONNECTOR_HOSTNAMES.contains(&hostname.as_str())
+            || LOCAL_HTTP_CONNECTOR_HOSTNAMES.contains(&bracketed.as_str()))
+    {
+        return callback_url.to_string();
+    }
+    if url.set_host(Some("localhost")).is_err() {
+        return callback_url.to_string();
+    }
+    url.to_string()
+}
+
+/// Resolves the user-facing `display_name` onto a challenge before it is surfaced on
+/// `authorization.required`. The author's definition-level value wins over the strategy's.
+pub fn stamp_challenge_display_name(
+    challenge: ConnectionAuthorizationChallenge,
+    authorization: &dyn Authorization,
+) -> ConnectionAuthorizationChallenge {
+    let display_name = authorization
+        .display_name()
+        .map(str::to_string)
+        .or_else(|| challenge.display_name.clone());
+    if display_name == challenge.display_name {
+        return challenge;
+    }
+    ConnectionAuthorizationChallenge {
+        display_name,
+        ..challenge
+    }
+}
+
+/// Completes a pending authorization for one scope; substituted in tests.
+pub type CompleteAuthorizationFn = Arc<
+    dyn Fn(ScopedAuthorization) -> BoxFuture<'static, Result<bool, ConnectionAuthError>>
+        + Send
+        + Sync,
+>;
+
+/// One execution's token capability and authorization interruption boundary
+/// (`createAuthorizationExecution`).
+pub struct AuthorizationExecution {
+    just_authorized: Mutex<HashSet<String>>,
+    /// The scope whose `Required` error is currently in flight, so [`AuthorizationExecution::run`]
+    /// can recover the challenge from a [`ToolError::Authorization`] raised deep inside an
+    /// authored executor (Rust cannot attach the scope to the typed error itself).
+    pending: Mutex<Vec<ScopedAuthorizationRequiredError>>,
+    complete_authorization: Option<CompleteAuthorizationFn>,
+}
+
+impl Default for AuthorizationExecution {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl AuthorizationExecution {
+    pub fn new(complete_authorization: Option<CompleteAuthorizationFn>) -> Self {
+        Self {
+            just_authorized: Mutex::new(HashSet::new()),
+            pending: Mutex::new(Vec::new()),
+            complete_authorization,
+        }
+    }
+
+    /// Completes a callback that arrived this turn, recording the loop guard.
+    pub async fn complete(&self, scoped: &ScopedAuthorization) -> Result<(), ConnectionAuthError> {
+        let key = scoped.cache_scope().to_string();
+        if self.just_authorized.lock().contains(&key) {
+            return Ok(());
+        }
+        let completed = match &self.complete_authorization {
+            Some(complete) => complete(scoped.clone()).await?,
+            None => complete_scoped_authorization(scoped).await?,
+        };
+        if completed {
+            self.just_authorized.lock().insert(key);
+        }
+        Ok(())
+    }
+
+    /// `auth.getToken`: completes any pending callback, then resolves the bearer.
+    pub async fn get_token(
+        &self,
+        scoped: ScopedAuthorization,
+    ) -> Result<TokenResult, ConnectionAuthError> {
+        self.complete(&scoped).await?;
+        match resolve_scoped_token(&scoped).await {
+            Ok(token) => Ok(token),
+            Err(error) if is_connection_authorization_required_error(&error) => {
+                Err(self.require_auth_with_cause(scoped, Some(error)))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `auth.requireAuth`: records the scope and returns the error a tool propagates.
+    pub fn require_auth(&self, scoped: ScopedAuthorization) -> ConnectionAuthError {
+        self.require_auth_with_cause(scoped, None)
+    }
+
+    fn require_auth_with_cause(
+        &self,
+        scoped: ScopedAuthorization,
+        cause: Option<ConnectionAuthError>,
+    ) -> ConnectionAuthError {
+        let just_authorized = self.just_authorized.lock().contains(scoped.cache_scope());
+        let scope = scoped.scope.clone();
+        self.pending.lock().push(ScopedAuthorizationRequiredError {
+            scoped,
+            just_authorized,
+            cause,
+        });
+        connection_authorization_required(&scope, Default::default())
+    }
+
+    /// Takes the recorded scoped error matching `error`, if any.
+    fn take_pending(
+        &self,
+        error: &ConnectionAuthError,
+    ) -> Option<ScopedAuthorizationRequiredError> {
+        let name = crate::errors::connection_auth_error_name(error)?;
+        let mut pending = self.pending.lock();
+        let index = pending
+            .iter()
+            .rposition(|entry| entry.scoped.scope == name)?;
+        Some(pending.remove(index))
+    }
+
+    /// `auth.handleError`: maps a connection `Required` error into a challenge.
+    pub async fn handle_error(
+        &self,
+        error: ConnectionAuthError,
+        scoped: Option<&ScopedAuthorization>,
+    ) -> Result<AuthorizationSignal, ConnectionAuthError> {
+        if let Some(scoped) = scoped
+            && is_connection_authorization_required_error(&error)
+        {
+            let just_authorized = self.just_authorized.lock().contains(scoped.cache_scope());
+            return handle_authorization_error(
+                ScopedAuthorizationRequiredError {
+                    scoped: scoped.clone(),
+                    just_authorized,
+                    cause: Some(error),
+                },
+                // Connection transports evict refused bearers when classifying their errors.
+                false,
+            )
+            .await;
+        }
+        match self.take_pending(&error) {
+            Some(pending) => handle_authorization_error(pending, true).await,
+            None => Err(error),
+        }
+    }
+
+    /// `auth.run`: runs one authored executor inside the authorization boundary, converting a
+    /// recorded `Required` error into the park signal the turn loop understands.
+    pub async fn run(
+        &self,
+        future: BoxFuture<'static, Result<ToolOutcome, ToolError>>,
+    ) -> Result<ToolOutcome, ToolError> {
+        match future.await {
+            Ok(outcome) => Ok(outcome),
+            Err(ToolError::Authorization(error)) => {
+                let Some(pending) = self.take_pending(&error) else {
+                    return Err(ToolError::Authorization(error));
+                };
+                match handle_authorization_error(pending, true).await {
+                    Ok(signal) => Ok(ToolOutcome::Authorization(signal)),
+                    Err(error) => Err(ToolError::Authorization(error)),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "scoped_authorization_tests.rs"]
+mod tests;

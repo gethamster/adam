@@ -1,0 +1,36 @@
+[package]
+name = "adam-oauth"
+description = "adam's OAuth broker: the stable /eve/v1/oauth/callback redirect with a state-indexed pending table that bridges to eve's per-attempt hook route, PKCE, RFC 9728/8414/7591 discovery and dynamic client registration, an encrypted SQLite token vault keyed by session principal, single-flight refresh and the device-code flow."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-catalog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+url = "2"
+rand = "0.8"
+oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls"] }
+openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+chacha20poly1305 = "0.10"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
