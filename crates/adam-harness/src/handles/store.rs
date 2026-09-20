@@ -458,3 +458,202 @@ pub fn write_handles(
         ..session.clone()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handles::operation_id::derive_agent_operation_id;
+    use serde_json::json;
+
+    fn start_operation() -> AgentOperation {
+        AgentOperation::Start {
+            call_id: "call_1".into(),
+            id: derive_agent_operation_id("call_1", "session_parent", "turn_1"),
+            parent_turn_id: "turn_1".into(),
+        }
+    }
+
+    fn identity() -> AgentIdentity {
+        AgentIdentity {
+            id: derive_agent_id("research", start_operation().id()),
+            name: "research".into(),
+            node_id: "node_research".into(),
+        }
+    }
+
+    fn address() -> AgentAddress {
+        AgentAddress::Local {
+            continuation_token: "continuation_child".into(),
+            session_id: "session_child".into(),
+        }
+    }
+
+    fn parked_handle() -> AgentHandle {
+        AgentHandle::Parked {
+            address: address(),
+            identity: identity(),
+            last_status: "initial findings".into(),
+        }
+    }
+
+    fn state_with(value: JsonValue) -> SessionStateMap {
+        let mut state = SessionStateMap::new();
+        state.insert(AGENT_HANDLES_STATE_KEY.into(), value);
+        state
+    }
+
+    mod derive_ids {
+        use super::*;
+
+        #[test]
+        fn is_deterministic_on_parent_controlled_inputs_and_independent_of_the_child_session() {
+            let again = derive_agent_operation_id("call_1", "session_parent", "turn_1");
+            assert_eq!(again, start_operation().id());
+            assert_eq!(derive_agent_id("research", &again), identity().id);
+            assert!(identity().id.starts_with("ag_research:"));
+        }
+
+        #[test]
+        fn changes_when_any_input_changes() {
+            let other = derive_agent_operation_id("call_2", "session_parent", "turn_1");
+            assert_ne!(other, start_operation().id());
+        }
+    }
+
+    mod get_agent_handle_store {
+        use super::*;
+
+        #[test]
+        fn returns_none_only_when_no_store_has_been_written() {
+            assert_eq!(super::super::get_agent_handle_store(None).unwrap(), None);
+            assert_eq!(
+                super::super::get_agent_handle_store(Some(&SessionStateMap::new())).unwrap(),
+                None
+            );
+        }
+
+        #[test]
+        fn errors_on_a_present_but_malformed_store_instead_of_treating_it_as_absent() {
+            let malformed = [
+                JsonValue::Null,
+                json!({ "handles": "not-an-array" }),
+                json!({ "handles": [{ "phase": "starting" }] }),
+                json!({ "handles": [{
+                    "phase": "parked",
+                    "address": { "kind": "agent/local", "sessionId": "session_child", "continuationToken": "continuation_child" },
+                    "identity": { "id": "ag_research:x", "name": "research", "nodeId": "node_research" },
+                    "lastStatus": "x".repeat(121),
+                }] }),
+            ];
+            for value in malformed {
+                let error = super::super::get_agent_handle_store(Some(&state_with(value.clone())))
+                    .expect_err("a rejection");
+                assert!(
+                    error.error_message().contains(AGENT_HANDLES_STATE_KEY),
+                    "{value}: {}",
+                    error.error_message()
+                );
+            }
+        }
+
+        #[test]
+        fn rejects_duplicate_handle_ids() {
+            let store = AgentHandleStore {
+                handles: vec![parked_handle(), parked_handle()],
+                extra: Default::default(),
+            };
+            let error = super::super::get_agent_handle_store(Some(&state_with(
+                serde_json::to_value(&store).unwrap(),
+            )))
+            .expect_err("a rejection");
+            assert!(
+                error.error_message().contains("unique"),
+                "{}",
+                error.error_message()
+            );
+        }
+    }
+
+    mod assert_persistable_agent_handle_store {
+        use super::*;
+
+        #[test]
+        fn accepts_a_valid_store_and_round_trips_it_unchanged() {
+            let store = AgentHandleStore {
+                handles: vec![parked_handle()],
+                extra: Default::default(),
+            };
+            assert!(super::super::assert_persistable_agent_handle_store(&store).is_ok());
+            let round_tripped: AgentHandleStore =
+                serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
+            assert_eq!(round_tripped, store);
+        }
+
+        #[test]
+        fn preserves_a_remote_childs_creation_time_credential_resolver() {
+            let remote_handle = AgentHandle::Parked {
+                address: AgentAddress::Remote {
+                    callback_base_url: "https://parent.example.com".into(),
+                    credential_resolver: Some(CredentialResolverRef {
+                        resolver_id: Some("dynamic-credentials-step".into()),
+                    }),
+                    session_id: "remote-child".into(),
+                    url: "https://remote.example.com".into(),
+                },
+                identity: identity(),
+                last_status: "waiting".into(),
+            };
+            let store = AgentHandleStore {
+                handles: vec![remote_handle],
+                extra: Default::default(),
+            };
+            assert!(super::super::assert_persistable_agent_handle_store(&store).is_ok());
+            let round_tripped: AgentHandleStore =
+                serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
+            assert_eq!(round_tripped, store);
+        }
+
+        #[test]
+        fn refuses_to_persist_a_malformed_store() {
+            let corrupt = AgentHandleStore {
+                handles: vec![AgentHandle::Parked {
+                    address: address(),
+                    identity: identity(),
+                    last_status: "x".repeat(121),
+                }],
+                extra: Default::default(),
+            };
+            let error = super::super::assert_persistable_agent_handle_store(&corrupt)
+                .expect_err("a rejection");
+            assert!(
+                error
+                    .error_message()
+                    .contains("Refusing to persist a corrupt agent handle store"),
+                "{}",
+                error.error_message()
+            );
+        }
+    }
+
+    mod format_agent_status {
+        use super::*;
+
+        #[test]
+        fn collapses_whitespace_truncates_to_120_and_stringifies_objects() {
+            assert_eq!(
+                super::super::format_agent_status(&json!("  a\n\tb  ")),
+                "a b"
+            );
+            assert_eq!(
+                super::super::format_agent_status(&json!({ "ok": true })),
+                r#"{"ok":true}"#
+            );
+            assert_eq!(
+                super::super::format_agent_status(&json!("y".repeat(300)))
+                    .chars()
+                    .count(),
+                120
+            );
+        }
+    }
+}

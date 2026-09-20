@@ -858,3 +858,1225 @@ pub fn tool_call_identity(tool_call: &StepToolCall) -> (&str, &str) {
 
 /// Shared type alias for emitters held across awaits.
 pub type SharedEmit = Arc<HarnessEmitFn>;
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/emission.test.ts`.
+
+    use super::*;
+    use crate::execute_tool::{HarnessToolDefinition, ToolExecutionMode};
+    use crate::messages::mark_framework_step_input;
+    use crate::step_hooks::{StepToolCall, StepToolError, StepToolResult};
+    use crate::turn_client_context::{
+        TurnClientContextState, get_turn_client_context_state, set_turn_client_context_state,
+    };
+    use crate::types::HarnessSession;
+    use adam_definitions::tool::ToolLabel;
+    use adam_protocol::{ActionResultStatus, JsonValue, UserContent, UserMessageKind};
+    use parking_lot::Mutex as PlMutex;
+    use serde_json::json;
+    use std::sync::Arc as StdArc;
+
+    const EMISSION_STATE: fn() -> HarnessEmissionState = || HarnessEmissionState {
+        assistant_output_started: None,
+        sequence: 0,
+        session_started: true,
+        step_index: 0,
+        turn_id: "turn_0".into(),
+    };
+
+    fn session(state: Option<JsonObject>) -> HarnessSession {
+        HarnessSession {
+            continuation_token: "http:test".into(),
+            session_id: "sess-test".into(),
+            state,
+            ..HarnessSession::default()
+        }
+    }
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            other => panic!("expected an object, got {other}"),
+        }
+    }
+
+    /// Recording emit function; returns the events it saw, in order.
+    #[derive(Default)]
+    struct EmitLog {
+        events: PlMutex<Vec<StreamEventBody>>,
+    }
+
+    impl EmitLog {
+        fn new() -> StdArc<Self> {
+            StdArc::new(Self::default())
+        }
+        fn emit_fn(self: &StdArc<Self>) -> HarnessEmitFn {
+            let log = StdArc::clone(self);
+            Arc::new(move |event, _messages| {
+                let log = StdArc::clone(&log);
+                Box::pin(async move {
+                    log.events.lock().push(event);
+                    Ok(())
+                })
+            })
+        }
+        fn events(&self) -> Vec<StreamEventBody> {
+            self.events.lock().clone()
+        }
+        fn types(&self) -> Vec<&'static str> {
+            self.events
+                .lock()
+                .iter()
+                .map(|event| event.event_type())
+                .collect()
+        }
+    }
+
+    fn stream_of(parts: Vec<HarnessStreamPart>) -> BoxStream<'static, HarnessStreamPart> {
+        Box::pin(futures::stream::iter(parts))
+    }
+
+    fn text_delta(text: &str) -> HarnessStreamPart {
+        HarnessStreamPart::TextDelta { text: text.into() }
+    }
+
+    fn finish(reason: adam_model::FinishReason) -> HarnessStreamPart {
+        HarnessStreamPart::FinishStep {
+            finish_reason: reason,
+        }
+    }
+
+    fn tool_call(call_id: &str, tool_name: &str, input: JsonValue) -> HarnessStreamPart {
+        HarnessStreamPart::ToolCall(StepToolCall {
+            tool_call_id: call_id.into(),
+            tool_name: tool_name.into(),
+            input,
+            raw_input: None,
+            provider_executed: false,
+            invalid: None,
+            dynamic: false,
+            provider_metadata: None,
+        })
+    }
+
+    fn provider_tool_call(call_id: &str, tool_name: &str, input: JsonValue) -> HarnessStreamPart {
+        match tool_call(call_id, tool_name, input) {
+            HarnessStreamPart::ToolCall(mut call) => {
+                call.provider_executed = true;
+                HarnessStreamPart::ToolCall(call)
+            }
+            other => other,
+        }
+    }
+
+    fn tool_result(
+        call_id: &str,
+        tool_name: &str,
+        input: JsonValue,
+        output: JsonValue,
+        provider_executed: bool,
+        preliminary: bool,
+    ) -> HarnessStreamPart {
+        HarnessStreamPart::ToolResult(StepToolResult {
+            tool_call_id: call_id.into(),
+            tool_name: tool_name.into(),
+            input,
+            output,
+            provider_executed,
+            preliminary,
+        })
+    }
+
+    fn object_schema() -> JsonObject {
+        object(json!({ "type": "object" }))
+    }
+
+    fn tools_with(definitions: Vec<HarnessToolDefinition>) -> HarnessToolMap {
+        definitions
+            .into_iter()
+            .map(|definition| (definition.name.clone(), definition))
+            .collect()
+    }
+
+    fn options(tools: HarnessToolMap) -> StreamActionEmissionOptions {
+        StreamActionEmissionOptions {
+            excluded_action_tool_names: HashSet::new(),
+            tools,
+        }
+    }
+
+    // --- getHarnessEmissionState -------------------------------------------------------------
+
+    #[test]
+    fn returns_defaults_when_no_state_exists() {
+        assert_eq!(
+            get_harness_emission_state(session(None).state.as_ref()),
+            HarnessEmissionState {
+                assistant_output_started: None,
+                session_started: false,
+                sequence: 0,
+                step_index: 0,
+                turn_id: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn returns_defaults_when_state_key_is_missing() {
+        let session = session(Some(object(json!({ "other": "value" }))));
+        assert_eq!(
+            get_harness_emission_state(session.state.as_ref()),
+            HarnessEmissionState {
+                assistant_output_started: None,
+                session_started: false,
+                sequence: 0,
+                step_index: 0,
+                turn_id: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn reads_persisted_emission_state() {
+        let session = session(Some(object(json!({
+            "eve.harness.emission": {
+                "sessionStarted": true,
+                "sequence": 3,
+                "stepIndex": 1,
+                "turnId": "turn_3",
+            }
+        }))));
+        assert_eq!(
+            get_harness_emission_state(session.state.as_ref()),
+            HarnessEmissionState {
+                assistant_output_started: None,
+                session_started: true,
+                sequence: 3,
+                step_index: 1,
+                turn_id: "turn_3".into(),
+            }
+        );
+    }
+
+    // --- setHarnessEmissionState -------------------------------------------------------------
+
+    #[test]
+    fn writes_emission_state_to_the_session() {
+        let state = HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 2,
+            step_index: 0,
+            turn_id: "turn_2".into(),
+        };
+        let updated = set_harness_emission_state(&session(None), &state);
+        assert_eq!(get_harness_emission_state(updated.state.as_ref()), state);
+    }
+
+    #[test]
+    fn preserves_existing_session_state_keys() {
+        let session = session(Some(object(json!({ "other.key": "preserved" }))));
+        let state = HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 1,
+            step_index: 0,
+            turn_id: "turn_1".into(),
+        };
+        let updated = set_harness_emission_state(&session, &state);
+        assert_eq!(
+            updated.state_value("other.key"),
+            Some(&JsonValue::String("preserved".into()))
+        );
+        assert_eq!(get_harness_emission_state(updated.state.as_ref()), state);
+    }
+
+    #[test]
+    fn round_trips_through_get_after_set() {
+        let state = HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 5,
+            step_index: 2,
+            turn_id: "turn_5".into(),
+        };
+        let session = set_harness_emission_state(&session(None), &state);
+        assert_eq!(get_harness_emission_state(session.state.as_ref()), state);
+    }
+
+    #[test]
+    fn clears_client_context_when_the_emission_state_moves_between_turns() {
+        let turn_id = "turn_5";
+        let session = set_turn_client_context_state(
+            &session(None),
+            &TurnClientContextState {
+                insertion_index: 0,
+                messages: vec!["current page".into()],
+                turn_id: turn_id.into(),
+            },
+        );
+        let updated = set_harness_emission_state(
+            &session,
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                sequence: 6,
+                session_started: true,
+                step_index: 0,
+                turn_id: String::new(),
+            },
+        );
+        assert!(get_turn_client_context_state(updated.state.as_ref(), turn_id).is_none());
+    }
+
+    // --- emitTurnPreamble --------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn marks_framework_authored_task_input_as_non_participant_stream_activity() {
+        let log = EmitLog::new();
+        let input = mark_framework_step_input(
+            StepInput {
+                message: Some(UserContent::Text("Framework-authored task state".into())),
+                ..StepInput::default()
+            },
+            UserMessageKind::ExecutionBackgroundTask,
+        );
+
+        emit_turn_preamble(
+            &log.emit_fn(),
+            &input,
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                sequence: 1,
+                session_started: true,
+                step_index: 0,
+                turn_id: String::new(),
+            },
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(log.types(), vec!["turn.started", "message.received"]);
+        let StreamEventBody::MessageReceived(received) = &log.events()[1] else {
+            panic!("expected message.received");
+        };
+        assert_eq!(received.kind, Some(adam_protocol::BackgroundTaskInputKind));
+    }
+
+    #[tokio::test]
+    async fn keeps_participant_messages_visible() {
+        let log = EmitLog::new();
+        emit_turn_preamble(
+            &log.emit_fn(),
+            &StepInput {
+                message: Some(UserContent::Text("Start background work".into())),
+                ..StepInput::default()
+            },
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                sequence: 0,
+                session_started: true,
+                step_index: 0,
+                turn_id: String::new(),
+            },
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(log.types(), vec!["turn.started", "message.received"]);
+        let StreamEventBody::MessageReceived(received) = &log.events()[1] else {
+            panic!("expected message.received");
+        };
+        assert_eq!(received.kind, None);
+    }
+
+    #[tokio::test]
+    async fn attaches_one_trace_context_to_the_session_and_turn_start_events() {
+        let log = EmitLog::new();
+        let trace = RuntimeTraceContext {
+            span_id: "0123456789abcdef".into(),
+            trace_flags: 1,
+            trace_id: "0123456789abcdef0123456789abcdef".into(),
+        };
+
+        emit_turn_preamble(
+            &log.emit_fn(),
+            &StepInput {
+                message: Some(UserContent::Text("hello".into())),
+                ..StepInput::default()
+            },
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                sequence: 0,
+                session_started: false,
+                step_index: 0,
+                turn_id: String::new(),
+            },
+            Vec::new(),
+            None,
+            Some(&trace),
+        )
+        .await
+        .unwrap();
+
+        let events = log.events();
+        assert_eq!(
+            events[0],
+            StreamEventBody::SessionStarted(SessionStartedData {
+                invocation: None,
+                runtime: None,
+                trace: Some(trace.clone()),
+            })
+        );
+        assert_eq!(
+            events[1],
+            StreamEventBody::TurnStarted(TurnStartedData {
+                sequence: 0,
+                turn_id: "turn_0".into(),
+                trace: Some(trace),
+            })
+        );
+    }
+
+    // --- emitStreamContent: empty delivery ---------------------------------------------------
+
+    #[tokio::test]
+    async fn reduces_368_saturated_deltas_to_eight_bounded_dispatches() {
+        const DELTA_COUNT: usize = 368;
+        let log = EmitLog::new();
+        let releases: StdArc<PlMutex<Vec<tokio::sync::oneshot::Sender<()>>>> =
+            StdArc::new(PlMutex::new(Vec::new()));
+        let gate = StdArc::clone(&releases);
+        let sink_log = StdArc::clone(&log);
+        let emit: HarnessEmitFn = Arc::new(move |event, _messages| {
+            let log = StdArc::clone(&sink_log);
+            let gate = StdArc::clone(&gate);
+            Box::pin(async move {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                log.events.lock().push(event);
+                gate.lock().push(tx);
+                let _ = rx.await;
+                Ok(())
+            })
+        });
+
+        let mut parts: Vec<HarnessStreamPart> = (0..DELTA_COUNT).map(|_| text_delta("x")).collect();
+        parts.push(finish(adam_model::FinishReason::Stop));
+
+        let mut run = tokio::spawn({
+            let emit = emit.clone();
+            async move { emit_stream_content(&emit, &EMISSION_STATE(), stream_of(parts), None).await }
+        });
+
+        // Release each blocked write in turn; the provider stays parked behind the bound.
+        loop {
+            let sender = releases.lock().pop();
+            match sender {
+                Some(sender) => {
+                    let _ = sender.send(());
+                }
+                None => {
+                    if let Ok(result) =
+                        tokio::time::timeout(std::time::Duration::from_millis(1), &mut run).await
+                    {
+                        result.unwrap().unwrap();
+                        break;
+                    }
+                }
+            }
+        }
+
+        let events = log.events();
+        assert_eq!(events.len(), 8);
+        let appended: Vec<usize> = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEventBody::MessageAppended(data) => Some(data.message_delta.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(appended, vec![1, 64, 64, 64, 64, 64, 47]);
+        assert_eq!(appended.iter().sum::<usize>(), DELTA_COUNT);
+        assert_eq!(events.last().unwrap().event_type(), "message.completed");
+    }
+
+    #[tokio::test]
+    async fn streams_a_split_sentinel_immediately_and_completes_with_a_null_message() {
+        let log = EmitLog::new();
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                text_delta("  <eve-empty"),
+                text_delta("-delivery/>  "),
+                finish(adam_model::FinishReason::Stop),
+            ]),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            log.types(),
+            vec!["message.appended", "message.appended", "message.completed"]
+        );
+        let events = log.events();
+        let StreamEventBody::MessageAppended(first) = &events[0] else {
+            panic!("expected message.appended");
+        };
+        assert_eq!(first.message_delta, "  <eve-empty");
+        let StreamEventBody::MessageCompleted(last) = events.last().unwrap() else {
+            panic!("expected message.completed");
+        };
+        assert_eq!(last.finish_reason, AssistantStepFinishReason::Stop);
+        assert_eq!(last.message, None);
+    }
+
+    #[tokio::test]
+    async fn preserves_normal_text_that_initially_resembles_the_sentinel() {
+        let log = EmitLog::new();
+        let message = "<eve-empty-delivery is not a marker";
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                text_delta("<eve-empty"),
+                text_delta("-delivery is not a marker"),
+                finish(adam_model::FinishReason::Stop),
+            ]),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            log.types()
+                .iter()
+                .filter(|t| **t == "message.appended")
+                .count(),
+            2
+        );
+        let events = log.events();
+        let StreamEventBody::MessageCompleted(last) = events.last().unwrap() else {
+            panic!("expected message.completed");
+        };
+        assert_eq!(last.message.as_deref(), Some(message));
+    }
+
+    #[tokio::test]
+    async fn delivers_explanations_that_quote_the_sentinel_across_streamed_deltas() {
+        for sentinel in [
+            adam_tasks::EMPTY_DELIVERY_SENTINEL,
+            "&lt;eve-empty-delivery/&gt;",
+        ] {
+            let log = EmitLog::new();
+            let deltas = [
+                "The pending-task instruction requires `",
+                sentinel,
+                "` and no other text.",
+            ];
+            let message = deltas.concat();
+            let mut parts: Vec<HarnessStreamPart> =
+                deltas.iter().map(|text| text_delta(text)).collect();
+            parts.push(finish(adam_model::FinishReason::Stop));
+
+            emit_stream_content(&log.emit_fn(), &EMISSION_STATE(), stream_of(parts), None)
+                .await
+                .unwrap();
+
+            let events = log.events();
+            let StreamEventBody::MessageCompleted(last) = events.last().unwrap() else {
+                panic!("expected message.completed");
+            };
+            assert_eq!(last.message.as_deref(), Some(message.as_str()));
+        }
+    }
+
+    // --- emitStreamContent: action requests --------------------------------------------------
+
+    #[tokio::test]
+    async fn streams_a_visible_action_input_lifecycle_before_the_completed_request() {
+        let log = EmitLog::new();
+        let tools = tools_with(vec![HarnessToolDefinition::new(
+            "render",
+            "Render a JSON document.",
+            object_schema(),
+        )]);
+
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::ToolInputStart {
+                    id: "call-render".into(),
+                    tool_name: "render".into(),
+                    provider_executed: false,
+                },
+                HarnessStreamPart::ToolInputDelta {
+                    id: "call-render".into(),
+                    delta: "{\"title\":\"Hel".into(),
+                },
+                HarnessStreamPart::ToolInputDelta {
+                    id: "call-render".into(),
+                    delta: "lo\"}".into(),
+                },
+                HarnessStreamPart::ToolInputEnd {
+                    id: "call-render".into(),
+                },
+                tool_call("call-render", "render", json!({ "title": "Hello" })),
+                finish(adam_model::FinishReason::ToolCalls),
+            ]),
+            Some(&options(tools)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            log.types(),
+            vec![
+                "action.input.appended",
+                "action.input.appended",
+                "actions.requested"
+            ]
+        );
+        let inputs: Vec<ActionInputAppendedData> = log
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                StreamEventBody::ActionInputAppended(data) => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            vec![
+                ActionInputAppendedData {
+                    call_id: "call-render".into(),
+                    input_text_delta: "{\"title\":\"Hel".into(),
+                    sequence: 0,
+                    step_index: 0,
+                    tool_name: "render".into(),
+                    turn_id: "turn_0".into(),
+                },
+                ActionInputAppendedData {
+                    call_id: "call-render".into(),
+                    input_text_delta: "lo\"}".into(),
+                    sequence: 0,
+                    step_index: 0,
+                    tool_name: "render".into(),
+                    turn_id: "turn_0".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_expose_streamed_input_for_excluded_actions() {
+        let log = EmitLog::new();
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::ToolInputStart {
+                    id: "call-hidden".into(),
+                    tool_name: "hidden".into(),
+                    provider_executed: false,
+                },
+                HarnessStreamPart::ToolInputDelta {
+                    id: "call-hidden".into(),
+                    delta: "{\"secret\":true}".into(),
+                },
+                HarnessStreamPart::ToolInputEnd {
+                    id: "call-hidden".into(),
+                },
+            ]),
+            Some(&StreamActionEmissionOptions {
+                excluded_action_tool_names: HashSet::from(["hidden".to_string()]),
+                tools: HarnessToolMap::new(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert!(log.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn does_not_expose_streamed_input_for_provider_executed_actions() {
+        let log = EmitLog::new();
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::ToolInputStart {
+                    id: "call-provider".into(),
+                    tool_name: "web_search".into(),
+                    provider_executed: true,
+                },
+                HarnessStreamPart::ToolInputDelta {
+                    id: "call-provider".into(),
+                    delta: "{\"query\":\"eve\"}".into(),
+                },
+                HarnessStreamPart::ToolInputEnd {
+                    id: "call-provider".into(),
+                },
+            ]),
+            Some(&options(HarnessToolMap::new())),
+        )
+        .await
+        .unwrap();
+
+        assert!(log.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancels_a_pending_provider_action_batch_when_the_stream_aborts() {
+        let log = EmitLog::new();
+        let error = emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                provider_tool_call("search-1", "web_search", json!({ "query": "eve" })),
+                HarnessStreamPart::Abort {
+                    reason: Some("cancelled".into()),
+                },
+            ]),
+            None,
+        )
+        .await
+        .expect_err("the abort part must fail the stream");
+
+        assert!(
+            matches!(&error, HarnessError::Shape(shape) if shape.name.as_deref() == Some("AbortError")),
+            "{error:?}"
+        );
+        assert!(log.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn emits_a_provider_action_batch_before_any_provider_result_arrives() {
+        let log = EmitLog::new();
+        let calls: Vec<String> = (1..=10).map(|index| format!("search-{index}")).collect();
+        let mut parts: Vec<HarnessStreamPart> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call_id)| {
+                provider_tool_call(
+                    call_id,
+                    "web_search",
+                    json!({ "query": format!("tri-state-{}", index + 1) }),
+                )
+            })
+            .collect();
+        for (index, call_id) in calls.iter().enumerate() {
+            parts.push(tool_result(
+                call_id,
+                "web_search",
+                json!({ "query": format!("tri-state-{}", index + 1) }),
+                json!({ "results": [] }),
+                true,
+                false,
+            ));
+        }
+        parts.push(finish(adam_model::FinishReason::Stop));
+
+        let result = emit_stream_content(&log.emit_fn(), &EMISSION_STATE(), stream_of(parts), None)
+            .await
+            .unwrap();
+
+        let events = log.events();
+        let requested: Vec<&StreamEventBody> = events
+            .iter()
+            .filter(|event| event.event_type() == "actions.requested")
+            .collect();
+        assert_eq!(requested.len(), 1);
+        let StreamEventBody::ActionsRequested(batch) = requested[0] else {
+            panic!("expected actions.requested");
+        };
+        assert_eq!(
+            batch
+                .actions
+                .iter()
+                .map(|action| action.call_id().to_string())
+                .collect::<Vec<_>>(),
+            calls
+        );
+        // The batch precedes every action.result.
+        let first_result = events
+            .iter()
+            .position(|event| event.event_type() == "action.result")
+            .expect("a provider result");
+        let batch_index = events
+            .iter()
+            .position(|event| event.event_type() == "actions.requested")
+            .unwrap();
+        assert!(batch_index < first_result);
+        let mut emitted: Vec<String> = result.emitted_action_call_ids.into_iter().collect();
+        emitted.sort();
+        let mut expected = calls.clone();
+        expected.sort();
+        assert_eq!(emitted, expected);
+    }
+
+    #[tokio::test]
+    async fn completes_pre_tool_text_before_emitting_a_streamed_action_request() {
+        let log = EmitLog::new();
+        let mut delegate =
+            HarnessToolDefinition::new("delegate", "Delegate work to a subagent.", object_schema());
+        delegate.node_id = Some("subagents/researcher".into());
+        delegate.workflow_id = Some("workflow//./agent/subagents/researcher//execute".into());
+
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                text_delta("Checking the release notes."),
+                HarnessStreamPart::ToolInputStart {
+                    id: "call-delegate".into(),
+                    tool_name: "delegate".into(),
+                    provider_executed: false,
+                },
+                HarnessStreamPart::ToolInputDelta {
+                    id: "call-delegate".into(),
+                    delta: "{\"task\":\"research the release\"}".into(),
+                },
+                HarnessStreamPart::ToolInputEnd {
+                    id: "call-delegate".into(),
+                },
+                tool_call(
+                    "call-delegate",
+                    "delegate",
+                    json!({ "task": "research the release" }),
+                ),
+                finish(adam_model::FinishReason::ToolCalls),
+            ]),
+            Some(&options(tools_with(vec![delegate]))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            log.types(),
+            vec![
+                "message.appended",
+                "message.completed",
+                "action.input.appended",
+                "actions.requested"
+            ]
+        );
+        let StreamEventBody::MessageCompleted(completed) = &log.events()[1] else {
+            panic!("expected message.completed");
+        };
+        assert_eq!(
+            completed.finish_reason,
+            AssistantStepFinishReason::ToolCalls
+        );
+        assert_eq!(
+            completed.message.as_deref(),
+            Some("Checking the release notes.")
+        );
+    }
+
+    #[tokio::test]
+    async fn emits_local_preliminary_results_and_drops_provider_preliminary_results() {
+        fn search_tool() -> HarnessToolDefinition {
+            let mut tool =
+                HarnessToolDefinition::new("web_search", "Search the web.", object_schema());
+            tool.label = Some(ToolLabel {
+                start: None,
+                delta: Some(Arc::new(|_input, partial| {
+                    let count = partial
+                        .get("results")
+                        .and_then(|v| v.as_array())
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                    format!("Found {count}\u{0} results")
+                })),
+                complete: Some(Arc::new(|_input, output| {
+                    let count = output
+                        .get("results")
+                        .and_then(|v| v.as_array())
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                    format!("Found {count}\u{0} final results")
+                })),
+            });
+            tool.execute = Some(HarnessToolDefinition::execute_fn(
+                |_input, _options| async {
+                    Ok(adam_definitions::tool::ToolOutcome::Value(
+                        json!({ "results": [] }),
+                    ))
+                },
+            ));
+            tool
+        }
+
+        fn parts(provider_executed: bool) -> Vec<HarnessStreamPart> {
+            let input = json!({ "query": "eve" });
+            vec![
+                text_delta("Searching now."),
+                if provider_executed {
+                    provider_tool_call("call-1", "web_search", input.clone())
+                } else {
+                    tool_call("call-1", "web_search", input.clone())
+                },
+                tool_result(
+                    "call-1",
+                    "web_search",
+                    input.clone(),
+                    json!({ "results": ["partial"] }),
+                    provider_executed,
+                    true,
+                ),
+                tool_result(
+                    "call-1",
+                    "web_search",
+                    input,
+                    json!({ "results": ["eve"] }),
+                    provider_executed,
+                    false,
+                ),
+                text_delta("Done."),
+                finish(adam_model::FinishReason::Stop),
+            ]
+        }
+
+        let local = EmitLog::new();
+        emit_stream_content(
+            &local.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(parts(false)),
+            Some(&options(tools_with(vec![search_tool()]))),
+        )
+        .await
+        .unwrap();
+        let provider = EmitLog::new();
+        emit_stream_content(
+            &provider.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(parts(true)),
+            Some(&options(tools_with(vec![search_tool()]))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            local.types(),
+            vec![
+                "message.appended",
+                "message.completed",
+                "actions.requested",
+                "action.partial",
+                "action.result",
+                "message.appended",
+                "message.completed",
+            ]
+        );
+        let local_events = local.events();
+        let StreamEventBody::ActionPartial(partial) = &local_events[3] else {
+            panic!("expected action.partial");
+        };
+        assert_eq!(partial.result.output, json!({ "results": ["partial"] }));
+        assert_eq!(
+            partial
+                .presentation
+                .as_ref()
+                .and_then(|p| p.get("call-1"))
+                .and_then(|p| p.label.as_deref()),
+            Some("Found 1 results")
+        );
+        let StreamEventBody::ActionResult(result) = &local_events[4] else {
+            panic!("expected action.result");
+        };
+        assert_eq!(*result.result.output(), json!({ "results": ["eve"] }));
+        assert_eq!(
+            result
+                .presentation
+                .as_ref()
+                .and_then(|p| p.get("call-1"))
+                .and_then(|p| p.label.as_deref()),
+            Some("Found 1 final results")
+        );
+        assert_eq!(
+            provider.types(),
+            vec![
+                "message.appended",
+                "message.completed",
+                "actions.requested",
+                "action.result",
+                "message.appended",
+                "message.completed",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_a_background_receipt_without_announcing_subagent_completion() {
+        let log = EmitLog::new();
+        let mut delegate =
+            HarnessToolDefinition::new("delegate", "Delegate work to a subagent.", object_schema());
+        delegate.execution = Some(ToolExecutionMode::Background);
+        delegate.node_id = Some("subagents/researcher".into());
+        delegate.workflow_id = Some("workflow//./agent/subagents/researcher//execute".into());
+
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                tool_call(
+                    "call-delegate",
+                    "delegate",
+                    json!({ "message": "research the release" }),
+                ),
+                tool_result(
+                    "call-delegate",
+                    "delegate",
+                    json!({ "message": "research the release" }),
+                    json!({ "status": "working", "taskId": "task-1" }),
+                    false,
+                    false,
+                ),
+                finish(adam_model::FinishReason::ToolCalls),
+            ]),
+            Some(&options(tools_with(vec![delegate]))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(log.types(), vec!["actions.requested", "action.result"]);
+        let events = log.events();
+        let StreamEventBody::ActionResult(result) = &events[1] else {
+            panic!("expected action.result");
+        };
+        assert_eq!(result.result.call_id(), "call-delegate");
+        assert_eq!(
+            *result.result.output(),
+            json!({ "status": "working", "taskId": "task-1" })
+        );
+    }
+
+    #[tokio::test]
+    async fn projects_local_and_provider_tool_failures_at_the_same_stream_position() {
+        fn search_tool() -> HarnessToolDefinition {
+            let mut tool =
+                HarnessToolDefinition::new("web_search", "Search the web.", object_schema());
+            tool.execute = Some(HarnessToolDefinition::execute_fn(
+                |_input, _options| async {
+                    Ok(adam_definitions::tool::ToolOutcome::Value(
+                        json!({ "results": [] }),
+                    ))
+                },
+            ));
+            tool
+        }
+        fn parts(provider_executed: bool) -> Vec<HarnessStreamPart> {
+            let input = json!({ "query": "eve" });
+            vec![
+                if provider_executed {
+                    provider_tool_call("call-1", "web_search", input.clone())
+                } else {
+                    tool_call("call-1", "web_search", input.clone())
+                },
+                HarnessStreamPart::ToolError(StepToolError {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "web_search".into(),
+                    input,
+                    error: "Search failed".into(),
+                    provider_executed,
+                }),
+                text_delta("I could not find a result."),
+                finish(adam_model::FinishReason::Stop),
+            ]
+        }
+
+        let local = EmitLog::new();
+        let local_result = emit_stream_content(
+            &local.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(parts(false)),
+            Some(&options(tools_with(vec![search_tool()]))),
+        )
+        .await
+        .unwrap();
+        let provider = EmitLog::new();
+        let provider_result = emit_stream_content(
+            &provider.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(parts(true)),
+            Some(&options(tools_with(vec![search_tool()]))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(local.events(), provider.events());
+        assert_eq!(
+            local.types(),
+            vec![
+                "actions.requested",
+                "action.result",
+                "message.appended",
+                "message.completed"
+            ]
+        );
+        let events = local.events();
+        let StreamEventBody::ActionResult(result) = &events[1] else {
+            panic!("expected action.result");
+        };
+        assert_eq!(result.result.call_id(), "call-1");
+        assert!(result.result.is_error());
+        assert_eq!(*result.result.output(), json!("Search failed"));
+        assert_eq!(result.status, ActionResultStatus::Failed);
+        assert_eq!(local_result.trailing_inline_tool_result_parts.len(), 1);
+        assert!(provider_result.trailing_inline_tool_result_parts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn turns_non_object_tool_call_input_into_a_failed_tool_result_for_the_model() {
+        let log = EmitLog::new();
+        let tool = HarnessToolDefinition::new("web_search", "Search the web.", object_schema());
+        let message = "Failed to parse tool-call arguments for \"web_search\" (call-bad): Expected a JSON-serializable object.";
+
+        let result = emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                // eve passes the raw argument text `"not an object"`: valid JSON, but a string.
+                tool_call("call-bad", "web_search", json!("\"not an object\"")),
+                finish(adam_model::FinishReason::ToolCalls),
+            ]),
+            Some(&options(tools_with(vec![tool]))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(log.types(), vec!["action.result"]);
+        let events = log.events();
+        let StreamEventBody::ActionResult(action_result) = &events[0] else {
+            panic!("expected action.result");
+        };
+        let error = action_result
+            .error
+            .as_ref()
+            .expect("a failed action.result");
+        assert_eq!(error.code, "ACTION_RESULT_FAILED");
+        assert_eq!(error.message, message);
+        assert_eq!(action_result.status, ActionResultStatus::Failed);
+        assert!(action_result.result.is_error());
+        assert_eq!(*action_result.result.output(), json!(message));
+        assert_eq!(
+            result
+                .invalid_input_tool_call_ids
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["call-bad".to_string()]
+        );
+        assert_eq!(result.trailing_inline_tool_result_parts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn turns_malformed_provider_executed_tool_call_input_into_a_failed_tool_result() {
+        let log = EmitLog::new();
+        let result = emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                provider_tool_call("call-bad", "web_search", json!("not an object")),
+                finish(adam_model::FinishReason::ToolCalls),
+            ]),
+            Some(&options(HarnessToolMap::new())),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(log.types(), vec!["action.result"]);
+        let events = log.events();
+        let StreamEventBody::ActionResult(action_result) = &events[0] else {
+            panic!("expected action.result");
+        };
+        let error = action_result
+            .error
+            .as_ref()
+            .expect("a failed action.result");
+        assert!(
+            error
+                .message
+                .starts_with("Failed to parse tool-call arguments for \"web_search\" (call-bad):"),
+            "unexpected message: {}",
+            error.message
+        );
+        // eve emission.test.ts:1001 — malformed provider JSON is a parse failure, not the
+        // "not an object" contract failure.
+        assert!(
+            !error
+                .message
+                .contains("Expected a JSON-serializable object."),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.code, "ACTION_RESULT_FAILED");
+        assert_eq!(action_result.status, ActionResultStatus::Failed);
+        assert_eq!(*action_result.result.output(), json!(error.message));
+        assert_eq!(
+            result
+                .invalid_input_tool_call_ids
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["call-bad".to_string()]
+        );
+        assert_eq!(result.trailing_inline_tool_result_parts.len(), 1);
+    }
+
+    // --- emitStreamContent: error parts ------------------------------------------------------
+
+    #[tokio::test]
+    async fn preserves_the_original_error_instance_when_the_stream_emits_one() {
+        let log = EmitLog::new();
+        let error = emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![HarnessStreamPart::Error(HarnessError::Type(
+                "upstream rejected".into(),
+            ))]),
+            None,
+        )
+        .await
+        .expect_err("the error part must fail the stream");
+
+        assert!(matches!(
+            error,
+            HarnessError::Type(ref message) if message == "upstream rejected"
+        ));
+    }
+
+    #[tokio::test]
+    async fn interrupts_a_stalled_provider_pull_when_the_durable_emitter_fails() {
+        let emit: HarnessEmitFn = Arc::new(|_event, _messages| {
+            Box::pin(async {
+                Err(HarnessError::StreamWrite {
+                    message: "durable write failed".into(),
+                })
+            })
+        });
+        let stalled = futures::stream::once(async { text_delta("A") })
+            .chain(futures::stream::pending::<HarnessStreamPart>());
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            emit_stream_content(&emit, &EMISSION_STATE(), Box::pin(stalled), None),
+        )
+        .await
+        .expect("the stalled provider pull must be interrupted, not hang")
+        .expect_err("the sink failure must interrupt the provider pull");
+
+        assert!(matches!(
+            error,
+            HarnessError::Message(_) | HarnessError::StreamWrite { .. }
+        ));
+    }
+}

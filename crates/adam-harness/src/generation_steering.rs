@@ -115,3 +115,149 @@ impl GenerationSteering {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::{
+        AssistantStepFinishReason, InputRequestedData, MessageAppendedData, MessageCompletedData,
+        ReasoningAppendedData, StepFailedData, TurnCompletedData,
+    };
+
+    fn message_appended(delta: &str) -> StreamEventBody {
+        StreamEventBody::MessageAppended(MessageAppendedData {
+            message_delta: delta.into(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn reasoning_appended(delta: &str) -> StreamEventBody {
+        StreamEventBody::ReasoningAppended(ReasoningAppendedData {
+            reasoning_delta: delta.into(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn message_completed(message: Option<&str>) -> StreamEventBody {
+        StreamEventBody::MessageCompleted(MessageCompletedData {
+            finish_reason: AssistantStepFinishReason::ToolCalls,
+            message: message.map(str::to_string),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn input_requested() -> StreamEventBody {
+        StreamEventBody::InputRequested(InputRequestedData {
+            requests: Vec::new(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn turn_completed() -> StreamEventBody {
+        StreamEventBody::TurnCompleted(TurnCompletedData {
+            sequence: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn step_failed() -> StreamEventBody {
+        StreamEventBody::StepFailed(StepFailedData {
+            code: "MODEL_CALL_FAILED".into(),
+            details: None,
+            message: "Failed".into(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn is_steered(result: HarnessResult<()>) -> bool {
+        matches!(result, Err(HarnessError::GenerationSteered))
+    }
+
+    #[test]
+    fn observes_a_correction_received_before_generation_starts() {
+        let steering = CancelToken::new();
+        steering.cancel();
+        let generation = GenerationSteering::new(None, Some(steering), false);
+
+        let error = generation.begin().expect_err("generation is superseded");
+        assert!(matches!(error, HarnessError::GenerationSteered));
+        assert!(error.to_string().contains("superseded"), "{error}");
+    }
+
+    #[test]
+    fn reasoning_does_not_protect_the_request_and_late_text_cannot_escape_after_steering() {
+        let steering = CancelToken::new();
+        let generation = GenerationSteering::new(None, Some(steering.clone()), false);
+        generation.begin().expect("started");
+        generation
+            .before_event(&reasoning_appended("Thinking"))
+            .expect("reasoning is unprotected");
+        generation
+            .before_event(&message_completed(None))
+            .expect("an empty completion is unprotected");
+
+        steering.cancel();
+        generation.poll_steering();
+
+        assert!(is_steered(
+            generation.before_event(&message_appended("Stale"))
+        ));
+        assert!(is_steered(generation.protect_tool_execution()));
+    }
+
+    /// Each phase protects the in-flight generation from steering but never from cancellation.
+    fn preserves_work_after(phase: &str) {
+        let steering = CancelToken::new();
+        let cancellation = CancelToken::new();
+        let generation = GenerationSteering::new(
+            Some(cancellation.clone()),
+            Some(steering.clone()),
+            phase == "prior text",
+        );
+        generation.begin().expect("started");
+        match phase {
+            "text" => generation
+                .before_event(&message_appended("Answer"))
+                .expect("emitted"),
+            "tool" => generation.protect_tool_execution().expect("protected"),
+            "request" => generation
+                .before_event(&input_requested())
+                .expect("emitted"),
+            "completion" => generation.before_event(&turn_completed()).expect("emitted"),
+            "failure" => generation.before_event(&step_failed()).expect("emitted"),
+            _ => {}
+        }
+
+        steering.cancel();
+        generation.poll_steering();
+        assert!(!generation.signal.is_cancelled(), "{phase}");
+        assert!(!generation.interrupted(), "{phase}");
+
+        cancellation.cancel();
+        assert!(generation.signal.is_cancelled(), "{phase}");
+    }
+
+    #[test]
+    fn preserves_work_after_each_protected_phase_but_still_permits_explicit_cancellation() {
+        for phase in [
+            "text",
+            "prior text",
+            "tool",
+            "request",
+            "completion",
+            "failure",
+        ] {
+            preserves_work_after(phase);
+        }
+    }
+}

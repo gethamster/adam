@@ -331,3 +331,433 @@ fn is_allowed_child_response_url(value: &str) -> bool {
     }
     url.scheme() == "http" && url.host_str().is_some_and(is_loopback_hostname)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/proxy-input-requests.test.ts`.
+
+    use super::*;
+    use adam_protocol::{
+        InputRequest, SubagentInputRequestEvent, SubagentInputRequestHookPayload,
+        ToolCallActionRequest,
+    };
+    use serde_json::json;
+
+    fn create_session(state: Option<JsonValue>) -> HarnessSession {
+        HarnessSession {
+            continuation_token: "parent-token".into(),
+            session_id: "parent-session".into(),
+            state: state.map(|value| value.as_object().cloned().expect("object")),
+            ..Default::default()
+        }
+    }
+
+    fn state_of(value: JsonValue) -> SessionStateMap {
+        value.as_object().cloned().expect("object")
+    }
+
+    fn create_request(request_id: &str, kind: InputRequestKind) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: request_id.into(),
+                input: Default::default(),
+                kind: Default::default(),
+                tool_name: "test".into(),
+            },
+            allow_freeform: None,
+            display: None,
+            kind,
+            options: None,
+            prompt: "Respond".into(),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn route(child_continuation_token: &str, kind: InputRequestKind) -> ProxyInputRequest {
+        ProxyInputRequest {
+            answer_hook: None,
+            batch: None,
+            child_continuation_token: child_continuation_token.into(),
+            child_session_inbox: None,
+            child_request_id: None,
+            child_response_url: None,
+            kind,
+            task_id: None,
+        }
+    }
+
+    fn payload(
+        child_continuation_token: &str,
+        child_session_id: &str,
+        child_session_inbox: Option<SessionInboxAddress>,
+        requests: Vec<InputRequest>,
+        sequence: u64,
+        step_index: u64,
+        turn_id: &str,
+    ) -> SubagentInputRequestHookPayload {
+        SubagentInputRequestHookPayload {
+            call_id: "call-1".into(),
+            child_continuation_token: child_continuation_token.into(),
+            child_session_id: child_session_id.into(),
+            child_session_inbox,
+            event: SubagentInputRequestEvent {
+                requests,
+                sequence,
+                step_index,
+                turn_id: turn_id.into(),
+            },
+            kind: Default::default(),
+            subagent_name: "delegate".into(),
+        }
+    }
+
+    #[test]
+    fn records_a_fresh_batch_of_proxy_entries() {
+        let session = create_session(None);
+        let next = upsert_proxy_input_requests(
+            &session,
+            &[("req-1".into(), route("child-a", InputRequestKind::Question))],
+            "child-a",
+        );
+
+        assert!(has_proxy_input_requests(next.state.as_ref()));
+        assert_eq!(
+            get_proxy_input_requests(next.state.as_ref()).get("req-1"),
+            Some(&route("child-a", InputRequestKind::Question))
+        );
+    }
+
+    #[test]
+    fn round_trips_task_ownership_without_exposing_malformed_ownership_as_an_unscoped_route() {
+        let mut owned = route("child-a", InputRequestKind::Question);
+        owned.child_request_id = Some("req-1".into());
+        owned.task_id = Some("task-1".into());
+        let next = upsert_proxy_input_requests(
+            &create_session(None),
+            &[("task-1:req-1".into(), owned.clone())],
+            "child-a",
+        );
+
+        assert_eq!(
+            get_proxy_input_requests(next.state.as_ref()).get("task-1:req-1"),
+            Some(&owned)
+        );
+        assert_eq!(
+            get_proxy_input_requests(Some(&state_of(json!({
+                PROXY_INPUT_REQUESTS_KEY: {
+                    "req-1": { "childContinuationToken": "child-a", "kind": "question", "taskId": 42 },
+                },
+            }))))
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn replaces_prior_entries_for_the_same_child_continuation_token() {
+        let mut session = upsert_proxy_input_requests(
+            &create_session(None),
+            &[("req-1".into(), route("child-a", InputRequestKind::Question))],
+            "child-a",
+        );
+        session = upsert_proxy_input_requests(
+            &session,
+            &[("req-2".into(), route("child-a", InputRequestKind::Question))],
+            "child-a",
+        );
+
+        let entries = get_proxy_input_requests(session.state.as_ref());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.get("req-1"), None);
+        assert_eq!(
+            entries.get("req-2"),
+            Some(&route("child-a", InputRequestKind::Question))
+        );
+    }
+
+    #[test]
+    fn drops_a_prior_childs_batch_when_its_request_id_is_claimed_by_another_child() {
+        let mut session = upsert_proxy_input_requests(
+            &create_session(None),
+            &[
+                ("req-1".into(), route("child-a", InputRequestKind::Question)),
+                ("req-2".into(), route("child-a", InputRequestKind::Question)),
+            ],
+            "child-a",
+        );
+        session = upsert_proxy_input_requests(
+            &session,
+            &[(
+                "req-1".into(),
+                route("child-b", InputRequestKind::ToolApproval),
+            )],
+            "child-b",
+        );
+
+        let entries = get_proxy_input_requests(session.state.as_ref());
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries.get("req-1"),
+            Some(&route("child-b", InputRequestKind::ToolApproval))
+        );
+        assert_eq!(
+            entries.get("req-2"),
+            Some(&route("child-a", InputRequestKind::Question))
+        );
+    }
+
+    #[test]
+    fn keeps_entries_from_other_children_when_upserting() {
+        let mut session = upsert_proxy_input_requests(
+            &create_session(None),
+            &[("req-a".into(), route("child-a", InputRequestKind::Question))],
+            "child-a",
+        );
+        session = upsert_proxy_input_requests(
+            &session,
+            &[(
+                "req-b".into(),
+                route("child-b", InputRequestKind::ToolApproval),
+            )],
+            "child-b",
+        );
+
+        let entries = get_proxy_input_requests(session.state.as_ref());
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries.get("req-a"),
+            Some(&route("child-a", InputRequestKind::Question))
+        );
+        assert_eq!(
+            entries.get("req-b"),
+            Some(&route("child-b", InputRequestKind::ToolApproval))
+        );
+    }
+
+    #[test]
+    fn persists_the_original_childs_inbox_through_a_session_snapshot_round_trip() {
+        let inbox = SessionInboxAddress {
+            session_id: "original-child".into(),
+        };
+        let entries = to_proxy_input_request_entries(
+            &payload(
+                "reusable-alias",
+                "original-child",
+                Some(inbox.clone()),
+                vec![create_request("req-1", InputRequestKind::Question)],
+                0,
+                0,
+                "t",
+            ),
+            None,
+        );
+        let session =
+            upsert_proxy_input_requests(&create_session(None), &entries, "reusable-alias");
+
+        let round_tripped = state_of(
+            serde_json::to_value(session.state.as_ref().expect("state")).expect("serializes"),
+        );
+        assert_eq!(
+            get_proxy_input_requests(Some(&round_tripped))
+                .get("req-1")
+                .and_then(|route| route.child_session_inbox.clone()),
+            Some(inbox)
+        );
+    }
+
+    #[test]
+    fn records_shared_batch_and_approval_metadata_on_every_route() {
+        let requests = vec![
+            create_request("question-1", InputRequestKind::Question),
+            create_request("approval-1", InputRequestKind::ToolApproval),
+        ];
+        let batch = ProxyInputRequestBatch {
+            approval_request_ids: vec!["approval-1".into()],
+            request_ids: vec!["question-1".into(), "approval-1".into()],
+        };
+
+        let entries = to_proxy_input_request_entries(
+            &payload("child-a", "child-session", None, requests, 3, 2, "turn-1"),
+            None,
+        );
+
+        assert_eq!(
+            entries,
+            vec![
+                (
+                    "question-1".to_string(),
+                    ProxyInputRequest {
+                        batch: Some(batch.clone()),
+                        ..route("child-a", InputRequestKind::Question)
+                    }
+                ),
+                (
+                    "approval-1".to_string(),
+                    ProxyInputRequest {
+                        batch: Some(batch),
+                        ..route("child-a", InputRequestKind::ToolApproval)
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn removes_only_the_target_childs_entries() {
+        let mut session = upsert_proxy_input_requests(
+            &create_session(None),
+            &[("req-a".into(), route("child-a", InputRequestKind::Question))],
+            "child-a",
+        );
+        session = upsert_proxy_input_requests(
+            &session,
+            &[(
+                "req-b".into(),
+                route("child-b", InputRequestKind::ToolApproval),
+            )],
+            "child-b",
+        );
+        session = clear_proxy_input_requests_for_child(&session, "child-a");
+
+        let entries = get_proxy_input_requests(session.state.as_ref());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries.get("req-b"),
+            Some(&route("child-b", InputRequestKind::ToolApproval))
+        );
+    }
+
+    #[test]
+    fn returns_the_same_session_when_there_is_nothing_to_clear() {
+        let session = create_session(None);
+        assert_eq!(
+            clear_proxy_input_requests_for_child(&session, "missing"),
+            session
+        );
+    }
+
+    #[test]
+    fn returns_an_empty_map_when_the_session_carries_no_proxy_state() {
+        assert_eq!(
+            get_proxy_input_requests(create_session(None).state.as_ref()).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn ignores_malformed_values_in_the_state_map() {
+        let session = create_session(Some(json!({
+            PROXY_INPUT_REQUESTS_KEY: {
+                "req-1": 42,
+                "req-2": { "childContinuationToken": 42, "kind": "question" },
+                "req-3": { "childContinuationToken": "child-c", "kind": "other" },
+                "req-4": { "childContinuationToken": "child-d", "kind": "question" },
+            },
+        })));
+
+        let entries = get_proxy_input_requests(session.state.as_ref());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries.get("req-4"),
+            Some(&route("child-d", InputRequestKind::Question))
+        );
+    }
+
+    #[test]
+    fn ignores_a_legacy_array_shaped_value() {
+        let session = create_session(Some(json!({
+            PROXY_INPUT_REQUESTS_KEY: [{ "requestId": "req-1" }],
+        })));
+
+        assert_eq!(get_proxy_input_requests(session.state.as_ref()).len(), 0);
+    }
+
+    #[test]
+    fn keeps_legacy_routes_and_ignores_malformed_optional_batch_metadata() {
+        let session = create_session(Some(json!({
+            PROXY_INPUT_REQUESTS_KEY: {
+                "legacy": { "childContinuationToken": "child-a", "kind": "question" },
+                "malformed": {
+                    "batch": { "approvalRequestIds": ["other"], "requestIds": ["malformed"] },
+                    "childContinuationToken": "child-a",
+                    "kind": "tool-approval",
+                },
+            },
+        })));
+
+        assert_eq!(
+            get_proxy_input_requests(session.state.as_ref())
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "legacy".to_string(),
+                    route("child-a", InputRequestKind::Question)
+                ),
+                (
+                    "malformed".to_string(),
+                    route("child-a", InputRequestKind::ToolApproval)
+                ),
+            ]
+        );
+    }
+
+    fn read_child_response_url(child_response_url: &str) -> Option<String> {
+        get_proxy_input_requests(Some(&state_of(json!({
+            PROXY_INPUT_REQUESTS_KEY: {
+                "task-1:req-1": {
+                    "childContinuationToken": "child-a",
+                    "childRequestId": "req-1",
+                    "childResponseUrl": child_response_url,
+                    "kind": "question",
+                    "taskId": "task-1",
+                },
+            },
+        }))))
+        .get("task-1:req-1")
+        .and_then(|route| route.child_response_url.clone())
+    }
+
+    #[test]
+    fn accepts_https_child_response_urls() {
+        assert_eq!(
+            read_child_response_url("https://remote.example/eve/v1/task-input/token").as_deref(),
+            Some("https://remote.example/eve/v1/task-input/token")
+        );
+    }
+
+    #[test]
+    fn accepts_http_loopback_child_response_urls() {
+        for url in [
+            "http://localhost:3000/eve/v1/task-input/token",
+            "http://worker.localhost:3000/eve/v1/task-input/token",
+            "http://127.0.0.1:3000/eve/v1/task-input/token",
+            "http://127.0.0.2:3000/eve/v1/task-input/token",
+            "http://[::1]:3000/eve/v1/task-input/token",
+            "http://[::ffff:7f00:1]:3000/eve/v1/task-input/token",
+        ] {
+            assert_eq!(
+                read_child_response_url(url).as_deref(),
+                Some(url),
+                "expected {url} to be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_https_non_loopback_or_malformed_child_response_urls() {
+        for url in [
+            "http://remote.example/eve/v1/task-input/token",
+            "http://10.0.0.1/eve/v1/task-input/token",
+            "http://localhost.example/eve/v1/task-input/token",
+            "ftp://localhost/eve/v1/task-input/token",
+            "not a URL",
+        ] {
+            assert_eq!(
+                read_child_response_url(url),
+                None,
+                "expected {url} to be rejected"
+            );
+        }
+    }
+}

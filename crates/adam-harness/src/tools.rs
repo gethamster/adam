@@ -359,3 +359,1130 @@ pub fn resolve_tool_approval(
 pub fn tool_specs(tools: &ModelToolSet) -> Vec<ToolSpec> {
     tools.values().map(|tool| tool.spec.clone()).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use adam_compiler::manifest::{CompiledModelSourceRef, CompiledRuntimeModelReference};
+    use adam_context::keys::{SESSION_KEY, Session};
+    use adam_context::{ContextContainer, scoped, share};
+    use adam_definitions::agent::ModelRouting;
+    use adam_definitions::approval::Approval;
+    use adam_definitions::source_ref::ModuleSourceKind;
+    use adam_definitions::tool::{
+        ToolAvailabilityCondition, ToolContext, ToolExecuteFn, ToolModelOutput, ToolModelOutputPart,
+    };
+    use adam_model::{WebSearchBackend, web_search};
+    use adam_protocol::{
+        AuthAttributeValue, SessionAuth, SessionAuthContext, SessionParent, SessionTurn,
+    };
+    use futures::StreamExt;
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use crate::background_tools::{
+        BACKGROUND_TOOL_EXECUTOR_KEY, BackgroundToolExecutor, create_background_tool_call_batch,
+    };
+    use crate::execute_tool::ToolExecutionMode;
+    use crate::provider_tools::resolve_web_search_output_schema;
+    use crate::tool_auth::create_tool_execute_with_auth;
+
+    fn object(value: JsonValue) -> adam_protocol::JsonObject {
+        value.as_object().cloned().expect("an object")
+    }
+
+    fn definition(name: &str, description: &str) -> HarnessToolDefinition {
+        HarnessToolDefinition::new(name, description, Default::default())
+    }
+
+    fn tool_map(definitions: Vec<HarnessToolDefinition>) -> HarnessToolMap {
+        definitions
+            .into_iter()
+            .map(|definition| (definition.name.clone(), definition))
+            .collect()
+    }
+
+    fn build(tools: &HarnessToolMap) -> ModelToolSet {
+        build_with(tools, None, &HashSet::new(), None)
+    }
+
+    fn build_with(
+        tools: &HarnessToolMap,
+        capabilities: Option<&SessionCapabilities>,
+        approved_tools: &HashSet<String>,
+        disabled_provider_tools: Option<&HashSet<String>>,
+    ) -> ModelToolSet {
+        build_tool_set(BuildToolSetInput {
+            approved_tools,
+            background_batch: &create_background_tool_call_batch(),
+            capabilities,
+            disabled_provider_tools,
+            tools,
+        })
+        .expect("tool set")
+    }
+
+    fn execute_options(tool_call_id: &str, abort: CancelToken) -> ToolExecuteOptions {
+        ToolExecuteOptions {
+            tool_call_id: tool_call_id.to_string(),
+            abort,
+            messages: Vec::new(),
+        }
+    }
+
+    async fn execute_tool(
+        tool: &ModelTool,
+        input: JsonValue,
+        options: ToolExecuteOptions,
+    ) -> Result<JsonValue, ToolError> {
+        let execute = tool.execute.clone().expect("an executable tool");
+        match execute(input, options).await? {
+            NormalizedToolOutcome::Value(value) => Ok(value),
+            NormalizedToolOutcome::Stream(_) => panic!("expected a value outcome"),
+        }
+    }
+
+    fn value_tool(name: &str, output: JsonValue) -> HarnessToolDefinition {
+        definition(name, "Return a value").with_execute(HarnessToolDefinition::execute_fn(
+            move |_input, _options| {
+                let output = output.clone();
+                async move { Ok(ToolOutcome::Value(output)) }
+            },
+        ))
+    }
+
+    fn default_session() -> Session {
+        Session {
+            auth: SessionAuth {
+                current: None,
+                initiator: None,
+            },
+            parent: None,
+            session_id: "session-1".into(),
+            turn: SessionTurn {
+                id: "turn-1".into(),
+                sequence: 0,
+            },
+        }
+    }
+
+    fn session_scope(session: Session) -> adam_context::SharedContext {
+        let mut container = ContextContainer::new();
+        container.set(&SESSION_KEY, session);
+        share(container)
+    }
+
+    async fn resolve_approval(
+        tools: &ModelToolSet,
+        tool_name: &str,
+        input: JsonValue,
+        session: Option<Session>,
+        abort: Option<CancelToken>,
+    ) -> Option<ApprovalStatus> {
+        let ctx = session_scope(session.unwrap_or_else(default_session));
+        scoped(
+            ctx,
+            resolve_tool_approval(tools, tool_name, "call_1", &input, abort),
+        )
+        .await
+        .expect("approval resolved")
+    }
+
+    fn approval_policy(
+        policy: impl Fn(ApprovalContext) -> ApprovalStatus + Send + Sync + 'static,
+    ) -> Approval {
+        Approval::Policy(Arc::new(move |ctx| {
+            let status = policy(ctx);
+            Box::pin(async move { Ok(status) })
+        }))
+    }
+
+    async fn project_output(tool: &ModelTool, output: JsonValue) -> ToolResultOutput {
+        let to_model_output = tool.to_model_output.clone().expect("a projection");
+        to_model_output(output, Some("call_1".into()))
+            .await
+            .expect("projected")
+    }
+
+    fn gateway_model(id: &str) -> RuntimeModelReference {
+        RuntimeModelReference {
+            model: CompiledRuntimeModelReference {
+                id: id.into(),
+                routing: ModelRouting::Gateway {
+                    target: id.split('/').next().unwrap_or("").into(),
+                    byok: None,
+                },
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options: None,
+                source: None,
+            },
+            reasoning: None,
+        }
+    }
+
+    fn byo_model(id: &str, export_name: &str) -> RuntimeModelReference {
+        let mut reference = gateway_model(id);
+        reference.model.routing = ModelRouting::External {
+            provider: export_name.into(),
+        };
+        reference.model.source = Some(CompiledModelSourceRef {
+            export_name: Some(export_name.into()),
+            source_kind: ModuleSourceKind,
+            logical_path: "agent.ts".into(),
+            source_id: "agent.ts".into(),
+        });
+        reference
+    }
+
+    fn web_search_tool(
+        provider: adam_definitions::tool::WebSearchProvider,
+    ) -> HarnessToolDefinition {
+        let mut tool = definition("web_search", "Web search.");
+        tool.behavior = Some(crate::execute_tool::PreparedToolBehavior {
+            availability: Vec::new(),
+            handling: Some(PreparedToolHandling::ProviderTool { provider }),
+            presentation: None,
+        });
+        tool
+    }
+
+    // --- buildToolSet ---
+
+    #[tokio::test]
+    async fn forwards_the_execute_options_to_the_tool_definition() {
+        let received: Arc<Mutex<Option<ToolExecuteOptions>>> = Arc::new(Mutex::new(None));
+        let sink = received.clone();
+        let tool = definition("observe_options", "Observe the execute options.").with_execute(
+            HarnessToolDefinition::execute_fn(move |_input, options: ToolExecuteOptions| {
+                *sink.lock() = Some(options);
+                async move { Ok(ToolOutcome::Value(json!({"ok": true}))) }
+            }),
+        );
+        let abort = CancelToken::default();
+        let tools = build(&tool_map(vec![tool]));
+
+        execute_tool(
+            &tools["observe_options"],
+            json!({}),
+            execute_options("call_observe", abort.clone()),
+        )
+        .await
+        .expect("executed");
+
+        let received = received.lock();
+        let options = received.as_ref().expect("options");
+        assert_eq!(options.tool_call_id, "call_observe");
+        assert!(!options.abort.is_cancelled());
+        abort.cancel();
+        assert!(options.abort.is_cancelled());
+    }
+
+    struct RecordingBackgroundExecutor {
+        batches: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl BackgroundToolExecutor for RecordingBackgroundExecutor {
+        fn execute(
+            &self,
+            batch: BackgroundToolCallBatch,
+            _definition: BackgroundExecutableTool,
+            _options: ToolExecuteOptions,
+            _tool_input: JsonValue,
+        ) -> adam_definitions::BoxFuture<'_, Result<JsonValue, ToolError>> {
+            self.batches.lock().push(
+                batch
+                    .calls()
+                    .into_iter()
+                    .map(|call| call.call_id)
+                    .collect::<Vec<_>>(),
+            );
+            Box::pin(async { Ok(json!({"status": "working"})) })
+        }
+    }
+
+    #[tokio::test]
+    async fn registers_background_calls_at_execution_when_input_callbacks_are_skipped_or_repeated()
+    {
+        let batches: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut container = ContextContainer::new();
+        container.set(
+            &BACKGROUND_TOOL_EXECUTOR_KEY,
+            Arc::new(RecordingBackgroundExecutor {
+                batches: batches.clone(),
+            }) as Arc<dyn BackgroundToolExecutor>,
+        );
+        let ctx = share(container);
+
+        let mut tool = definition("background_work", "Start background work.").with_execute(
+            HarnessToolDefinition::execute_fn(|_input, _options| async move {
+                Ok(ToolOutcome::Value(json!({"status": "working"})))
+            }),
+        );
+        tool.execution = Some(ToolExecutionMode::Background);
+        tool.workflow_id = Some("workflow//test//background_work".into());
+        let tools = build(&tool_map(vec![tool]));
+        let background = tools["background_work"].clone();
+
+        scoped(ctx, async move {
+            execute_tool(
+                &background,
+                json!({"task": "resume"}),
+                execute_options("approved-call", CancelToken::default()),
+            )
+            .await
+            .expect("executed");
+
+            let on_input = background
+                .on_input_available
+                .clone()
+                .expect("a background input hook");
+            on_input("new-call", &json!({"task": "new"})).expect("registered");
+
+            execute_tool(
+                &background,
+                json!({"task": "new"}),
+                execute_options("new-call", CancelToken::default()),
+            )
+            .await
+            .expect("executed");
+        })
+        .await;
+
+        assert_eq!(
+            *batches.lock(),
+            vec![
+                vec!["approved-call".to_string()],
+                vec!["approved-call".to_string(), "new-call".to_string()],
+            ]
+        );
+    }
+
+    fn observing_tool(
+        name: &str,
+        observe: impl Fn(&dyn ToolContext) + Send + Sync + 'static,
+    ) -> HarnessToolDefinition {
+        let execute: ToolExecuteFn = Arc::new(move |_input, ctx: Arc<dyn ToolContext>| {
+            observe(ctx.as_ref());
+            Box::pin(async move { Ok(ToolOutcome::Value(json!({"ok": true}))) })
+        });
+        let mut tool = definition(name, "Observe the tool context.");
+        tool.execute = Some(create_tool_execute_with_auth(name, execute));
+        tool
+    }
+
+    #[tokio::test]
+    async fn passes_the_abort_signal_to_the_authored_tool_context() {
+        let cancelled: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let sink = cancelled.clone();
+        let abort = CancelToken::default();
+        abort.cancel();
+        let tools = build(&tool_map(vec![observing_tool(
+            "observe_signal",
+            move |ctx| {
+                *sink.lock() = Some(ctx.abort().is_cancelled());
+            },
+        )]));
+
+        scoped(session_scope(default_session()), async {
+            execute_tool(
+                &tools["observe_signal"],
+                json!({}),
+                execute_options("call_1", abort),
+            )
+            .await
+            .expect("executed");
+        })
+        .await;
+
+        assert_eq!(*cancelled.lock(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn supplies_an_inert_abort_signal_when_the_caller_provides_none() {
+        let cancelled: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let sink = cancelled.clone();
+        let tools = build(&tool_map(vec![observing_tool(
+            "observe_signal",
+            move |ctx| {
+                *sink.lock() = Some(ctx.abort().is_cancelled());
+            },
+        )]));
+
+        scoped(session_scope(default_session()), async {
+            execute_tool(
+                &tools["observe_signal"],
+                json!({}),
+                execute_options("call_1", CancelToken::default()),
+            )
+            .await
+            .expect("executed");
+        })
+        .await;
+
+        assert_eq!(*cancelled.lock(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn passes_the_tool_call_id_to_the_authored_tool_context_as_call_id() {
+        let call_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let sink = call_id.clone();
+        let tools = build(&tool_map(vec![observing_tool(
+            "observe_call_id",
+            move |ctx| {
+                *sink.lock() = Some(ctx.call_id().to_string());
+            },
+        )]));
+
+        scoped(session_scope(default_session()), async {
+            execute_tool(
+                &tools["observe_call_id"],
+                json!({}),
+                execute_options("call_observe", CancelToken::default()),
+            )
+            .await
+            .expect("executed");
+        })
+        .await;
+
+        assert_eq!(call_id.lock().as_deref(), Some("call_observe"));
+    }
+
+    #[tokio::test]
+    async fn preserves_authored_streaming_outputs() {
+        let tool = definition("stream_progress", "Stream progress.").with_execute(
+            HarnessToolDefinition::execute_fn(|_input, _options| async move {
+                let stream = futures::stream::iter(vec![
+                    Ok(json!({"stage": "started"})),
+                    Ok(json!({"stage": "complete"})),
+                ])
+                .boxed();
+                Ok(ToolOutcome::Stream(stream))
+            }),
+        );
+        let tools = build(&tool_map(vec![tool]));
+
+        let execute = tools["stream_progress"]
+            .execute
+            .clone()
+            .expect("an executable tool");
+        let outcome = execute(
+            json!({}),
+            execute_options("call_stream", CancelToken::default()),
+        )
+        .await
+        .expect("executed");
+        let NormalizedToolOutcome::Stream(stream) = outcome else {
+            panic!("expected a stream outcome");
+        };
+        let values: Vec<JsonValue> = stream.map(|item| item.expect("item")).collect().await;
+
+        assert_eq!(
+            values,
+            vec![json!({"stage": "started"}), json!({"stage": "complete"})]
+        );
+    }
+
+    #[test]
+    fn passes_through_the_input_schema_to_the_model_tool() {
+        let schema = object(json!({
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+            "type": "object",
+        }));
+        let mut tool = value_tool("echo_city", json!("ok"));
+        tool.input_schema = schema.clone();
+        let tools = build(&tool_map(vec![tool]));
+
+        let ToolSpec::Function { input_schema, .. } = &tools["echo_city"].spec else {
+            panic!("expected a function tool");
+        };
+        assert_eq!(input_schema, &schema);
+    }
+
+    #[test]
+    fn passes_through_the_output_schema_to_the_model_tool() {
+        let output_schema = object(json!({
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+            "type": "object",
+        }));
+        let mut tool = value_tool("summarize", json!({"summary": "ok"}));
+        tool.output_schema = Some(output_schema.clone());
+        let tools = build(&tool_map(vec![tool]));
+
+        assert_eq!(
+            tools["summarize"].output_schema.as_ref(),
+            Some(&output_schema)
+        );
+    }
+
+    #[test]
+    fn supports_client_side_tools_without_server_executors() {
+        let schema = object(json!({
+            "properties": {"prompt": {"type": "string"}},
+            "required": ["prompt"],
+            "type": "object",
+        }));
+        let mut tool = definition("ask_question", "Ask the user a question.");
+        tool.input_schema = schema.clone();
+        let tools = build_with(
+            &tool_map(vec![tool]),
+            Some(&SessionCapabilities {
+                request_input: Some(true),
+            }),
+            &HashSet::new(),
+            None,
+        );
+
+        let ToolSpec::Function { input_schema, .. } = &tools["ask_question"].spec else {
+            panic!("expected a function tool");
+        };
+        assert_eq!(input_schema, &schema);
+        assert!(tools["ask_question"].execute.is_none());
+    }
+
+    #[test]
+    fn omits_tools_whose_name_is_in_disabled_provider_tools() {
+        // The harness recovery path lists tools to drop after a gateway fallback provider
+        // rejected them; the retry call must not re-send the offending tool.
+        let tools = tool_map(vec![
+            web_search_tool(adam_definitions::tool::WebSearchProvider::Parallel),
+            value_tool("echo", json!("ok")),
+        ]);
+        let disabled: HashSet<String> = HashSet::from(["web_search".to_string()]);
+
+        let result = build_with(&tools, None, &HashSet::new(), Some(&disabled));
+
+        assert!(!result.contains_key("web_search"));
+        assert!(result.contains_key("echo"));
+    }
+
+    #[test]
+    fn injects_the_selected_web_search_provider_output_schema() {
+        let cases: Vec<(RuntimeModelReference, adam_protocol::JsonObject)> = vec![
+            (
+                gateway_model("openai/gpt-5.4"),
+                web_search::web_search_exa_output_schema(),
+            ),
+            (
+                gateway_model("anthropic/claude-opus-4.6"),
+                web_search::web_search_exa_output_schema(),
+            ),
+            (
+                byo_model("openai.chat/gpt-5.4", "openai"),
+                web_search::web_search_openai_output_schema(),
+            ),
+            (
+                byo_model("anthropic.messages/claude-opus-4.6", "anthropic"),
+                web_search::web_search_anthropic_output_schema(),
+            ),
+            (
+                byo_model("google.generative-ai/gemini-3.1-pro", "google"),
+                web_search::web_search_google_output_schema(),
+            ),
+            (
+                gateway_model("mistral/mistral-large"),
+                web_search::web_search_exa_output_schema(),
+            ),
+        ];
+
+        for (model_reference, expected) in cases {
+            let tools = tool_map(vec![web_search_tool(
+                adam_definitions::tool::WebSearchProvider::Exa,
+            )]);
+            let result = build_tool_set_with_provider_tools(
+                BuildToolSetInput {
+                    approved_tools: &HashSet::new(),
+                    background_batch: &create_background_tool_call_batch(),
+                    capabilities: None,
+                    disabled_provider_tools: None,
+                    tools: &tools,
+                },
+                &model_reference,
+            )
+            .expect("tool set");
+
+            assert_eq!(
+                result["web_search"].output_schema.as_ref(),
+                Some(&expected),
+                "{}",
+                model_reference.id()
+            );
+        }
+    }
+
+    #[test]
+    fn injects_parallel_when_configured_for_a_gateway_model() {
+        let tools = tool_map(vec![web_search_tool(
+            adam_definitions::tool::WebSearchProvider::Parallel,
+        )]);
+        let result = build_tool_set_with_provider_tools(
+            BuildToolSetInput {
+                approved_tools: &HashSet::new(),
+                background_batch: &create_background_tool_call_batch(),
+                capabilities: None,
+                disabled_provider_tools: None,
+                tools: &tools,
+            },
+            &gateway_model("openai/gpt-5.4"),
+        )
+        .expect("tool set");
+
+        assert_eq!(
+            result["web_search"].output_schema,
+            Some(resolve_web_search_output_schema(WebSearchBackend::Parallel))
+        );
+    }
+
+    #[test]
+    fn omits_provider_managed_web_search_when_no_provider_backend_is_available() {
+        let tools = tool_map(vec![web_search_tool(
+            adam_definitions::tool::WebSearchProvider::Exa,
+        )]);
+        let result = build_tool_set_with_provider_tools(
+            BuildToolSetInput {
+                approved_tools: &HashSet::new(),
+                background_batch: &create_background_tool_call_batch(),
+                capabilities: None,
+                disabled_provider_tools: None,
+                tools: &tools,
+            },
+            &byo_model("some-provider/some-model", "model"),
+        )
+        .expect("tool set");
+
+        assert!(!result.contains_key("web_search"));
+    }
+
+    #[test]
+    fn omits_ask_question_when_the_session_cannot_request_input() {
+        let mut tool = definition("ask_question", "Ask the user a question.");
+        tool.behavior = Some(crate::execute_tool::PreparedToolBehavior {
+            availability: vec![ToolAvailabilityCondition::RequiresRequestInput],
+            handling: Some(PreparedToolHandling::RequestInput {
+                request: adam_definitions::tool::RequestInputKind::Question,
+            }),
+            presentation: None,
+        });
+        let tools = tool_map(vec![tool]);
+
+        let without = build(&tools);
+        let with = build_with(
+            &tools,
+            Some(&SessionCapabilities {
+                request_input: Some(true),
+            }),
+            &HashSet::new(),
+            None,
+        );
+
+        assert!(!without.contains_key("ask_question"));
+        assert!(with.contains_key("ask_question"));
+    }
+
+    #[tokio::test]
+    async fn defaults_to_no_approval_when_no_approval_function_is_set() {
+        let tools = build(&tool_map(vec![value_tool("dangerous_tool", json!("ok"))]));
+        assert_eq!(
+            resolve_approval(&tools, "dangerous_tool", json!({}), None, None).await,
+            None
+        );
+    }
+
+    #[test]
+    fn forwards_to_model_output_to_the_model_tool() {
+        let mut tool = value_tool("report", json!({"full": "data", "internal": "details"}));
+        tool.to_model_output = Some(Arc::new(|output: JsonValue| {
+            Box::pin(async move {
+                Ok(
+                    serde_json::to_value(ToolModelOutput::text(output.to_string()))
+                        .expect("serializes"),
+                )
+            })
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        assert!(tools["report"].to_model_output.is_some());
+    }
+
+    #[test]
+    fn adds_default_to_model_output_for_executable_tools_without_an_authored_mapper() {
+        let tools = build(&tool_map(vec![value_tool("echo", json!("ok"))]));
+        assert!(tools["echo"].to_model_output.is_some());
+    }
+
+    #[tokio::test]
+    async fn to_model_output_wrapper_passes_only_output_to_the_authored_function() {
+        let captured: Arc<Mutex<Option<JsonValue>>> = Arc::new(Mutex::new(None));
+        let sink = captured.clone();
+        let mut tool = value_tool("report", json!("ok"));
+        tool.to_model_output = Some(Arc::new(move |output: JsonValue| {
+            *sink.lock() = Some(output);
+            Box::pin(async move {
+                Ok(serde_json::to_value(ToolModelOutput::text("summary")).expect("serializes"))
+            })
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        let projected = project_output(
+            &tools["report"],
+            json!({"full": "data", "secret": "hidden"}),
+        )
+        .await;
+
+        assert_eq!(
+            captured.lock().clone(),
+            Some(json!({"full": "data", "secret": "hidden"}))
+        );
+        assert_eq!(
+            projected,
+            ToolResultOutput::Text {
+                value: "summary".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn preserves_valid_execute_output_identity() {
+        let output = json!({"summary": "ok"});
+        let tools = build(&tool_map(vec![value_tool("report", output.clone())]));
+
+        assert_eq!(
+            execute_tool(
+                &tools["report"],
+                json!({}),
+                execute_options("call_1", CancelToken::default())
+            )
+            .await
+            .expect("executed"),
+            output
+        );
+    }
+
+    #[tokio::test]
+    async fn normalizes_an_absent_execute_output_to_null() {
+        let tools = build(&tool_map(vec![value_tool("maybe_empty", JsonValue::Null)]));
+
+        assert_eq!(
+            execute_tool(
+                &tools["maybe_empty"],
+                json!({}),
+                execute_options("call_1", CancelToken::default())
+            )
+            .await
+            .expect("executed"),
+            JsonValue::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_valid_content_to_model_output_values_through() {
+        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+        let mut tool = value_tool("screenshot", json!({"ok": true}));
+        let projection = serde_json::to_value(ToolModelOutput::content(vec![
+            ToolModelOutputPart::text("Screenshot:"),
+            ToolModelOutputPart::file(pixel, "image/png", Some("pixel.png".into())),
+        ]))
+        .expect("serializes");
+        tool.to_model_output = Some(Arc::new(move |_output| {
+            let projection = projection.clone();
+            Box::pin(async move { Ok(projection) })
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        let projected = project_output(&tools["screenshot"], json!({"ok": true})).await;
+
+        assert_eq!(
+            projected,
+            ToolResultOutput::Content {
+                value: vec![
+                    adam_protocol::ToolResultContentPart::Text {
+                        text: "Screenshot:".into()
+                    },
+                    adam_protocol::ToolResultContentPart::FileData {
+                        data: pixel.into(),
+                        media_type: "image/png".into(),
+                        filename: Some("pixel.png".into()),
+                    },
+                ]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_valid_text_to_model_output_values_through() {
+        let mut tool = value_tool("report", json!({"ok": true}));
+        tool.to_model_output = Some(Arc::new(|_output| {
+            Box::pin(async move {
+                Ok(serde_json::to_value(ToolModelOutput::text("visible")).expect("serializes"))
+            })
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        assert_eq!(
+            project_output(&tools["report"], json!({"ok": true})).await,
+            ToolResultOutput::Text {
+                value: "visible".into()
+            }
+        );
+    }
+
+    // --- tool-level approval override ---
+
+    #[tokio::test]
+    async fn normalizes_loose_approval_results() {
+        let mut dangerous = value_tool("dangerous", json!("ok"));
+        dangerous.approval = Some(approval_policy(|_| ApprovalStatus::UserApproval));
+        let mut safe = value_tool("safe", json!("ok"));
+        safe.approval = Some(approval_policy(|_| ApprovalStatus::NotApplicable));
+        let tools = build(&tool_map(vec![dangerous, safe]));
+
+        assert_eq!(
+            resolve_approval(&tools, "dangerous", json!({}), None, None).await,
+            Some(ApprovalStatus::UserApproval)
+        );
+        assert_eq!(
+            resolve_approval(&tools, "safe", json!({}), None, None).await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+    }
+
+    #[tokio::test]
+    async fn preserves_structured_approval_statuses() {
+        let mut tool = value_tool("delete_account", json!("ok"));
+        tool.approval = Some(approval_policy(|_| ApprovalStatus::Denied {
+            reason: Some("Account is protected.".into()),
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        assert_eq!(
+            resolve_approval(&tools, "delete_account", json!({}), None, None).await,
+            Some(ApprovalStatus::Denied {
+                reason: Some("Account is protected.".into())
+            })
+        );
+    }
+
+    async fn resolve_bash_approval(
+        approval: Approval,
+        approved_tools: HashSet<String>,
+    ) -> Option<ApprovalStatus> {
+        let mut tool = value_tool("bash", json!("ok"));
+        tool.approval = Some(approval);
+        let tools = build_with(&tool_map(vec![tool]), None, &approved_tools, None);
+        resolve_approval(&tools, "bash", json!({}), None, None).await
+    }
+
+    #[tokio::test]
+    async fn always_requires_approval() {
+        assert_eq!(
+            resolve_bash_approval(adam_model::always(), HashSet::new()).await,
+            Some(ApprovalStatus::UserApproval)
+        );
+    }
+
+    #[tokio::test]
+    async fn never_skips_approval() {
+        assert_eq!(
+            resolve_bash_approval(adam_model::never(), HashSet::new()).await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+    }
+
+    #[tokio::test]
+    async fn once_requires_approval_when_the_tool_is_not_yet_approved() {
+        assert_eq!(
+            resolve_bash_approval(adam_model::once(), HashSet::new()).await,
+            Some(ApprovalStatus::UserApproval)
+        );
+    }
+
+    #[tokio::test]
+    async fn once_skips_approval_when_the_tool_is_already_approved() {
+        assert_eq!(
+            resolve_bash_approval(adam_model::once(), HashSet::from(["bash".to_string()])).await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_without_approval_stays_unset_when_another_tool_has_an_override() {
+        let mut bash = value_tool("bash", json!("ok"));
+        bash.approval = Some(adam_model::always());
+        let tools = build(&tool_map(vec![bash, value_tool("write_file", json!("ok"))]));
+
+        assert_eq!(
+            resolve_approval(&tools, "bash", json!({}), None, None).await,
+            Some(ApprovalStatus::UserApproval)
+        );
+        assert_eq!(
+            resolve_approval(&tools, "write_file", json!({}), None, None).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_tool_input_into_approval() {
+        let captured: Arc<Mutex<Option<JsonValue>>> = Arc::new(Mutex::new(None));
+        let sink = captured.clone();
+        let mut tool = value_tool("vercel__list_projects", json!("ok"));
+        tool.approval = Some(approval_policy(move |ctx| {
+            *sink.lock() = ctx.tool_input.clone();
+            ApprovalStatus::UserApproval
+        }));
+        let tools = build(&tool_map(vec![tool]));
+        let tool_input = json!({"teamId": "team_abc", "limit": 20});
+
+        resolve_approval(
+            &tools,
+            "vercel__list_projects",
+            tool_input.clone(),
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(captured.lock().clone(), Some(tool_input));
+    }
+
+    #[tokio::test]
+    async fn passes_the_call_id_into_approval() {
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let sink = captured.clone();
+        let mut tool = value_tool("vercel__list_projects", json!("ok"));
+        tool.approval = Some(approval_policy(move |ctx| {
+            *sink.lock() = Some(ctx.call_id.clone());
+            ApprovalStatus::UserApproval
+        }));
+        let tools = build(&tool_map(vec![tool]));
+
+        resolve_approval(&tools, "vercel__list_projects", json!({}), None, None).await;
+
+        assert_eq!(captured.lock().as_deref(), Some("call_1"));
+    }
+
+    #[tokio::test]
+    async fn passes_cancellation_into_approval() {
+        let captured: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let sink = captured.clone();
+        let mut tool = value_tool("deploy", json!("ok"));
+        tool.approval = Some(approval_policy(move |ctx| {
+            *sink.lock() = Some(ctx.abort.is_cancelled());
+            ApprovalStatus::UserApproval
+        }));
+        let tools = build(&tool_map(vec![tool]));
+        let abort = CancelToken::default();
+        abort.cancel();
+
+        resolve_approval(&tools, "deploy", json!({}), None, Some(abort)).await;
+
+        assert_eq!(*captured.lock(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn passes_the_active_caller_and_session_context_into_approval() {
+        let captured: Arc<Mutex<Option<adam_definitions::context::SessionInfo>>> =
+            Arc::new(Mutex::new(None));
+        let sink = captured.clone();
+        let mut tool = value_tool("delete_project", json!("ok"));
+        tool.approval = Some(approval_policy(move |ctx| {
+            let info = ctx.session.session().clone();
+            *sink.lock() = Some(info.clone());
+            let tenant = info
+                .auth
+                .current
+                .as_ref()
+                .and_then(|auth| auth.attributes.get("tenant"));
+            if tenant == Some(&AuthAttributeValue::One("tenant_abc".into())) {
+                ApprovalStatus::UserApproval
+            } else {
+                ApprovalStatus::Denied { reason: None }
+            }
+        }));
+        let tools = build(&tool_map(vec![tool]));
+        let principal = |id: &str| SessionAuthContext {
+            attributes: BTreeMap::from([(
+                "tenant".to_string(),
+                AuthAttributeValue::One("tenant_abc".into()),
+            )]),
+            authenticator: "jwt".into(),
+            issuer: None,
+            principal_id: id.into(),
+            principal_type: "user".into(),
+            subject: None,
+        };
+        let session = Session {
+            auth: SessionAuth {
+                current: Some(principal("user_current")),
+                initiator: Some(principal("user_initiator")),
+            },
+            parent: Some(SessionParent {
+                call_id: "call_parent".into(),
+                root_session_id: "session_root".into(),
+                session_id: "session_parent".into(),
+                turn: SessionTurn {
+                    id: "turn_parent".into(),
+                    sequence: 1,
+                },
+            }),
+            session_id: "session_current".into(),
+            turn: SessionTurn {
+                id: "turn_current".into(),
+                sequence: 2,
+            },
+        };
+
+        assert_eq!(
+            resolve_approval(
+                &tools,
+                "delete_project",
+                json!({}),
+                Some(session.clone()),
+                None
+            )
+            .await,
+            Some(ApprovalStatus::UserApproval)
+        );
+
+        let captured = captured.lock().clone().expect("a session");
+        assert_eq!(captured.id, "session_current");
+        assert_eq!(captured.auth, session.auth);
+        assert_eq!(captured.parent, session.parent);
+        assert_eq!(captured.turn, session.turn);
+        assert_eq!(
+            captured
+                .auth
+                .current
+                .as_ref()
+                .map(|a| a.principal_id.as_str()),
+            Some("user_current")
+        );
+    }
+
+    #[tokio::test]
+    async fn uses_the_active_principal_for_schedule_approval() {
+        let human = SessionAuthContext {
+            attributes: BTreeMap::new(),
+            authenticator: "test".into(),
+            issuer: None,
+            principal_id: "eve:app".into(),
+            principal_type: "user".into(),
+            subject: None,
+        };
+        let mut tool = value_tool("refund", json!("ok"));
+        tool.approval = Some(approval_policy(|ctx| {
+            let auth = ctx.session.session().auth.current.clone();
+            let schedule = &*adam_channel::schedule_auth::SCHEDULE_APP_AUTH;
+            match auth {
+                Some(auth)
+                    if auth.authenticator == schedule.authenticator
+                        && auth.principal_id == schedule.principal_id
+                        && auth.principal_type == schedule.principal_type =>
+                {
+                    ApprovalStatus::NotApplicable
+                }
+                _ => ApprovalStatus::UserApproval,
+            }
+        }));
+        let tools = build(&tool_map(vec![tool]));
+        let schedule_auth = adam_channel::schedule_auth::SCHEDULE_APP_AUTH.clone();
+        let schedule_session = Session {
+            auth: SessionAuth {
+                current: Some(schedule_auth.clone()),
+                initiator: Some(schedule_auth.clone()),
+            },
+            parent: None,
+            session_id: "schedule-session".into(),
+            turn: SessionTurn {
+                id: "schedule-turn".into(),
+                sequence: 0,
+            },
+        };
+        let human_resumed_session = Session {
+            auth: SessionAuth {
+                current: Some(human),
+                initiator: Some(schedule_auth),
+            },
+            parent: None,
+            session_id: "schedule-session".into(),
+            turn: SessionTurn {
+                id: "human-turn".into(),
+                sequence: 1,
+            },
+        };
+
+        assert_eq!(
+            resolve_approval(&tools, "refund", json!({}), Some(schedule_session), None).await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+        assert_eq!(
+            resolve_approval(
+                &tools,
+                "refund",
+                json!({}),
+                Some(human_resumed_session),
+                None
+            )
+            .await,
+            Some(ApprovalStatus::UserApproval)
+        );
+    }
+
+    #[tokio::test]
+    async fn input_aware_approval_skips_when_the_compound_key_is_in_approved_tools() {
+        let mut tool = value_tool("vercel__list_projects", json!("ok"));
+        tool.approval = Some(approval_policy(|ctx| {
+            if ctx.approved_tools.contains(&ctx.tool_name) {
+                return ApprovalStatus::NotApplicable;
+            }
+            let team = ctx
+                .tool_input
+                .as_ref()
+                .and_then(|input| input.get("teamId"))
+                .and_then(JsonValue::as_str);
+            match team {
+                None => ApprovalStatus::UserApproval,
+                Some(team)
+                    if ctx
+                        .approved_tools
+                        .contains(&format!("{}:{team}", ctx.tool_name)) =>
+                {
+                    ApprovalStatus::NotApplicable
+                }
+                Some(_) => ApprovalStatus::UserApproval,
+            }
+        }));
+        let tools = build_with(
+            &tool_map(vec![tool]),
+            None,
+            &HashSet::from(["vercel__list_projects:team_abc".to_string()]),
+            None,
+        );
+
+        assert_eq!(
+            resolve_approval(
+                &tools,
+                "vercel__list_projects",
+                json!({"teamId": "team_abc", "limit": 10}),
+                None,
+                None
+            )
+            .await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+        assert_eq!(
+            resolve_approval(
+                &tools,
+                "vercel__list_projects",
+                json!({"teamId": "team_xyz", "limit": 10}),
+                None,
+                None
+            )
+            .await,
+            Some(ApprovalStatus::UserApproval)
+        );
+    }
+}

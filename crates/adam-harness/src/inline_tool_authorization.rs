@@ -109,3 +109,184 @@ fn project_completed_sibling_calls(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::ConnectionAuthorizationChallenge;
+    use serde_json::json;
+
+    use crate::authorization::{authorization_signal_to_json, request_authorization};
+
+    fn authorization_signal(attempt_id: &str) -> AuthorizationSignal {
+        request_authorization(vec![AuthorizationChallenge {
+            attempt_id: Some(attempt_id.into()),
+            candidate_id: None,
+            instance_id: None,
+            name: "protected_action".into(),
+            challenge: ConnectionAuthorizationChallenge {
+                url: Some(format!("https://idp.example/{attempt_id}")),
+                ..Default::default()
+            },
+            hook_url: format!("https://app.example/{attempt_id}"),
+            principal: Some(adam_definitions::connection::ConnectionPrincipal::App),
+            resume: None,
+        }])
+    }
+
+    fn authorization_result(tool_call_id: &str, attempt_id: &str) -> StepToolResult {
+        StepToolResult {
+            tool_call_id: tool_call_id.into(),
+            tool_name: "protected_action".into(),
+            input: json!({"action": "authorize"}),
+            output: authorization_signal_to_json(&authorization_signal(attempt_id)),
+            provider_executed: false,
+            preliminary: false,
+        }
+    }
+
+    fn tool_call(tool_call_id: &str, action: &str) -> AssistantContentPart {
+        AssistantContentPart::ToolCall {
+            tool_call_id: tool_call_id.into(),
+            tool_name: "protected_action".into(),
+            input: json!({ "action": action }),
+            provider_executed: None,
+            provider_options: None,
+        }
+    }
+
+    fn tool_result_part(tool_call_id: &str, value: &str) -> ToolContentPart {
+        ToolContentPart::ToolResult {
+            tool_call_id: tool_call_id.into(),
+            tool_name: "protected_action".into(),
+            output: adam_protocol::ToolResultOutput::Text {
+                value: value.into(),
+            },
+            provider_options: None,
+        }
+    }
+
+    fn sibling_result() -> StepToolResult {
+        StepToolResult {
+            tool_call_id: "call-sibling".into(),
+            tool_name: "protected_action".into(),
+            input: json!({"action": "complete"}),
+            output: json!("completed"),
+            provider_executed: false,
+            preliminary: false,
+        }
+    }
+
+    fn assistant(parts: Vec<AssistantContentPart>) -> ModelMessage {
+        ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            provider_options: None,
+        }
+    }
+
+    fn tool(parts: Vec<ToolContentPart>) -> ModelMessage {
+        ModelMessage::Tool {
+            content: parts,
+            provider_options: None,
+        }
+    }
+
+    #[test]
+    fn removes_an_interrupted_call_its_result_and_its_orphaned_assistant_text() {
+        let messages = vec![
+            assistant(vec![
+                AssistantContentPart::Text {
+                    text: "I'll authorize this action.".into(),
+                    provider_options: None,
+                },
+                tool_call("call-auth", "authorize"),
+            ]),
+            tool(vec![tool_result_part(
+                "call-auth",
+                "Authorization required.",
+            )]),
+        ];
+
+        let interrupt = resolve_inline_authorization_interrupt(
+            &messages,
+            &[authorization_result("call-auth", "attempt-1")],
+        )
+        .expect("an interrupt");
+
+        assert_eq!(
+            interrupt
+                .challenges
+                .iter()
+                .map(|c| c.attempt_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("attempt-1")]
+        );
+        assert_eq!(interrupt.history, Vec::<ModelMessage>::new());
+    }
+
+    #[test]
+    fn preserves_protocol_complete_sibling_calls_and_results() {
+        let messages = vec![
+            assistant(vec![
+                tool_call("call-auth", "authorize"),
+                tool_call("call-sibling", "complete"),
+            ]),
+            tool(vec![
+                tool_result_part("call-auth", "Authorization required."),
+                tool_result_part("call-sibling", "completed"),
+            ]),
+        ];
+
+        let interrupt = resolve_inline_authorization_interrupt(
+            &messages,
+            &[
+                authorization_result("call-auth", "attempt-1"),
+                sibling_result(),
+            ],
+        )
+        .expect("an interrupt");
+
+        assert_eq!(
+            interrupt.history,
+            vec![
+                assistant(vec![tool_call("call-sibling", "complete")]),
+                tool(vec![tool_result_part("call-sibling", "completed")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_only_the_latest_same_scope_challenge() {
+        let interrupt = resolve_inline_authorization_interrupt(
+            &[],
+            &[
+                authorization_result("call-first", "attempt-1"),
+                authorization_result("call-latest", "attempt-2"),
+            ],
+        )
+        .expect("an interrupt");
+
+        assert_eq!(
+            interrupt
+                .challenges
+                .iter()
+                .map(|c| c.attempt_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("attempt-2")]
+        );
+    }
+
+    #[test]
+    fn returns_none_without_an_authorization_result() {
+        assert!(resolve_inline_authorization_interrupt(&[], &[sibling_result()]).is_none());
+    }
+
+    #[test]
+    fn recognizes_an_inline_authorization_tool_result() {
+        assert!(is_inline_authorization_tool_result(&authorization_result(
+            "call-auth",
+            "attempt-1"
+        )));
+        assert!(!is_inline_authorization_tool_result(&sibling_result()));
+    }
+}

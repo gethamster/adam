@@ -119,3 +119,101 @@ pub fn is_tool_result_error(output: &ToolResultOutput) -> bool {
             | ToolResultOutput::ExecutionDenied { .. }
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::ToolResultKind;
+    use serde_json::json;
+
+    mod create_runtime_tool_result_from_value {
+        use super::*;
+
+        #[test]
+        fn normalizes_an_absent_action_result_to_null() {
+            assert_eq!(
+                create_runtime_tool_result_from_value(
+                    "call_empty",
+                    "empty",
+                    &JsonValue::Null,
+                    false
+                ),
+                ToolResultActionResult {
+                    call_id: "call_empty".into(),
+                    is_error: None,
+                    kind: ToolResultKind,
+                    output: JsonValue::Null,
+                    tool_name: "empty".into(),
+                }
+            );
+        }
+
+        #[test]
+        fn projects_error_messages_for_failed_action_results() {
+            assert_eq!(
+                create_runtime_tool_result_from_value(
+                    "call_failed",
+                    "broken",
+                    &json!("tool failed"),
+                    true
+                ),
+                ToolResultActionResult {
+                    call_id: "call_failed".into(),
+                    is_error: Some(true),
+                    kind: ToolResultKind,
+                    output: json!("tool failed"),
+                    tool_name: "broken".into(),
+                }
+            );
+        }
+    }
+
+    mod create_runtime_tool_result_from_tool_error {
+        use super::*;
+
+        #[test]
+        fn projects_tool_error_parts_as_failed_action_results() {
+            let tool_error = StepToolError {
+                tool_call_id: "call_load_skill".into(),
+                tool_name: "load_skill".into(),
+                input: json!({ "skill": "demo" }),
+                error: r#"No skill named "demo""#.into(),
+                provider_executed: false,
+            };
+
+            assert_eq!(
+                create_runtime_tool_result_from_tool_error(&tool_error),
+                ToolResultActionResult {
+                    call_id: "call_load_skill".into(),
+                    is_error: Some(true),
+                    kind: ToolResultKind,
+                    output: json!(r#"No skill named "demo""#),
+                    tool_name: "load_skill".into(),
+                }
+            );
+        }
+
+        #[test]
+        fn repairs_model_history_with_an_inline_error_text_part() {
+            let tool_error = StepToolError {
+                tool_call_id: "call_load_skill".into(),
+                tool_name: "load_skill".into(),
+                input: json!({ "skill": "demo" }),
+                error: r#"No skill named "demo""#.into(),
+                provider_executed: false,
+            };
+
+            assert_eq!(
+                create_tool_result_message_part_from_tool_error(&tool_error),
+                ToolContentPart::ToolResult {
+                    tool_call_id: "call_load_skill".into(),
+                    tool_name: "load_skill".into(),
+                    output: ToolResultOutput::ErrorText {
+                        value: r#"No skill named "demo""#.into()
+                    },
+                    provider_options: None,
+                }
+            );
+        }
+    }
+}

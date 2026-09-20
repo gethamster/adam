@@ -192,3 +192,210 @@ pub fn resolve_session_limit_continuation(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIOLATION: SessionUsageLimitViolation = SessionUsageLimitViolation::Input {
+        limit: 40_000_000,
+        used_tokens: 40_120_500,
+    };
+
+    fn create_test_request() -> InputRequest {
+        create_session_limit_continuation_request("sess-test", &VIOLATION)
+    }
+
+    fn response(request_id: &str, option_id: Option<&str>, text: Option<&str>) -> InputResponse {
+        InputResponse {
+            option_id: option_id.map(str::to_string),
+            request_id: request_id.into(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    // --- createSessionLimitContinuationRequest ---
+
+    #[test]
+    fn derives_a_deterministic_request_from_the_violation() {
+        let first = create_test_request();
+        let second = create_test_request();
+
+        assert_eq!(first, second);
+        assert_eq!(
+            serde_json::to_value(&first).expect("serializes"),
+            json!({
+                "action": {
+                    "callId": "sess-test:limit:input:40120500",
+                    "input": {"kind": "input", "limit": 40_000_000, "usedTokens": 40_120_500},
+                    "kind": "tool-call",
+                    "toolName": "session_limit_continuation",
+                },
+                "allowFreeform": false,
+                "display": "confirmation",
+                "kind": "session-limit",
+                "options": [
+                    {
+                        "description": "Grant a fresh token budget",
+                        "id": "continue",
+                        "label": "Approve",
+                        "style": "primary",
+                    },
+                    {
+                        "description": "Stop now",
+                        "id": "stop",
+                        "label": "Stop",
+                        "style": "danger",
+                    },
+                ],
+                "prompt": "This session has hit the input-token limit (40M) per session. This is a guardrail against defective long-running sessions. If session activity looks fine, just approve to keep going.",
+                "requestId": "sess-test:limit:input:40120500",
+            })
+        );
+    }
+
+    #[test]
+    fn creates_a_token_cost_continuation_prompt() {
+        let request = create_session_limit_continuation_request(
+            "sess-test",
+            &SessionUsageLimitViolation::TokenCost {
+                limit_usd: 1.5,
+                used_cost_usd: 1.5123,
+            },
+        );
+
+        assert_eq!(request.action.call_id, "sess-test:limit:token-cost:1.5123");
+        assert_eq!(
+            serde_json::to_value(&request.action.input).expect("serializes"),
+            json!({"kind": "token-cost", "limitUsd": 1.5, "usedCostUsd": 1.5123})
+        );
+        assert_eq!(
+            request.prompt,
+            "This session has hit the $1.5 model token-cost limit per session. This is a guardrail against defective long-running sessions. If session activity looks fine, just approve to keep going."
+        );
+        assert_eq!(request.request_id, "sess-test:limit:token-cost:1.5123");
+    }
+
+    #[test]
+    fn formats_the_limit_compactly_in_the_prompt_copy() {
+        let prompt_for = |limit: u64| {
+            create_session_limit_continuation_request(
+                "sess-test",
+                &SessionUsageLimitViolation::Input {
+                    limit,
+                    used_tokens: limit + 1,
+                },
+            )
+            .prompt
+        };
+
+        assert!(prompt_for(2_000_000).contains("(2M)"));
+        assert!(prompt_for(1_872_014).contains("(1.9M)"));
+        assert!(prompt_for(200_000).contains("(200K)"));
+        assert!(prompt_for(1_500).contains("(1.5K)"));
+        assert!(prompt_for(999).contains("(999)"));
+
+        let tiny_cost = create_session_limit_continuation_request(
+            "sess-test",
+            &SessionUsageLimitViolation::TokenCost {
+                limit_usd: 5e-7,
+                used_cost_usd: 6e-7,
+            },
+        );
+        assert!(
+            tiny_cost.prompt.contains("$5e-7 model token-cost limit"),
+            "{}",
+            tiny_cost.prompt
+        );
+        assert!(is_session_limit_continuation_request_id(
+            &tiny_cost.request_id
+        ));
+    }
+
+    #[test]
+    fn gives_each_violation_instance_its_own_id_as_the_session_total_grows() {
+        // The absolute total is strictly increasing across grants, so a stale response to an
+        // earlier prompt never resolves a later one.
+        let later = create_session_limit_continuation_request(
+            "sess-test",
+            &SessionUsageLimitViolation::Input {
+                limit: 40_000_000,
+                used_tokens: 80_500_000,
+            },
+        );
+
+        assert_ne!(later.request_id, create_test_request().request_id);
+    }
+
+    #[test]
+    fn is_recognized_by_is_session_limit_continuation_request() {
+        assert!(is_session_limit_continuation_request(&create_test_request()));
+    }
+
+    #[test]
+    fn mints_ids_recognized_by_is_session_limit_continuation_request_id() {
+        assert!(is_session_limit_continuation_request_id(
+            &create_test_request().request_id
+        ));
+        assert!(is_session_limit_continuation_request_id(
+            "sess-test:limit:output:12"
+        ));
+        assert!(is_session_limit_continuation_request_id(
+            "sess-test:limit:token-cost:1.5123"
+        ));
+        assert!(!is_session_limit_continuation_request_id("approval-1"));
+        assert!(!is_session_limit_continuation_request_id(
+            "sess-test:limit:input:"
+        ));
+    }
+
+    // --- resolveSessionLimitContinuation ---
+
+    #[test]
+    fn grants_on_the_continue_option() {
+        let request = create_test_request();
+        assert_eq!(
+            resolve_session_limit_continuation(
+                std::slice::from_ref(&request),
+                &[response(&request.request_id, Some("continue"), None)]
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn declines_on_the_stop_option() {
+        let request = create_test_request();
+        assert_eq!(
+            resolve_session_limit_continuation(
+                std::slice::from_ref(&request),
+                &[response(&request.request_id, Some("stop"), None)]
+            ),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn treats_an_unanswered_or_unrecognized_response_as_ignored() {
+        let request = create_test_request();
+        assert_eq!(
+            resolve_session_limit_continuation(std::slice::from_ref(&request), &[]),
+            None
+        );
+        assert_eq!(
+            resolve_session_limit_continuation(
+                std::slice::from_ref(&request),
+                &[response(&request.request_id, None, Some("hmm"))]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn returns_none_when_the_batch_has_no_continuation_request() {
+        assert_eq!(
+            resolve_session_limit_continuation(&[], &[response("other", Some("continue"), None)]),
+            None
+        );
+    }
+}

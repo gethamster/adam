@@ -544,3 +544,464 @@ fn safe_filename(provided: Option<&str>, sha: &str) -> String {
 pub fn json_file_data(value: &JsonValue) -> Option<FileData> {
     serde_json::from_value(value.clone()).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_definitions::sandbox::{
+        SandboxCommandResult, SandboxNetworkPolicy, SandboxProcess, SandboxReadTextFileOptions,
+        SandboxRemovePathOptions, SandboxRunOptions, SandboxSpawnOptions,
+    };
+    use adam_definitions::{BoxError, BoxFuture, BoxStream};
+    use parking_lot::Mutex;
+    use regex::Regex;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct SandboxWrite {
+        path: String,
+        content: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct MockSandbox {
+        writes: Mutex<Vec<SandboxWrite>>,
+    }
+
+    impl MockSandbox {
+        fn writes(&self) -> Vec<SandboxWrite> {
+            self.writes.lock().clone()
+        }
+        fn find_write(&self, suffix: &str) -> Option<SandboxWrite> {
+            self.writes()
+                .into_iter()
+                .find(|write| write.path.ends_with(suffix))
+        }
+    }
+
+    impl SandboxSession for MockSandbox {
+        fn id(&self) -> &str {
+            "mock-sandbox"
+        }
+        fn resolve_path(&self, path: &str) -> String {
+            if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("/workspace/{path}")
+            }
+        }
+        fn run(
+            &self,
+            _options: SandboxRunOptions,
+        ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+            unimplemented!("staging never runs commands")
+        }
+        fn spawn(
+            &self,
+            _options: SandboxSpawnOptions,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+            unimplemented!("staging never spawns processes")
+        }
+        fn read_file(
+            &self,
+            _path: &str,
+        ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+        fn read_binary_file(&self, path: &str) -> BoxFuture<'_, Result<Option<Bytes>, BoxError>> {
+            let found = self
+                .writes()
+                .into_iter()
+                .find(|write| write.path == path)
+                .map(|write| Bytes::from(write.content));
+            Box::pin(async move { Ok(found) })
+        }
+        fn read_text_file(
+            &self,
+            _options: SandboxReadTextFileOptions,
+        ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn write_file(
+            &self,
+            _path: &str,
+            _data: BoxStream<'static, Result<Bytes, BoxError>>,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            unimplemented!("staging writes binary files")
+        }
+        fn write_binary_file(
+            &self,
+            path: &str,
+            data: Bytes,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.writes.lock().push(SandboxWrite {
+                path: path.to_string(),
+                content: data.to_vec(),
+            });
+            Box::pin(async { Ok(()) })
+        }
+        fn write_text_file(&self, path: &str, text: String) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.writes.lock().push(SandboxWrite {
+                path: path.to_string(),
+                content: text.into_bytes(),
+            });
+            Box::pin(async { Ok(()) })
+        }
+        fn remove_path(
+            &self,
+            _options: SandboxRemovePathOptions,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn set_network_policy(
+            &self,
+            _policy: SandboxNetworkPolicy,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn mock_sandbox() -> (Arc<dyn SandboxSession>, Arc<MockSandbox>) {
+        let sandbox = Arc::new(MockSandbox::default());
+        (sandbox.clone() as Arc<dyn SandboxSession>, sandbox)
+    }
+
+    fn file_part(data: FileData, filename: Option<&str>, media_type: &str) -> UserContentPart {
+        UserContentPart::File {
+            data,
+            filename: filename.map(str::to_string),
+            media_type: media_type.to_string(),
+            provider_options: None,
+        }
+    }
+
+    async fn stage(parts: Vec<UserContentPart>) -> (Vec<UserContentPart>, Arc<MockSandbox>) {
+        let (session, mock) = mock_sandbox();
+        let staged = stage_attachments_for_adapter(UserContent::Parts(parts), &session, None)
+            .await
+            .expect("staged");
+        let UserContent::Parts(parts) = staged else {
+            panic!("expected content parts");
+        };
+        (parts, mock)
+    }
+
+    fn as_file(part: &UserContentPart) -> (&FileData, Option<&str>, &str) {
+        let UserContentPart::File {
+            data,
+            filename,
+            media_type,
+            ..
+        } = part
+        else {
+            panic!("expected a file part");
+        };
+        (data, filename.as_deref(), media_type.as_str())
+    }
+
+    fn as_url(data: &FileData) -> &url::Url {
+        match data {
+            FileData::Url(url) => url,
+            other => panic!("expected a URL, got {other:?}"),
+        }
+    }
+
+    fn attachments_path_pattern() -> Regex {
+        Regex::new(r"^/workspace/attachments/[0-9a-f]{16}/").expect("valid pattern")
+    }
+
+    #[tokio::test]
+    async fn passes_plain_string_messages_through_unchanged_and_never_touches_the_sandbox() {
+        let (session, mock) = mock_sandbox();
+        let result = stage_attachments_for_adapter(
+            UserContent::Text("summarize this".into()),
+            &session,
+            None,
+        )
+        .await
+        .expect("staged");
+
+        assert_eq!(result, UserContent::Text("summarize this".into()));
+        assert!(mock.writes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stages_a_file_part_rewrites_data_to_a_sandbox_ref_and_preserves_media_type() {
+        let data = b"id,name\n1,alpha\n".to_vec();
+        let (staged, mock) = stage(vec![
+            UserContentPart::Text {
+                text: "summarize this csv".into(),
+                provider_options: None,
+            },
+            file_part(
+                FileData::Bytes(data.clone()),
+                Some("quarterly.csv"),
+                "text/csv",
+            ),
+        ])
+        .await;
+
+        assert_eq!(staged.len(), 2);
+        assert_eq!(
+            staged[0],
+            UserContentPart::Text {
+                text: "summarize this csv".into(),
+                provider_options: None,
+            }
+        );
+        let (file_data, filename, media_type) = as_file(&staged[1]);
+        // The media type is preserved in parallel with the ref.
+        assert_eq!(media_type, "text/csv");
+        // `data` is an eve-sandbox: ref URL, never raw bytes.
+        assert!(is_sandbox_ref_url(as_url(file_data)));
+        let reference = decode_sandbox_ref(as_url(file_data)).expect("decoded");
+        assert_eq!(reference.media_type, "text/csv");
+        assert_eq!(reference.size, data.len() as u64);
+        assert!(
+            Regex::new(r"^/workspace/attachments/[0-9a-f]{16}/quarterly\.csv$")
+                .expect("valid pattern")
+                .is_match(&reference.path),
+            "{}",
+            reference.path
+        );
+        assert_eq!(filename, Some(reference.path.as_str()));
+
+        let writes = mock.writes();
+        assert_eq!(writes.len(), 1);
+        assert!(
+            Regex::new(&format!(
+                r"^{ATTACHMENTS_ROOT}/[0-9a-f]{{16}}/quarterly\.csv$"
+            ))
+            .expect("valid pattern")
+            .is_match(&writes[0].path),
+            "{}",
+            writes[0].path
+        );
+        assert_eq!(writes[0].content, data);
+    }
+
+    #[tokio::test]
+    async fn sanitizes_caller_supplied_filenames_stripping_path_traversal_to_the_basename() {
+        let (staged, mock) = stage(vec![file_part(
+            FileData::Bytes(b"root:x:0:0".to_vec()),
+            Some("../../etc/passwd"),
+            "text/plain",
+        )])
+        .await;
+
+        let (_, filename, _) = as_file(&staged[0]);
+        let filename = filename.expect("a filename");
+        assert!(filename.ends_with("/passwd"), "{filename}");
+        assert!(!filename.contains(".."), "{filename}");
+        let write = &mock.writes()[0];
+        assert!(
+            Regex::new(r"/attachments/[0-9a-f]{16}/passwd$")
+                .expect("valid pattern")
+                .is_match(&write.path),
+            "{}",
+            write.path
+        );
+        assert!(!write.path.contains(".."));
+    }
+
+    #[tokio::test]
+    async fn replaces_unsafe_characters_in_the_filename_with_underscores() {
+        let (staged, _) = stage(vec![file_part(
+            FileData::Bytes(b"hi".to_vec()),
+            Some("weird name!.txt"),
+            "text/plain",
+        )])
+        .await;
+
+        let (_, filename, _) = as_file(&staged[0]);
+        assert!(
+            filename.expect("a filename").ends_with("/weird_name_.txt"),
+            "{filename:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_file_sha_when_no_filename_is_supplied() {
+        let (staged, _) = stage(vec![file_part(
+            FileData::Bytes(b"raw".to_vec()),
+            None,
+            "application/octet-stream",
+        )])
+        .await;
+
+        let (_, filename, _) = as_file(&staged[0]);
+        assert!(
+            Regex::new(r"/attachments/[0-9a-f]{16}/file-[0-9a-f]{16}$")
+                .expect("valid pattern")
+                .is_match(filename.expect("a filename")),
+            "{filename:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn decodes_data_url_file_payloads_before_writing_and_rewrites_data_to_a_sandbox_ref() {
+        let payload = "id,name\n1,alpha";
+        let data_url = format!(
+            "data:text/csv;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(payload)
+        );
+        let (staged, mock) = stage(vec![file_part(
+            FileData::Url(url::Url::parse(&data_url).expect("valid data URL")),
+            Some("report.csv"),
+            "text/csv",
+        )])
+        .await;
+
+        let (file_data, filename, _) = as_file(&staged[0]);
+        assert!(filename.expect("a filename").ends_with("/report.csv"));
+        // Post-staging `data` is the sandbox ref — not the bytes — so history never carries the
+        // raw payload across step boundaries.
+        assert!(is_sandbox_ref_url(as_url(file_data)));
+        let reference = decode_sandbox_ref(as_url(file_data)).expect("decoded");
+        assert_eq!(reference.size, payload.len() as u64);
+        assert_eq!(reference.media_type, "text/csv");
+
+        let write = mock.find_write("report.csv").expect("a write");
+        assert_eq!(String::from_utf8(write.content).expect("utf8"), payload);
+    }
+
+    #[tokio::test]
+    async fn decodes_bare_base64_strings_and_rewrites_data_to_a_sandbox_ref() {
+        let payload = "hello-from-base64";
+        let base64 = base64::engine::general_purpose::STANDARD.encode(payload);
+        let (staged, mock) = stage(vec![file_part(
+            FileData::Text(base64),
+            Some("plain.txt"),
+            "text/plain",
+        )])
+        .await;
+
+        let (file_data, _, _) = as_file(&staged[0]);
+        assert!(is_sandbox_ref_url(as_url(file_data)));
+        assert_eq!(
+            String::from_utf8(mock.writes()[0].content.clone()).expect("utf8"),
+            payload
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_remote_url_parts_unchanged() {
+        // The provider fetches them at call time.
+        let remote = url::Url::parse("https://example.com/chart.png").expect("valid URL");
+        let (staged, mock) = stage(vec![file_part(
+            FileData::Url(remote.clone()),
+            Some("chart.png"),
+            "image/png",
+        )])
+        .await;
+
+        let (file_data, filename, _) = as_file(&staged[0]);
+        assert_eq!(filename, Some("chart.png"));
+        assert_eq!(as_url(file_data), &remote);
+        assert_eq!(as_url(file_data).scheme(), "https");
+        assert!(mock.writes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn passes_already_staged_sandbox_ref_parts_through_unchanged() {
+        let existing = url::Url::parse(
+            "eve-sandbox:?path=%2Fworkspace%2Fattachments%2Fdeadbeef01234567%2Ffoo.png&size=42&type=image%2Fpng",
+        )
+        .expect("valid ref");
+        let (staged, mock) = stage(vec![file_part(
+            FileData::Url(existing.clone()),
+            Some("/workspace/attachments/deadbeef01234567/foo.png"),
+            "image/png",
+        )])
+        .await;
+
+        let (file_data, _, _) = as_file(&staged[0]);
+        // Same URL, no re-write, no re-fetch.
+        assert_eq!(as_url(file_data), &existing);
+        assert!(mock.writes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dedupes_identical_payloads_under_the_same_sha_directory() {
+        let bytes = b"shared".to_vec();
+        let (staged, _) = stage(vec![
+            file_part(FileData::Bytes(bytes.clone()), Some("a.txt"), "text/plain"),
+            file_part(FileData::Bytes(bytes), Some("b.txt"), "text/plain"),
+        ])
+        .await;
+
+        let sha_of = |part: &UserContentPart| {
+            let (_, filename, _) = as_file(part);
+            Regex::new(r"attachments/([0-9a-f]{16})/")
+                .expect("valid pattern")
+                .captures(filename.expect("a filename"))
+                .map(|captures| captures[1].to_string())
+        };
+
+        let first = sha_of(&staged[0]);
+        assert!(first.is_some());
+        assert_eq!(first, sha_of(&staged[1]));
+    }
+
+    #[tokio::test]
+    async fn passes_non_file_parts_through_untouched() {
+        let image = UserContentPart::Image {
+            image: FileData::Bytes(vec![1, 2, 3]),
+            media_type: Some("image/png".into()),
+            provider_options: None,
+        };
+        let (staged, mock) = stage(vec![
+            UserContentPart::Text {
+                text: "hi".into(),
+                provider_options: None,
+            },
+            image.clone(),
+        ])
+        .await;
+
+        assert_eq!(
+            staged[0],
+            UserContentPart::Text {
+                text: "hi".into(),
+                provider_options: None,
+            }
+        );
+        assert_eq!(staged[1], image);
+        assert!(mock.writes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_octet_stream_in_the_ref_when_no_media_type_is_supplied() {
+        // The ref's `type` param still has to be populated because decode_sandbox_ref rejects
+        // empty strings.
+        let (staged, _) = stage(vec![file_part(
+            FileData::Bytes(b"bytes".to_vec()),
+            Some("x.bin"),
+            "",
+        )])
+        .await;
+
+        let (file_data, _, media_type) = as_file(&staged[0]);
+        assert!(is_sandbox_ref_url(as_url(file_data)));
+        let reference = decode_sandbox_ref(as_url(file_data)).expect("decoded");
+        assert_eq!(reference.media_type, "application/octet-stream");
+        assert_eq!(media_type, "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn resolves_authored_paths_through_the_sandbox() {
+        // Backend-specific workspace roots are honored by routing through `resolve_path`.
+        let (staged, _) = stage(vec![file_part(
+            FileData::Bytes(b"resolve".to_vec()),
+            Some("resolve.txt"),
+            "text/plain",
+        )])
+        .await;
+
+        let (_, filename, _) = as_file(&staged[0]);
+        assert!(
+            attachments_path_pattern().is_match(filename.expect("a filename")),
+            "{filename:?}"
+        );
+    }
+}

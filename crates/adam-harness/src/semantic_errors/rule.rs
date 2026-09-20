@@ -143,3 +143,93 @@ pub fn pass_through_message() -> RuleText {
 pub fn pass_through_hint() -> RuleText {
     RuleText::FromLink(Arc::new(|link| link.hint.clone()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::{ErrorShape, HarnessError};
+    use crate::semantic_errors::signals::extract_error_signals;
+
+    fn rule(
+        id: &'static str,
+        name: &'static str,
+        when: LinkPredicate,
+        message: &'static str,
+    ) -> SemanticErrorRule {
+        SemanticErrorRule {
+            id,
+            name,
+            tags: vec![SemanticErrorTag::System],
+            when,
+            message: RuleText::Fixed(message),
+            hint: None,
+        }
+    }
+
+    #[test]
+    fn evaluates_rules_in_order_first_match_wins_on_any_chain_link() {
+        let signals = extract_error_signals(&HarnessError::Shape(ErrorShape {
+            message: "outer".into(),
+            cause: Some(Box::new(HarnessError::Shape(ErrorShape {
+                message: "inner".into(),
+                code: Some("X".into()),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        }));
+
+        let summary = evaluate_semantic_error_rules(
+            &[
+                rule("second", "b", code_is(&["X"]), "late"),
+                rule("first", "a", code_is(&["X"]), "never wins"),
+            ],
+            &signals,
+        );
+
+        assert_eq!(
+            summary,
+            Some(SemanticErrorSummary {
+                id: "second".into(),
+                name: "b".into(),
+                tags: vec![SemanticErrorTag::System],
+                message: "late".into(),
+                hint: None,
+            })
+        );
+    }
+
+    #[test]
+    fn all_of_requires_all_predicates_on_the_same_link() {
+        // `name` matches the outer link, `message` only the inner one — no single link
+        // satisfies both.
+        let signals = extract_error_signals(&HarnessError::Shape(ErrorShape {
+            name: Some("Split".into()),
+            message: "outer".into(),
+            cause: Some(Box::new(HarnessError::message("target"))),
+            ..Default::default()
+        }));
+
+        let rule = rule(
+            "x",
+            "x",
+            all_of(vec![name_is(&["Split"]), message_is(&["target"])]),
+            "m",
+        );
+
+        assert_eq!(evaluate_semantic_error_rules(&[rule], &signals), None);
+    }
+
+    #[test]
+    fn any_of_matches_when_either_predicate_holds() {
+        let predicate = any_of(vec![name_is(&["A"]), code_is(&["B"])]);
+        assert!(predicate(&ErrorLink {
+            name: Some("A".into()),
+            ..Default::default()
+        }));
+        assert!(predicate(&ErrorLink {
+            code: Some("B".into()),
+            ..Default::default()
+        }));
+        assert!(!predicate(&ErrorLink::default()));
+    }
+}

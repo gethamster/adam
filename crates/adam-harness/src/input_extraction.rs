@@ -266,3 +266,267 @@ pub fn extract_historical_input_requests(
     }
     Ok(requests)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/input-extraction.test.ts`.
+    //!
+    //! eve's AI SDK `tool-approval-request` part may carry a nested `toolCall`; adam's
+    //! [`StepContentPart::ToolApprovalRequest`] only carries the sibling `toolCallId`, so the
+    //! nested-descriptor case has no adam counterpart.
+
+    use super::*;
+    use crate::execute_tool::{HarnessToolDefinition, PreparedToolBehavior};
+    use adam_definitions::tool::ToolAvailabilityCondition;
+    use serde_json::json;
+
+    fn question_tools() -> HarnessToolMap {
+        let mut tools = HarnessToolMap::new();
+        let mut definition =
+            HarnessToolDefinition::new("ask_question", "Ask a question.", serde_json::Map::new());
+        definition.behavior = Some(PreparedToolBehavior {
+            availability: vec![ToolAvailabilityCondition::RequiresRequestInput],
+            handling: Some(PreparedToolHandling::RequestInput {
+                request: RequestInputKind::Question,
+            }),
+            presentation: None,
+        });
+        tools.insert("ask_question".into(), definition);
+        tools
+    }
+
+    fn tool_call(tool_call_id: &str, tool_name: &str, input: JsonValue) -> StepToolCall {
+        StepToolCall {
+            tool_call_id: tool_call_id.into(),
+            tool_name: tool_name.into(),
+            input,
+            raw_input: None,
+            provider_executed: false,
+            invalid: None,
+            dynamic: false,
+            provider_metadata: None,
+        }
+    }
+
+    fn approval_part(
+        approval_id: &str,
+        tool_call_id: &str,
+        is_automatic: Option<bool>,
+    ) -> StepContentPart {
+        StepContentPart::ToolApprovalRequest {
+            approval_id: approval_id.into(),
+            tool_call_id: tool_call_id.into(),
+            is_automatic,
+        }
+    }
+
+    fn approve_options() -> Vec<InputOption> {
+        vec![
+            InputOption {
+                description: None,
+                id: "approve".into(),
+                label: "Approve".into(),
+                style: None,
+            },
+            InputOption {
+                description: None,
+                id: "cancel".into(),
+                label: "Cancel".into(),
+                style: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn extracts_a_question_request_from_an_ask_question_tool_call() {
+        let result = extract_question_input_requests(
+            &[tool_call(
+                "call-1",
+                "ask_question",
+                json!({ "options": [{ "id": "yes", "label": "Approve" }], "prompt": "Continue?" }),
+            )],
+            &HashSet::new(),
+            &question_tools(),
+        )
+        .expect("extracts");
+
+        assert_eq!(
+            result,
+            vec![InputRequest {
+                action: adam_protocol::ToolCallActionRequest {
+                    call_id: "call-1".into(),
+                    input: json!({
+                        "options": [{ "id": "yes", "label": "Approve" }],
+                        "prompt": "Continue?",
+                    })
+                    .as_object()
+                    .cloned()
+                    .expect("object"),
+                    kind: Default::default(),
+                    tool_name: "ask_question".into(),
+                },
+                allow_freeform: None,
+                display: Some(InputDisplay::Select),
+                kind: InputRequestKind::Question,
+                options: Some(vec![InputOption {
+                    description: None,
+                    id: "yes".into(),
+                    label: "Approve".into(),
+                    style: None,
+                }]),
+                prompt: "Continue?".into(),
+                request_id: "call-1".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn includes_allow_freeform_when_present_in_the_tool_input() {
+        let result = extract_question_input_requests(
+            &[tool_call(
+                "call-1",
+                "ask_question",
+                json!({ "allowFreeform": true, "prompt": "What do you want?" }),
+            )],
+            &HashSet::new(),
+            &question_tools(),
+        )
+        .expect("extracts");
+
+        assert_eq!(result[0].allow_freeform, Some(true));
+        assert_eq!(result[0].display, Some(InputDisplay::Text));
+    }
+
+    #[test]
+    fn skips_non_ask_question_tool_calls() {
+        let result = extract_question_input_requests(
+            &[tool_call("call-1", "add", json!({ "a": 1 }))],
+            &HashSet::new(),
+            &question_tools(),
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn skips_tool_calls_present_in_the_excluded_set() {
+        let result = extract_question_input_requests(
+            &[tool_call(
+                "call-1",
+                "ask_question",
+                json!({ "prompt": "Continue?" }),
+            )],
+            &HashSet::from(["call-1".to_string()]),
+            &question_tools(),
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn extracts_an_approval_request_from_a_sibling_tool_call() {
+        let result = extract_tool_approval_input_requests(
+            &[
+                StepContentPart::ToolCall(tool_call(
+                    "call-1",
+                    "bash",
+                    json!({ "command": "rm -rf /tmp" }),
+                )),
+                approval_part("approval-1", "call-1", None),
+            ],
+            None,
+        )
+        .expect("extracts");
+
+        assert_eq!(
+            result,
+            vec![InputRequest {
+                action: adam_protocol::ToolCallActionRequest {
+                    call_id: "call-1".into(),
+                    input: json!({ "command": "rm -rf /tmp" })
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                    kind: Default::default(),
+                    tool_name: "bash".into(),
+                },
+                allow_freeform: Some(false),
+                display: Some(InputDisplay::Confirmation),
+                kind: InputRequestKind::ToolApproval,
+                options: Some(approve_options()),
+                prompt: "Approve tool call: bash".into(),
+                request_id: "approval-1".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn skips_automatic_approval_decisions() {
+        let result = extract_tool_approval_input_requests(
+            &[
+                StepContentPart::ToolCall(tool_call(
+                    "call-1",
+                    "bash",
+                    json!({ "command": "rm -rf /tmp" }),
+                )),
+                approval_part("approval-1", "call-1", Some(true)),
+            ],
+            None,
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn skips_approval_requests_without_matching_tool_call_data() {
+        let result = extract_tool_approval_input_requests(
+            &[approval_part("approval-1", "missing-call", None)],
+            None,
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn skips_approval_requests_for_excluded_tool_calls_before_parsing_input() {
+        let excluded = HashSet::from(["call-1".to_string()]);
+        let result = extract_tool_approval_input_requests(
+            &[
+                StepContentPart::ToolCall(tool_call("call-1", "bash", json!([]))),
+                approval_part("approval-1", "call-1", None),
+            ],
+            Some(&excluded),
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn skips_non_approval_content_parts() {
+        let result = extract_tool_approval_input_requests(
+            &[
+                StepContentPart::Text {
+                    text: "Some text.".into(),
+                },
+                StepContentPart::ToolCall(tool_call("call-1", "add", json!({}))),
+            ],
+            None,
+        )
+        .expect("extracts");
+
+        assert_eq!(result, Vec::new());
+    }
+
+    #[test]
+    fn returns_an_empty_array_for_empty_content() {
+        assert_eq!(
+            extract_tool_approval_input_requests(&[], None).expect("extracts"),
+            Vec::new()
+        );
+    }
+}

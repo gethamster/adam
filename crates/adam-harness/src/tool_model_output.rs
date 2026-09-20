@@ -185,3 +185,204 @@ fn warn_oversized_file_payload(base64: &str, media_type: &str, tool_name: &str) 
         "content-part file payload exceeds the inline size guideline — it is persisted in history and re-sent on every subsequent model call"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn normalize(output: JsonValue) -> Result<ToolResultOutput, ToolOutputSerializationError> {
+        normalize_tool_model_output(&output, Some("call_1"), "screenshot")
+    }
+
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg6Ln3AAAAAElFTkSuQmCC";
+
+    mod normalize_tool_json_output {
+        use super::*;
+
+        #[test]
+        fn normalizes_an_absent_output_to_null() {
+            assert_eq!(
+                normalize_tool_json_output(
+                    ToolOutputSerializationBoundary::Execute,
+                    None,
+                    None,
+                    "echo"
+                ),
+                JsonValue::Null
+            );
+        }
+
+        #[test]
+        fn names_the_boundary_and_the_call_in_a_serialization_error() {
+            // The Rust harness takes an already-parsed `JsonValue`, so the only way a value
+            // reaches the boundary un-serializable is via the error type itself.
+            let error = ToolOutputSerializationError::new(
+                ToolOutputSerializationBoundary::Execute,
+                Some("call_timestamp"),
+                "timestamp",
+                Some("Expected a JSON-serializable value.".into()),
+            );
+            assert_eq!(
+                error.to_string(),
+                "Tool \"timestamp\" call \"call_timestamp\" returned a non-JSON-serializable \
+                 result. Expected a JSON-serializable value."
+            );
+        }
+    }
+
+    mod normalize_tool_model_output {
+        use super::*;
+
+        #[test]
+        fn normalizes_a_content_output_of_text_and_file_parts_into_the_history_shape() {
+            assert_eq!(
+                normalize(json!({
+                    "type": "content",
+                    "value": [
+                        { "type": "text", "text": "Screenshot:" },
+                        {
+                            "type": "file",
+                            "data": { "type": "data", "data": PIXEL },
+                            "mediaType": "image/png",
+                            "filename": "pixel.png",
+                        },
+                    ],
+                })),
+                Ok(ToolResultOutput::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Screenshot:".into()
+                        },
+                        ToolResultContentPart::FileData {
+                            data: PIXEL.into(),
+                            media_type: "image/png".into(),
+                            filename: Some("pixel.png".into()),
+                        },
+                    ]
+                })
+            );
+        }
+
+        #[test]
+        fn accepts_outputs_built_with_the_tool_output_builders() {
+            assert_eq!(
+                normalize(json!({ "type": "text", "value": "visible" })),
+                Ok(ToolResultOutput::Text {
+                    value: "visible".into()
+                })
+            );
+            assert_eq!(
+                normalize(json!({ "type": "json", "value": { "summary": "ok" } })),
+                Ok(ToolResultOutput::Json {
+                    value: json!({ "summary": "ok" })
+                })
+            );
+            assert_eq!(
+                normalize(json!({
+                    "type": "content",
+                    "value": [
+                        { "type": "text", "text": "Screenshot:" },
+                        {
+                            "type": "file",
+                            "data": { "type": "data", "data": "aGVsbG8=" },
+                            "mediaType": "image/png",
+                        },
+                    ],
+                })),
+                Ok(ToolResultOutput::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Screenshot:".into()
+                        },
+                        ToolResultContentPart::FileData {
+                            data: "aGVsbG8=".into(),
+                            media_type: "image/png".into(),
+                            filename: None,
+                        },
+                    ]
+                })
+            );
+        }
+
+        #[test]
+        fn rejects_content_file_parts_with_unsupported_data() {
+            let cases: Vec<(&str, JsonValue, &str)> = vec![
+                (
+                    "raw byte-array payload",
+                    json!({ "type": "data", "data": [1, 2, 3] }),
+                    "base64 string, received raw bytes",
+                ),
+                (
+                    "raw untagged bytes",
+                    json!([1, 2, 3]),
+                    "base64 string, received raw bytes",
+                ),
+                (
+                    "url file-data tag",
+                    json!({ "type": "url", "url": "https://example.com/a.png" }),
+                    "\"url\" is not supported yet",
+                ),
+                (
+                    "reference file-data tag",
+                    json!({ "type": "reference", "reference": "file_abc" }),
+                    "\"reference\" is not supported yet",
+                ),
+                (
+                    "text file-data tag",
+                    json!({ "type": "text", "text": "inline" }),
+                    "\"text\" is not supported yet",
+                ),
+                (
+                    "untagged string data",
+                    json!("aGVsbG8="),
+                    "Expected file part \"data\" to be an object.",
+                ),
+            ];
+            for (label, data, expected) in cases {
+                let error = normalize(json!({
+                    "type": "content",
+                    "value": [{ "type": "file", "data": data, "mediaType": "image/png" }],
+                }))
+                .expect_err("a rejection");
+                assert!(error.to_string().contains(expected), "{label}: {}", error);
+            }
+        }
+
+        #[test]
+        fn rejects_empty_content_part_arrays_with_the_to_model_output_error_identity() {
+            let error =
+                normalize(json!({ "type": "content", "value": [] })).expect_err("a rejection");
+            assert_eq!(
+                error.to_string(),
+                "Tool \"screenshot\" call \"call_1\" returned a non-JSON-serializable model \
+                 output. Expected \"value\" to contain at least one part."
+            );
+        }
+
+        #[test]
+        fn rejects_unknown_content_part_types() {
+            let error = normalize(json!({
+                "type": "content",
+                "value": [{ "type": "media", "data": "aGVsbG8=", "mediaType": "image/png" }],
+            }))
+            .expect_err("a rejection");
+            assert!(
+                error.to_string().contains("Unexpected content part type"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn rejects_unknown_output_types() {
+            let error = normalize(json!({ "type": "markdown", "value": "# nope" }))
+                .expect_err("a rejection");
+            assert!(
+                error
+                    .to_string()
+                    .contains("Unexpected tool model output type \"markdown\"."),
+                "{error}"
+            );
+        }
+    }
+}

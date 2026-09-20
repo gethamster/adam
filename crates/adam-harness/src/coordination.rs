@@ -446,21 +446,9 @@ pub fn resolve_tool_call_input_object(
     };
     match parsed {
         JsonValue::Object(object) => Ok(object),
-        other => Err(HarnessError::type_error(format!(
-            "Failed to parse tool-call arguments for \"{tool_name}\" ({call_id}): expected a JSON object, received {}",
-            json_type_name(&other)
+        _ => Err(HarnessError::type_error(format!(
+            "Failed to parse tool-call arguments for \"{tool_name}\" ({call_id}): Expected a JSON-serializable object."
         ))),
-    }
-}
-
-fn json_type_name(value: &JsonValue) -> &'static str {
-    match value {
-        JsonValue::Null => "null",
-        JsonValue::Bool(_) => "boolean",
-        JsonValue::Number(_) => "number",
-        JsonValue::String(_) => "string",
-        JsonValue::Array(_) => "array",
-        JsonValue::Object(_) => "object",
     }
 }
 
@@ -500,5 +488,1247 @@ fn to_tool_result_output(output: &JsonValue, is_error: bool) -> ToolResultOutput
         (other, false) => ToolResultOutput::Json {
             value: other.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use adam_definitions::tool::{ToolLabel, ToolModelOutput};
+    use adam_protocol::{
+        AgentTurnOutcome, AgentTurnResult, BackgroundTaskReceipt, InputRequestKind,
+        SubagentChildResult, SubagentDispatchFailure, TokenUsage, ToolResultActionResult,
+    };
+    use adam_tasks::{
+        BlockingWorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
+        get_blocking_workflow_tool_runs, register_workflow_tool_run,
+    };
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use crate::action_presentation::create_presented_runtime_action_request_from_tool_call;
+    use crate::handles::operation_id::derive_agent_operation_id;
+    use crate::handles::query::is_inbox_subagent_result_from_running_handle;
+    use crate::handles::store::{
+        AgentAddress, AgentHandleStore, AgentIdentity, AgentOperation, AgentStartTarget,
+        derive_agent_id, get_agent_handle_store,
+    };
+    use crate::handles::transitions::{confirm_agent_started, prepare_agent_start};
+    use crate::proxy_input_requests::{ProxyInputRequest, get_proxy_input_requests};
+    use crate::turn_tag_state::{TokenUsageTotals, TurnUsageState, get_session_token_usage};
+    use crate::types::{CompactionConfig, SessionAgent};
+
+    const CHILD_SESSION_ID: &str = "local-child-123456789012";
+    const CHILD_CONTINUATION_TOKEN: &str = "subagent:private-token";
+
+    fn zero_usage() -> TokenUsage {
+        TokenUsage {
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: None,
+            input_tokens: 0,
+            output_tokens: 0,
+        }
+    }
+
+    fn usage(input_tokens: u64, output_tokens: u64) -> TokenUsage {
+        TokenUsage {
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: None,
+            input_tokens,
+            output_tokens,
+        }
+    }
+
+    fn operation_id() -> String {
+        derive_agent_operation_id("call-1", "test-session", "turn_0")
+    }
+
+    fn tool_call(tool_call_id: &str, tool_name: &str, input: JsonValue) -> StepToolCall {
+        StepToolCall {
+            tool_call_id: tool_call_id.to_string(),
+            tool_name: tool_name.to_string(),
+            input,
+            raw_input: None,
+            provider_executed: false,
+            invalid: None,
+            dynamic: false,
+            provider_metadata: None,
+        }
+    }
+
+    fn tool_map(definitions: Vec<HarnessToolDefinition>) -> HarnessToolMap {
+        definitions
+            .into_iter()
+            .map(|definition| (definition.name.clone(), definition))
+            .collect()
+    }
+
+    fn definition(name: &str, description: &str) -> HarnessToolDefinition {
+        HarnessToolDefinition::new(name, description, JsonObject::new())
+    }
+
+    fn recording_emit() -> (HarnessEmitFn, Arc<Mutex<Vec<StreamEventBody>>>) {
+        let events: Arc<Mutex<Vec<StreamEventBody>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _messages| {
+            let sink = sink.clone();
+            Box::pin(async move {
+                sink.lock().push(event);
+                Ok(())
+            })
+        });
+        (emit, events)
+    }
+
+    fn researcher_task() -> WorkflowTaskRequest {
+        WorkflowTaskRequest {
+            call_id: "call-1".into(),
+            execute_input: Some(json!({"message": "go", "target": "researcher"})),
+            input: json!({"description": "Research the topic", "message": "go"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            kind: Default::default(),
+            node_id: None,
+            tool_name: "researcher".into(),
+            workflow_id: "workflow://subagent-tool".into(),
+        }
+    }
+
+    fn create_parked_session() -> HarnessSession {
+        let base = HarnessSession {
+            agent: SessionAgent {
+                system: String::new(),
+                tools: Vec::new(),
+                ..Default::default()
+            },
+            compaction: CompactionConfig {
+                recent_window_size: 10,
+                threshold: 100_000,
+                ..Default::default()
+            },
+            continuation_token: "http:test-session".into(),
+            history: vec![ModelMessage::user_text("delegate this")],
+            session_id: "test-session".into(),
+            ..Default::default()
+        };
+        let own = TokenUsageTotals {
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: 0.0,
+            input_tokens: 1_000,
+            output_tokens: 100,
+            saw_cost: false,
+        };
+        let with_usage = set_turn_usage_state(
+            &base,
+            &TurnUsageState {
+                turn: own,
+                session: own,
+                turn_id: "turn_0".into(),
+            },
+        );
+        set_pending_coordination_batch(
+            Vec::new(),
+            vec![researcher_task()],
+            PendingCoordinationEventMetadata {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+            None,
+            Vec::new(),
+            &with_usage,
+        )
+        .expect("batch")
+    }
+
+    /// Parked session whose call-1 child is owned by a running agent handle.
+    fn create_session_with_running_child() -> HarnessSession {
+        let prepared = prepare_agent_start(
+            &create_parked_session(),
+            AgentIdentity {
+                id: derive_agent_id("researcher", &operation_id()),
+                name: "researcher".into(),
+                node_id: "subagents/researcher".into(),
+            },
+            AgentOperation::Start {
+                id: operation_id(),
+                call_id: "call-1".into(),
+                parent_turn_id: "turn_0".into(),
+            },
+            AgentStartTarget::Local {
+                continuation_token: CHILD_CONTINUATION_TOKEN.into(),
+            },
+        )
+        .expect("prepared");
+        confirm_agent_started(
+            &prepared,
+            &operation_id(),
+            AgentAddress::Local {
+                session_id: CHILD_SESSION_ID.into(),
+                continuation_token: CHILD_CONTINUATION_TOKEN.into(),
+            },
+        )
+        .expect("confirmed")
+    }
+
+    fn child_result(outcome: AgentTurnOutcome, output: JsonValue) -> RuntimeActionResult {
+        RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+            background_task: None,
+            call_id: "call-1".into(),
+            is_error: None,
+            kind: Default::default(),
+            origin: Default::default(),
+            outcome,
+            output,
+            subagent_name: "researcher".into(),
+            usage: None,
+        }))
+    }
+
+    fn step_input(results: Vec<RuntimeActionResult>) -> StepInput {
+        StepInput {
+            runtime_action_results: Some(results),
+            ..Default::default()
+        }
+    }
+
+    // --- createRuntimeActionRequestFromToolCall ---
+
+    fn load_skill_call() -> StepToolCall {
+        tool_call("call-skill", "load_skill", json!({"skill": "research"}))
+    }
+
+    #[test]
+    fn classifies_the_framework_load_skill_tool_as_a_skill_action() {
+        let mut load_skill = definition("load_skill", "Load a skill.");
+        load_skill.framework_action = Some(FrameworkAction::LoadSkill);
+        let action = create_runtime_action_request_from_tool_call(
+            &load_skill_call(),
+            &tool_map(vec![load_skill]),
+        )
+        .expect("action");
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            json!({"callId": "call-skill", "input": {"skill": "research"}, "kind": "load-skill"})
+        );
+    }
+
+    #[test]
+    fn preserves_workflow_identity_without_changing_observable_action_data() {
+        let mut deploy = definition("deploy", "Deploy.");
+        deploy.workflow_id = Some("workflow//./agent/tools/deploy//execute".into());
+        let action = create_runtime_action_request_from_tool_call(
+            &tool_call("call-deploy", "deploy", json!({"service": "api"})),
+            &tool_map(vec![deploy]),
+        )
+        .expect("action");
+
+        assert_eq!(action.call_id(), "call-deploy");
+        assert_eq!(
+            action.input(),
+            json!({"service": "api"}).as_object().unwrap()
+        );
+        // adam keeps the workflow marker on the wire type instead of eve's in-process symbol.
+        assert!(action.is_workflow_tool_action());
+    }
+
+    #[test]
+    fn uses_the_tool_authored_label_start_callback_without_exposing_it_in_event_data() {
+        let mut deploy = definition("deploy", "Deploy.");
+        deploy.label = Some(ToolLabel {
+            start: Some(Arc::new(|input: &JsonValue| {
+                format!(
+                    "Deploy to {}",
+                    input
+                        .get("environment")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default()
+                )
+            })),
+            delta: None,
+            complete: None,
+        });
+        let projection = create_presented_runtime_action_request_from_tool_call(
+            &tool_call(
+                "call-deploy",
+                "deploy",
+                json!({"environment": "production", "secret": "hidden"}),
+            ),
+            &tool_map(vec![deploy]),
+        )
+        .expect("projection");
+
+        assert_eq!(
+            serde_json::to_value(&projection.action).unwrap(),
+            json!({
+                "callId": "call-deploy",
+                "input": {"environment": "production", "secret": "hidden"},
+                "kind": "tool-call",
+                "toolName": "deploy",
+            })
+        );
+        assert_eq!(
+            projection.presentation_label.as_deref(),
+            Some("Deploy to production")
+        );
+    }
+
+    #[test]
+    fn keeps_an_authored_load_skill_override_as_an_ordinary_tool_action() {
+        let action = create_runtime_action_request_from_tool_call(
+            &load_skill_call(),
+            &HarnessToolMap::new(),
+        )
+        .expect("action");
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            json!({
+                "callId": "call-skill",
+                "input": {"skill": "research"},
+                "kind": "tool-call",
+                "toolName": "load_skill",
+            })
+        );
+    }
+
+    // --- createCoordinationRequestFromToolCall ---
+
+    #[test]
+    fn lowers_blocking_workflow_tools_to_workflow_tasks() {
+        let mut researcher = definition("researcher", "Delegate research.");
+        researcher.workflow_id = Some("workflow://subagent-tool".into());
+        let request = create_coordination_request_from_tool_call(
+            &tool_call("call-1", "researcher", json!({"message": "research this"})),
+            &tool_map(vec![researcher]),
+        )
+        .expect("request");
+
+        assert_eq!(
+            request,
+            CoordinationRequest::Task(WorkflowTaskRequest {
+                call_id: "call-1".into(),
+                execute_input: None,
+                input: json!({"message": "research this"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                kind: Default::default(),
+                node_id: None,
+                tool_name: "researcher".into(),
+                workflow_id: "workflow://subagent-tool".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn reserves_runtime_actions_for_task_controls() {
+        let mut task_cancel = definition("task_cancel", "Cancel tasks.");
+        task_cancel.runtime_action = Some(HarnessRuntimeActionDefinition::TaskControl);
+        let request = create_coordination_request_from_tool_call(
+            &tool_call("call-1", "task_cancel", json!({"taskIds": ["task-1"]})),
+            &tool_map(vec![task_cancel]),
+        )
+        .expect("request");
+
+        assert_eq!(
+            request,
+            CoordinationRequest::RuntimeAction(ToolCallActionRequest {
+                call_id: "call-1".into(),
+                input: json!({"taskIds": ["task-1"]}).as_object().cloned().unwrap(),
+                kind: Default::default(),
+                tool_name: "task_cancel".into(),
+            })
+        );
+    }
+
+    // --- coordination batch identity ---
+
+    #[test]
+    fn rejects_duplicate_call_ids_before_persisting_the_batch() {
+        let task = WorkflowTaskRequest {
+            call_id: "duplicate-call".into(),
+            execute_input: Some(json!({"message": "go", "target": "researcher"})),
+            input: json!({"message": "go"}).as_object().cloned().unwrap(),
+            kind: Default::default(),
+            node_id: None,
+            tool_name: "researcher".into(),
+            workflow_id: "workflow://subagent-tool".into(),
+        };
+        let other = WorkflowTaskRequest {
+            tool_name: "other".into(),
+            ..task.clone()
+        };
+        let error = set_pending_coordination_batch(
+            Vec::new(),
+            vec![task, other],
+            PendingCoordinationEventMetadata {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+            None,
+            Vec::new(),
+            &create_parked_session(),
+        )
+        .expect_err("duplicate call ids are rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate callId \"duplicate-call\""),
+            "unexpected message: {error}"
+        );
+    }
+
+    // --- resolvePendingCoordination ---
+
+    #[tokio::test]
+    async fn does_not_emit_subagent_completion_for_a_working_task_receipt() {
+        let (emit, events) = recording_emit();
+        let task_id = "task_0123456789abcdef";
+        let result =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: Some(BackgroundTaskReceipt {
+                    status: Default::default(),
+                    task_id: task_id.into(),
+                }),
+                call_id: "call-1".into(),
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Parked {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("delegated"),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                output: json!({
+                    "agentId": derive_agent_id("researcher", &operation_id()),
+                    "status": "working",
+                    "taskId": task_id,
+                }),
+                subagent_name: "researcher".into(),
+                usage: None,
+            }));
+
+        let resolved = resolve_pending_coordination(
+            Some(&emit),
+            &create_parked_session(),
+            Some(&step_input(vec![result])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        let events = events.lock();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEventBody::SubagentCompleted(_)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEventBody::ActionResult(_)))
+        );
+        assert_eq!(
+            get_agent_handle_store(resolved.session.state.as_ref()).expect("store"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn settles_the_running_handle_terminally_and_deletes_it_with_the_batch() {
+        let resolved = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![child_result(
+                AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("done"),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                json!("done"),
+            )])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_pending_coordination_batch(resolved.session.state.as_ref()),
+            None
+        );
+        assert_eq!(
+            get_agent_handle_store(resolved.session.state.as_ref()).expect("store"),
+            Some(AgentHandleStore::default())
+        );
+    }
+
+    #[tokio::test]
+    async fn settles_a_failed_child_result_terminally_as_well() {
+        let result =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-1".into(),
+                is_error: Some(true),
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Failed {
+                        error: json!({"code": "SESSION_FAILED", "message": "child failed"}),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                output: json!({"code": "SESSION_FAILED", "message": "child failed"}),
+                subagent_name: "researcher".into(),
+                usage: None,
+            }));
+        let resolved = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![result])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_agent_handle_store(resolved.session.state.as_ref()).expect("store"),
+            Some(AgentHandleStore::default())
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_report_a_cancelled_child_outcome_as_successful_completion() {
+        let (emit, events) = recording_emit();
+        resolve_pending_coordination(
+            Some(&emit),
+            &create_session_with_running_child(),
+            Some(&step_input(vec![child_result(
+                AgentTurnOutcome::Parked {
+                    result: AgentTurnResult::Cancelled,
+                    usage_delta: zero_usage(),
+                },
+                json!("cancelled"),
+            )])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|event| matches!(event, StreamEventBody::SubagentCompleted(_)))
+        );
+    }
+
+    #[tokio::test]
+    async fn clears_the_childs_proxy_input_entries_before_settling_its_handle() {
+        let session = crate::proxy_input_requests::upsert_proxy_input_requests(
+            &create_session_with_running_child(),
+            &[(
+                "request-1".to_string(),
+                ProxyInputRequest {
+                    answer_hook: None,
+                    batch: None,
+                    child_continuation_token: CHILD_CONTINUATION_TOKEN.into(),
+                    child_session_inbox: None,
+                    child_request_id: None,
+                    child_response_url: None,
+                    kind: InputRequestKind::Question,
+                    task_id: None,
+                },
+            )],
+            CHILD_CONTINUATION_TOKEN,
+        );
+
+        let resolved = resolve_pending_coordination(
+            None,
+            &session,
+            Some(&step_input(vec![child_result(
+                AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("done"),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                json!("done"),
+            )])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_proxy_input_requests(resolved.session.state.as_ref()).len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn forgets_a_finished_workflow_tool_run_and_withdraws_only_its_unanswered_requests() {
+        let parked = set_pending_coordination_batch(
+            Vec::new(),
+            vec![WorkflowTaskRequest {
+                call_id: "call-1".into(),
+                execute_input: None,
+                input: json!({"service": "api"}).as_object().cloned().unwrap(),
+                kind: Default::default(),
+                node_id: None,
+                tool_name: "deploy".into(),
+                workflow_id: "workflow//./agent/tools/deploy//execute".into(),
+            }],
+            PendingCoordinationEventMetadata {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+            None,
+            Vec::new(),
+            &create_parked_session(),
+        )
+        .expect("batch");
+        let with_run = parked.with_state(
+            register_workflow_tool_run(
+                parked.state.as_ref(),
+                BlockingWorkflowToolRun {
+                    call_id: "call-1".into(),
+                    tool_name: "deploy".into(),
+                    origin: WorkflowToolRunOrigin {
+                        turn_id: "turn_0".into(),
+                        step_index: 0,
+                    },
+                    address: WorkflowToolRunAddress {
+                        run_id: "run-1".into(),
+                        hook_token: "eve:workflow-tool-run:op-1".into(),
+                    },
+                    extra: Default::default(),
+                }
+                .into(),
+            )
+            .expect("registered"),
+        );
+        let answer_token = "eve:workflow-tool-run-answer:run-1:0";
+        let with_answer = crate::proxy_input_requests::upsert_proxy_input_requests(
+            &with_run,
+            &[(
+                answer_token.to_string(),
+                ProxyInputRequest {
+                    answer_hook: Some(crate::proxy_input_requests::AnswerHookRoute {
+                        run_id: "run-1".into(),
+                    }),
+                    batch: None,
+                    child_continuation_token: answer_token.into(),
+                    child_session_inbox: None,
+                    child_request_id: None,
+                    child_response_url: None,
+                    kind: InputRequestKind::Question,
+                    task_id: None,
+                },
+            )],
+            answer_token,
+        );
+        let session = crate::proxy_input_requests::upsert_proxy_input_requests(
+            &with_answer,
+            &[(
+                "other-request".to_string(),
+                ProxyInputRequest {
+                    answer_hook: None,
+                    batch: None,
+                    child_continuation_token: CHILD_CONTINUATION_TOKEN.into(),
+                    child_session_inbox: None,
+                    child_request_id: None,
+                    child_response_url: None,
+                    kind: InputRequestKind::Question,
+                    task_id: None,
+                },
+            )],
+            CHILD_CONTINUATION_TOKEN,
+        );
+
+        let resolved = resolve_pending_coordination(
+            None,
+            &session,
+            Some(&step_input(vec![RuntimeActionResult::ToolResult(
+                ToolResultActionResult {
+                    call_id: "call-1".into(),
+                    is_error: None,
+                    kind: Default::default(),
+                    output: json!({"deployed": true}),
+                    tool_name: "deploy".into(),
+                },
+            )])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_blocking_workflow_tool_runs(resolved.session.state.as_ref(), None).expect("runs"),
+            Vec::new()
+        );
+        assert_eq!(
+            get_proxy_input_requests(resolved.session.state.as_ref())
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["other-request".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn projects_a_workflow_tools_result_through_its_to_model_output() {
+        let parked = set_pending_coordination_batch(
+            Vec::new(),
+            vec![WorkflowTaskRequest {
+                call_id: "call-1".into(),
+                execute_input: None,
+                input: json!({"service": "api"}).as_object().cloned().unwrap(),
+                kind: Default::default(),
+                node_id: None,
+                tool_name: "deploy".into(),
+                workflow_id: "workflow//./agent/tools/deploy//execute".into(),
+            }],
+            PendingCoordinationEventMetadata {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+            None,
+            Vec::new(),
+            &create_parked_session(),
+        )
+        .expect("batch");
+        let mut deploy = definition("deploy", "Deploy.");
+        deploy.to_model_output = Some(Arc::new(|output: JsonValue| {
+            Box::pin(async move {
+                let url = output
+                    .get("url")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Ok(
+                    serde_json::to_value(ToolModelOutput::text(format!("deployed to {url}")))
+                        .expect("serializes"),
+                )
+            })
+        }));
+
+        let resolved = resolve_pending_coordination(
+            None,
+            &parked,
+            Some(&step_input(vec![RuntimeActionResult::ToolResult(
+                ToolResultActionResult {
+                    call_id: "call-1".into(),
+                    is_error: None,
+                    kind: Default::default(),
+                    output: json!({"deployed": true, "url": "https://api.example"}),
+                    tool_name: "deploy".into(),
+                },
+            )])),
+            Some(&tool_map(vec![deploy])),
+        )
+        .await
+        .expect("resolved");
+
+        let tool_message = resolved.messages.last().expect("a message");
+        assert_eq!(tool_message.role(), "tool");
+        let ModelMessage::Tool { content, .. } = tool_message else {
+            panic!("expected a tool message");
+        };
+        let rendered = serde_json::to_string(content).expect("serializes");
+        assert!(rendered.contains("deployed to https://api.example"));
+        assert!(!rendered.contains("\"deployed\":true"));
+    }
+
+    #[tokio::test]
+    async fn accepts_a_dispatch_origin_failure_result_by_call_id() {
+        let result = RuntimeActionResult::SubagentResult(SubagentResult::Dispatch(
+            SubagentDispatchFailure {
+                call_id: "call-1".into(),
+                is_error: Default::default(),
+                kind: Default::default(),
+                origin: Default::default(),
+                output: json!({"code": "SUBAGENT_START_FAILED", "message": "boom"}),
+                subagent_name: "researcher".into(),
+            },
+        ));
+        let resolved = resolve_pending_coordination(
+            None,
+            &create_parked_session(),
+            Some(&step_input(vec![result])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_pending_coordination_batch(resolved.session.state.as_ref()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn draws_completed_child_usage_down_against_the_parents_session_totals() {
+        let result =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-1".into(),
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("done"),
+                    },
+                    usage_delta: TokenUsage {
+                        cache_read_tokens: 10,
+                        cache_write_tokens: 5,
+                        cost_usd: None,
+                        input_tokens: 4_000,
+                        output_tokens: 400,
+                    },
+                },
+                output: json!("done"),
+                subagent_name: "researcher".into(),
+                usage: Some(TokenUsage {
+                    cache_read_tokens: 10,
+                    cache_write_tokens: 5,
+                    cost_usd: None,
+                    input_tokens: 4_000,
+                    output_tokens: 400,
+                }),
+            }));
+        let resolved = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![result])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        let totals = get_session_token_usage(&resolved.session);
+        assert_eq!(totals.input_tokens, 5_000);
+        assert_eq!(totals.output_tokens, 500);
+    }
+
+    /// Replaces the handle store with a `running` continue operation over the parked handle.
+    fn continue_parked_handle(
+        session: &HarnessSession,
+        call_id: &str,
+        turn_id: &str,
+    ) -> HarnessSession {
+        let store = get_agent_handle_store(session.state.as_ref())
+            .expect("store")
+            .expect("a store");
+        let AgentHandle::Parked {
+            identity,
+            address,
+            last_status,
+        } = store.handles.first().expect("a handle").clone()
+        else {
+            panic!("expected a parked handle");
+        };
+        crate::handles::store::write_handles(
+            session,
+            vec![AgentHandle::Running {
+                address,
+                identity,
+                operation: AgentOperation::Continue {
+                    id: derive_agent_operation_id(call_id, "test-session", turn_id),
+                    call_id: call_id.into(),
+                    parent_turn_id: turn_id.into(),
+                    previous_status: last_status,
+                },
+            }],
+        )
+        .expect("written")
+    }
+
+    fn continue_batch(session: &HarnessSession, agent_id: &str) -> HarnessSession {
+        set_pending_coordination_batch(
+            Vec::new(),
+            vec![WorkflowTaskRequest {
+                call_id: "call-2".into(),
+                execute_input: Some(
+                    json!({"agentId": agent_id, "message": "continue", "target": "researcher"}),
+                ),
+                input: json!({"agentId": agent_id, "message": "continue"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                kind: Default::default(),
+                node_id: None,
+                tool_name: "researcher".into(),
+                workflow_id: "workflow://subagent-tool".into(),
+            }],
+            PendingCoordinationEventMetadata {
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn_1".into(),
+            },
+            None,
+            Vec::new(),
+            session,
+        )
+        .expect("batch")
+    }
+
+    #[tokio::test]
+    async fn keeps_a_parked_handle_resumable_even_for_a_failed_turn_and_deletes_a_terminal_one() {
+        let agent_id = derive_agent_id("researcher", &operation_id());
+        let failed_parked =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-1".into(),
+                is_error: Some(true),
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Parked {
+                    result: AgentTurnResult::Failed {
+                        error: json!({
+                            "code": "SUBAGENT_EXECUTION_FAILED",
+                            "message": "schema not fulfilled",
+                        }),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                output: json!({
+                    "code": "SUBAGENT_EXECUTION_FAILED",
+                    "message": "schema not fulfilled",
+                }),
+                subagent_name: "researcher".into(),
+                usage: None,
+            }));
+        let parked_resolve = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![failed_parked])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(parked_resolve.outcome, CoordinationOutcome::Resolved);
+        let handles = get_agent_handle_store(parked_resolve.session.state.as_ref())
+            .expect("store")
+            .expect("a store")
+            .handles;
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0].phase(), "parked");
+
+        // The parked handle stays resumable through the owner-scoped store.
+        let continued = continue_parked_handle(&parked_resolve.session, "call-2", "turn_1");
+        let second_batch = continue_batch(&continued, &agent_id);
+
+        // A terminal failure on the follow-up turn deletes the handle.
+        let terminal =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-2".into(),
+                is_error: Some(true),
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Failed {
+                        error: json!({
+                            "code": "SUBAGENT_EXECUTION_FAILED",
+                            "message": "child crashed",
+                        }),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                output: json!({
+                    "code": "SUBAGENT_EXECUTION_FAILED",
+                    "message": "child crashed",
+                }),
+                subagent_name: "researcher".into(),
+                usage: None,
+            }));
+        let terminal_resolve = resolve_pending_coordination(
+            None,
+            &second_batch,
+            Some(&step_input(vec![terminal])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(terminal_resolve.outcome, CoordinationOutcome::Resolved);
+        assert_eq!(
+            get_agent_handle_store(terminal_resolve.session.state.as_ref()).expect("store"),
+            Some(AgentHandleStore::default())
+        );
+    }
+
+    #[tokio::test]
+    async fn folds_each_turns_usage_delta_once_so_a_two_turn_child_never_double_counts() {
+        // Turn 1: the child spent 4000/400 and parked.
+        let agent_id = derive_agent_id("researcher", &operation_id());
+        let first =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-1".into(),
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Parked {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("first answer"),
+                    },
+                    usage_delta: usage(4_000, 400),
+                },
+                output: json!("first answer"),
+                subagent_name: "researcher".into(),
+                // Cumulative child-session totals: folding these instead of the delta would
+                // double-count turn 1 on the next settlement.
+                usage: Some(usage(4_000, 400)),
+            }));
+        let first_resolve = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![first])),
+            None,
+        )
+        .await
+        .expect("resolved");
+        let totals = get_session_token_usage(&first_resolve.session);
+        assert_eq!(totals.input_tokens, 5_000);
+        assert_eq!(totals.output_tokens, 500);
+
+        // Turn 2: the child spent another 1000/100 (cumulative 5000/500).
+        let continued = continue_parked_handle(&first_resolve.session, "call-2", "turn_1");
+        let second_batch = continue_batch(&continued, &agent_id);
+        let second =
+            RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                background_task: None,
+                call_id: "call-2".into(),
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Parked {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("second answer"),
+                    },
+                    usage_delta: usage(1_000, 100),
+                },
+                output: json!("second answer"),
+                subagent_name: "researcher".into(),
+                usage: Some(usage(5_000, 500)),
+            }));
+        let second_resolve = resolve_pending_coordination(
+            None,
+            &second_batch,
+            Some(&step_input(vec![second])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        // Own 1000/100 + turn deltas (4000+1000)/(400+100) — never the child's cumulative
+        // 5000/500 twice.
+        let totals = get_session_token_usage(&second_resolve.session);
+        assert_eq!(totals.input_tokens, 6_000);
+        assert_eq!(totals.output_tokens, 600);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_parents_totals_untouched_when_the_child_reports_a_zero_usage_delta() {
+        let resolved = resolve_pending_coordination(
+            None,
+            &create_session_with_running_child(),
+            Some(&step_input(vec![child_result(
+                AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Succeeded {
+                        output: json!("done"),
+                    },
+                    usage_delta: zero_usage(),
+                },
+                json!("done"),
+            )])),
+            None,
+        )
+        .await
+        .expect("resolved");
+
+        assert_eq!(resolved.outcome, CoordinationOutcome::Resolved);
+        let totals = get_session_token_usage(&resolved.session);
+        assert_eq!(totals.input_tokens, 1_000);
+        assert_eq!(totals.output_tokens, 100);
+    }
+
+    // --- result-to-handle binding ---
+
+    fn bound_child() -> SubagentChildResult {
+        SubagentChildResult {
+            background_task: None,
+            call_id: "call-1".into(),
+            is_error: None,
+            kind: Default::default(),
+            origin: Default::default(),
+            outcome: AgentTurnOutcome::Terminal {
+                result: AgentTurnResult::Succeeded {
+                    output: json!("done"),
+                },
+                usage_delta: zero_usage(),
+            },
+            output: json!("done"),
+            subagent_name: "researcher".into(),
+            usage: None,
+        }
+    }
+
+    #[test]
+    fn accepts_only_results_a_running_handle_binds_by_call_id() {
+        // Possession of the callback token authorizes settlement; binding is by callId alone. A
+        // callId with no running handle finds nothing and cannot overwrite the dispatch-produced
+        // error result.
+        let session = create_session_with_running_child();
+        let state = session.state.as_ref();
+
+        assert!(is_result_bound_to_running_handle(
+            state,
+            &RuntimeActionResult::SubagentResult(SubagentResult::Child(bound_child()))
+        ));
+        assert!(!is_result_bound_to_running_handle(
+            state,
+            &RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                call_id: "call-other".into(),
+                ..bound_child()
+            }))
+        ));
+        assert!(is_inbox_subagent_result_from_running_handle(
+            state,
+            &bound_child()
+        ));
+        assert!(!is_inbox_subagent_result_from_running_handle(
+            state,
+            &SubagentChildResult {
+                call_id: "call-other".into(),
+                ..bound_child()
+            }
+        ));
+        assert!(is_result_bound_to_running_handle(
+            state,
+            &RuntimeActionResult::ToolResult(ToolResultActionResult {
+                call_id: "call-1".into(),
+                is_error: None,
+                kind: Default::default(),
+                output: json!(""),
+                tool_name: "x".into(),
+            })
+        ));
+        assert!(!is_inbox_subagent_result_from_running_handle(
+            state,
+            &SubagentChildResult {
+                call_id: "call-unknown".into(),
+                ..bound_child()
+            }
+        ));
+    }
+
+    #[test]
+    fn trusts_dispatch_origin_results_on_the_parent_step_path() {
+        // The subagent-only inbox type cannot represent dispatch failures. These
+        // parent-synthesized results enter through the trusted step-result path.
+        let session = create_session_with_running_child();
+        let dispatch_failure = RuntimeActionResult::SubagentResult(SubagentResult::Dispatch(
+            SubagentDispatchFailure {
+                call_id: "call-1".into(),
+                is_error: Default::default(),
+                kind: Default::default(),
+                origin: Default::default(),
+                output: json!({"code": "SUBAGENT_START_FAILED", "message": "boom"}),
+                subagent_name: "researcher".into(),
+            },
+        ));
+
+        assert!(is_result_bound_to_running_handle(
+            session.state.as_ref(),
+            &dispatch_failure
+        ));
+    }
+
+    // --- resolveToolCallInputObject ---
+
+    fn resolve_input(value: JsonValue) -> HarnessResult<JsonObject> {
+        resolve_tool_call_input_object(&value, "call-1", "web_search")
+    }
+
+    #[test]
+    fn passes_plain_objects_through() {
+        assert_eq!(
+            resolve_input(json!({"query": "eve"})).expect("object"),
+            json!({"query": "eve"}).as_object().cloned().unwrap()
+        );
+    }
+
+    #[test]
+    fn treats_undefined_null_and_empty_string_inputs_as_empty_arguments() {
+        assert_eq!(
+            resolve_input(JsonValue::Null).expect("object"),
+            JsonObject::new()
+        );
+        assert_eq!(resolve_input(json!("")).expect("object"), JsonObject::new());
+        assert_eq!(
+            resolve_input(json!("  ")).expect("object"),
+            JsonObject::new()
+        );
+    }
+
+    #[test]
+    fn parses_raw_json_string_inputs_from_provider_executed_tool_calls() {
+        assert_eq!(
+            resolve_input(json!("{\"query\":\"eve\"}")).expect("object"),
+            json!({"query": "eve"}).as_object().cloned().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_strings_that_are_not_json_objects_naming_the_tool_and_call() {
+        let error = resolve_input(json!("\"query\"")).expect_err("not an object");
+        let message = error.to_string();
+        assert!(message.contains("web_search"), "{message}");
+        assert!(message.contains("call-1"), "{message}");
+        assert!(
+            message.contains("Expected a JSON-serializable object"),
+            "{message}"
+        );
+
+        let error = resolve_input(json!("not json")).expect_err("malformed JSON");
+        let message = error.to_string();
+        assert!(message.contains("web_search"), "{message}");
+        assert!(message.contains("call-1"), "{message}");
+        assert!(
+            !message.contains("Expected a JSON-serializable object."),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn rejects_non_object_json_values() {
+        for value in [json!(42), json!(["a"])] {
+            let message = resolve_input(value).expect_err("not an object").to_string();
+            assert!(
+                message.contains("Expected a JSON-serializable object"),
+                "{message}"
+            );
+        }
     }
 }

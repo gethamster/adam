@@ -368,3 +368,676 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
         ..first.clone()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::{
+        ChannelDeliveryMetadata, DeliverPayload, FileData, TurnCaller, TurnReplyTo,
+    };
+
+    fn text_file_part(filename: &str, payload: &str) -> UserContentPart {
+        UserContentPart::File {
+            data: FileData::Bytes(payload.as_bytes().to_vec()),
+            filename: Some(filename.into()),
+            media_type: "text/plain".into(),
+            provider_options: None,
+        }
+    }
+
+    fn text_part(text: &str) -> UserContentPart {
+        UserContentPart::Text {
+            text: text.into(),
+            provider_options: None,
+        }
+    }
+
+    fn message_input(message: &str) -> StepInput {
+        StepInput {
+            message: Some(UserContent::text(message)),
+            ..Default::default()
+        }
+    }
+
+    fn parts_input(parts: Vec<UserContentPart>) -> StepInput {
+        StepInput {
+            message: Some(UserContent::Parts(parts)),
+            ..Default::default()
+        }
+    }
+
+    fn input_response(
+        request_id: &str,
+        option_id: Option<&str>,
+        text: Option<&str>,
+    ) -> InputResponse {
+        InputResponse {
+            option_id: option_id.map(str::to_string),
+            request_id: request_id.into(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    mod coalesce_deliveries {
+        use super::*;
+
+        fn caller(call_id: &str) -> TurnCaller {
+            TurnCaller {
+                activity_observer: None,
+                call_id: call_id.into(),
+                subagent_name: "research".into(),
+                task_id: None,
+                reply_to: TurnReplyTo::Hook {
+                    token: "turn-caller".into(),
+                },
+            }
+        }
+
+        fn delivery(
+            caller: Option<TurnCaller>,
+            payloads: Vec<DeliverPayload>,
+            delivery_metadata: Option<Vec<ChannelDeliveryMetadataEntry>>,
+        ) -> DeliverHookPayload {
+            DeliverHookPayload {
+                caller,
+                delivery_metadata,
+                payloads,
+                ..Default::default()
+            }
+        }
+
+        fn metadata(delivery_id: &str, payload_index: u64) -> ChannelDeliveryMetadataEntry {
+            ChannelDeliveryMetadataEntry {
+                metadata: ChannelDeliveryMetadata {
+                    accepted_deployment_id: None,
+                    channel_kind: "channel:slack".into(),
+                    channel_name: "slack".into(),
+                    delivery_id: delivery_id.into(),
+                    request_id: None,
+                    request_trace_context: None,
+                },
+                payload_index,
+            }
+        }
+
+        #[test]
+        fn preserves_the_only_caller_in_a_delivery_batch() {
+            let context_payload = DeliverPayload {
+                context: Some(vec!["background".into()]),
+                ..Default::default()
+            };
+            let message_payload = DeliverPayload {
+                message: Some(UserContent::text("question")),
+                ..Default::default()
+            };
+
+            let result = coalesce_deliveries(&[
+                delivery(None, vec![context_payload.clone()], None),
+                delivery(Some(caller("call-1")), vec![message_payload.clone()], None),
+            ])
+            .expect("a coalesced delivery");
+
+            assert_eq!(
+                result,
+                delivery(
+                    Some(caller("call-1")),
+                    vec![context_payload, message_payload],
+                    None
+                )
+            );
+        }
+
+        #[test]
+        fn rejects_a_batch_with_more_than_one_turn_caller() {
+            let error = coalesce_deliveries(&[
+                delivery(
+                    Some(caller("call-1")),
+                    vec![DeliverPayload {
+                        message: Some(UserContent::text("first")),
+                        ..Default::default()
+                    }],
+                    None,
+                ),
+                delivery(
+                    Some(caller("call-2")),
+                    vec![DeliverPayload {
+                        message: Some(UserContent::text("second")),
+                        ..Default::default()
+                    }],
+                    None,
+                ),
+            ])
+            .expect_err("a rejection");
+
+            assert_eq!(
+                error.error_message(),
+                "Cannot coalesce deliveries from different turns."
+            );
+        }
+
+        #[test]
+        fn reindexes_all_delivery_metadata_while_coalescing() {
+            let result = coalesce_deliveries(&[
+                delivery(
+                    None,
+                    vec![DeliverPayload {
+                        message: Some(UserContent::text("first")),
+                        ..Default::default()
+                    }],
+                    Some(vec![metadata("delivery-1", 0)]),
+                ),
+                delivery(
+                    None,
+                    vec![DeliverPayload {
+                        message: Some(UserContent::text("second")),
+                        ..Default::default()
+                    }],
+                    Some(vec![metadata("delivery-2", 0)]),
+                ),
+            ])
+            .expect("a coalesced delivery");
+
+            assert_eq!(
+                result.delivery_metadata,
+                Some(vec![metadata("delivery-1", 0), metadata("delivery-2", 1)])
+            );
+        }
+    }
+
+    mod coalesce_turn_inputs {
+        use super::*;
+
+        #[test]
+        fn joins_two_messages_with_a_double_newline() {
+            let result = coalesce_turn_inputs(&message_input("hello"), &message_input("world"));
+            assert_eq!(result, message_input("hello\n\nworld"));
+        }
+
+        #[test]
+        fn reduces_three_messages_sequentially() {
+            let messages = [message_input("a"), message_input("b"), message_input("c")];
+            let result = messages
+                .iter()
+                .skip(1)
+                .fold(messages[0].clone(), |a, b| coalesce_turn_inputs(&a, b));
+            assert_eq!(result, message_input("a\n\nb\n\nc"));
+        }
+
+        #[test]
+        fn preserves_a_framework_kind_only_when_all_merged_message_content_shares_it() {
+            assert_eq!(
+                coalesce_turn_inputs(
+                    &mark_framework_step_input(
+                        message_input("first"),
+                        UserMessageKind::ExecutionBackgroundTask
+                    ),
+                    &mark_framework_step_input(
+                        message_input("second"),
+                        UserMessageKind::ExecutionBackgroundTask
+                    ),
+                ),
+                mark_framework_step_input(
+                    message_input("first\n\nsecond"),
+                    UserMessageKind::ExecutionBackgroundTask
+                )
+            );
+            assert_eq!(
+                coalesce_turn_inputs(
+                    &mark_framework_step_input(
+                        message_input("first"),
+                        UserMessageKind::ExecutionBackgroundTask
+                    ),
+                    &message_input("second"),
+                ),
+                message_input("first\n\nsecond")
+            );
+            assert_eq!(
+                coalesce_turn_inputs(
+                    &mark_framework_step_input(
+                        message_input("first"),
+                        UserMessageKind::ContextInstruction
+                    ),
+                    &mark_framework_step_input(
+                        message_input("second"),
+                        UserMessageKind::ExecutionBackgroundTask
+                    ),
+                ),
+                message_input("first\n\nsecond")
+            );
+        }
+
+        #[test]
+        fn merges_input_responses_from_both_payloads() {
+            let result = coalesce_turn_inputs(
+                &StepInput {
+                    input_responses: Some(vec![input_response("r1", Some("approve"), None)]),
+                    ..Default::default()
+                },
+                &StepInput {
+                    input_responses: Some(vec![input_response("r2", None, Some("yes"))]),
+                    ..Default::default()
+                },
+            );
+
+            assert_eq!(
+                result,
+                StepInput {
+                    input_responses: Some(vec![
+                        input_response("r1", Some("approve"), None),
+                        input_response("r2", None, Some("yes")),
+                    ]),
+                    ..Default::default()
+                }
+            );
+        }
+
+        #[test]
+        fn coalesces_ephemeral_context_without_making_it_durable_context() {
+            let result = coalesce_turn_inputs(
+                &StepInput::default().with_client_context(Some(vec!["first".into()])),
+                &StepInput::default().with_client_context(Some(vec!["second".into()])),
+            );
+
+            assert_eq!(
+                result.client_context,
+                Some(vec!["first".to_string(), "second".to_string()])
+            );
+            assert_eq!(result.context, None);
+        }
+
+        #[test]
+        fn combines_messages_and_input_responses() {
+            let result = coalesce_turn_inputs(
+                &StepInput {
+                    message: Some(UserContent::text("hello")),
+                    input_responses: Some(vec![input_response("r1", Some("approve"), None)]),
+                    ..Default::default()
+                },
+                &message_input("world"),
+            );
+
+            assert_eq!(
+                result,
+                StepInput {
+                    input_responses: Some(vec![input_response("r1", Some("approve"), None)]),
+                    message: Some(UserContent::text("hello\n\nworld")),
+                    ..Default::default()
+                }
+            );
+        }
+
+        #[test]
+        fn preserves_context_from_both_payloads_in_order() {
+            let result = coalesce_turn_inputs(
+                &StepInput {
+                    message: Some(UserContent::text("hello")),
+                    context: Some(vec!["from-channel".into()]),
+                    ..Default::default()
+                },
+                &StepInput {
+                    input_responses: Some(vec![input_response("r1", None, Some("yes"))]),
+                    context: Some(vec!["from-hook".into()]),
+                    ..Default::default()
+                },
+            );
+
+            assert_eq!(
+                result,
+                StepInput {
+                    input_responses: Some(vec![input_response("r1", None, Some("yes"))]),
+                    message: Some(UserContent::text("hello")),
+                    context: Some(vec!["from-channel".into(), "from-hook".into()]),
+                    ..Default::default()
+                }
+            );
+        }
+
+        #[test]
+        fn returns_b_when_a_message_is_absent() {
+            let attachment = text_file_part("notes.txt", "hi");
+            let b = parts_input(vec![text_part("summary"), attachment]);
+            let result = coalesce_turn_inputs(&StepInput::default(), &b);
+            assert_eq!(result.message, b.message);
+        }
+
+        #[test]
+        fn promotes_a_string_when_the_other_side_is_a_user_content_array() {
+            let attachment = text_file_part("notes.txt", "hi");
+            let result = coalesce_turn_inputs(
+                &message_input("preface"),
+                &parts_input(vec![text_part("payload"), attachment.clone()]),
+            );
+
+            assert_eq!(
+                result.message,
+                Some(UserContent::Parts(vec![
+                    text_part("preface"),
+                    text_part("payload"),
+                    attachment,
+                ]))
+            );
+        }
+
+        #[test]
+        fn concatenates_two_user_content_arrays_part_by_part() {
+            let first = text_file_part("a.txt", "a");
+            let second = text_file_part("b.txt", "b");
+            let result = coalesce_turn_inputs(
+                &parts_input(vec![text_part("first"), first.clone()]),
+                &parts_input(vec![text_part("second"), second.clone()]),
+            );
+
+            assert_eq!(
+                result.message,
+                Some(UserContent::Parts(vec![
+                    text_part("first"),
+                    first,
+                    text_part("second"),
+                    second,
+                ]))
+            );
+        }
+
+        #[test]
+        fn drops_blank_text_when_coalescing_structured_content() {
+            let attachment = text_file_part("notes.txt", "hi");
+            let result = coalesce_turn_inputs(
+                &parts_input(vec![text_part(" \n\t"), attachment.clone()]),
+                &message_input(" "),
+            );
+
+            assert_eq!(result.message, Some(UserContent::Parts(vec![attachment])));
+        }
+    }
+
+    mod normalize_user_content {
+        use super::*;
+
+        #[test]
+        fn returns_none_for_blank_content() {
+            let cases: Vec<(&str, UserContent)> = vec![
+                ("empty string", UserContent::text("")),
+                ("whitespace-only string", UserContent::text("   \n\t ")),
+                ("empty content array", UserContent::Parts(vec![])),
+                (
+                    "structured empty text",
+                    UserContent::Parts(vec![text_part("")]),
+                ),
+                (
+                    "structured whitespace-only text",
+                    UserContent::Parts(vec![text_part(" \n\t")]),
+                ),
+            ];
+            for (name, content) in cases {
+                assert_eq!(
+                    super::super::normalize_user_content(Some(&content)),
+                    None,
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn preserves_visible_text() {
+            assert_eq!(
+                super::super::normalize_user_content(Some(&UserContent::text("hello"))),
+                Some(UserContent::text("hello"))
+            );
+        }
+
+        #[test]
+        fn keeps_file_parts_while_removing_blank_text_parts() {
+            let attachment = text_file_part("notes.txt", "contents");
+            assert_eq!(
+                super::super::normalize_user_content(Some(&UserContent::Parts(vec![
+                    text_part(""),
+                    attachment.clone(),
+                    text_part("  "),
+                ]))),
+                Some(UserContent::Parts(vec![attachment]))
+            );
+        }
+
+        #[test]
+        fn removes_a_blank_string_coalesced_with_structured_content() {
+            let attachment = text_file_part("notes.txt", "contents");
+            let result =
+                coalesce_turn_inputs(&parts_input(vec![attachment.clone()]), &message_input(" "));
+            assert_eq!(result.message, Some(UserContent::Parts(vec![attachment])));
+        }
+    }
+
+    mod normalize_model_messages {
+        use super::*;
+        use adam_protocol::AssistantContentPart;
+        use serde_json::json;
+
+        #[test]
+        fn drops_blank_text_without_removing_meaningful_structured_content() {
+            let tool_call = AssistantContentPart::ToolCall {
+                tool_call_id: "call-1".into(),
+                tool_name: "probe".into(),
+                input: json!({}),
+                provider_executed: None,
+                provider_options: None,
+            };
+            let visible = create_user_message(UserMessageKind::User, "Keep me", None);
+
+            let result = super::super::normalize_model_messages(&[
+                ModelMessage::assistant_text(" "),
+                ModelMessage::Assistant {
+                    content: AssistantMessageContent::Parts(vec![
+                        AssistantContentPart::Text {
+                            text: String::new(),
+                            provider_options: None,
+                        },
+                        tool_call.clone(),
+                    ]),
+                    provider_options: None,
+                },
+                visible.clone(),
+            ]);
+
+            assert_eq!(
+                result,
+                vec![
+                    ModelMessage::Assistant {
+                        content: AssistantMessageContent::Parts(vec![tool_call]),
+                        provider_options: None,
+                    },
+                    visible,
+                ]
+            );
+        }
+    }
+
+    mod create_framework_user_message {
+        use super::*;
+
+        #[test]
+        fn recognizes_every_framework_message_kind() {
+            for kind in [
+                UserMessageKind::ContextInstruction,
+                UserMessageKind::ContextState,
+                UserMessageKind::ContextCompaction,
+                UserMessageKind::MemoryLoad,
+                UserMessageKind::ExecutionBackgroundTask,
+                UserMessageKind::ExecutionContinuation,
+                UserMessageKind::ExecutionRetry,
+            ] {
+                assert!(kind.is_framework(), "{kind:?}");
+            }
+        }
+
+        #[test]
+        fn brands_framework_authored_user_role_messages() {
+            let message = super::super::create_framework_user_message(
+                UserMessageKind::ExecutionBackgroundTask,
+                "Background task task_1 completed.",
+            );
+
+            assert_eq!(
+                message,
+                ModelMessage::User {
+                    content: UserMessageContent::Text("Background task task_1 completed.".into()),
+                    kind: Some(UserMessageKind::ExecutionBackgroundTask),
+                    metadata: None,
+                    provider_options: None,
+                }
+            );
+            assert!(is_framework_user_message(&message));
+            assert!(!is_framework_user_message(&create_user_message(
+                UserMessageKind::User,
+                "A user message",
+                None
+            )));
+            assert!(!UserMessageKind::User.is_framework());
+        }
+
+        #[test]
+        fn brands_real_user_messages_with_the_user_kind() {
+            let message = create_user_message(UserMessageKind::User, "A user message", None);
+
+            assert_eq!(
+                message,
+                ModelMessage::User {
+                    content: UserMessageContent::Text("A user message".into()),
+                    kind: Some(UserMessageKind::User),
+                    metadata: None,
+                    provider_options: None,
+                }
+            );
+            assert!(is_user_model_message(&message));
+            assert!(!is_framework_user_message(&message));
+        }
+
+        #[test]
+        fn rejects_unclassified_user_messages_before_history_retention() {
+            let error = validate_harness_model_messages(vec![ModelMessage::User {
+                content: UserMessageContent::Text("A user message".into()),
+                kind: None,
+                metadata: None,
+                provider_options: None,
+            }])
+            .expect_err("a rejection");
+
+            assert_eq!(
+                error.error_message(),
+                "Expected every user-role model message to have a kind."
+            );
+        }
+    }
+
+    mod resolve_assistant_step_text {
+        use super::*;
+        use adam_protocol::AssistantContentPart;
+        use serde_json::json;
+
+        fn tool_call() -> AssistantContentPart {
+            AssistantContentPart::ToolCall {
+                tool_call_id: "call-1".into(),
+                tool_name: "tool".into(),
+                input: json!({}),
+                provider_executed: None,
+                provider_options: None,
+            }
+        }
+
+        #[test]
+        fn extracts_text_from_a_string_content_assistant_message() {
+            let messages = vec![ModelMessage::assistant_text("Hello!")];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, None),
+                Some("Hello!".to_string())
+            );
+        }
+
+        #[test]
+        fn extracts_text_from_content_part_array_messages() {
+            let messages = vec![ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![
+                    AssistantContentPart::Text {
+                        text: "Part one.".into(),
+                        provider_options: None,
+                    },
+                    tool_call(),
+                    AssistantContentPart::Text {
+                        text: " Part two.".into(),
+                        provider_options: None,
+                    },
+                ]),
+                provider_options: None,
+            }];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, None),
+                Some("Part one. Part two.".to_string())
+            );
+        }
+
+        #[test]
+        fn returns_text_from_the_last_assistant_message_when_a_step_has_multiple_replies() {
+            let messages = vec![
+                ModelMessage::assistant_text("First."),
+                ModelMessage::assistant_text("Second."),
+            ];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, None),
+                Some("Second.".to_string())
+            );
+        }
+
+        #[test]
+        fn skips_non_assistant_messages() {
+            let messages = vec![
+                ModelMessage::user_text("user message"),
+                ModelMessage::assistant_text("Reply."),
+            ];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, None),
+                Some("Reply.".to_string())
+            );
+        }
+
+        #[test]
+        fn falls_back_to_the_provided_fallback_when_no_assistant_text_exists() {
+            let messages = vec![ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![tool_call()]),
+                provider_options: None,
+            }];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, Some("fallback text")),
+                Some("fallback text".to_string())
+            );
+        }
+
+        #[test]
+        fn returns_none_when_there_is_no_text_and_no_fallback() {
+            assert_eq!(super::super::resolve_assistant_step_text(&[], None), None);
+        }
+
+        #[test]
+        fn returns_none_when_the_fallback_is_empty() {
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&[], Some("")),
+                None
+            );
+        }
+
+        #[test]
+        fn returns_none_when_assistant_text_is_only_whitespace() {
+            let messages = vec![ModelMessage::assistant_text(" \n\t")];
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&messages, None),
+                None
+            );
+        }
+
+        #[test]
+        fn returns_none_when_the_fallback_is_only_whitespace() {
+            assert_eq!(
+                super::super::resolve_assistant_step_text(&[], Some(" \n\t")),
+                None
+            );
+        }
+    }
+}

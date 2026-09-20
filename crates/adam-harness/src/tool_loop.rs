@@ -3338,3 +3338,641 @@ fn _unused(
     _: &AuthorizationChallenge,
 ) {
 }
+
+#[cfg(test)]
+mod tests {
+    //! End-to-end harness-step tests, ported from `harness/tool-loop.test.ts` (the
+    //! `createToolLoopHarness` describe block) onto `adam_model::MockModel`.
+
+    use super::*;
+    use crate::execute_tool::HarnessToolDefinition;
+    use crate::types::{HandleEventFn, ResolveModelFn, SessionAgent};
+    use adam_compiler::manifest::CompiledRuntimeModelReference;
+    use adam_definitions::agent::ModelRouting;
+    use adam_definitions::approval::Approval;
+    use adam_definitions::tool::ToolOutcome;
+    use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
+    use adam_protocol::{ActionResultStatus, InputResponse, UserContent};
+    use parking_lot::Mutex as PlMutex;
+    use serde_json::json;
+    use std::sync::Arc as StdArc;
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            other => panic!("expected an object, got {other}"),
+        }
+    }
+
+    /// Deterministic clock: fixed wall clock, instant sleeps, fixed jitter.
+    struct TestClock;
+
+    impl crate::types::HarnessClock for TestClock {
+        fn now_ms(&self) -> u64 {
+            1_767_225_600_000
+        }
+        fn sleep(&self, _ms: u64) -> adam_definitions::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+        fn random_unit(&self) -> f64 {
+            0.5
+        }
+    }
+
+    /// An active eve context: approval policies build a `SessionContext` from it.
+    fn test_context() -> adam_context::SharedContext {
+        let mut container = adam_context::ContextContainer::default();
+        container.set(
+            &adam_context::keys::SESSION_KEY,
+            adam_context::keys::Session {
+                auth: adam_protocol::SessionAuth::default(),
+                parent: None,
+                session_id: "sess-test".into(),
+                turn: adam_protocol::SessionTurn {
+                    id: "turn_0".into(),
+                    sequence: 0,
+                },
+            },
+        );
+        adam_context::share(container)
+    }
+
+    #[derive(Default)]
+    struct EventCollector {
+        events: PlMutex<Vec<StreamEventBody>>,
+    }
+
+    impl EventCollector {
+        fn new() -> StdArc<Self> {
+            StdArc::new(Self::default())
+        }
+        fn emit_fn(self: &StdArc<Self>) -> HandleEventFn {
+            let collector = StdArc::clone(self);
+            Arc::new(move |event, _messages| {
+                let collector = StdArc::clone(&collector);
+                Box::pin(async move {
+                    collector.events.lock().push(event);
+                    Ok(())
+                })
+            })
+        }
+        /// eve's `getCompatibilityEventTypes`: the durable types minus the streamed deltas.
+        fn compatibility_types(&self) -> Vec<&'static str> {
+            self.events
+                .lock()
+                .iter()
+                .map(|event| event.event_type())
+                .filter(|event_type| {
+                    !matches!(
+                        *event_type,
+                        "message.appended"
+                            | "reasoning.appended"
+                            | "reasoning.completed"
+                            | "action.input.appended"
+                            | "action.partial"
+                    )
+                })
+                .collect()
+        }
+        fn types(&self) -> Vec<&'static str> {
+            self.events
+                .lock()
+                .iter()
+                .map(|event| event.event_type())
+                .collect()
+        }
+        fn find(&self, event_type: &str) -> Option<StreamEventBody> {
+            self.events
+                .lock()
+                .iter()
+                .find(|event| event.event_type() == event_type)
+                .cloned()
+        }
+        fn clear(&self) {
+            self.events.lock().clear();
+        }
+    }
+
+    fn model_reference() -> RuntimeModelReference {
+        RuntimeModelReference {
+            model: CompiledRuntimeModelReference {
+                id: "test-model".into(),
+                routing: ModelRouting::External {
+                    provider: "eve-mock".into(),
+                },
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options: None,
+                source: None,
+            },
+            reasoning: None,
+        }
+    }
+
+    fn test_session() -> HarnessSession {
+        HarnessSession {
+            agent: SessionAgent {
+                model_reference: Some(model_reference()),
+                system: "test".into(),
+                ..SessionAgent::default()
+            },
+            compaction: CompactionConfig {
+                recent_window_size: 10,
+                threshold: 100_000,
+                ..CompactionConfig::default()
+            },
+            continuation_token: "http:test".into(),
+            session_id: "sess-test".into(),
+            ..HarnessSession::default()
+        }
+    }
+
+    fn resolve_model(model: MockModel) -> ResolveModelFn {
+        let model: SharedModel = Arc::new(model);
+        Arc::new(move |_reference, _instance| {
+            let model = model.clone();
+            Box::pin(async move { Ok(model) })
+        })
+    }
+
+    fn config(
+        mode: RunMode,
+        tools: HarnessToolMap,
+        model: MockModel,
+        collector: &StdArc<EventCollector>,
+    ) -> ToolLoopHarnessConfig {
+        let mut config = ToolLoopHarnessConfig::new(mode, tools, resolve_model(model));
+        config.handle_event = Some(collector.emit_fn());
+        config.clock = Arc::new(TestClock);
+        config
+    }
+
+    fn user_input(message: &str) -> StepInput {
+        StepInput {
+            message: Some(UserContent::Text(message.into())),
+            ..StepInput::default()
+        }
+    }
+
+    fn inline_tool(name: &str, output: JsonValue) -> HarnessToolDefinition {
+        let mut tool = HarnessToolDefinition::new(
+            name,
+            "A test tool.",
+            object(json!({ "type": "object", "properties": {} })),
+        );
+        tool.execute = Some(HarnessToolDefinition::execute_fn(
+            move |_input, _options| {
+                let output = output.clone();
+                async move { Ok(ToolOutcome::Value(output)) }
+            },
+        ));
+        tool
+    }
+
+    fn tool_map(tools: Vec<HarnessToolDefinition>) -> HarnessToolMap {
+        tools
+            .into_iter()
+            .map(|tool| (tool.name.clone(), tool))
+            .collect()
+    }
+
+    // --- (1) a plain text reply in conversation mode ------------------------------------------
+
+    #[tokio::test]
+    async fn emits_session_turn_and_step_lifecycle_events_on_first_user_message() {
+        let collector = EventCollector::new();
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            MockModel::text("Hello!"),
+            &collector,
+        ));
+
+        let result = harness
+            .run_step(test_session(), Some(user_input("Hi")))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            collector.compatibility_types(),
+            vec![
+                "session.started",
+                "turn.started",
+                "message.received",
+                "step.started",
+                "message.completed",
+                "step.completed",
+                "turn.completed",
+                "session.waiting",
+            ]
+        );
+        assert!(collector.types().contains(&"message.appended"));
+        assert!(result.next.is_park(), "{:?}", result.next);
+        let StreamEventBody::MessageCompleted(completed) =
+            collector.find("message.completed").unwrap()
+        else {
+            panic!("expected message.completed");
+        };
+        assert_eq!(completed.message.as_deref(), Some("Hello!"));
+        assert_eq!(completed.turn_id, "turn_0");
+    }
+
+    #[tokio::test]
+    async fn does_not_emit_turn_preamble_on_tool_continuation_no_input() {
+        let collector = EventCollector::new();
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            MockModel::text("42"),
+            &collector,
+        ));
+        let mut session = test_session();
+        session.history = vec![ModelMessage::user_text("prior")];
+        // A continuation resumes an open turn.
+        session = set_harness_emission_state(
+            &session,
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                session_started: true,
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+        );
+
+        harness.run_step(session, None).await.unwrap();
+
+        assert_eq!(
+            collector.compatibility_types(),
+            vec![
+                "step.started",
+                "message.completed",
+                "step.completed",
+                "turn.completed",
+                "session.waiting",
+            ]
+        );
+    }
+
+    // --- (2) a tool call with an inline execute tool, then a text reply -----------------------
+
+    #[tokio::test]
+    async fn emits_actions_requested_and_action_result_on_tool_call_step() {
+        let collector = EventCollector::new();
+        let model = MockModel::respond(|request| {
+            if request.tool_results.is_empty() {
+                MockModelResponse {
+                    text: Some("Let me add those.".into()),
+                    tool_calls: vec![MockModelToolCall {
+                        name: "add".into(),
+                        input: Some(json!({ "a": 1, "b": 2 })),
+                        id: Some("call-1".into()),
+                    }],
+                    usage: None,
+                }
+            } else {
+                MockModelResponse::from("42")
+            }
+        });
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Conversation,
+            tool_map(vec![inline_tool("add", json!("42"))]),
+            model,
+            &collector,
+        ));
+
+        let first = harness
+            .run_step(test_session(), Some(user_input("Add 1 and 2")))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            collector.compatibility_types(),
+            vec![
+                "session.started",
+                "turn.started",
+                "message.received",
+                "step.started",
+                "message.completed",
+                "actions.requested",
+                "action.result",
+                "step.completed",
+            ]
+        );
+        assert!(first.next.is_continue(), "{:?}", first.next);
+
+        let StreamEventBody::ActionsRequested(requested) =
+            collector.find("actions.requested").unwrap()
+        else {
+            panic!("expected actions.requested");
+        };
+        assert_eq!(requested.actions.len(), 1);
+        assert_eq!(requested.actions[0].call_id(), "call-1");
+        assert_eq!(requested.sequence, 0);
+        assert_eq!(requested.step_index, 0);
+        assert_eq!(requested.turn_id, "turn_0");
+
+        let StreamEventBody::ActionResult(action_result) = collector.find("action.result").unwrap()
+        else {
+            panic!("expected action.result");
+        };
+        assert_eq!(action_result.result.call_id(), "call-1");
+        assert_eq!(*action_result.result.output(), json!("42"));
+        assert_eq!(action_result.status, ActionResultStatus::Completed);
+
+        // The second step finishes the turn with the model's text reply.
+        collector.clear();
+        let second = harness.run_step(first.session, None).await.unwrap();
+        assert_eq!(
+            collector.compatibility_types(),
+            vec![
+                "step.started",
+                "message.completed",
+                "step.completed",
+                "turn.completed",
+                "session.waiting",
+            ]
+        );
+        assert!(second.next.is_park(), "{:?}", second.next);
+    }
+
+    // --- (3) an approval-gated tool parks, then resumes ---------------------------------------
+
+    #[tokio::test]
+    async fn parks_tool_approval_with_one_durable_model_visible_projection() {
+        let collector = EventCollector::new();
+        let executed = StdArc::new(PlMutex::new(0u32));
+        let counter = StdArc::clone(&executed);
+        let mut deploy = HarnessToolDefinition::new(
+            "deploy",
+            "Deploys the app.",
+            object(json!({ "type": "object", "properties": {} })),
+        );
+        deploy.approval = Some(Approval::always());
+        deploy.execute = Some(HarnessToolDefinition::execute_fn(
+            move |_input, _options| {
+                let counter = StdArc::clone(&counter);
+                async move {
+                    *counter.lock() += 1;
+                    Ok(ToolOutcome::Value(json!("deployed")))
+                }
+            },
+        ));
+        let model = MockModel::respond(|request| {
+            if request.tool_results.is_empty() {
+                MockModelResponse {
+                    text: None,
+                    tool_calls: vec![MockModelToolCall {
+                        name: "deploy".into(),
+                        input: Some(json!({ "target": "prod" })),
+                        id: Some("call-deploy".into()),
+                    }],
+                    usage: None,
+                }
+            } else {
+                MockModelResponse::from("Deployed.")
+            }
+        });
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Conversation,
+            tool_map(vec![deploy]),
+            model,
+            &collector,
+        ));
+
+        let ctx = test_context();
+        let parked = adam_context::scoped(
+            ctx.clone(),
+            harness.run_step(test_session(), Some(user_input("deploy"))),
+        )
+        .await
+        .unwrap();
+
+        if let Some(StreamEventBody::StepFailed(failed)) = collector.find("step.failed") {
+            panic!(
+                "the approval step failed: {} / {}",
+                failed.code, failed.message
+            );
+        }
+        assert!(parked.next.is_park(), "{:?}", parked.next);
+        assert!(
+            collector.types().contains(&"input.requested"),
+            "{:?}",
+            collector.types()
+        );
+        assert_eq!(*executed.lock(), 0, "a parked tool must not execute");
+        assert!(
+            crate::pending_input_batches::has_pending_input_batch(parked.session.state.as_ref()),
+            "the parked session must carry a pending input batch"
+        );
+
+        let StreamEventBody::InputRequested(requested) = collector.find("input.requested").unwrap()
+        else {
+            panic!("expected input.requested");
+        };
+        let request_id = requested.requests[0].request_id.clone();
+
+        collector.clear();
+        let resumed = adam_context::scoped(
+            ctx,
+            harness.run_step(
+                parked.session,
+                Some(StepInput {
+                    input_responses: Some(vec![InputResponse {
+                        option_id: Some("approve".into()),
+                        request_id,
+                        text: None,
+                    }]),
+                    ..StepInput::default()
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        if let Some(StreamEventBody::StepFailed(failed)) = collector.find("step.failed") {
+            panic!(
+                "the approval resume failed: {} / {}",
+                failed.code, failed.message
+            );
+        }
+
+        assert_eq!(*executed.lock(), 1, "the approved tool must run once");
+        assert!(
+            !crate::pending_input_batches::has_pending_input_batch(resumed.session.state.as_ref()),
+            "the resumed session must clear its pending input batch"
+        );
+    }
+
+    // --- (4) clear_only and compact_only ------------------------------------------------------
+
+    #[tokio::test]
+    async fn clears_history_without_running_a_model_turn() {
+        let collector = EventCollector::new();
+        let mut cfg = config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            MockModel::text("unused"),
+            &collector,
+        );
+        cfg.clear_only = true;
+        let harness = ToolLoopHarness::new(cfg);
+        let mut session = test_session();
+        session.history = vec![
+            ModelMessage::user_text("prior"),
+            ModelMessage::assistant_text("answer"),
+        ];
+
+        let result = harness.run_step(session, None).await.unwrap();
+
+        assert_eq!(
+            collector.compatibility_types(),
+            vec!["context.cleared", "session.waiting"]
+        );
+        assert!(result.next.is_park());
+        assert!(result.session.history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn compacts_without_running_a_model_turn() {
+        let collector = EventCollector::new();
+        let mut cfg = config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            MockModel::text("Summary of the conversation."),
+            &collector,
+        );
+        cfg.compact_only = true;
+        let harness = ToolLoopHarness::new(cfg);
+        let mut session = test_session();
+        session.history = vec![
+            ModelMessage::user_text("prior"),
+            ModelMessage::assistant_text("answer"),
+        ];
+
+        let result = harness.run_step(session, None).await.unwrap();
+
+        assert!(result.next.is_park());
+        let types = collector.compatibility_types();
+        assert_eq!(types.last().copied(), Some("session.waiting"));
+        assert!(
+            !types.contains(&"step.started"),
+            "compact-only must not run a model turn: {types:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_only_parks_an_empty_session_without_compacting() {
+        let collector = EventCollector::new();
+        let mut cfg = config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            MockModel::text("unused"),
+            &collector,
+        );
+        cfg.compact_only = true;
+        let harness = ToolLoopHarness::new(cfg);
+
+        let result = harness.run_step(test_session(), None).await.unwrap();
+
+        assert!(result.next.is_park());
+        assert_eq!(collector.compatibility_types(), vec!["session.waiting"]);
+    }
+
+    // --- (5) task mode with an output schema and the final_output tool ------------------------
+
+    #[tokio::test]
+    async fn returns_done_when_task_mode_finishes_with_stop() {
+        let collector = EventCollector::new();
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Task,
+            HarnessToolMap::new(),
+            MockModel::text("All done."),
+            &collector,
+        ));
+
+        let result = harness
+            .run_step(test_session(), Some(user_input("do the thing")))
+            .await
+            .unwrap();
+
+        let StepNext::Done(done) = &result.next else {
+            panic!("expected a done step, got {:?}", result.next);
+        };
+        assert_eq!(done.output, json!("All done."));
+        assert!(
+            collector.types().contains(&"session.completed"),
+            "task mode completes the session: {:?}",
+            collector.types()
+        );
+        assert!(!collector.types().contains(&"session.waiting"));
+    }
+
+    #[tokio::test]
+    async fn produces_structured_task_output_when_a_schema_is_in_effect() {
+        let collector = EventCollector::new();
+        let model = MockModel::respond(|request| {
+            assert!(
+                request.tools.iter().any(|tool| tool.name == "final_output"),
+                "a schema in effect advertises final_output: {:?}",
+                request.tools.iter().map(|t| &t.name).collect::<Vec<_>>()
+            );
+            MockModelResponse {
+                text: None,
+                tool_calls: vec![MockModelToolCall {
+                    name: "final_output".into(),
+                    input: Some(json!({ "answer": "42" })),
+                    id: Some("call-final".into()),
+                }],
+                usage: None,
+            }
+        });
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Task,
+            HarnessToolMap::new(),
+            model,
+            &collector,
+        ));
+        let mut session = test_session();
+        session.output_schema = Some(object(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"],
+            "additionalProperties": false,
+        })));
+
+        let result = harness
+            .run_step(session, Some(user_input("what is the answer?")))
+            .await
+            .unwrap();
+
+        let StepNext::Done(done) = &result.next else {
+            panic!("expected a done step, got {:?}", result.next);
+        };
+        assert_eq!(done.output, json!({ "answer": "42" }));
+        assert_eq!(done.is_error, None);
+    }
+
+    #[tokio::test]
+    async fn does_not_offer_final_output_when_no_schema_is_in_effect() {
+        let collector = EventCollector::new();
+        let model = MockModel::respond(|request| {
+            assert!(
+                !request.tools.iter().any(|tool| tool.name == "final_output"),
+                "final_output must stay hidden without a schema"
+            );
+            MockModelResponse::from("plain answer")
+        });
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Task,
+            HarnessToolMap::new(),
+            model,
+            &collector,
+        ));
+
+        harness
+            .run_step(test_session(), Some(user_input("hello")))
+            .await
+            .unwrap();
+    }
+}

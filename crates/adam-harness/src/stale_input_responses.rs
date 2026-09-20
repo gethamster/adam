@@ -240,3 +240,293 @@ fn append_optional_user_content(existing: Option<&UserContent>, appended: &str) 
         Some(existing) => append_user_content(&existing, &UserContent::Text(appended.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/stale-input-responses.test.ts`.
+
+    use super::*;
+    use crate::execute_tool::{HarnessToolDefinition, PreparedToolBehavior, PreparedToolHandling};
+    use adam_definitions::tool::{RequestInputKind, ToolAvailabilityCondition};
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, AttributedInputResponse, ModelMessage,
+        SessionAuthContext,
+    };
+    use serde_json::json;
+
+    fn question_tools() -> HarnessToolMap {
+        let mut tools = HarnessToolMap::new();
+        let mut definition =
+            HarnessToolDefinition::new("ask_question", "Ask a question.", serde_json::Map::new());
+        definition.behavior = Some(PreparedToolBehavior {
+            availability: vec![ToolAvailabilityCondition::RequiresRequestInput],
+            handling: Some(PreparedToolHandling::RequestInput {
+                request: RequestInputKind::Question,
+            }),
+            presentation: None,
+        });
+        tools.insert("ask_question".into(), definition);
+        tools
+    }
+
+    fn approval_history() -> Vec<ModelMessage> {
+        vec![ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![
+                AssistantContentPart::ToolCall {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "bash".into(),
+                    input: json!({ "command": "deploy --force" }),
+                    provider_executed: None,
+                    provider_options: None,
+                },
+                AssistantContentPart::ToolApprovalRequest {
+                    approval_id: "approval-1".into(),
+                    tool_call_id: "call-1".into(),
+                    is_automatic: None,
+                },
+            ]),
+            provider_options: None,
+        }]
+    }
+
+    fn question_history() -> Vec<ModelMessage> {
+        vec![ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                tool_call_id: "question-1".into(),
+                tool_name: "ask_question".into(),
+                input: json!({
+                    "allowFreeform": true,
+                    "options": [
+                        { "id": "current", "label": "Use current context" },
+                        { "id": "candidate", "label": "Use the candidate" },
+                    ],
+                    "prompt": "Which context should I use?",
+                }),
+                provider_executed: None,
+                provider_options: None,
+            }]),
+            provider_options: None,
+        }]
+    }
+
+    fn response(request_id: &str, option_id: &str) -> InputResponse {
+        InputResponse {
+            option_id: Some(option_id.into()),
+            request_id: request_id.into(),
+            text: None,
+        }
+    }
+
+    fn responses_input(responses: Vec<InputResponse>) -> StepInput {
+        StepInput {
+            input_responses: Some(responses),
+            ..Default::default()
+        }
+    }
+
+    fn pending(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn text(content: &UserContent) -> String {
+        match content {
+            UserContent::Text(text) => text.clone(),
+            other => panic!("expected plain text, got {other:?}"),
+        }
+    }
+
+    fn converted(conversion: StaleResponseConversion) -> (String, StepInput) {
+        match conversion {
+            StaleResponseConversion::Converted {
+                display_message,
+                step_input,
+            } => (text(&display_message), step_input),
+            other => panic!("Expected the stale response to be converted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn converts_a_stale_approval_into_a_non_authorizing_user_message() {
+        let result = convert_stale_responses_to_user_message(
+            &approval_history(),
+            &HashSet::new(),
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+            &question_tools(),
+        )
+        .expect("converts");
+
+        let (display_message, step_input) = converted(result);
+        assert_eq!(display_message, "Approve");
+        assert_eq!(step_input.input_responses, None);
+        let message = text(step_input.message.as_ref().expect("message"));
+        assert!(message.contains("Approve tool call: bash"));
+        assert!(message.contains("\"label\": \"Approve\""));
+        assert!(message.contains("This does not authorize an earlier action"));
+    }
+
+    #[test]
+    fn converts_an_attributed_stale_question_selection_using_its_option_label() {
+        let step_input = StepInput {
+            attributed_input_responses: Some(vec![AttributedInputResponse {
+                auth: Some(SessionAuthContext {
+                    attributes: Default::default(),
+                    authenticator: "test".into(),
+                    issuer: None,
+                    principal_id: "user-1".into(),
+                    principal_type: "user".into(),
+                    subject: None,
+                }),
+                response: response("question-1", "candidate"),
+            }]),
+            ..Default::default()
+        };
+
+        let result = convert_stale_responses_to_user_message(
+            &question_history(),
+            &HashSet::new(),
+            Some(&step_input),
+            &question_tools(),
+        )
+        .expect("converts");
+
+        let (display_message, step_input) = converted(result);
+        assert_eq!(display_message, "Use the candidate");
+        let message = text(step_input.message.as_ref().expect("message"));
+        assert!(message.contains("Which context should I use?"));
+        assert!(message.contains("\"requestType\": \"question\""));
+        assert!(!message.contains("This does not authorize an earlier action"));
+    }
+
+    #[test]
+    fn keeps_responses_for_pending_requests_structured_while_converting_stale_ones() {
+        let result = convert_stale_responses_to_user_message(
+            &question_history(),
+            &pending(&["question-2"]),
+            Some(&responses_input(vec![
+                response("question-2", "alpha"),
+                response("question-1", "candidate"),
+            ])),
+            &question_tools(),
+        )
+        .expect("converts");
+
+        let (_, step_input) = converted(result);
+        assert_eq!(
+            step_input.input_responses,
+            Some(vec![response("question-2", "alpha")])
+        );
+        let message = text(step_input.message.as_ref().expect("message"));
+        assert!(message.contains("question-1"));
+        assert!(!message.contains("question-2"));
+    }
+
+    #[test]
+    fn keeps_the_non_authorization_notice_when_request_metadata_is_missing() {
+        let result = convert_stale_responses_to_user_message(
+            &[],
+            &HashSet::new(),
+            Some(&responses_input(vec![response("approval-gone", "approve")])),
+            &question_tools(),
+        )
+        .expect("converts");
+
+        let (display_message, step_input) = converted(result);
+        assert_eq!(display_message, "approve");
+        let message = text(step_input.message.as_ref().expect("message"));
+        assert!(message.contains("approval-gone"));
+        assert!(message.contains("This does not authorize an earlier action"));
+    }
+
+    #[test]
+    fn returns_unchanged_when_every_response_matches_the_pending_batch() {
+        let step_input = responses_input(vec![response("approval-1", "approve")]);
+        let result = convert_stale_responses_to_user_message(
+            &approval_history(),
+            &pending(&["approval-1"]),
+            Some(&step_input),
+            &question_tools(),
+        )
+        .expect("unchanged");
+
+        assert_eq!(
+            result,
+            StaleResponseConversion::Unchanged {
+                step_input: Some(step_input),
+            }
+        );
+    }
+
+    #[test]
+    fn drops_a_stale_session_limit_continuation_answer_and_keeps_the_rest_of_the_input() {
+        let mut input = responses_input(vec![response("sess-1:limit:input:12", "stop")]);
+        input.message = Some(UserContent::Text("also do this".into()));
+
+        let step_input =
+            drop_stale_session_limit_continuation_responses(&HashSet::new(), Some(&input));
+
+        let step_input = step_input.expect("step input");
+        assert_eq!(step_input.input_responses, None);
+        assert_eq!(
+            step_input.message,
+            Some(UserContent::Text("also do this".into()))
+        );
+    }
+
+    #[test]
+    fn keeps_pending_and_non_continuation_responses_while_dropping_stale_continuation_answers() {
+        let input = responses_input(vec![
+            response("question-1", "candidate"),
+            response("sess-1:limit:input:12", "continue"),
+            response("sess-1:limit:input:20", "stop"),
+        ]);
+
+        let step_input = drop_stale_session_limit_continuation_responses(
+            &pending(&["question-1", "sess-1:limit:input:20"]),
+            Some(&input),
+        );
+
+        assert_eq!(
+            step_input.expect("step input").input_responses,
+            Some(vec![
+                response("question-1", "candidate"),
+                response("sess-1:limit:input:20", "stop"),
+            ])
+        );
+    }
+
+    #[test]
+    fn returns_the_input_unchanged_when_nothing_is_dropped() {
+        let input = responses_input(vec![response("question-1", "candidate")]);
+
+        assert_eq!(
+            drop_stale_session_limit_continuation_responses(&HashSet::new(), Some(&input)),
+            Some(input.clone())
+        );
+    }
+
+    #[test]
+    fn converts_remaining_stale_responses_after_the_drop_pass() {
+        let pending_request_ids = HashSet::new();
+        let step_input = drop_stale_session_limit_continuation_responses(
+            &pending_request_ids,
+            Some(&responses_input(vec![
+                response("question-1", "candidate"),
+                response("sess-1:limit:input:12", "stop"),
+            ])),
+        );
+
+        let result = convert_stale_responses_to_user_message(
+            &question_history(),
+            &pending_request_ids,
+            step_input.as_ref(),
+            &question_tools(),
+        )
+        .expect("converts");
+
+        let (_, step_input) = converted(result);
+        assert_eq!(step_input.input_responses, None);
+        let message = text(step_input.message.as_ref().expect("message"));
+        assert!(message.contains("question-1"));
+        assert!(!message.contains("limit:input"));
+    }
+}

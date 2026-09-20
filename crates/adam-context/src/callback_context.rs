@@ -43,11 +43,14 @@ impl CallbackContext {
     }
 }
 
-/// Builds a `SessionContext` from the active scope. Must be called inside a harness step.
-pub fn build_callback_context() -> ContextResult<CallbackContext> {
-    let ctx = load_context()?;
-    let guard = ctx.lock();
-    let session = guard.require(&SESSION_KEY)?;
+/// Builds a `SessionContext` from an explicit container, without the ambient scope. Shared by
+/// [`build_callback_context`] and callers (such as `adam-memory`'s lifecycle dispatchers) that
+/// already hold a `&ContextContainer` and run outside a managed [`crate::container::scoped`]
+/// future.
+pub fn build_callback_context_from(
+    ctx: &(impl crate::key::ContextReader + ?Sized),
+) -> ContextResult<CallbackContext> {
+    let session = ctx.require(&SESSION_KEY)?;
     Ok(CallbackContext {
         session: SessionInfo {
             id: session.session_id.clone(),
@@ -55,8 +58,15 @@ pub fn build_callback_context() -> ContextResult<CallbackContext> {
             turn: session.turn.clone(),
             parent: session.parent.clone(),
         },
-        sandbox: guard.get(&SANDBOX_KEY).cloned(),
+        sandbox: ctx.get(&SANDBOX_KEY).cloned(),
     })
+}
+
+/// Builds a `SessionContext` from the active scope. Must be called inside a harness step.
+pub fn build_callback_context() -> ContextResult<CallbackContext> {
+    let ctx = load_context()?;
+    let guard = ctx.lock();
+    build_callback_context_from(&*guard)
 }
 
 impl SessionContext for CallbackContext {

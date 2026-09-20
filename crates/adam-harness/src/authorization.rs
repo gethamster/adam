@@ -481,3 +481,380 @@ pub fn get_pending_authorization(
 pub fn has_pending_authorization(session_state: Option<&SessionStateMap>) -> bool {
     get_pending_authorization(session_state).is_some()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use adam_context::{ContextContainer, share, with_context};
+    use adam_protocol::ConnectionAuthorizationChallenge;
+
+    fn challenge_url(id: &str) -> ConnectionAuthorizationChallenge {
+        ConnectionAuthorizationChallenge {
+            url: Some(format!("https://idp.example/{id}")),
+            ..Default::default()
+        }
+    }
+
+    fn candidate_challenge(name: &str, candidate_id: &str) -> AuthorizationChallenge {
+        AuthorizationChallenge {
+            attempt_id: None,
+            candidate_id: Some(candidate_id.into()),
+            instance_id: None,
+            name: name.into(),
+            challenge: challenge_url(candidate_id),
+            hook_url: format!("https://eve.example/{candidate_id}"),
+            principal: None,
+            resume: None,
+        }
+    }
+
+    fn attempt_challenge(
+        name: &str,
+        attempt_id: &str,
+        principal: ConnectionPrincipal,
+    ) -> AuthorizationChallenge {
+        AuthorizationChallenge {
+            attempt_id: Some(attempt_id.into()),
+            candidate_id: None,
+            instance_id: None,
+            name: name.into(),
+            challenge: challenge_url(attempt_id),
+            hook_url: format!("https://agent.example/{attempt_id}"),
+            principal: Some(principal),
+            resume: None,
+        }
+    }
+
+    fn app_challenge(name: &str, attempt_id: &str) -> AuthorizationChallenge {
+        attempt_challenge(name, attempt_id, ConnectionPrincipal::App)
+    }
+
+    fn user(id: &str) -> ConnectionPrincipal {
+        ConnectionPrincipal::User {
+            id: id.into(),
+            issuer: Some("idp".into()),
+            attributes: None,
+        }
+    }
+
+    fn pending_challenges(state: Option<&SessionStateMap>) -> Vec<AuthorizationChallenge> {
+        get_pending_authorization(state)
+            .map(|pending| pending.challenges)
+            .unwrap_or_default()
+    }
+
+    fn named_result(
+        name: &str,
+        attempt_id: Option<&str>,
+        instance_id: Option<&str>,
+        code: &str,
+        hook_url: &str,
+    ) -> NamedAuthorizationResult {
+        NamedAuthorizationResult {
+            name: name.into(),
+            result: AuthorizationResult {
+                attempt_id: attempt_id.map(str::to_string),
+                instance_id: instance_id.map(str::to_string),
+                resume: None,
+                callback: AuthorizationCallback {
+                    params: BTreeMap::from([("code".to_string(), code.to_string())]),
+                    method: "GET".into(),
+                    body: None,
+                },
+                hook_url: hook_url.into(),
+                principal: Some(ConnectionPrincipal::App),
+            },
+        }
+    }
+
+    fn callback_code(result: &AuthorizationResult) -> Option<&String> {
+        result.callback.params.get("code")
+    }
+
+    // --- authorization callback URLs ---
+
+    #[test]
+    fn builds_the_session_hook_callback_url() {
+        let mut container = ContextContainer::new();
+        container.set(
+            &CALLBACK_BASE_URL_KEY,
+            "https://agent.example.com".to_string(),
+        );
+        container.set(&SESSION_ID_KEY, "session-1".to_string());
+        let ctx = share(container);
+
+        assert_eq!(
+            with_context(&ctx, || get_hook_url("linear", "attempt-1")).as_deref(),
+            Some(
+                "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox"
+            )
+        );
+    }
+
+    // --- authorization callback results ---
+
+    #[test]
+    fn consumes_each_callback_result_once() {
+        let mut container = ContextContainer::new();
+        container.set(
+            &PENDING_AUTHORIZATION_RESULT_KEY,
+            vec![
+                named_result(
+                    "notion",
+                    Some("attempt-notion"),
+                    None,
+                    "notion-code",
+                    "https://agent.example.com/notion",
+                ),
+                named_result(
+                    "linear",
+                    Some("attempt-linear"),
+                    None,
+                    "linear-code",
+                    "https://agent.example.com/linear",
+                ),
+            ],
+        );
+        let ctx = share(container);
+
+        with_context(&ctx, || {
+            let first = consume_authorization_result("notion", None).expect("consumed");
+            assert_eq!(
+                callback_code(&first.expect("a result")),
+                Some(&"notion-code".to_string())
+            );
+            let remaining = ctx
+                .lock()
+                .get(&PENDING_AUTHORIZATION_RESULT_KEY)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                remaining
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["linear"]
+            );
+            assert_eq!(
+                consume_authorization_result("notion", None).expect("ok"),
+                None
+            );
+            let second = consume_authorization_result("linear", None).expect("consumed");
+            assert_eq!(
+                callback_code(&second.expect("a result")),
+                Some(&"linear-code".to_string())
+            );
+            assert!(ctx.lock().get(&PENDING_AUTHORIZATION_RESULT_KEY).is_none());
+            assert_eq!(
+                consume_authorization_result("linear", None).expect("ok"),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn does_not_confuse_same_named_tool_and_connection_callbacks() {
+        let mut container = ContextContainer::new();
+        container.set(
+            &PENDING_AUTHORIZATION_RESULT_KEY,
+            vec![
+                named_result(
+                    "linear",
+                    None,
+                    None,
+                    "tool-code",
+                    "https://agent.example.com/tool",
+                ),
+                named_result(
+                    "linear",
+                    None,
+                    Some("connection:linear-account"),
+                    "connection-code",
+                    "https://agent.example.com/connection",
+                ),
+            ],
+        );
+        let ctx = share(container);
+
+        with_context(&ctx, || {
+            let error = consume_authorization_result("linear", Some("connection:other-account"))
+                .expect_err("a changed connection is rejected");
+            assert!(
+                error
+                    .to_string()
+                    .contains("resolved connection changed while sign-in was pending"),
+                "{error}"
+            );
+            let tool = consume_authorization_result("linear", None).expect("consumed");
+            assert_eq!(
+                callback_code(&tool.expect("a result")),
+                Some(&"tool-code".to_string())
+            );
+            let connection =
+                consume_authorization_result("linear", Some("connection:linear-account"))
+                    .expect("consumed");
+            assert_eq!(
+                callback_code(&connection.expect("a result")),
+                Some(&"connection-code".to_string())
+            );
+        });
+    }
+
+    // --- pending authorization state ---
+
+    #[test]
+    fn captures_the_originating_activity_turn() {
+        let mut container = ContextContainer::new();
+        container.set(
+            &adam_context::keys::ACTIVITY_ROOT_TURN_ID_KEY,
+            "turn-origin".to_string(),
+        );
+        let ctx = share(container);
+        let state = with_context(&ctx, || {
+            set_pending_authorization(None, &[candidate_challenge("github", "candidate-1")])
+        });
+
+        assert_eq!(
+            get_pending_authorization(Some(&state))
+                .and_then(|pending| pending.activity_root_turn_ids),
+            Some(IndexMap::from([(
+                "candidate-1".to_string(),
+                "turn-origin".to_string()
+            )]))
+        );
+    }
+
+    #[test]
+    fn merges_concurrent_candidate_challenges_by_authorization_name() {
+        let first = set_pending_authorization(
+            None,
+            &[candidate_challenge("candidate-1:github", "candidate-1")],
+        );
+        let second = set_pending_authorization(
+            Some(&first),
+            &[candidate_challenge("candidate-2:github", "candidate-2")],
+        );
+
+        let challenges = pending_challenges(Some(&second));
+        assert_eq!(
+            challenges
+                .iter()
+                .map(|c| (c.candidate_id.as_deref(), c.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("candidate-1"), "candidate-1:github"),
+                (Some("candidate-2"), "candidate-2:github"),
+            ]
+        );
+    }
+
+    #[test]
+    fn replaces_a_repeated_challenge_without_duplicating_it() {
+        let first = set_pending_authorization(
+            None,
+            &[candidate_challenge("candidate-1:github", "candidate-1")],
+        );
+        let mut refreshed = candidate_challenge("candidate-1:github", "candidate-1");
+        refreshed.hook_url = "https://eve.example/refreshed".into();
+        let second = set_pending_authorization(Some(&first), &[refreshed]);
+
+        let challenges = pending_challenges(Some(&second));
+        assert_eq!(challenges.len(), 1);
+        assert_eq!(challenges[0].hook_url, "https://eve.example/refreshed");
+    }
+
+    #[test]
+    fn clears_by_candidate_id() {
+        let state =
+            set_pending_authorization(None, &[candidate_challenge("github", "candidate-1")]);
+
+        assert_eq!(
+            clear_pending_authorization(Some(&state), Some(&["candidate-1".to_string()])),
+            None
+        );
+    }
+
+    // --- pending authorization attempts ---
+
+    #[test]
+    fn keeps_same_name_attempts_owned_by_different_principals() {
+        let first = set_pending_authorization(
+            None,
+            &[attempt_challenge("linear", "linear-a", user("user-a"))],
+        );
+        let second = set_pending_authorization(
+            Some(&first),
+            &[attempt_challenge("linear", "linear-b", user("user-b"))],
+        );
+
+        assert_eq!(
+            pending_challenges(Some(&second)),
+            vec![
+                attempt_challenge("linear", "linear-a", user("user-a")),
+                attempt_challenge("linear", "linear-b", user("user-b")),
+            ]
+        );
+    }
+
+    #[test]
+    fn merges_distinct_names_and_replaces_only_the_same_name() {
+        let first = set_pending_authorization(
+            None,
+            &[
+                app_challenge("linear", "linear-1"),
+                app_challenge("github", "github-1"),
+            ],
+        );
+        let replaced =
+            set_pending_authorization(Some(&first), &[app_challenge("linear", "linear-2")]);
+
+        assert_eq!(
+            pending_challenges(Some(&replaced)),
+            vec![
+                app_challenge("github", "github-1"),
+                app_challenge("linear", "linear-2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_only_the_latest_same_scope_challenge_from_one_batch() {
+        let first = attempt_challenge("linear", "linear-a-1", user("user-a"));
+        let other_principal = attempt_challenge("linear", "linear-b", user("user-b"));
+        let latest = attempt_challenge("linear", "linear-a-2", user("user-a"));
+        let batch = [first, other_principal.clone(), latest.clone()];
+
+        assert_eq!(
+            resolve_active_authorization_challenges(&batch),
+            vec![other_principal.clone(), latest.clone()]
+        );
+        assert_eq!(
+            pending_challenges(Some(&set_pending_authorization(None, &batch))),
+            vec![other_principal, latest]
+        );
+    }
+
+    #[test]
+    fn clears_by_exact_attempt_identity() {
+        let state = set_pending_authorization(
+            None,
+            &[
+                app_challenge("linear", "linear-2"),
+                app_challenge("github", "github-1"),
+            ],
+        );
+
+        assert_eq!(
+            clear_pending_authorization(Some(&state), Some(&["linear-1".to_string()])),
+            Some(state.clone())
+        );
+        assert_eq!(
+            pending_challenges(
+                clear_pending_authorization(Some(&state), Some(&["linear-2".to_string()])).as_ref()
+            ),
+            vec![app_challenge("github", "github-1")]
+        );
+    }
+}

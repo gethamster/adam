@@ -1,5 +1,6 @@
 //! Model-call error classification and diagnostics (`harness/model-call-error.ts`).
 
+use adam_model::ModelError;
 use adam_protocol::{JsonObject, JsonValue};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -82,15 +83,41 @@ fn is_transient_http_status(status: Option<u16>) -> bool {
     matches!(status, Some(408) | Some(429)) || status.is_some_and(|s| s >= 500)
 }
 
+/// eve reads `responseBody` / `data` off one throwable at a time (`readStringField(candidate,
+/// ...)`), never through its cause chain. [`HarnessError::response_body`] and
+/// [`HarnessError::response_data`] search the whole chain, which would make an outer gateway
+/// wrapper answer with its upstream's body and report the wrapper's status as the upstream one.
+fn own_response_body(error: &HarnessError) -> Option<String> {
+    match error {
+        HarnessError::Model(model) => match model.as_ref() {
+            ModelError::ApiCall { body, .. } => Some(body.clone()),
+            _ => None,
+        },
+        HarnessError::Shape(shape) => shape.response_body.clone(),
+        _ => None,
+    }
+}
+
+fn own_response_data(error: &HarnessError) -> Option<JsonValue> {
+    match error {
+        HarnessError::Model(model) => match model.as_ref() {
+            ModelError::ApiCall { data, .. } => data.clone(),
+            _ => None,
+        },
+        HarnessError::Shape(shape) => shape.data.clone(),
+        _ => None,
+    }
+}
+
 /// The distinct upstream tool types referenced by any "tool type 'X' is not supported"
 /// rejection in the error's provider attempt list.
 pub fn extract_unsupported_provider_tool_types(error: &HarnessError) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for candidate in error.chain() {
-        if let Some(data) = candidate.response_data() {
+        if let Some(data) = own_response_data(candidate) {
             collect_unsupported_tool_types(&data, &mut found);
         }
-        if let Some(body) = candidate.response_body() {
+        if let Some(body) = own_response_body(candidate) {
             match serde_json::from_str::<JsonValue>(&body) {
                 Ok(value) => collect_unsupported_tool_types(&value, &mut found),
                 Err(_) => {
@@ -246,25 +273,37 @@ fn has_retryable_flag(error: &HarnessError) -> bool {
     })
 }
 
+/// eve's `findGatewayError` reads the throwable's **own** `type` field. Only the semantic-error
+/// catalog (`extractErrorSignals`) falls back to a `type` parsed out of the response body, so a
+/// direct provider `AI_APICallError` whose body says `invalid_request_error` must not be mistaken
+/// for an AI Gateway failure here.
+fn own_error_type(error: &HarnessError) -> Option<&str> {
+    match error {
+        HarnessError::Shape(shape) => shape.error_type.as_deref(),
+        _ => None,
+    }
+}
+
 fn read_model_call_error_signals(error: &HarnessError) -> ModelCallErrorSignals {
     let links = error.links();
-    let gateway = links.iter().find(|link| {
-        link.name
+    let gateway = error.chain().find(|candidate| {
+        let own_type = own_error_type(candidate);
+        candidate
+            .link()
+            .name
             .as_deref()
             .is_some_and(|name| name.starts_with("Gateway"))
-            || link
-                .error_type
-                .as_deref()
-                .is_some_and(|t| t.ends_with("_error"))
-            || link.error_type.as_deref() == Some("rate_limit_exceeded")
+            || own_type.is_some_and(|t| t.ends_with("_error"))
+            || own_type == Some("rate_limit_exceeded")
     });
+    let gateway_link = gateway.map(HarnessError::link);
     let upstream = error.chain().find(|candidate| {
         candidate.link().name.as_deref() == Some("AI_APICallError")
-            || candidate.response_body().is_some()
-            || candidate.response_data().is_some()
+            || own_response_body(candidate).is_some()
+            || own_response_data(candidate).is_some()
     });
     let upstream_link = upstream.map(HarnessError::link);
-    let response_body = upstream.and_then(HarnessError::response_body);
+    let response_body = upstream.and_then(own_response_body);
     let upstream_body = upstream.and_then(read_gateway_error_body);
     ModelCallErrorSignals {
         api_call_error: upstream.is_some(),
@@ -274,15 +313,16 @@ fn read_model_call_error_signals(error: &HarnessError) -> ModelCallErrorSignals 
             .or_else(|| {
                 first_informative_api_message(&[upstream_link.as_ref().map(|l| l.message.clone())])
             }),
-        gateway_name: gateway.and_then(|g| g.name.clone()),
-        gateway_type: gateway.and_then(|g| g.error_type.clone()),
+        gateway_name: gateway_link.as_ref().and_then(|g| g.name.clone()),
+        gateway_type: gateway.and_then(own_error_type).map(str::to_string),
         generation_id: upstream_body
             .as_ref()
             .and_then(|body| body.generation_id.clone()),
         response_body_snippet: response_body
             .as_deref()
             .map(|body| truncate_snippet(body, RESPONSE_BODY_SNIPPET_LIMIT)),
-        status_code: gateway
+        status_code: gateway_link
+            .as_ref()
             .and_then(|g| g.status_code)
             .or(upstream_link.as_ref().and_then(|l| l.status_code))
             .or_else(|| links.iter().find_map(|l| l.status_code)),
@@ -303,12 +343,12 @@ struct GatewayErrorBody {
 }
 
 fn read_gateway_error_body(error: &HarnessError) -> Option<GatewayErrorBody> {
-    if let Some(data) = error.response_data()
+    if let Some(data) = own_response_data(error)
         && let Some(body) = read_gateway_error_body_from_value(&data)
     {
         return Some(body);
     }
-    let body = error.response_body()?;
+    let body = own_response_body(error)?;
     let value = serde_json::from_str::<JsonValue>(&body).ok()?;
     read_gateway_error_body_from_value(&value)
 }
@@ -469,4 +509,790 @@ fn truncate_snippet(value: &str, max_length: usize) -> String {
         "{}...<truncated>",
         value.chars().take(max_length).collect::<String>()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorShape;
+    use serde_json::json;
+
+    fn named(name: &str, message: &str) -> HarnessError {
+        HarnessError::Shape(ErrorShape {
+            name: Some(name.into()),
+            message: message.into(),
+            ..Default::default()
+        })
+    }
+
+    fn wrapped(message: &str, cause: HarnessError) -> HarnessError {
+        HarnessError::Shape(ErrorShape {
+            message: message.into(),
+            cause: Some(Box::new(cause)),
+            ..Default::default()
+        })
+    }
+
+    fn with_status(message: &str, status_code: u16) -> HarnessError {
+        HarnessError::Shape(ErrorShape {
+            message: message.into(),
+            status_code: Some(status_code),
+            ..Default::default()
+        })
+    }
+
+    fn coded(message: &str, code: &str) -> HarnessError {
+        HarnessError::Shape(ErrorShape {
+            message: message.into(),
+            code: Some(code.into()),
+            ..Default::default()
+        })
+    }
+
+    /// The `ai@7.0.0-canary.169+` rejection for a stream that closed after metadata.
+    fn no_output_generated_error() -> HarnessError {
+        named(
+            "AI_NoOutputGeneratedError",
+            "No output generated. The model stream ended without a finish chunk.",
+        )
+    }
+
+    fn gateway_auth_error(message: &str) -> HarnessError {
+        named("GatewayAuthenticationError", message)
+    }
+
+    #[derive(Default)]
+    struct GatewayCase<'a> {
+        gateway_name: Option<&'a str>,
+        gateway_type: Option<&'a str>,
+        status_code: Option<u16>,
+        upstream_message: Option<&'a str>,
+        upstream_status_code: Option<u16>,
+        upstream_type: Option<&'a str>,
+    }
+
+    /// The `@ai-sdk/gateway` error shape: a gateway wrapper over an `AI_APICallError` that
+    /// carries the upstream response body.
+    fn gateway_model_call_error(case: GatewayCase<'_>) -> HarnessError {
+        let upstream_message = case.upstream_message.unwrap_or("Bad Request");
+        let body = json!({
+            "error": { "message": upstream_message, "type": case.upstream_type },
+            "generationId": "gen_test",
+        });
+        let gateway_name = case.gateway_name.unwrap_or("GatewayInternalServerError");
+        let upstream = HarnessError::Shape(ErrorShape {
+            name: Some("AI_APICallError".into()),
+            message: "[object Object]".into(),
+            status_code: case.upstream_status_code.or(case.status_code),
+            data: Some(body.clone()),
+            response_body: Some(body.to_string()),
+            ..Default::default()
+        });
+        HarnessError::Shape(ErrorShape {
+            name: Some(gateway_name.into()),
+            message: format!("{gateway_name}: {upstream_message}"),
+            status_code: case.status_code,
+            error_type: case.gateway_type.map(str::to_string),
+            cause: Some(Box::new(upstream)),
+            ..Default::default()
+        })
+    }
+
+    #[derive(Default)]
+    struct DirectApiCase<'a> {
+        data: Option<JsonValue>,
+        message: Option<&'a str>,
+        response_body: Option<String>,
+        status_code: Option<u16>,
+    }
+
+    fn direct_api_call_error(case: DirectApiCase<'_>) -> HarnessError {
+        HarnessError::Shape(ErrorShape {
+            name: Some("AI_APICallError".into()),
+            message: case.message.unwrap_or("AI_APICallError").into(),
+            status_code: case.status_code,
+            data: case.data,
+            response_body: case.response_body,
+            ..Default::default()
+        })
+    }
+
+    mod is_no_output_generated_error {
+        use super::*;
+
+        #[test]
+        fn matches_the_ai_sdk_error_by_name() {
+            assert!(super::super::is_no_output_generated_error(
+                &no_output_generated_error()
+            ));
+        }
+
+        #[test]
+        fn matches_when_nested_in_a_cause_chain() {
+            let wrapped = wrapped("stream failed", no_output_generated_error());
+            assert!(super::super::is_no_output_generated_error(&wrapped));
+        }
+
+        #[test]
+        fn rejects_other_errors() {
+            assert!(!super::super::is_no_output_generated_error(
+                &HarnessError::message("No output generated.")
+            ));
+            assert!(!super::super::is_no_output_generated_error(
+                &gateway_auth_error("denied")
+            ));
+        }
+    }
+
+    mod empty_model_response_error {
+        use super::*;
+
+        #[test]
+        fn preserves_the_normalized_sdk_rejection_as_cause() {
+            let sdk_error = no_output_generated_error();
+            let error = HarnessError::EmptyModelResponse {
+                cause: Some(Box::new(sdk_error.clone())),
+            };
+            assert_eq!(
+                error.cause().map(HarnessError::link),
+                Some(sdk_error.link())
+            );
+            assert!(error.error_message().contains("did not return a response"));
+        }
+    }
+
+    mod content_filtered_model_response_error {
+        use super::*;
+
+        #[test]
+        fn reports_safe_filtering_diagnostics_without_classifying_the_response_as_retryable() {
+            let error = HarnessError::ContentFiltered {
+                generation_id: Some("gen_filtered".into()),
+            };
+            assert_eq!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Recoverable
+            );
+            assert_eq!(
+                JsonValue::Object(extract_model_call_error_details(&error)),
+                json!({ "finishReason": "content-filter", "generationId": "gen_filtered" })
+            );
+            assert_eq!(
+                JsonValue::Object(extract_model_call_error_details(
+                    &HarnessError::ContentFiltered {
+                        generation_id: None
+                    }
+                )),
+                json!({ "finishReason": "content-filter" })
+            );
+        }
+    }
+
+    mod classify_model_call_error {
+        use super::*;
+
+        #[test]
+        fn returns_recoverable_for_an_empty_model_response_never_retry() {
+            assert_eq!(
+                classify_model_call_error(&HarnessError::EmptyModelResponse { cause: None }),
+                ModelCallErrorClass::Recoverable
+            );
+        }
+
+        #[test]
+        fn returns_terminal_for_a_turn_cancellation_even_when_marked_retryable() {
+            assert_eq!(
+                classify_model_call_error(&HarnessError::turn_cancelled()),
+                ModelCallErrorClass::Terminal
+            );
+
+            let wrapped = HarnessError::Shape(ErrorShape {
+                message: "socket hang up".into(),
+                // A retryable signal the classifier must still not act on.
+                status_code: Some(503),
+                cause: Some(Box::new(HarnessError::turn_cancelled())),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_model_call_error(&wrapped),
+                ModelCallErrorClass::Terminal
+            );
+        }
+
+        #[test]
+        fn returns_retry_when_the_model_client_marks_the_error_as_retryable() {
+            let error = HarnessError::Model(std::sync::Arc::new(ModelError::ApiCall {
+                provider: "gateway".into(),
+                status: 529,
+                message: "upstream flaky".into(),
+                body: String::new(),
+                data: None,
+            }));
+            assert_eq!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Retry
+            );
+        }
+
+        #[test]
+        fn returns_retry_for_anthropic_overloaded_stream_payloads() {
+            let overloaded = HarnessError::Shape(ErrorShape {
+                message: "Overloaded".into(),
+                error_type: Some("overloaded_error".into()),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_model_call_error(&overloaded),
+                ModelCallErrorClass::Retry
+            );
+            assert_eq!(
+                classify_model_call_error(&wrapped("stream failed", overloaded)),
+                ModelCallErrorClass::Retry
+            );
+        }
+
+        #[test]
+        fn returns_retry_for_http_statuses_the_model_client_treats_as_retryable() {
+            for status_code in [408, 409, 429] {
+                assert_eq!(
+                    classify_model_call_error(&with_status("retryable", status_code)),
+                    ModelCallErrorClass::Retry,
+                    "status {status_code}"
+                );
+            }
+        }
+
+        #[test]
+        fn returns_retry_for_5xx_server_errors() {
+            for status_code in [500, 502, 503, 504] {
+                assert_eq!(
+                    classify_model_call_error(&with_status("server down", status_code)),
+                    ModelCallErrorClass::Retry,
+                    "status {status_code}"
+                );
+            }
+        }
+
+        #[test]
+        fn returns_recoverable_for_ambiguous_gateway_internal_server_error_400_responses() {
+            let error = gateway_model_call_error(GatewayCase {
+                gateway_name: Some("GatewayInternalServerError"),
+                gateway_type: Some("internal_server_error"),
+                status_code: Some(400),
+                upstream_status_code: Some(400),
+                upstream_type: Some("internal_server_error"),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Recoverable
+            );
+        }
+
+        #[test]
+        fn returns_recoverable_when_ai_gateway_billing_can_be_fixed_outside_the_session() {
+            assert_eq!(
+                classify_model_call_error(&with_status("payment required", 402)),
+                ModelCallErrorClass::Recoverable
+            );
+        }
+
+        #[test]
+        fn returns_recoverable_for_ai_gateway_plan_errors() {
+            for message in [
+                "AI Gateway requires a valid credit card on file to service requests.",
+                "Model call failed: Free tier users do not have access to this model.",
+                "Model call failed: Free tier requests on this model are rate-limited.",
+            ] {
+                let error = HarnessError::Shape(ErrorShape {
+                    name: Some("GatewayInvalidRequestError".into()),
+                    message: message.into(),
+                    status_code: Some(403),
+                    error_type: Some("invalid_request_error".into()),
+                    ..Default::default()
+                });
+                assert_eq!(
+                    classify_model_call_error(&error),
+                    ModelCallErrorClass::Recoverable,
+                    "{message}"
+                );
+            }
+        }
+
+        #[test]
+        fn returns_terminal_for_explicit_gateway_invalid_request_errors() {
+            let error = gateway_model_call_error(GatewayCase {
+                gateway_name: Some("GatewayInvalidRequestError"),
+                gateway_type: Some("invalid_request_error"),
+                status_code: Some(400),
+                upstream_status_code: Some(400),
+                upstream_type: Some("invalid_request_error"),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Terminal
+            );
+        }
+
+        #[test]
+        fn returns_terminal_for_structural_4xx_errors() {
+            for status_code in [400, 401, 403, 404, 413] {
+                assert_eq!(
+                    classify_model_call_error(&with_status("bad req", status_code)),
+                    ModelCallErrorClass::Terminal,
+                    "status {status_code}"
+                );
+            }
+        }
+
+        #[test]
+        fn reads_status_code_off_the_cause_chain() {
+            let outer = wrapped("gateway", with_status("upstream", 503));
+            assert_eq!(
+                classify_model_call_error(&outer),
+                ModelCallErrorClass::Retry
+            );
+        }
+
+        #[test]
+        fn treats_known_network_failures_as_retry_worthy_by_structural_signals_only() {
+            let econnreset = wrapped("socket error", coded("read ECONNRESET", "ECONNRESET"));
+            assert_eq!(
+                classify_model_call_error(&econnreset),
+                ModelCallErrorClass::Retry
+            );
+
+            assert_eq!(
+                classify_model_call_error(&HarnessError::message("fetch failed")),
+                ModelCallErrorClass::Retry
+            );
+
+            for code in ["UND_ERR_BODY_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT"] {
+                let timeout = HarnessError::Shape(ErrorShape {
+                    name: Some("TypeError".into()),
+                    message: "request aborted".into(),
+                    cause: Some(Box::new(coded("undici timeout", code))),
+                    ..Default::default()
+                });
+                assert_eq!(
+                    classify_model_call_error(&timeout),
+                    ModelCallErrorClass::Retry,
+                    "{code}"
+                );
+            }
+
+            assert_eq!(
+                classify_model_call_error(&HarnessError::type_error("terminated")),
+                ModelCallErrorClass::Retry
+            );
+
+            // The old substring policy is gone: prose that merely mentions a network token no
+            // longer forces a retry loop.
+            assert_eq!(
+                classify_model_call_error(&HarnessError::message("network configuration invalid")),
+                ModelCallErrorClass::Recoverable
+            );
+            assert_eq!(
+                classify_model_call_error(&HarnessError::message(
+                    "provider terminated the request"
+                )),
+                ModelCallErrorClass::Recoverable
+            );
+        }
+
+        #[test]
+        fn falls_back_to_recoverable_for_unknown_errors_so_the_session_parks_instead_of_dying() {
+            assert_eq!(
+                classify_model_call_error(&HarnessError::message("mystery")),
+                ModelCallErrorClass::Recoverable
+            );
+        }
+    }
+
+    mod extract_upstream_rejection_message {
+        use super::*;
+
+        #[test]
+        fn summarizes_gateway_400_model_request_failures_without_blaming_tool_input() {
+            let summary =
+                extract_upstream_rejection_message(&gateway_model_call_error(GatewayCase {
+                    gateway_name: Some("GatewayInternalServerError"),
+                    gateway_type: Some("internal_server_error"),
+                    status_code: Some(400),
+                    upstream_status_code: Some(400),
+                    upstream_type: Some("internal_server_error"),
+                    ..Default::default()
+                }));
+
+            assert_eq!(
+                summary,
+                Some(UpstreamRejectionSummary {
+                    name: "AI Gateway model request rejected".into(),
+                    message:
+                        "AI Gateway rejected the model request before the agent produced a response."
+                            .into(),
+                })
+            );
+        }
+
+        #[test]
+        fn uses_nested_openai_error_code_messages_when_the_top_level_api_message_is_generic() {
+            let data = json!({
+                "error": {
+                    "code": { "message": "The requested model does not support this tool." },
+                    "message": "AI_APICallError",
+                    "type": "invalid_request_error",
+                },
+            });
+            let summary =
+                extract_upstream_rejection_message(&direct_api_call_error(DirectApiCase {
+                    data: Some(data.clone()),
+                    response_body: Some(data.to_string()),
+                    status_code: Some(400),
+                    ..Default::default()
+                }));
+
+            assert_eq!(
+                summary,
+                Some(UpstreamRejectionSummary {
+                    name: "Model provider API error".into(),
+                    message: "The requested model does not support this tool.".into(),
+                })
+            );
+        }
+
+        #[test]
+        fn uses_the_direct_api_error_message_when_there_is_no_response_body() {
+            let summary =
+                extract_upstream_rejection_message(&direct_api_call_error(DirectApiCase {
+                    message: Some("No endpoints found for anthropic/claude-3.5-haiku"),
+                    status_code: Some(404),
+                    ..Default::default()
+                }));
+
+            assert_eq!(
+                summary,
+                Some(UpstreamRejectionSummary {
+                    name: "Model provider API error".into(),
+                    message: "No endpoints found for anthropic/claude-3.5-haiku".into(),
+                })
+            );
+        }
+
+        #[test]
+        fn falls_back_to_http_status_and_response_body_for_direct_generic_api_call_errors() {
+            let response_body = json!({
+                "error": { "message": "AI_APICallError", "type": "invalid_request_error" },
+            })
+            .to_string();
+            let summary =
+                extract_upstream_rejection_message(&direct_api_call_error(DirectApiCase {
+                    response_body: Some(response_body.clone()),
+                    status_code: Some(400),
+                    ..Default::default()
+                }));
+
+            assert_eq!(
+                summary,
+                Some(UpstreamRejectionSummary {
+                    name: "Model provider API error".into(),
+                    message: format!(
+                        "Model provider API request failed (HTTP 400, invalid_request_error): {response_body}"
+                    ),
+                })
+            );
+        }
+
+        #[test]
+        fn does_not_promote_bare_parameter_names_from_the_error_body_to_the_summary() {
+            let data = json!({
+                "error": {
+                    "message": "Bad Request",
+                    "type": "invalid_request_error",
+                    "param": "input",
+                },
+            });
+            let summary =
+                extract_upstream_rejection_message(&direct_api_call_error(DirectApiCase {
+                    data: Some(data.clone()),
+                    response_body: Some(data.to_string()),
+                    status_code: Some(400),
+                    ..Default::default()
+                }))
+                .expect("a summary");
+
+            assert_ne!(summary.message, "input");
+            assert!(
+                summary
+                    .message
+                    .contains("Model provider API request failed (HTTP 400"),
+                "{}",
+                summary.message
+            );
+        }
+
+        #[test]
+        fn keeps_the_generic_framing_for_transient_upstream_failures() {
+            let summary =
+                extract_upstream_rejection_message(&gateway_model_call_error(GatewayCase {
+                    gateway_name: Some("GatewayInternalServerError"),
+                    gateway_type: Some("overloaded_error"),
+                    status_code: Some(503),
+                    upstream_message: Some("Service temporarily unavailable"),
+                    upstream_status_code: Some(503),
+                    upstream_type: Some("overloaded_error"),
+                }));
+
+            assert_eq!(summary, None);
+        }
+    }
+
+    mod extract_unsupported_provider_tool_types {
+        use super::*;
+
+        /// A realistic AI Gateway 400 for a request that fanned out across providers: Anthropic
+        /// primary 503, then fallbacks rejecting a provider-specific tool type.
+        fn gateway_provider_tool_failure(
+            unsupported_types: &[&str],
+            omit_data: bool,
+            truncate_response_body: bool,
+        ) -> HarnessError {
+            let mut provider_attempts = vec![json!({
+                "provider": "anthropic",
+                "credentialType": "system",
+                "success": false,
+                "error": "Service temporarily unavailable",
+                "statusCode": 503,
+            })];
+            provider_attempts.extend(unsupported_types.iter().map(|kind| {
+                json!({
+                    "provider": "bedrock",
+                    "credentialType": "system",
+                    "success": false,
+                    "error": format!("tool type '{kind}' is not supported for this model"),
+                    "statusCode": 400,
+                })
+            }));
+            let response_body_value = json!({
+                "error": {
+                    "message": "Bad Request",
+                    "type": "AI_APICallError",
+                    "param": {
+                        "error": "Bad Request",
+                        "statusCode": 400,
+                        "name": "AI_APICallError",
+                        "message": "Bad Request",
+                        "isRetryable": false,
+                        "type": "AI_APICallError",
+                    },
+                },
+                "providerMetadata": {
+                    "gateway": {
+                        "routing": {
+                            "originalModelId": "anthropic/claude-opus-4.7",
+                            "resolvedProvider": "anthropic",
+                            "fallbacksAvailable": ["bedrock", "vertexAnthropic"],
+                            "canonicalSlug": "anthropic/claude-opus-4.7",
+                            "modelAttemptCount": 1,
+                            "modelAttempts": [{
+                                "canonicalSlug": "anthropic/claude-opus-4.7",
+                                "success": false,
+                                "providerAttemptCount": provider_attempts.len(),
+                                "providerAttempts": provider_attempts,
+                            }],
+                        },
+                    },
+                },
+            });
+            let full = response_body_value.to_string();
+            // Truncate AFTER the upstream phrase but before the JSON is complete, so parsing
+            // fails and the raw-string fallback runs.
+            let response_body = if truncate_response_body {
+                let cut = full.find("is not supported").expect("phrase present") + 30;
+                format!("{}...<truncated>", &full[..cut])
+            } else {
+                full
+            };
+            let upstream = HarnessError::Shape(ErrorShape {
+                name: Some("AI_APICallError".into()),
+                message: "[object Object]".into(),
+                status_code: Some(400),
+                data: (!omit_data).then(|| response_body_value.clone()),
+                response_body: Some(response_body),
+                ..Default::default()
+            });
+            HarnessError::Shape(ErrorShape {
+                name: Some("GatewayInternalServerError".into()),
+                message: "GatewayInternalServerError: Bad Request".into(),
+                status_code: Some(400),
+                error_type: Some("internal_server_error".into()),
+                cause: Some(Box::new(upstream)),
+                ..Default::default()
+            })
+        }
+
+        #[test]
+        fn returns_the_upstream_tool_type_from_a_bedrock_fallback_rejection() {
+            let error = gateway_provider_tool_failure(&["web_search_20250305"], false, false);
+            assert_eq!(
+                extract_unsupported_provider_tool_types(&error),
+                vec!["web_search_20250305".to_string()]
+            );
+        }
+
+        #[test]
+        fn deduplicates_when_multiple_provider_attempts_reference_the_same_tool_type() {
+            let error = gateway_provider_tool_failure(
+                &["web_search_20250305", "web_search_20250305"],
+                false,
+                false,
+            );
+            assert_eq!(
+                extract_unsupported_provider_tool_types(&error),
+                vec!["web_search_20250305".to_string()]
+            );
+        }
+
+        #[test]
+        fn returns_multiple_types_when_distinct_tools_were_rejected() {
+            let error = gateway_provider_tool_failure(
+                &["web_search_20250305", "computer_20251022"],
+                false,
+                false,
+            );
+            let mut types = extract_unsupported_provider_tool_types(&error);
+            types.sort();
+            assert_eq!(
+                types,
+                vec![
+                    "computer_20251022".to_string(),
+                    "web_search_20250305".to_string()
+                ]
+            );
+        }
+
+        #[test]
+        fn recovers_the_tool_type_from_a_truncated_response_body_via_raw_string_scan() {
+            let error = gateway_provider_tool_failure(&["web_search_20250305"], true, true);
+            assert_eq!(
+                extract_unsupported_provider_tool_types(&error),
+                vec!["web_search_20250305".to_string()]
+            );
+        }
+
+        #[test]
+        fn returns_empty_for_the_ambiguous_internal_server_error_case() {
+            let inner_body = json!({
+                "error": { "message": "Bad Request", "type": "internal_server_error" },
+                "generationId": "gen_no_tool",
+            });
+            let upstream = HarnessError::Shape(ErrorShape {
+                name: Some("AI_APICallError".into()),
+                message: "[object Object]".into(),
+                status_code: Some(400),
+                data: Some(inner_body.clone()),
+                response_body: Some(inner_body.to_string()),
+                ..Default::default()
+            });
+            let error = HarnessError::Shape(ErrorShape {
+                name: Some("GatewayInternalServerError".into()),
+                message: "gateway".into(),
+                status_code: Some(400),
+                error_type: Some("internal_server_error".into()),
+                cause: Some(Box::new(upstream)),
+                ..Default::default()
+            });
+            assert!(extract_unsupported_provider_tool_types(&error).is_empty());
+        }
+
+        #[test]
+        fn returns_empty_for_generic_structural_4xx_errors() {
+            let error = HarnessError::Shape(ErrorShape {
+                name: Some("AI_APICallError".into()),
+                message: "invalid api key".into(),
+                status_code: Some(401),
+                ..Default::default()
+            });
+            assert!(extract_unsupported_provider_tool_types(&error).is_empty());
+        }
+
+        #[test]
+        fn returns_empty_for_non_tool_not_supported_phrasing() {
+            let upstream = HarnessError::Shape(ErrorShape {
+                message: "[object Object]".into(),
+                status_code: Some(400),
+                response_body: Some(
+                    r#"{"error":{"message":"streaming is not supported for this model"}}"#.into(),
+                ),
+                ..Default::default()
+            });
+            let error = HarnessError::Shape(ErrorShape {
+                name: Some("GatewayInternalServerError".into()),
+                message: "gateway".into(),
+                status_code: Some(400),
+                cause: Some(Box::new(upstream)),
+                ..Default::default()
+            });
+            assert!(extract_unsupported_provider_tool_types(&error).is_empty());
+        }
+
+        #[test]
+        fn returns_empty_for_plain_errors() {
+            assert!(
+                extract_unsupported_provider_tool_types(&HarnessError::message("mystery"))
+                    .is_empty()
+            );
+        }
+    }
+
+    mod extract_model_call_error_details {
+        use super::*;
+
+        #[test]
+        fn lifts_compact_gateway_diagnostics_out_of_a_huge_request_body() {
+            let details =
+                extract_model_call_error_details(&gateway_model_call_error(GatewayCase {
+                    gateway_name: Some("GatewayInternalServerError"),
+                    gateway_type: Some("internal_server_error"),
+                    status_code: Some(400),
+                    upstream_message: Some("Bad Request"),
+                    upstream_status_code: Some(400),
+                    upstream_type: Some("internal_server_error"),
+                }));
+
+            assert_eq!(details["gatewayName"], json!("GatewayInternalServerError"));
+            assert_eq!(details["gatewayType"], json!("internal_server_error"));
+            assert_eq!(details["generationId"], json!("gen_test"));
+            assert!(
+                details["responseBodySnippet"]
+                    .as_str()
+                    .expect("a snippet")
+                    .contains("internal_server_error")
+            );
+            assert_eq!(details["statusCode"], json!(400));
+            assert_eq!(details["upstreamMessage"], json!("Bad Request"));
+            assert_eq!(details["upstreamStatusCode"], json!(400));
+            assert_eq!(details["upstreamType"], json!("internal_server_error"));
+        }
+
+        #[test]
+        fn keeps_direct_api_response_snippets_when_no_parsed_api_message_is_useful() {
+            let response_body = json!({
+                "error": { "message": "AI_APICallError", "type": "invalid_request_error" },
+            })
+            .to_string();
+            let details = extract_model_call_error_details(&direct_api_call_error(DirectApiCase {
+                response_body: Some(response_body.clone()),
+                status_code: Some(400),
+                ..Default::default()
+            }));
+
+            assert_eq!(details["responseBodySnippet"], json!(response_body));
+            assert_eq!(details["statusCode"], json!(400));
+            assert_eq!(details["upstreamMessage"], json!("AI_APICallError"));
+            assert_eq!(details["upstreamStatusCode"], json!(400));
+            assert_eq!(details["upstreamType"], json!("invalid_request_error"));
+        }
+    }
 }

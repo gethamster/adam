@@ -136,3 +136,189 @@ pub fn find_runtime_usage_limit_violation(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIGURED: SessionRuntimeUsageLimits = SessionRuntimeUsageLimits {
+        cost_usd: Some(1.5),
+        input_tokens: Some(100),
+        output_tokens: Some(50),
+    };
+
+    fn usage(cost_usd: Option<f64>, input_tokens: u64, output_tokens: u64) -> SessionUsageAmounts {
+        SessionUsageAmounts {
+            cost_usd,
+            input_tokens,
+            output_tokens,
+        }
+    }
+
+    #[test]
+    fn resolves_configured_and_granted_ceilings() {
+        let cases = [
+            (
+                SessionRuntimeUsageLimits::default(),
+                None,
+                SessionRuntimeUsageLimits::default(),
+            ),
+            (CONFIGURED, None, CONFIGURED),
+            (
+                CONFIGURED,
+                Some(SessionRuntimeUsageLimits {
+                    cost_usd: Some(3.0),
+                    input_tokens: Some(250),
+                    output_tokens: None,
+                }),
+                SessionRuntimeUsageLimits {
+                    cost_usd: Some(3.0),
+                    input_tokens: Some(250),
+                    output_tokens: Some(50),
+                },
+            ),
+        ];
+        for (configured, stored, expected) in cases {
+            assert_eq!(
+                resolve_runtime_usage_limits(&configured, stored.as_ref()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn grants_one_full_window_from_current_usage() {
+        let cases = [
+            (CONFIGURED, usage(Some(0.0), 0, 0), CONFIGURED),
+            (
+                CONFIGURED,
+                usage(Some(1.75), 350, 120),
+                SessionRuntimeUsageLimits {
+                    cost_usd: Some(3.25),
+                    input_tokens: Some(450),
+                    output_tokens: Some(170),
+                },
+            ),
+            (
+                SessionRuntimeUsageLimits {
+                    cost_usd: None,
+                    input_tokens: Some(100),
+                    output_tokens: None,
+                },
+                usage(None, 40, 999),
+                SessionRuntimeUsageLimits {
+                    cost_usd: None,
+                    input_tokens: Some(140),
+                    output_tokens: None,
+                },
+            ),
+        ];
+        for (configured, amounts, expected) in cases {
+            assert_eq!(grant_runtime_usage_limits(&configured, &amounts), expected);
+        }
+    }
+
+    #[test]
+    fn computes_remaining_quota_without_negative_values() {
+        let cases = [
+            (
+                SessionRuntimeUsageLimits::default(),
+                usage(Some(2.0), 1_000, 1_000),
+                RemainingUsageQuota::default(),
+            ),
+            (
+                CONFIGURED,
+                usage(Some(0.5), 40, 10),
+                RemainingUsageQuota {
+                    cost_usd: Some(1.0),
+                    input_tokens: Some(60),
+                    output_tokens: Some(40),
+                },
+            ),
+            (
+                CONFIGURED,
+                usage(Some(2.0), 150, 80),
+                RemainingUsageQuota {
+                    cost_usd: Some(0.0),
+                    input_tokens: Some(0),
+                    output_tokens: Some(0),
+                },
+            ),
+        ];
+        for (runtime, amounts, expected) in cases {
+            assert_eq!(remaining_runtime_usage_quota(&runtime, &amounts), expected);
+        }
+    }
+
+    #[test]
+    fn finds_the_first_exhausted_axis() {
+        let cost_only = SessionRuntimeUsageLimits {
+            cost_usd: Some(1.5),
+            input_tokens: None,
+            output_tokens: None,
+        };
+        let input_zero = SessionRuntimeUsageLimits {
+            cost_usd: None,
+            input_tokens: Some(0),
+            output_tokens: None,
+        };
+        let cases = [
+            (CONFIGURED, CONFIGURED, usage(Some(1.49), 99, 49), None),
+            (
+                CONFIGURED,
+                CONFIGURED,
+                usage(Some(1.5), 100, 50),
+                Some(SessionUsageLimitViolation::Input {
+                    limit: 100,
+                    used_tokens: 100,
+                }),
+            ),
+            (
+                CONFIGURED,
+                CONFIGURED,
+                usage(Some(1.5), 0, 50),
+                Some(SessionUsageLimitViolation::Output {
+                    limit: 50,
+                    used_tokens: 50,
+                }),
+            ),
+            (
+                cost_only,
+                cost_only,
+                usage(Some(1.5), 0, 0),
+                Some(SessionUsageLimitViolation::TokenCost {
+                    limit_usd: 1.5,
+                    used_cost_usd: 1.5,
+                }),
+            ),
+            (
+                input_zero,
+                input_zero,
+                usage(None, 0, 0),
+                Some(SessionUsageLimitViolation::Input {
+                    limit: 0,
+                    used_tokens: 0,
+                }),
+            ),
+            (
+                CONFIGURED,
+                SessionRuntimeUsageLimits {
+                    cost_usd: Some(3.0),
+                    input_tokens: Some(200),
+                    output_tokens: Some(100),
+                },
+                usage(Some(2.0), 200, 0),
+                Some(SessionUsageLimitViolation::Input {
+                    limit: 100,
+                    used_tokens: 200,
+                }),
+            ),
+        ];
+        for (configured, runtime, amounts, expected) in cases {
+            assert_eq!(
+                find_runtime_usage_limit_violation(&configured, &runtime, &amounts),
+                expected
+            );
+        }
+    }
+}

@@ -3,71 +3,14 @@
 
 use adam_compiler::manifest::BackgroundExecution;
 use adam_compiler::source_graph::AgentSourceOwner;
-use adam_definitions::tool::{
-    RequestInputKind, ToolAvailabilityCondition, ToolPresentation, WebSearchProvider,
-};
 use adam_protocol::JsonObject;
 use serde::{Deserialize, Serialize};
 
-/// Grouped durable workflow metadata for one prepared harness tool.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreparedRuntimeWorkflowTask {
-    /// Runtime graph id of the agent definition this tool delegates to; absent for authored
-    /// workflow tools.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<String>,
-    /// Registered workflow definition to execute.
-    pub workflow_id: String,
-}
-
-/// Concrete dispatch identity prepared before a tool reaches the harness.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum PreparedDispatchTarget {
-    RemoteAgentCall {
-        #[serde(rename = "nodeId")]
-        node_id: String,
-        #[serde(rename = "remoteAgentName")]
-        remote_agent_name: String,
-    },
-    SelfAgentCall {
-        #[serde(rename = "nodeId")]
-        node_id: String,
-        #[serde(rename = "subagentName")]
-        subagent_name: String,
-    },
-    SubagentCall {
-        #[serde(rename = "nodeId")]
-        node_id: String,
-        #[serde(rename = "subagentName")]
-        subagent_name: String,
-    },
-    TaskCancel,
-    WorkflowToolCall {
-        #[serde(rename = "workflowId")]
-        workflow_id: String,
-    },
-}
-
-/// Runtime-prepared handling consumed by the harness and execution boundary.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum PreparedToolHandling {
-    Dispatch { target: PreparedDispatchTarget },
-    ProviderTool { provider: WebSearchProvider },
-    RequestInput { request: RequestInputKind },
-}
-
-/// Runtime-prepared behavior carried by one harness-visible tool.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreparedToolBehavior {
-    pub availability: Vec<ToolAvailabilityCondition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handling: Option<PreparedToolHandling>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub presentation: Option<ToolPresentation>,
-}
+/// Prepared tool behavior types live in `adam-harness` (`harness/execute-tool.ts`); the runtime
+/// stamps them onto prepared tools and re-exports them so callers keep the `turn::` path.
+pub use adam_harness::execute_tool::{
+    PreparedDispatchTarget, PreparedRuntimeWorkflowTask, PreparedToolBehavior, PreparedToolHandling,
+};
 
 /// Which prepared tool family an entry belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

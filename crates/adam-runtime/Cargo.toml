@@ -12,6 +12,7 @@ adam-protocol.workspace = true
 adam-definitions.workspace = true
 adam-compiler.workspace = true
 adam-discover.workspace = true
+adam-harness.workspace = true
 adam-context.workspace = true
 adam-model.workspace = true
 adam-tools.workspace = true

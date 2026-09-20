@@ -86,11 +86,13 @@ impl OrderedStreamEmitter {
             && state.pending_delta_characters < MAX_PENDING_DELTA_CHARACTERS
     }
 
-    fn spawn_pump(self: &Arc<Self>) {
+    /// Starts the pump when it is idle. Returns `true` when this call started it, so `emit` can
+    /// hand the executor a turn before queueing the next event.
+    fn spawn_pump(self: &Arc<Self>) -> bool {
         {
             let mut state = self.state.lock();
             if state.pumping || state.failure.is_some() {
-                return;
+                return false;
             }
             state.pumping = true;
         }
@@ -132,6 +134,7 @@ impl OrderedStreamEmitter {
             }
             emitter.idle.notify_waiters();
         });
+        true
     }
 
     pub async fn emit(
@@ -169,7 +172,7 @@ impl OrderedStreamEmitter {
             state.pending_source_events += 1;
             !Self::has_capacity(&state, self.max_pending_events)
         };
-        self.spawn_pump();
+        let started_pump = self.spawn_pump();
         if wait_for_capacity {
             loop {
                 let notified = self.capacity.notified();
@@ -185,17 +188,29 @@ impl OrderedStreamEmitter {
                 notified.await;
             }
         }
-        let state = self.state.lock();
-        match &state.failure {
-            Some(failure) => Err(failure.clone()),
-            None => Ok(()),
+        let outcome = {
+            let state = self.state.lock();
+            match &state.failure {
+                Some(failure) => Err(failure.clone()),
+                None => Ok(()),
+            }
+        };
+        // eve's `void pump()` starts dispatching in the same microtask as `emit`, so adjacent
+        // deltas coalesce only behind a write that is genuinely in flight. tokio has to schedule
+        // the pump task instead, so hand it a turn once this call started it — otherwise every
+        // delta produced before the caller's next await point folds into one durable write. The
+        // yield comes after the failure read, so (like eve) `emit` never reports a failure its
+        // own event caused.
+        if started_pump && outcome.is_ok() {
+            tokio::task::yield_now().await;
         }
+        outcome
     }
 
     /// Closes the emitter and waits for the queue to drain.
     pub async fn close_and_drain(self: &Arc<Self>) -> HarnessResult<()> {
         self.state.lock().close_requested = true;
-        self.spawn_pump();
+        let _ = self.spawn_pump();
         loop {
             let notified = self.idle.notified();
             {
@@ -304,4 +319,338 @@ fn coordinates(event: &StreamEventBody) -> Option<(u64, u64, &str)> {
 
 fn same_coordinates(left: &StreamEventBody, right: &StreamEventBody) -> bool {
     coordinates(left) == coordinates(right)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/ordered-stream-emitter.test.ts`.
+    //!
+    //! eve's `void pump()` starts the sink write in the same microtask as `emit`; tokio's
+    //! `spawn` needs the executor to schedule the pump task, so the tests yield once after the
+    //! first emit to reach the same "a write is in flight" state.
+
+    use super::*;
+    use adam_protocol::{
+        ActionInputAppendedData, ActionPartialData, ActionResultData, ActionResultStatus,
+        AssistantStepFinishReason, JsonValue, MessageAppendedData, MessageCompletedData,
+        ReasoningAppendedData, RuntimeActionResult, ToolResultActionResult, ToolResultKind,
+    };
+    use std::sync::Arc as StdArc;
+    use tokio::sync::oneshot;
+    use tokio::task::yield_now;
+
+    fn message_at(delta: &str, step_index: u64) -> StreamEventBody {
+        StreamEventBody::MessageAppended(MessageAppendedData {
+            message_delta: delta.into(),
+            sequence: 1,
+            step_index,
+            turn_id: "turn_1".into(),
+        })
+    }
+
+    fn message(delta: &str) -> StreamEventBody {
+        message_at(delta, 0)
+    }
+
+    fn reasoning(delta: &str) -> StreamEventBody {
+        StreamEventBody::ReasoningAppended(ReasoningAppendedData {
+            reasoning_delta: delta.into(),
+            sequence: 1,
+            step_index: 0,
+            turn_id: "turn_1".into(),
+        })
+    }
+
+    fn tool_result(call_id: &str, output: &str) -> ToolResultActionResult {
+        ToolResultActionResult {
+            call_id: call_id.into(),
+            is_error: None,
+            kind: ToolResultKind,
+            output: JsonValue::String(output.into()),
+            tool_name: "progress".into(),
+        }
+    }
+
+    fn partial(call_id: &str, output: &str) -> StreamEventBody {
+        StreamEventBody::ActionPartial(ActionPartialData {
+            presentation: None,
+            result: tool_result(call_id, output),
+            sequence: 1,
+            step_index: 0,
+            turn_id: "turn_1".into(),
+        })
+    }
+
+    fn input(call_id: &str, delta: &str) -> StreamEventBody {
+        StreamEventBody::ActionInputAppended(ActionInputAppendedData {
+            call_id: call_id.into(),
+            input_text_delta: delta.into(),
+            sequence: 1,
+            step_index: 0,
+            tool_name: "render".into(),
+            turn_id: "turn_1".into(),
+        })
+    }
+
+    /// Sink that records every event and blocks the first write until a signal fires.
+    struct Recorder {
+        events: StdArc<Mutex<Vec<StreamEventBody>>>,
+        gate: StdArc<Mutex<Option<oneshot::Receiver<()>>>>,
+    }
+
+    impl Recorder {
+        fn new() -> (StdArc<Self>, oneshot::Sender<()>) {
+            let (tx, rx) = oneshot::channel();
+            (
+                StdArc::new(Self {
+                    events: StdArc::new(Mutex::new(Vec::new())),
+                    gate: StdArc::new(Mutex::new(Some(rx))),
+                }),
+                tx,
+            )
+        }
+
+        fn emit_fn(self: &StdArc<Self>) -> HarnessEmitFn {
+            let recorder = StdArc::clone(self);
+            Arc::new(move |event, _messages| {
+                let recorder = StdArc::clone(&recorder);
+                Box::pin(async move {
+                    let first = {
+                        let mut events = recorder.events.lock();
+                        events.push(event);
+                        events.len() == 1
+                    };
+                    let gate = if first {
+                        recorder.gate.lock().take()
+                    } else {
+                        None
+                    };
+                    if let Some(gate) = gate {
+                        let _ = gate.await;
+                    }
+                    Ok(())
+                })
+            })
+        }
+
+        fn events(&self) -> Vec<StreamEventBody> {
+            self.events.lock().clone()
+        }
+
+        fn len(&self) -> usize {
+            self.events.lock().len()
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_consuming_while_a_write_is_active_and_preserves_the_latest_event_payload() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
+
+        emitter.emit(message("A"), None).await.unwrap();
+        emitter.emit(message("B"), None).await.unwrap();
+        emitter.emit(message("C"), None).await.unwrap();
+
+        assert_eq!(recorder.len(), 1);
+        gate.send(()).unwrap();
+        emitter.close_and_drain().await.unwrap();
+
+        assert_eq!(recorder.events(), vec![message("A"), message("BC")]);
+    }
+
+    #[tokio::test]
+    async fn coalesces_adjacent_deltas_without_content_level_boundaries() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
+
+        emitter.emit(message("A"), None).await.unwrap();
+        emitter.emit(message(" abandoned"), None).await.unwrap();
+        emitter.emit(message("Replacement"), None).await.unwrap();
+        emitter.emit(message(" complete"), None).await.unwrap();
+
+        gate.send(()).unwrap();
+        emitter.close_and_drain().await.unwrap();
+
+        assert_eq!(
+            recorder.events(),
+            vec![message("A"), message(" abandonedReplacement complete")]
+        );
+    }
+
+    #[tokio::test]
+    async fn coalesces_adjacent_input_deltas_for_the_same_tool_call() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
+
+        emitter.emit(message("A"), None).await.unwrap();
+        emitter.emit(input("call_1", "{"), None).await.unwrap();
+        emitter
+            .emit(input("call_1", "\"title\":"), None)
+            .await
+            .unwrap();
+        emitter
+            .emit(input("call_1", "\"Hello\"}"), None)
+            .await
+            .unwrap();
+        emitter.emit(input("call_2", "{}"), None).await.unwrap();
+
+        gate.send(()).unwrap();
+        emitter.close_and_drain().await.unwrap();
+
+        assert_eq!(
+            recorder.events(),
+            vec![
+                message("A"),
+                input("call_1", "{\"title\":\"Hello\"}"),
+                input("call_2", "{}"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn treats_other_event_types_and_stream_coordinates_as_ordering_barriers() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
+        let completed = StreamEventBody::MessageCompleted(MessageCompletedData {
+            finish_reason: AssistantStepFinishReason::Stop,
+            message: Some("CD".into()),
+            sequence: 1,
+            step_index: 1,
+            turn_id: "turn_1".into(),
+        });
+
+        emitter.emit(message("A"), None).await.unwrap();
+        emitter.emit(message("B"), None).await.unwrap();
+        emitter.emit(message_at("C", 1), None).await.unwrap();
+        emitter.emit(message_at("D", 1), None).await.unwrap();
+        emitter.emit(reasoning("R"), None).await.unwrap();
+        emitter.emit(reasoning("S"), None).await.unwrap();
+        emitter.emit(completed.clone(), None).await.unwrap();
+
+        gate.send(()).unwrap();
+        emitter.close_and_drain().await.unwrap();
+
+        assert_eq!(
+            recorder.events(),
+            vec![
+                message("A"),
+                message("B"),
+                message_at("CD", 1),
+                reasoning("RS"),
+                completed,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_the_newest_adjacent_partial_for_each_call_and_preserves_terminal_barriers() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
+        let result = StreamEventBody::ActionResult(ActionResultData {
+            error: None,
+            presentation: None,
+            result: RuntimeActionResult::ToolResult(tool_result("call_1", "done")),
+            sequence: 1,
+            status: ActionResultStatus::Completed,
+            step_index: 0,
+            turn_id: "turn_1".into(),
+        });
+
+        emitter
+            .emit(partial("call_1", "first"), None)
+            .await
+            .unwrap();
+        yield_now().await;
+        emitter
+            .emit(partial("call_1", "second"), None)
+            .await
+            .unwrap();
+        emitter
+            .emit(partial("call_2", "first"), None)
+            .await
+            .unwrap();
+        emitter
+            .emit(partial("call_2", "second"), None)
+            .await
+            .unwrap();
+        emitter.emit(result.clone(), None).await.unwrap();
+        emitter.emit(partial("call_1", "late"), None).await.unwrap();
+
+        gate.send(()).unwrap();
+        emitter.close_and_drain().await.unwrap();
+
+        assert_eq!(
+            recorder.events(),
+            vec![
+                partial("call_1", "first"),
+                partial("call_1", "second"),
+                partial("call_2", "second"),
+                result,
+                partial("call_1", "late"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn surfaces_sink_failures_from_close_and_later_emissions() {
+        let emitter = OrderedStreamEmitter::new(Arc::new(|_event, _messages| {
+            Box::pin(async {
+                Err(HarnessError::StreamWrite {
+                    message: "durable write failed".into(),
+                })
+            })
+        }));
+
+        emitter.emit(message("A"), None).await.unwrap();
+
+        let closed = emitter.close_and_drain().await;
+        assert!(matches!(
+            closed,
+            Err(HarnessError::StreamWrite { ref message }) if message == "durable write failed"
+        ));
+        let later = emitter.emit(message("B"), None).await;
+        assert!(matches!(
+            later,
+            Err(HarnessError::StreamWrite { ref message }) if message == "durable write failed"
+        ));
+        assert!(emitter.failure_signal.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn rejects_emissions_after_closing() {
+        let emitter =
+            OrderedStreamEmitter::new(Arc::new(|_event, _messages| Box::pin(async { Ok(()) })));
+
+        emitter.close_and_drain().await.unwrap();
+
+        assert!(matches!(
+            emitter.emit(message("A"), None).await,
+            Err(HarnessError::EmitterClosed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn counts_merged_empty_deltas_toward_the_pending_event_limit() {
+        let (recorder, gate) = Recorder::new();
+        let emitter = OrderedStreamEmitter::with_max_pending_events(recorder.emit_fn(), 2);
+
+        emitter.emit(message("A"), None).await.unwrap();
+        emitter.emit(reasoning(""), None).await.unwrap();
+
+        let limited = {
+            let emitter = Arc::clone(&emitter);
+            tokio::spawn(async move { emitter.emit(reasoning(""), None).await })
+        };
+        yield_now().await;
+        yield_now().await;
+        assert!(
+            !limited.is_finished(),
+            "the third emit must wait for capacity"
+        );
+
+        gate.send(()).unwrap();
+        limited.await.unwrap().unwrap();
+        emitter.close_and_drain().await.unwrap();
+        assert_eq!(recorder.events(), vec![message("A"), reasoning("")]);
+    }
 }

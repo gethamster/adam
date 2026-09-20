@@ -462,3 +462,1343 @@ fn split_messages_for_compaction(
     }
     (messages[..split].to_vec(), messages[split..].to_vec())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use adam_compiler::manifest::CompiledRuntimeModelReference;
+    use adam_definitions::BoxFuture;
+    use adam_definitions::agent::ModelRouting;
+    use adam_model::{
+        FinishReason, GenerateResult, GeneratedPart, LanguageModel, MockModel, ModelResult,
+        ModelStream,
+    };
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, JsonValue, ToolResultContentPart,
+        ToolResultOutput, UserMessageKind,
+    };
+    use indexmap::IndexMap;
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use crate::compaction_prompt::COMPACTION_CHECKPOINT_MARKER;
+    use crate::messages::create_framework_user_message;
+    use crate::token_estimate::estimate_tokens;
+
+    const ROOMY: u64 = 100_000;
+
+    fn config() -> CompactionConfig {
+        CompactionConfig {
+            recent_window_size: 2,
+            threshold: 100,
+            ..Default::default()
+        }
+    }
+
+    fn user(text: impl Into<String>) -> ModelMessage {
+        ModelMessage::user_text(text)
+    }
+
+    fn assistant(text: impl Into<String>) -> ModelMessage {
+        ModelMessage::assistant_text(text)
+    }
+
+    fn compaction_marker(text: &str) -> ModelMessage {
+        create_framework_user_message(UserMessageKind::ContextCompaction, text)
+    }
+
+    fn checkpoint_head(text: &str) -> Vec<ModelMessage> {
+        vec![
+            compaction_marker(COMPACTION_CHECKPOINT_MARKER),
+            assistant(text),
+        ]
+    }
+
+    /// An assistant tool-call message and its paired tool-result message.
+    fn tool_exchange(
+        call_id: &str,
+        payload_chars: usize,
+        prose: Option<&str>,
+    ) -> [ModelMessage; 2] {
+        let mut parts: Vec<AssistantContentPart> = Vec::new();
+        if let Some(prose) = prose {
+            parts.push(AssistantContentPart::Text {
+                text: prose.to_string(),
+                provider_options: None,
+            });
+        }
+        parts.push(AssistantContentPart::ToolCall {
+            tool_call_id: call_id.to_string(),
+            tool_name: "grep".into(),
+            input: json!({"pattern": "todo"}),
+            provider_executed: None,
+            provider_options: None,
+        });
+        [
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(parts),
+                provider_options: None,
+            },
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: call_id.to_string(),
+                    tool_name: "grep".into(),
+                    output: ToolResultOutput::Json {
+                        value: json!({"content": "x".repeat(payload_chars)}),
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            },
+        ]
+    }
+
+    fn message_text(message: &ModelMessage) -> String {
+        serde_json::to_string(message).unwrap_or_default()
+    }
+
+    fn expect_well_formed_compaction(result: &[ModelMessage], threshold: u64) {
+        let mut seen_call_ids: std::collections::HashSet<String> = Default::default();
+        for message in result {
+            match message {
+                ModelMessage::Assistant {
+                    content: AssistantMessageContent::Parts(parts),
+                    ..
+                } => {
+                    for part in parts {
+                        match part {
+                            AssistantContentPart::ToolCall { tool_call_id, .. } => {
+                                seen_call_ids.insert(tool_call_id.clone());
+                            }
+                            AssistantContentPart::ToolResult { tool_call_id, .. } => {
+                                assert!(
+                                    seen_call_ids.contains(tool_call_id),
+                                    "orphaned tool_result"
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ModelMessage::Tool { content, .. } => {
+                    for part in content {
+                        if let ToolContentPart::ToolResult { tool_call_id, .. } = part {
+                            assert!(seen_call_ids.contains(tool_call_id), "orphaned tool_result");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_ne!(
+            result.last().map(ModelMessage::role),
+            Some("assistant"),
+            "history must not trail on assistant content"
+        );
+        if result.len() > 2 {
+            assert!(estimate_tokens(result) <= threshold as f64);
+        }
+    }
+
+    /// A model that records every request and answers with fixed text.
+    struct RecordingModel {
+        requests: Arc<Mutex<Vec<adam_model::ModelRequest>>>,
+        text: String,
+        finish_reason: FinishReason,
+    }
+
+    impl RecordingModel {
+        fn new(text: &str) -> (Arc<Self>, Arc<Mutex<Vec<adam_model::ModelRequest>>>) {
+            Self::with_finish_reason(text, FinishReason::Stop)
+        }
+        fn with_finish_reason(
+            text: &str,
+            finish_reason: FinishReason,
+        ) -> (Arc<Self>, Arc<Mutex<Vec<adam_model::ModelRequest>>>) {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let model = Arc::new(RecordingModel {
+                requests: requests.clone(),
+                text: text.to_string(),
+                finish_reason,
+            });
+            (model, requests)
+        }
+    }
+
+    impl LanguageModel for RecordingModel {
+        fn provider(&self) -> &str {
+            "eve-mock"
+        }
+        fn model_id(&self) -> &str {
+            "recording"
+        }
+        fn stream(&self, _request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+            unimplemented!("compaction only calls generate")
+        }
+        fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<GenerateResult>> {
+            self.requests.lock().push(request);
+            let text = self.text.clone();
+            let finish_reason = self.finish_reason;
+            Box::pin(async move {
+                Ok(GenerateResult {
+                    content: vec![GeneratedPart::Text { text }],
+                    finish_reason: Some(finish_reason),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    /// Counts summarization calls while answering with `summary`.
+    fn summarizer(summary: &str) -> (SharedModel, Arc<Mutex<Vec<String>>>) {
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = prompts.clone();
+        let summary = summary.to_string();
+        let model = MockModel::respond(move |request| {
+            sink.lock().push(
+                request
+                    .messages
+                    .iter()
+                    .map(|message| message.text.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            summary.clone()
+        });
+        (Arc::new(model) as SharedModel, prompts)
+    }
+
+    struct Compacted {
+        result: Vec<ModelMessage>,
+        prompts: Vec<String>,
+    }
+
+    async fn compact(
+        messages: &[ModelMessage],
+        config: &CompactionConfig,
+        summary: &str,
+    ) -> Compacted {
+        let (model, prompts) = summarizer(summary);
+        let result = compact_messages(
+            messages,
+            &model,
+            config,
+            None,
+            BTreeMap::new(),
+            None,
+            false,
+            None,
+        )
+        .await
+        .expect("compacted");
+        expect_well_formed_compaction(&result, config.threshold);
+        let prompts = prompts.lock().clone();
+        Compacted { result, prompts }
+    }
+
+    fn compaction_config(
+        recent_window_size: usize,
+        threshold: u64,
+        last_known_input_tokens: Option<u64>,
+        last_known_prompt_message_count: Option<usize>,
+    ) -> CompactionConfig {
+        CompactionConfig {
+            last_known_input_tokens,
+            last_known_prompt_message_count,
+            recent_window_size,
+            threshold,
+            threshold_percent: None,
+        }
+    }
+
+    fn envelope_tokens() -> f64 {
+        compaction_prompt_overhead_tokens()
+    }
+
+    fn heuristics_forbidden() -> u64 {
+        envelope_tokens().floor() as u64
+    }
+
+    // --- estimateTokens ---
+
+    #[test]
+    fn estimates_based_on_serialized_character_length() {
+        let messages = vec![user("a".repeat(400))];
+        // JSON.stringify wraps the payload with struct chars; the estimate is serialized-length
+        // / 4. The exact value matters less than the rough relationship to raw content length.
+        assert!(estimate_tokens(&messages) >= 100.0);
+        assert!(estimate_tokens(&messages) < 120.0);
+    }
+
+    #[test]
+    fn treats_structured_payloads_as_denser_than_plain_text_of_similar_size() {
+        let text = "a".repeat(400);
+        let plain = vec![user(text.clone())];
+        let structured = vec![ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolResult {
+                tool_call_id: "call-1".into(),
+                tool_name: "search".into(),
+                output: ToolResultOutput::Json {
+                    value: json!({"value": text}),
+                },
+                provider_options: None,
+            }],
+            provider_options: None,
+        }];
+        assert!(estimate_tokens(&structured) > estimate_tokens(&plain));
+    }
+
+    #[test]
+    fn counts_structured_tool_result_payloads_when_they_grow() {
+        let make = |value: String| {
+            vec![ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "search".into(),
+                    output: ToolResultOutput::Json {
+                        value: json!({ "value": value }),
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }]
+        };
+        assert!(estimate_tokens(&make("a".repeat(400))) > estimate_tokens(&make("a".into())));
+    }
+
+    #[test]
+    fn counts_all_content_parts_including_reasoning() {
+        // The simplified estimator uses serialized length / 4 with no type-specific skipping.
+        let base = vec![ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                tool_call_id: "call-1".into(),
+                tool_name: "search".into(),
+                input: json!({"query": "debug logs"}),
+                provider_executed: None,
+                provider_options: None,
+            }]),
+            provider_options: None,
+        }];
+        let mut with_reasoning = base.clone();
+        with_reasoning.push(ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![AssistantContentPart::Reasoning {
+                text: "chain of thought".into(),
+                provider_options: None,
+            }]),
+            provider_options: None,
+        });
+        assert!(estimate_tokens(&base) > 0.0);
+        assert!(estimate_tokens(&with_reasoning) > estimate_tokens(&base));
+    }
+
+    // --- getInputTokenCount ---
+
+    #[test]
+    fn prefers_the_last_known_exact_token_count_when_available() {
+        let messages = vec![user("a".repeat(400))];
+        let result = get_input_token_count(
+            &messages,
+            &compaction_config(2, 100, Some(42), Some(1)),
+            0.0,
+            0.0,
+        );
+        // No appended messages — the tail is empty and the exact prior count dominates.
+        assert!(result >= 42.0);
+        assert!(result < 43.0);
+    }
+
+    #[test]
+    fn adds_appended_message_estimates_on_top_of_the_last_exact_prompt_count() {
+        let messages = vec![user("a".repeat(400)), assistant("b".repeat(80))];
+        let result = get_input_token_count(
+            &messages,
+            &compaction_config(2, 100, Some(42), Some(1)),
+            0.0,
+            0.0,
+        );
+        assert!(result > 42.0 + 20.0);
+        assert!(result < 42.0 + 40.0);
+    }
+
+    #[test]
+    fn counts_only_positive_envelope_growth_above_the_previous_provider_usage() {
+        let messages = vec![user("unchanged")];
+        let measured = compaction_config(2, 100, Some(8_000), Some(1));
+        let empty: Vec<ModelMessage> = Vec::new();
+        let stable = get_input_token_count(&messages, &measured, 3_000.0, 3_000.0);
+        assert_eq!(stable, 8_000.0 + estimate_tokens(&empty));
+        assert_eq!(
+            get_input_token_count(&messages, &measured, 5_000.0, 3_000.0),
+            stable + 2_000.0
+        );
+        assert_eq!(
+            get_input_token_count(&messages, &measured, 1_000.0, 3_000.0),
+            stable
+        );
+    }
+
+    #[test]
+    fn includes_the_full_envelope_when_provider_usage_cannot_describe_the_current_history() {
+        let messages = vec![user("replacement")];
+        assert_eq!(
+            get_input_token_count(&messages, &config(), 3_000.0, 0.0),
+            estimate_tokens(&messages) + 3_000.0
+        );
+        assert_eq!(
+            get_input_token_count(
+                &messages,
+                &compaction_config(2, 100, Some(8_000), Some(5)),
+                3_000.0,
+                0.0
+            ),
+            estimate_tokens(&messages) + 3_000.0
+        );
+    }
+
+    // --- shouldCompact ---
+
+    #[test]
+    fn returns_false_when_under_threshold() {
+        let messages = vec![user("short")];
+        assert!(!should_compact(
+            &messages,
+            &compaction_config(2, 1_000, None, None),
+            0.0,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn returns_true_when_over_threshold() {
+        let messages = vec![user("a".repeat(500))];
+        assert!(should_compact(&messages, &config(), 0.0, 0.0));
+    }
+
+    #[test]
+    fn uses_the_fixed_prompt_envelope_in_threshold_accounting() {
+        let messages = vec![user("Continue the investigation.")];
+        let compaction = compaction_config(2, 1_000, Some(200), Some(messages.len()));
+        let active = get_input_token_count(&messages, &compaction, 0.0, 0.0);
+        // adam's threshold is an integer token count, so the exact boundary is its ceiling.
+        let boundary = (active + envelope_tokens()).ceil() as u64;
+
+        assert!(!should_compact(
+            &messages,
+            &CompactionConfig {
+                threshold: boundary,
+                ..compaction.clone()
+            },
+            0.0,
+            0.0
+        ));
+        assert!(should_compact(
+            &messages,
+            &CompactionConfig {
+                threshold: boundary - 1,
+                ..compaction
+            },
+            0.0,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn does_not_compact_an_empty_history_based_on_prompt_overhead_alone() {
+        assert!(!should_compact(
+            &[],
+            &compaction_config(2, 0, None, None),
+            0.0,
+            0.0
+        ));
+    }
+
+    // --- resolveCompactionModel ---
+
+    fn model_reference(
+        id: &str,
+        provider_options: Option<IndexMap<String, JsonObject>>,
+    ) -> RuntimeModelReference {
+        RuntimeModelReference {
+            model: CompiledRuntimeModelReference {
+                id: id.into(),
+                routing: ModelRouting::Gateway {
+                    target: "test".into(),
+                    byok: None,
+                },
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options,
+                source: None,
+            },
+            reasoning: None,
+        }
+    }
+
+    fn provider_options(namespace: &str, value: JsonValue) -> IndexMap<String, JsonObject> {
+        IndexMap::from([(
+            namespace.to_string(),
+            value.as_object().cloned().expect("object"),
+        )])
+    }
+
+    #[tokio::test]
+    async fn reuses_the_active_model_when_compaction_uses_the_same_reference() {
+        let model: SharedModel = Arc::new(MockModel::text("unused"));
+        let calls: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let sink = calls.clone();
+        let resolve_model: ResolveModelFn = Arc::new(move |_reference, _instance| {
+            *sink.lock() += 1;
+            Box::pin(async { Ok(Arc::new(MockModel::text("other")) as SharedModel) })
+        });
+        let reference = model_reference(
+            "main",
+            Some(provider_options(
+                "openai",
+                json!({"reasoning": {"effort": "low"}}),
+            )),
+        );
+
+        let result = resolve_compaction_model(None, &model, &reference, &resolve_model)
+            .await
+            .expect("resolved");
+
+        assert!(Arc::ptr_eq(&result.model, &model));
+        assert_eq!(
+            result.provider_options,
+            json!({"openai": {"reasoning": {"effort": "low"}}})
+                .as_object()
+                .cloned()
+        );
+        assert_eq!(*calls.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn resolves_the_authored_compaction_model_when_configured() {
+        let model: SharedModel = Arc::new(MockModel::text("main"));
+        let summary_model: SharedModel = Arc::new(MockModel::text("summary"));
+        let requested: Arc<Mutex<Vec<RuntimeModelReference>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = requested.clone();
+        let returned = summary_model.clone();
+        let resolve_model: ResolveModelFn = Arc::new(move |reference, _instance| {
+            sink.lock().push(reference);
+            let returned = returned.clone();
+            Box::pin(async move { Ok(returned) })
+        });
+        let compaction_reference = model_reference(
+            "summary",
+            Some(provider_options(
+                "anthropic",
+                json!({"thinking": {"budget_tokens": 128}}),
+            )),
+        );
+
+        let result = resolve_compaction_model(
+            Some(&compaction_reference),
+            &model,
+            &model_reference("main", None),
+            &resolve_model,
+        )
+        .await
+        .expect("resolved");
+
+        assert!(Arc::ptr_eq(&result.model, &summary_model));
+        assert_eq!(
+            result.provider_options,
+            json!({"anthropic": {"thinking": {"budget_tokens": 128}}})
+                .as_object()
+                .cloned()
+        );
+        assert_eq!(requested.lock().as_slice(), &[compaction_reference]);
+    }
+
+    // --- compactMessages: tool-result cap heuristic ---
+
+    async fn summarizes_provider_measured_pressure(with_tool_output: bool) {
+        let mut messages = checkpoint_head("Previous investigation checkpoint.");
+        messages.push(user("Dense multilingual context ".repeat(30)));
+        if with_tool_output {
+            messages.extend(tool_exchange("call-0", 4_000, None));
+        } else {
+            messages.push(assistant("Evidence recorded."));
+        }
+        messages.push(user("Continue the investigation."));
+        let measured = compaction_config(1, 20_000, Some(30_000), Some(messages.len() - 1));
+        assert!(should_compact(&messages, &measured, 0.0, 0.0));
+        assert!(estimate_tokens(&messages) + envelope_tokens() < measured.threshold as f64);
+
+        let compacted = compact(&messages, &measured, "checkpoint text").await;
+
+        assert_eq!(compacted.prompts.len(), 1);
+        assert_eq!(compacted.result[1], assistant("checkpoint text"));
+        assert_eq!(compacted.result.last(), messages.last());
+        assert_eq!(compacted.result.len(), 3);
+        assert!(!should_compact(
+            &compacted.result,
+            &compaction_config(1, 20_000, None, None),
+            0.0,
+            0.0
+        ));
+    }
+
+    #[tokio::test]
+    async fn summarizes_provider_measured_pressure_when_capping_is_insufficient_without_tool_output()
+     {
+        summarizes_provider_measured_pressure(false).await;
+    }
+
+    #[tokio::test]
+    async fn summarizes_provider_measured_pressure_when_capping_is_insufficient_with_tool_output() {
+        summarizes_provider_measured_pressure(true).await;
+    }
+
+    #[tokio::test]
+    async fn accepts_capping_that_frees_enough_space_against_the_measured_input_count() {
+        let mut messages = vec![user("Investigate.")];
+        messages.extend(tool_exchange("large", 100_000, None));
+        messages.push(user("Continue."));
+        let measured = compaction_config(1, 20_000, Some(30_000), Some(messages.len()));
+        assert!(should_compact(&messages, &measured, 0.0, 0.0));
+
+        let compacted = compact(&messages, &measured, "checkpoint text").await;
+
+        assert!(compacted.prompts.is_empty());
+        assert_eq!(compacted.result.len(), messages.len());
+        assert!(
+            serde_json::to_string(&compacted.result)
+                .unwrap()
+                .contains("Truncated by eve")
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_unusable_prompt_counts_when_evaluating_capping() {
+        for prompt_count in [None, Some(100)] {
+            let mut messages = vec![user("Investigate.")];
+            messages.extend(tool_exchange("large", 4_000, None));
+            messages.push(user("Continue."));
+            let compacted = compact(
+                &messages,
+                &compaction_config(1, 20_000, Some(30_000), prompt_count),
+                "checkpoint text",
+            )
+            .await;
+            assert!(compacted.prompts.is_empty(), "{prompt_count:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn credits_removed_history_against_an_explicit_history_only_token_floor() {
+        let [call, result_message] = tool_exchange("large", 40_000, None);
+        let messages = vec![user("investigate"), call, result_message, user("continue")];
+        let (model, prompts) = summarizer("summary");
+        let result = compact_messages(
+            &messages,
+            &model,
+            &compaction_config(1, 10_000, None, None),
+            None,
+            BTreeMap::new(),
+            None,
+            false,
+            Some(15_000.0),
+        )
+        .await
+        .expect("compacted");
+
+        assert!(prompts.lock().is_empty());
+        assert!(estimate_tokens(&result) < 2_000.0);
+        assert_eq!(
+            result.iter().map(ModelMessage::role).collect::<Vec<_>>(),
+            messages.iter().map(ModelMessage::role).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn summarizes_when_a_no_op_cannot_satisfy_the_explicit_history_only_token_floor() {
+        let (model, prompts) = summarizer("summary");
+        compact_messages(
+            &[user("earlier"), assistant("reply"), user("continue")],
+            &model,
+            &compaction_config(0, 2_000, None, None),
+            None,
+            BTreeMap::new(),
+            None,
+            false,
+            Some(8_000.0),
+        )
+        .await
+        .expect("compacted");
+
+        assert_eq!(prompts.lock().len(), 1);
+    }
+
+    fn tool_result_text(message: &ModelMessage) -> String {
+        let ModelMessage::Tool { content, .. } = message else {
+            panic!("expected a tool message");
+        };
+        let ToolContentPart::ToolResult { output, .. } = &content[0] else {
+            panic!("expected a tool result");
+        };
+        match output {
+            ToolResultOutput::Text { value } | ToolResultOutput::ErrorText { value } => {
+                value.clone()
+            }
+            other => serde_json::to_string(other).unwrap_or_default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn caps_oversized_older_tool_results_in_place_without_calling_the_summarizer() {
+        let [call, result_message] = tool_exchange("call-0", 4_000, Some("Searching first."));
+        let messages = vec![
+            user("investigate the bug"),
+            call.clone(),
+            result_message,
+            user("what did you find?"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        // Structure survives untouched: the assistant message keeps its prose and its tool-call
+        // part, and the result stays a tool message.
+        assert_eq!(compacted.result[0], user("investigate the bug"));
+        assert_eq!(compacted.result[1], call);
+        let value = tool_result_text(&compacted.result[2]);
+        // Annotation leads; a real content prefix follows; the 4k bulk is gone.
+        assert!(value.contains("Truncated by eve"));
+        assert!(value.contains("xxx"));
+        assert!(value.len() < 2_400);
+        assert_eq!(compacted.result.last(), Some(&user("what did you find?")));
+        assert!(!should_compact(
+            &compacted.result,
+            &compaction_config(1, ROOMY, None, None),
+            0.0,
+            0.0
+        ));
+    }
+
+    #[tokio::test]
+    async fn does_not_split_a_utf16_surrogate_pair_when_capping_tool_results() {
+        // Serializing this output places 📥's high surrogate at index 1999 of the 2000-unit
+        // TRANSCRIPT_PAYLOAD_LIMIT cut.
+        let content = format!("{}📥{}", "x".repeat(1964), "y".repeat(500));
+        let call = ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                tool_call_id: "call-0".into(),
+                tool_name: "grep".into(),
+                input: json!({}),
+                provider_executed: None,
+                provider_options: None,
+            }]),
+            provider_options: None,
+        };
+        let result_message = ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolResult {
+                tool_call_id: "call-0".into(),
+                tool_name: "grep".into(),
+                output: ToolResultOutput::Json {
+                    value: json!({ "content": content }),
+                },
+                provider_options: None,
+            }],
+            provider_options: None,
+        };
+        let messages = vec![
+            user("investigate"),
+            call,
+            result_message,
+            user("what did you find?"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        let value = tool_result_text(&compacted.result[2]);
+        assert!(value.contains("Truncated by eve"));
+        // Rust strings are always well formed; the cut must not have kept the emoji either.
+        assert!(!value.contains('📥'));
+        assert!(value.contains(&"x".repeat(1964)));
+    }
+
+    #[tokio::test]
+    async fn stubs_content_output_file_parts_instead_of_truncating_into_their_payloads() {
+        let base64 = "iVBORw0KGgo".repeat(500);
+        let messages = vec![
+            user("render the chart"),
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                    tool_call_id: "call-0".into(),
+                    tool_name: "render_chart".into(),
+                    input: json!({}),
+                    provider_executed: None,
+                    provider_options: None,
+                }]),
+                provider_options: None,
+            },
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call-0".into(),
+                    tool_name: "render_chart".into(),
+                    output: ToolResultOutput::Content {
+                        value: vec![
+                            ToolResultContentPart::Text {
+                                text: "Chart summary: revenue up.".into(),
+                            },
+                            ToolResultContentPart::FileData {
+                                data: base64,
+                                filename: Some("chart.png".into()),
+                                media_type: "image/png".into(),
+                            },
+                        ],
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            },
+            user("what does it show?"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        let ModelMessage::Tool { content, .. } = &compacted.result[2] else {
+            panic!("expected a tool message");
+        };
+        let ToolContentPart::ToolResult { output, .. } = &content[0] else {
+            panic!("expected a tool result");
+        };
+        // Stubbing the file part is enough to fit: the output stays a structured content output,
+        // the sibling text survives whole, and no payload bytes remain.
+        assert_eq!(
+            output,
+            &ToolResultOutput::Content {
+                value: vec![
+                    ToolResultContentPart::Text {
+                        text: "Chart summary: revenue up.".into(),
+                    },
+                    ToolResultContentPart::Text {
+                        text: "Attached file chart.png (image/png)".into(),
+                    },
+                ],
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_the_annotated_text_cap_when_a_content_output_is_oversized_after_stubbing()
+     {
+        let long_text = "finding line ".repeat(500);
+        let messages = vec![
+            user("inspect everything"),
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                    tool_call_id: "call-0".into(),
+                    tool_name: "render_chart".into(),
+                    input: json!({}),
+                    provider_executed: None,
+                    provider_options: None,
+                }]),
+                provider_options: None,
+            },
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call-0".into(),
+                    tool_name: "render_chart".into(),
+                    output: ToolResultOutput::Content {
+                        value: vec![
+                            ToolResultContentPart::Text { text: long_text },
+                            ToolResultContentPart::FileData {
+                                data: "iVBORw0KGgo".repeat(500),
+                                filename: None,
+                                media_type: "image/png".into(),
+                            },
+                        ],
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            },
+            user("what did you find?"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        let value = tool_result_text(&compacted.result[2]);
+        // The prefix cap now truncates stubbed content — readable text — never raw payload bytes.
+        assert!(value.contains("Truncated by eve"));
+        assert!(value.contains("finding line"));
+        assert!(!value.contains("iVBORw0KGgo"));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_recent_tail_verbatim_tool_results_included() {
+        let [older_call, older_result] = tool_exchange("call-0", 4_000, None);
+        let [recent_call, recent_result] = tool_exchange("call-1", 50, None);
+        let messages = vec![
+            user("older question"),
+            older_call,
+            older_result,
+            user("do the thing"),
+            recent_call.clone(),
+            recent_result.clone(),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(3, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        // A tool-ending tail gets no "Continue." guard, so the exchange is last.
+        assert_eq!(
+            &compacted.result[compacted.result.len() - 2..],
+            &[recent_call, recent_result]
+        );
+    }
+
+    #[tokio::test]
+    async fn retains_the_prior_checkpoint_pair_so_chaining_survives_cap_only_cycles() {
+        let [call, result_message] = tool_exchange("call-0", 4_000, None);
+        let mut messages = checkpoint_head("Previous checkpoint");
+        messages.push(user("new evidence"));
+        messages.push(call);
+        messages.push(result_message);
+        messages.push(user("recent question"));
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        assert_eq!(
+            compacted.result[0],
+            compaction_marker(COMPACTION_CHECKPOINT_MARKER)
+        );
+        assert_eq!(compacted.result[1], assistant("Previous checkpoint"));
+    }
+
+    #[tokio::test]
+    async fn keeps_a_tool_result_paired_with_its_call_when_the_window_would_split_them() {
+        let [call, result_message] = tool_exchange("call-1", 40, None);
+        // recentWindowSize 2 splits between call and result; the snap pulls the result into the
+        // older region, and capping leaves both untouched.
+        let messages = vec![
+            user("old context"),
+            call.clone(),
+            result_message.clone(),
+            user("next question"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(2, ROOMY, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(compacted.prompts.is_empty());
+        let call_index = compacted.result.iter().position(|m| *m == call);
+        let result_index = compacted.result.iter().position(|m| *m == result_message);
+        assert!(call_index.is_some());
+        assert!(result_index.is_some());
+        assert!(call_index < result_index);
+    }
+
+    // --- compactMessages: forced summary ---
+
+    #[tokio::test]
+    async fn rejects_a_blank_checkpoint_without_replacing_history() {
+        for text in ["", " \n\t"] {
+            let (model, _requests) =
+                RecordingModel::with_finish_reason(text, FinishReason::ContentFilter);
+            let messages = vec![
+                user("Keep the original request."),
+                assistant("Work is in progress."),
+                user("A background task completed."),
+            ];
+            let original = messages.clone();
+            let error = compact_messages(
+                &messages,
+                &(model as SharedModel),
+                &compaction_config(10, ROOMY, None, None),
+                None,
+                BTreeMap::new(),
+                None,
+                true,
+                None,
+            )
+            .await
+            .expect_err("a blank checkpoint is rejected");
+
+            assert_eq!(
+                error.to_string(),
+                "The compaction model returned an empty summary. Finish reason: content-filter."
+            );
+            assert_eq!(messages, original);
+        }
+    }
+
+    #[tokio::test]
+    async fn summarizes_the_full_conversation_even_when_it_is_already_under_the_threshold() {
+        let (model, prompts) = summarizer("forced checkpoint");
+        let result = compact_messages(
+            &[user("old message"), assistant("old reply")],
+            &model,
+            &compaction_config(10, ROOMY, None, None),
+            None,
+            BTreeMap::new(),
+            None,
+            true,
+            None,
+        )
+        .await
+        .expect("compacted");
+
+        assert_eq!(prompts.lock().len(), 1);
+        assert!(result.contains(&assistant("forced checkpoint")));
+    }
+
+    // --- compactMessages: summarization fallback ---
+
+    #[tokio::test]
+    async fn summarizes_when_capping_cannot_free_enough_space() {
+        // All bulk is conversational prose — capping removes nothing — and the threshold sits
+        // below the prompt envelope, so no heuristic can be accepted regardless.
+        let messages = vec![
+            user("old context to fold away"),
+            assistant("old reply"),
+            user("continue"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, heuristics_forbidden(), None, None),
+            "Distilled story",
+        )
+        .await;
+
+        assert_eq!(compacted.prompts.len(), 1);
+        assert!(compacted.prompts[0].contains("old context to fold away"));
+        assert_eq!(
+            compacted.result[0],
+            compaction_marker(COMPACTION_CHECKPOINT_MARKER)
+        );
+        assert_eq!(compacted.result[1], assistant("Distilled story"));
+        assert!(
+            !compacted
+                .result
+                .iter()
+                .any(|m| message_text(m).contains("old context to fold away"))
+        );
+    }
+
+    #[tokio::test]
+    async fn feeds_the_previous_checkpoint_to_the_summarizer_untruncated_and_replaces_it() {
+        let marker_past_280 = "CRITICAL_STATE_AFTER_280_CHARACTERS";
+        let previous_checkpoint = format!("{}{marker_past_280}", "completed work ".repeat(24));
+        let mut messages = checkpoint_head(&previous_checkpoint);
+        messages.push(user("new evidence"));
+        messages.push(assistant("latest response"));
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(4, heuristics_forbidden(), None, None),
+            "Updated checkpoint",
+        )
+        .await;
+
+        assert!(compacted.prompts[0].contains(&previous_checkpoint));
+        assert!(compacted.prompts[0].contains(marker_past_280));
+        assert_eq!(
+            compacted
+                .result
+                .iter()
+                .filter(|m| **m == assistant(previous_checkpoint.clone()))
+                .count(),
+            0
+        );
+        assert_eq!(
+            compacted
+                .result
+                .iter()
+                .filter(|m| **m == assistant("Updated checkpoint"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_the_recent_window_verbatim_after_summarizing_when_it_fits() {
+        // Prose bulk forces summarization; the threshold has room for the tail.
+        let old_prose = user("investigation notes ".repeat(2_000));
+        let [recent_call, recent_result] = tool_exchange("call-1", 100, None);
+        let messages = vec![
+            old_prose,
+            assistant("done reading"),
+            recent_call.clone(),
+            recent_result.clone(),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(2, 5_000, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert_eq!(compacted.prompts.len(), 1);
+        assert_eq!(&compacted.result[2..4], &[recent_call, recent_result]);
+    }
+
+    #[tokio::test]
+    async fn replays_a_folded_away_task_when_recent_tool_results_survive() {
+        let task = user("Keep the original request and its final task sentinel.");
+        let [call, result_message] = tool_exchange("call-1", 100, None);
+        let messages = vec![
+            user("old notes ".repeat(4_000)),
+            task.clone(),
+            call.clone(),
+            result_message.clone(),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(2, 2_048, None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert!(!compacted.prompts.is_empty());
+        assert!(compacted.result.contains(&call));
+        assert!(compacted.result.contains(&result_message));
+        assert_eq!(compacted.result.last(), Some(&task));
+    }
+
+    #[tokio::test]
+    async fn makes_room_for_the_original_task_before_keeping_a_large_tool_result_tail() {
+        let task = user("Keep these requirements. ".repeat(25));
+        let [call, result_message] = tool_exchange("call-1", 600, None);
+        let summary = "s".repeat(2_800);
+        let head = checkpoint_head(&summary);
+        let mut head_with_task = head.clone();
+        head_with_task.push(task.clone());
+        let mut head_with_tail = head;
+        head_with_tail.extend([call.clone(), result_message.clone(), task.clone()]);
+        let threshold =
+            ((estimate_tokens(&head_with_task) + estimate_tokens(&head_with_tail)) / 2.0).floor();
+
+        let compacted = compact(
+            &[
+                user("old notes ".repeat(4_000)),
+                task.clone(),
+                call,
+                result_message,
+            ],
+            &compaction_config(2, threshold as u64, None, None),
+            &summary,
+        )
+        .await;
+
+        assert_eq!(compacted.result.last(), Some(&task));
+        assert!(estimate_tokens(&compacted.result) <= threshold);
+    }
+
+    #[tokio::test]
+    async fn strips_tool_activity_from_the_tail_when_verbatim_does_not_fit_but_text_does() {
+        let old_prose = user("investigation notes ".repeat(2_000));
+        let [recent_call, recent_result] =
+            tool_exchange("call-1", 1_400, Some("Running the tool."));
+        let tail = vec![user("do the thing"), recent_call, recent_result];
+        let mut messages = vec![old_prose];
+        messages.extend(tail.clone());
+
+        // Derive a threshold between the stripped and verbatim tail sizes so the regime is
+        // explicit rather than encoded in magic numbers.
+        let summary = "s".repeat(2_400);
+        let summary_head = checkpoint_head(&summary);
+        let mut verbatim = summary_head.clone();
+        verbatim.extend(tail);
+        let verbatim_size = estimate_tokens(&verbatim);
+        let mut stripped = summary_head;
+        stripped.extend([user("do the thing"), assistant("Running the tool.")]);
+        let stripped_size = estimate_tokens(&stripped);
+        let threshold = ((verbatim_size + stripped_size) / 2.0).floor();
+        assert!(stripped_size < threshold);
+        assert!(verbatim_size > threshold);
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(3, threshold as u64, None, None),
+            &summary,
+        )
+        .await;
+
+        assert_eq!(compacted.prompts.len(), 1);
+        assert!(compacted.result.contains(&user("do the thing")));
+        assert!(compacted.result.contains(&assistant("Running the tool.")));
+        assert!(!compacted.result.iter().any(|m| m.role() == "tool"));
+    }
+
+    #[tokio::test]
+    async fn folds_everything_into_the_summary_when_even_the_stripped_tail_cannot_fit() {
+        let [call, result_message] = tool_exchange("call-1", 2_000, None);
+        let messages = vec![user("Find the relevant rows."), call, result_message];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(10, heuristics_forbidden(), None, None),
+            "Summary of the large SQL result",
+        )
+        .await;
+
+        // The folded-away user prompt is replayed as the live turn, so the model resumes against
+        // its actual instruction rather than a bare "Continue.".
+        assert_eq!(
+            compacted.result,
+            vec![
+                compaction_marker(COMPACTION_CHECKPOINT_MARKER),
+                assistant("Summary of the large SQL result"),
+                user("Find the relevant rows."),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replays_the_folded_away_user_prompt_when_the_tail_would_trail_on_assistant_content() {
+        let messages = vec![
+            user("please fix the flaky test"),
+            assistant("working on it"),
+            assistant("still going"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, heuristics_forbidden(), None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert_eq!(
+            compacted.result.last(),
+            Some(&user("please fix the flaky test"))
+        );
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_a_framework_continuation_when_the_real_user_prompt_survives_in_the_tail()
+    {
+        let messages = vec![
+            user("old context"),
+            user("latest question"),
+            assistant("answering"),
+        ];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(2, heuristics_forbidden(), None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        // "latest question" is already in the kept tail — replaying it would ask the model to
+        // answer again instead of continuing.
+        assert_eq!(
+            compacted.result.last(),
+            Some(&create_framework_user_message(
+                UserMessageKind::ExecutionContinuation,
+                "Continue."
+            ))
+        );
+        assert_eq!(
+            compacted
+                .result
+                .iter()
+                .filter(|m| **m == user("latest question"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_append_any_resumption_when_the_tail_already_ends_on_a_user_turn() {
+        let messages = vec![user("old"), assistant("old reply"), user("latest question")];
+
+        let compacted = compact(
+            &messages,
+            &compaction_config(1, heuristics_forbidden(), None, None),
+            "checkpoint text",
+        )
+        .await;
+
+        assert_eq!(compacted.result.last(), Some(&user("latest question")));
+        assert!(
+            !compacted
+                .result
+                .iter()
+                .any(|m| message_text(m).contains("Continue."))
+        );
+    }
+
+    #[tokio::test]
+    async fn forwards_model_options_to_the_summarization_call() {
+        let (model, requests) = RecordingModel::new("summary");
+        let messages = vec![
+            user("old message"),
+            assistant("old reply"),
+            user("continue"),
+        ];
+        let options = json!({"anthropic": {"thinking": {"budget_tokens": 128}}})
+            .as_object()
+            .cloned()
+            .expect("object");
+        let headers = BTreeMap::from([("x-title".to_string(), "My Agent".to_string())]);
+        let abort = CancelToken::default();
+
+        compact_messages(
+            &messages,
+            &(model as SharedModel),
+            &compaction_config(1, heuristics_forbidden(), None, None),
+            Some(&options),
+            headers.clone(),
+            Some(&abort),
+            false,
+            None,
+        )
+        .await
+        .expect("compacted");
+
+        let requests = requests.lock();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].provider_options.as_ref(), Some(&options));
+        assert_eq!(requests[0].headers, headers);
+        assert!(requests[0].abort.is_some());
+    }
+}

@@ -1056,3 +1056,347 @@ pub fn merge_system_instructions(instructions: &[SystemMessage]) -> Option<Syste
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Covers `run_model_step`, the inline-execution half of eve's AI SDK `ToolLoopAgent`
+    //! (`harness/model-call.ts` plus the SDK behavior eve relies on in `tool-loop.test.ts`).
+
+    use super::*;
+    use adam_definitions::tool::ToolError;
+    use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
+    use adam_model::types::ToolSpec;
+    use adam_protocol::JsonValue;
+    use futures::StreamExt;
+    use serde_json::json;
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            other => panic!("expected an object, got {other}"),
+        }
+    }
+
+    fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
+        ModelCallSettings {
+            model: Arc::new(model),
+            instructions: Vec::new(),
+            tools,
+            headers: std::collections::BTreeMap::new(),
+            reasoning: None,
+            provider_options: None,
+            max_output_tokens: None,
+            abort: CancelToken::new(),
+            approvals_enabled: false,
+        }
+    }
+
+    fn user(text: &str) -> ModelMessage {
+        ModelMessage::user_text(text)
+    }
+
+    /// Drains the stream and returns (parts, step result).
+    async fn run(
+        settings: ModelCallSettings,
+        messages: Vec<ModelMessage>,
+    ) -> (Vec<HarnessStreamPart>, HarnessResult<HarnessStepResult>) {
+        let (stream, outcome) = run_model_step(settings, messages).into_parts();
+        let parts: Vec<HarnessStreamPart> = stream.collect().await;
+        (parts, outcome.wait().await)
+    }
+
+    fn part_kinds(parts: &[HarnessStreamPart]) -> Vec<&'static str> {
+        parts
+            .iter()
+            .map(|part| match part {
+                HarnessStreamPart::ReasoningDelta { .. } => "reasoning-delta",
+                HarnessStreamPart::TextDelta { .. } => "text-delta",
+                HarnessStreamPart::ToolInputStart { .. } => "tool-input-start",
+                HarnessStreamPart::ToolInputDelta { .. } => "tool-input-delta",
+                HarnessStreamPart::ToolInputEnd { .. } => "tool-input-end",
+                HarnessStreamPart::ToolCall(_) => "tool-call",
+                HarnessStreamPart::ToolResult(_) => "tool-result",
+                HarnessStreamPart::ToolError(_) => "tool-error",
+                HarnessStreamPart::FinishStep { .. } => "finish-step",
+                HarnessStreamPart::Error(_) => "error",
+                HarnessStreamPart::Abort { .. } => "abort",
+            })
+            .collect()
+    }
+
+    fn inline_tool(name: &str, output: JsonValue) -> ModelTool {
+        let mut tool = ModelTool::client_side(
+            name,
+            Some("A test tool.".into()),
+            object(json!({ "type": "object" })),
+        );
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let output = output.clone();
+            Box::pin(async move { Ok(NormalizedToolOutcome::Value(output)) })
+        }));
+        tool
+    }
+
+    #[tokio::test]
+    async fn streams_text_and_finishes_with_stop() {
+        let (parts, result) = run(
+            settings(MockModel::text("Hello!"), ModelToolSet::new()),
+            vec![user("Hi")],
+        )
+        .await;
+
+        let result = result.unwrap();
+        assert_eq!(result.text, "Hello!");
+        assert_eq!(result.finish_reason, adam_model::FinishReason::Stop);
+        assert!(result.tool_calls.is_empty());
+        assert_eq!(part_kinds(&parts).last().copied(), Some("finish-step"));
+        let streamed: String = parts
+            .iter()
+            .filter_map(|part| match part {
+                HarnessStreamPart::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, "Hello!");
+        assert_eq!(result.response_messages.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executes_an_inline_tool_call_and_reports_its_result() {
+        let mut tools = ModelToolSet::new();
+        tools.insert("add".into(), inline_tool("add", json!("42")));
+        let model = MockModel::respond(|request| {
+            if request.tool_results.is_empty() {
+                MockModelResponse {
+                    text: Some("Let me add those.".into()),
+                    tool_calls: vec![MockModelToolCall {
+                        name: "add".into(),
+                        input: Some(json!({ "a": 1, "b": 2 })),
+                        id: Some("call-1".into()),
+                    }],
+                    usage: None,
+                }
+            } else {
+                MockModelResponse::from("done")
+            }
+        });
+
+        let (parts, result) = run(settings(model, tools), vec![user("Add 1 and 2")]).await;
+        let result = result.unwrap();
+
+        let kinds = part_kinds(&parts);
+        assert!(kinds.contains(&"tool-call"), "{kinds:?}");
+        assert!(kinds.contains(&"tool-result"), "{kinds:?}");
+        assert_eq!(kinds.last().copied(), Some("finish-step"));
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.tool_calls[0].tool_call_id, "call-1");
+        assert_eq!(result.tool_calls[0].tool_name, "add");
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(result.tool_results[0].output, json!("42"));
+        assert_eq!(result.finish_reason, adam_model::FinishReason::ToolCalls);
+        // The assistant message plus the inline tool message.
+        assert_eq!(result.response_messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn surfaces_a_failing_inline_tool_as_a_tool_error_part() {
+        let mut tools = ModelToolSet::new();
+        let mut failing = ModelTool::client_side(
+            "boom",
+            Some("Always fails.".into()),
+            object(json!({ "type": "object" })),
+        );
+        failing.execute = Some(Arc::new(|_input, _options| {
+            Box::pin(async { Err(ToolError::message("Search failed")) })
+        }));
+        tools.insert("boom".into(), failing);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "boom".into(),
+                input: Some(json!({})),
+                id: Some("call-boom".into()),
+            }],
+            usage: None,
+        });
+
+        let (parts, result) = run(settings(model, tools), vec![user("go")]).await;
+        let result = result.unwrap();
+
+        assert!(part_kinds(&parts).contains(&"tool-error"));
+        assert!(result.tool_results.is_empty());
+        let error = parts
+            .iter()
+            .find_map(|part| match part {
+                HarnessStreamPart::ToolError(error) => Some(error.clone()),
+                _ => None,
+            })
+            .expect("a tool-error part");
+        assert_eq!(error.tool_call_id, "call-boom");
+        assert!(error.error.contains("Search failed"));
+    }
+
+    #[tokio::test]
+    async fn does_not_execute_a_tool_the_approval_gate_parks() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut gated = ModelTool::client_side(
+            "deploy",
+            Some("Deploys.".into()),
+            object(json!({ "type": "object" })),
+        );
+        gated.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(json!("deployed")))
+            })
+        }));
+        gated.approval = Some(Arc::new(|_input, _call_id, _abort| {
+            Box::pin(async { Ok(Some(ApprovalStatus::UserApproval)) })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("deploy".into(), gated);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "deploy".into(),
+                input: Some(json!({ "target": "prod" })),
+                id: Some("call-deploy".into()),
+            }],
+            usage: None,
+        });
+
+        let mut settings = settings(model, tools);
+        settings.approvals_enabled = true;
+        let (parts, result) = run(settings, vec![user("deploy")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "a parked tool must not execute");
+        assert!(part_kinds(&parts).contains(&"tool-call"));
+        assert!(!part_kinds(&parts).contains(&"tool-result"));
+        assert_eq!(result.tool_calls.len(), 1);
+        assert!(result.tool_results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn executes_a_tool_the_approval_gate_approves() {
+        let mut tools = ModelToolSet::new();
+        let mut gated = inline_tool("deploy", json!("deployed"));
+        gated.approval = Some(Arc::new(|_input, _call_id, _abort| {
+            Box::pin(async { Ok(Some(ApprovalStatus::Approved { reason: None })) })
+        }));
+        tools.insert("deploy".into(), gated);
+        let model = MockModel::respond(|request| {
+            if request.tool_results.is_empty() {
+                MockModelResponse {
+                    text: None,
+                    tool_calls: vec![MockModelToolCall {
+                        name: "deploy".into(),
+                        input: Some(json!({ "target": "prod" })),
+                        id: Some("call-deploy".into()),
+                    }],
+                    usage: None,
+                }
+            } else {
+                MockModelResponse::from("done")
+            }
+        });
+
+        let mut settings = settings(model, tools);
+        settings.approvals_enabled = true;
+        let (_parts, result) = run(settings, vec![user("deploy")]).await;
+        let result = result.unwrap();
+
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(result.tool_results[0].output, json!("deployed"));
+    }
+
+    #[tokio::test]
+    async fn marks_a_tool_call_with_non_object_input_invalid_and_skips_execution() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut tool = ModelTool::client_side(
+            "render",
+            Some("Renders.".into()),
+            object(json!({ "type": "object" })),
+        );
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(json!("rendered")))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("render".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "render".into(),
+                input: Some(json!("not an object")),
+                id: Some("call-bad".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("render")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "an invalid call must not execute");
+        assert!(
+            result.invalid_input_tool_call_ids.contains("call-bad"),
+            "{:?}",
+            result.invalid_input_tool_call_ids
+        );
+    }
+
+    #[tokio::test]
+    async fn advertises_the_tool_set_to_the_model_in_order() {
+        let mut tools = ModelToolSet::new();
+        tools.insert("first".into(), inline_tool("first", json!(1)));
+        tools.insert("second".into(), inline_tool("second", json!(2)));
+        let model = MockModel::text("ok");
+        let handle = model.clone();
+
+        let (_parts, result) = run(settings(model, tools), vec![user("hi")]).await;
+        result.unwrap();
+
+        let advertised: Vec<String> = handle.calls()[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        assert_eq!(advertised, vec!["first".to_string(), "second".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn merges_system_instructions_into_one_message() {
+        assert_eq!(merge_system_instructions(&[]), None);
+        let merged = merge_system_instructions(&[
+            adam_model::types::SystemMessage::new("one"),
+            adam_model::types::SystemMessage::new("two"),
+        ])
+        .expect("merged instructions");
+        assert!(merged.content.contains("one"));
+        assert!(merged.content.contains("two"));
+    }
+
+    #[tokio::test]
+    async fn keeps_provider_tools_unexecuted_by_the_harness() {
+        let mut tools = ModelToolSet::new();
+        tools.insert(
+            "web_search".into(),
+            ModelTool::provider(ToolSpec::Provider {
+                name: "web_search".into(),
+                id: "anthropic.web_search_20250305".into(),
+                args: JsonObject::new(),
+                provider_options: None,
+            }),
+        );
+        let model = MockModel::text("ok");
+        let (_parts, result) = run(settings(model, tools), vec![user("hi")]).await;
+        let result = result.unwrap();
+        assert!(result.tool_results.is_empty());
+    }
+}

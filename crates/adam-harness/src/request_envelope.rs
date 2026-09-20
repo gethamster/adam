@@ -68,3 +68,87 @@ pub fn set_request_envelope_tokens(
         Some(tokens) => session.with_state_entry(REQUEST_ENVELOPE_STATE_KEY, json!(tokens)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::JsonObject;
+
+    fn history() -> Vec<ModelMessage> {
+        vec![ModelMessage::user_text("Continue.")]
+    }
+
+    fn object(value: JsonValue) -> JsonObject {
+        value.as_object().cloned().expect("an object")
+    }
+
+    fn estimate(tools: &[ToolSpec]) -> f64 {
+        let history = history();
+        estimate_request_envelope(
+            &history,
+            Some(&SystemMessage::new("System policy.")),
+            &history,
+            tools,
+        )
+    }
+
+    fn function_tool(description: &str) -> ToolSpec {
+        ToolSpec::function(
+            "search",
+            Some("Search.".into()),
+            object(json!({
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": description}},
+            })),
+        )
+    }
+
+    #[test]
+    fn includes_authored_schema_descriptions_without_traversing_schema_internals() {
+        let small = estimate(&[function_tool("query")]);
+        let large = estimate(&[function_tool(&"catalog policy ".repeat(1_000))]);
+        assert!(large - small > 3_000.0, "{large} - {small}");
+    }
+
+    #[test]
+    fn includes_provider_identifiers_and_configured_arguments() {
+        let provider = |domain: &str| ToolSpec::Provider {
+            name: "search".into(),
+            id: "test.search".into(),
+            args: object(json!({ "domain": domain })),
+            provider_options: None,
+        };
+        let small = estimate(&[provider("example.com")]);
+        let large = estimate(&[provider(&"example.com ".repeat(1_000))]);
+        assert!(large - small > 2_000.0, "{large} - {small}");
+    }
+
+    #[test]
+    fn counts_only_request_only_additions_beyond_the_projected_history() {
+        let history = history();
+        let instructions = SystemMessage::new("System policy.");
+        let base = estimate_request_envelope(&history, Some(&instructions), &history, &[]);
+
+        let mut repeated = history.clone();
+        repeated.push(ModelMessage::user_text("history ".repeat(1_000)));
+        let stable = estimate_request_envelope(&repeated, Some(&instructions), &repeated, &[]);
+        assert_eq!(stable, base);
+
+        let mut with_retry = history.clone();
+        with_retry.push(ModelMessage::user_text("Retry note ".repeat(1_000)));
+        let retried = estimate_request_envelope(&history, Some(&instructions), &with_retry, &[]);
+        assert!(retried - base > 2_000.0, "{retried} - {base}");
+    }
+
+    #[test]
+    fn round_trips_the_measured_envelope_through_session_state() {
+        let session = HarnessSession::default();
+        assert_eq!(get_request_envelope_tokens(&session), None);
+
+        let measured = set_request_envelope_tokens(&session, Some(1_234.5));
+        assert_eq!(get_request_envelope_tokens(&measured), Some(1_234.5));
+
+        let cleared = set_request_envelope_tokens(&measured, None);
+        assert_eq!(get_request_envelope_tokens(&cleared), None);
+    }
+}

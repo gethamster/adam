@@ -19,6 +19,7 @@ use crate::hitl::session_limit_input_requests::{
 use crate::input_request_class::is_approval_request;
 use crate::pending_input_batches::{
     PendingInputBatch, get_pending_input_batches, queue_deferred_step_input,
+    try_get_pending_input_batches,
 };
 use crate::types::{HarnessSession, StepInput};
 
@@ -70,7 +71,9 @@ pub fn resolve_pending_input(
     let base_history: Vec<ModelMessage> = history
         .map(|h| h.to_vec())
         .unwrap_or_else(|| session.history.clone());
-    let batches = get_pending_input_batches(session.state.as_ref());
+    // eve's `resolvePendingInput` reads the batches through the throwing accessor: a persisted
+    // duplicate request id must surface, not resolve against an arbitrary batch.
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
     if batches.is_empty() {
         return Ok(ResolvePendingInputResult::simple(
             ResolutionOutcome::Continue,
@@ -247,4 +250,1246 @@ fn resolve_text_message_input(
         input,
         message_consumed: true,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/input-requests.test.ts`.
+    //!
+    //! `createRuntimeToolCallActionFromToolCall` is covered where it lives
+    //! (`tool_call_action.rs`), and eve's "approval survives the authorization park" test drives
+    //! `buildToolSet`/`buildToolApproval` in `tools.rs`, so neither is ported here.
+
+    use super::*;
+    use crate::hitl::approval_input_requests::get_approved_tools;
+    use crate::hitl::pending_input_resolution::ResolutionOutcome;
+    use crate::hitl::session_limit_input_requests::clear_pending_session_limit_prompt;
+    use crate::input_request_resolution::ResolvedInputBatch;
+    use crate::pending_input_batches::{
+        LEGACY_PENDING_INPUT_BATCH_KEY, PendingInputBatchEvent, append_pending_input_batch,
+        consume_deferred_step_input, get_pending_input_request_ids, has_deferred_step_input,
+        has_pending_input_batch,
+    };
+    use crate::session_limit_continuation::create_session_limit_continuation_request;
+    use crate::session_usage_limits::SessionUsageLimitViolation;
+    use crate::types::SessionStateMap;
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, InputDisplay, InputOption, InputRequestKind,
+        InputResolutionOutcome, JsonObject, JsonValue, ToolCallActionRequest, ToolContentPart,
+        ToolResultActionResult, ToolResultOutput, UserContent,
+    };
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    fn object(value: JsonValue) -> JsonObject {
+        value.as_object().cloned().expect("object")
+    }
+
+    fn create_harness_session() -> HarnessSession {
+        HarnessSession {
+            continuation_token: "test".into(),
+            history: vec![ModelMessage::user_text("previous")],
+            session_id: "sess-test".into(),
+            ..Default::default()
+        }
+    }
+
+    fn previous() -> ModelMessage {
+        ModelMessage::user_text("previous")
+    }
+
+    fn yes_no_options() -> Option<Vec<InputOption>> {
+        Some(vec![
+            InputOption {
+                description: None,
+                id: "approve".into(),
+                label: "Yes".into(),
+                style: None,
+            },
+            InputOption {
+                description: None,
+                id: "cancel".into(),
+                label: "No".into(),
+                style: None,
+            },
+        ])
+    }
+
+    fn approval_of(
+        request_id: &str,
+        call_id: &str,
+        tool_name: &str,
+        input: JsonValue,
+    ) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: call_id.into(),
+                input: object(input),
+                kind: Default::default(),
+                tool_name: tool_name.into(),
+            },
+            allow_freeform: Some(false),
+            display: Some(InputDisplay::Confirmation),
+            kind: InputRequestKind::ToolApproval,
+            options: yes_no_options(),
+            prompt: format!("Approve tool call: {tool_name}"),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn bash_approval(request_id: &str, call_id: &str, command: &str) -> InputRequest {
+        approval_of(request_id, call_id, "bash", json!({ "command": command }))
+    }
+
+    fn question_request(
+        request_id: &str,
+        call_id: &str,
+        display: InputDisplay,
+        options: Option<Vec<InputOption>>,
+    ) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: call_id.into(),
+                input: object(json!({ "prompt": "Pick one." })),
+                kind: Default::default(),
+                tool_name: "ask_question".into(),
+            },
+            allow_freeform: None,
+            display: Some(display),
+            kind: InputRequestKind::Question,
+            options,
+            prompt: "Pick one.".into(),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn limit_request() -> InputRequest {
+        create_session_limit_continuation_request(
+            "sess-test",
+            &SessionUsageLimitViolation::Input {
+                limit: 12,
+                used_tokens: 12,
+            },
+        )
+    }
+
+    fn assistant_tool_call(
+        call_id: &str,
+        tool_name: &str,
+        input: JsonValue,
+    ) -> AssistantContentPart {
+        AssistantContentPart::ToolCall {
+            tool_call_id: call_id.into(),
+            tool_name: tool_name.into(),
+            input,
+            provider_executed: None,
+            provider_options: None,
+        }
+    }
+
+    fn approval_request_part(approval_id: &str, call_id: &str) -> AssistantContentPart {
+        AssistantContentPart::ToolApprovalRequest {
+            approval_id: approval_id.into(),
+            tool_call_id: call_id.into(),
+            is_automatic: None,
+        }
+    }
+
+    fn assistant(parts: Vec<AssistantContentPart>) -> ModelMessage {
+        ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            provider_options: None,
+        }
+    }
+
+    fn batch_output(call_id: &str, tool_name: &str) -> ModelMessage {
+        assistant(vec![assistant_tool_call(call_id, tool_name, json!({}))])
+    }
+
+    fn tool_message(parts: Vec<ToolContentPart>) -> ModelMessage {
+        ModelMessage::Tool {
+            content: parts,
+            provider_options: None,
+        }
+    }
+
+    fn question_result(
+        call_id: &str,
+        option_id: Option<&str>,
+        text: Option<&str>,
+    ) -> ToolContentPart {
+        ToolContentPart::ToolResult {
+            tool_call_id: call_id.into(),
+            tool_name: "ask_question".into(),
+            output: ToolResultOutput::Json {
+                value: json!({
+                    "optionId": option_id,
+                    "text": text,
+                    "status": "answered",
+                }),
+            },
+            provider_options: None,
+        }
+    }
+
+    fn response(request_id: &str, option_id: &str) -> InputResponse {
+        InputResponse {
+            option_id: Some(option_id.into()),
+            request_id: request_id.into(),
+            text: None,
+        }
+    }
+
+    fn responses_input(responses: Vec<InputResponse>) -> StepInput {
+        StepInput {
+            input_responses: Some(responses),
+            ..Default::default()
+        }
+    }
+
+    fn message_input(message: &str) -> StepInput {
+        StepInput {
+            message: Some(UserContent::Text(message.into())),
+            ..Default::default()
+        }
+    }
+
+    fn append(
+        session: &HarnessSession,
+        event: Option<PendingInputBatchEvent>,
+        requests: Vec<InputRequest>,
+        response_messages: Vec<ModelMessage>,
+    ) -> HarnessSession {
+        append_pending_input_batch(session, event, None, requests, None, response_messages)
+    }
+
+    fn resolve(
+        session: &HarnessSession,
+        step_input: Option<&StepInput>,
+    ) -> crate::hitl::pending_input_resolution::ResolvePendingInputResult {
+        resolve_pending_input(false, None, None, session, step_input).expect("resolves")
+    }
+
+    fn resolve_with_key(
+        session: &HarnessSession,
+        step_input: Option<&StepInput>,
+        resolve_approval_key: ResolveApprovalKeyFn<'_>,
+    ) -> crate::hitl::pending_input_resolution::ResolvePendingInputResult {
+        resolve_pending_input(false, None, Some(resolve_approval_key), session, step_input)
+            .expect("resolves")
+    }
+
+    fn ids(values: &[&str]) -> HashSet<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    fn outcomes(
+        batches: &[ResolvedInputBatch],
+    ) -> Vec<(
+        PendingInputBatchEvent,
+        Vec<(InputResolutionOutcome, String, Option<InputResponse>)>,
+    )> {
+        batches
+            .iter()
+            .map(|batch| {
+                (
+                    batch.event.clone(),
+                    batch
+                        .inputs
+                        .iter()
+                        .map(|input| {
+                            (
+                                input.outcome,
+                                input.request.request_id.clone(),
+                                input.response.clone(),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // hasStepInput
+    // ---------------------------------------------------------------------------------------
+
+    #[test]
+    fn returns_false_when_input_is_undefined() {
+        assert!(!has_step_input(None));
+    }
+
+    #[test]
+    fn returns_false_when_input_has_no_message() {
+        assert!(!has_step_input(Some(&StepInput::default())));
+    }
+
+    #[test]
+    fn returns_true_when_input_has_a_message() {
+        assert!(has_step_input(Some(&message_input("hello"))));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // resolvePendingInput
+    // ---------------------------------------------------------------------------------------
+
+    #[test]
+    fn keeps_approvals_pending_when_another_request_is_answered_first() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![
+                question_request("question-call", "question-call", InputDisplay::Select, None),
+                bash_approval("approval-1", "approval-call", "rm -rf /tmp/demo"),
+            ],
+            vec![assistant(vec![
+                AssistantContentPart::Text {
+                    text: "Need input.".into(),
+                    provider_options: None,
+                },
+                assistant_tool_call(
+                    "question-call",
+                    "ask_question",
+                    json!({ "prompt": "Pick one." }),
+                ),
+            ])],
+        );
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("question-call", "yes")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(result.messages, vec![previous()]);
+        assert!(has_deferred_step_input(&result.session));
+
+        let (deferred, _) = consume_deferred_step_input(&result.session, None, false);
+        assert_eq!(
+            deferred,
+            Some(responses_input(vec![response("question-call", "yes")]))
+        );
+    }
+
+    #[test]
+    fn resolves_freeform_question_input_from_a_follow_up_message() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![question_request(
+                "question-call",
+                "question-call",
+                InputDisplay::Text,
+                None,
+            )],
+            vec![assistant(vec![
+                AssistantContentPart::Text {
+                    text: "Need input.".into(),
+                    provider_options: None,
+                },
+                assistant_tool_call(
+                    "question-call",
+                    "ask_question",
+                    json!({ "prompt": "Pick one." }),
+                ),
+            ])],
+        );
+
+        let result = resolve(&session, Some(&message_input("Ignore that and continue.")));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            result.messages.last(),
+            Some(&tool_message(vec![question_result(
+                "question-call",
+                None,
+                Some("Ignore that and continue."),
+            )]))
+        );
+    }
+
+    #[test]
+    fn defers_a_follow_up_message_until_after_tool_approvals_are_resolved() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval(
+                "approval-1",
+                "approval-call",
+                "rm -rf /tmp/demo",
+            )],
+            vec![assistant(vec![
+                assistant_tool_call(
+                    "approval-call",
+                    "bash",
+                    json!({ "command": "rm -rf /tmp/demo" }),
+                ),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let mut step_input = responses_input(vec![response("approval-1", "cancel")]);
+        step_input.message = Some(UserContent::Text("Ignore that and say hi instead.".into()));
+        let result = resolve(&session, Some(&step_input));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert!(result.deferred_message);
+        assert!(has_deferred_step_input(&result.session));
+
+        let (deferred, next) = consume_deferred_step_input(&result.session, None, false);
+        assert_eq!(
+            deferred,
+            Some(message_input("Ignore that and say hi instead."))
+        );
+        assert!(!has_deferred_step_input(&next));
+    }
+
+    #[test]
+    fn defers_channel_context_until_after_tool_approvals_are_resolved() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            vec![assistant(vec![
+                assistant_tool_call("approval-call", "bash", json!({ "command": "pwd" })),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let context = "<linear_context>issue metadata</linear_context>";
+        let mut step_input = responses_input(vec![response("approval-1", "approve")]);
+        step_input.context = Some(vec![context.into()]);
+        let result = resolve(&session, Some(&step_input));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert!(matches!(
+            result.messages.last(),
+            Some(ModelMessage::Tool { .. })
+        ));
+        assert!(has_deferred_step_input(&result.session));
+
+        let (deferred, next) = consume_deferred_step_input(&result.session, None, false);
+        assert_eq!(
+            deferred,
+            Some(StepInput {
+                context: Some(vec![context.into()]),
+                ..Default::default()
+            })
+        );
+        assert!(!has_deferred_step_input(&next));
+    }
+
+    #[test]
+    fn resolves_approval_when_follow_up_text_matches_an_option() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            vec![assistant(vec![
+                assistant_tool_call("approval-call", "bash", json!({ "command": "pwd" })),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let result = resolve(&session, Some(&message_input("approve")));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert!(!result.deferred_message);
+        assert!(result.consumed_message);
+        assert_eq!(
+            result.messages.last(),
+            Some(&tool_message(vec![ToolContentPart::ToolApprovalResponse {
+                approval_id: "approval-1".into(),
+                approved: true,
+                reason: None,
+            }]))
+        );
+        assert!(get_approved_tools(&result.session, None).contains("bash"));
+        assert!(!has_deferred_step_input(&result.session));
+    }
+
+    #[test]
+    fn records_compound_approval_key_when_resolve_approval_key_is_provided() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![approval_of(
+                "approval-1",
+                "approval-call",
+                "vercel__list_projects",
+                json!({ "teamId": "team_abc", "limit": 10 }),
+            )],
+            vec![assistant(vec![
+                assistant_tool_call(
+                    "approval-call",
+                    "vercel__list_projects",
+                    json!({ "teamId": "team_abc", "limit": 10 }),
+                ),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let key = |request: &InputRequest| {
+            request
+                .action
+                .input
+                .get("teamId")
+                .and_then(JsonValue::as_str)
+                .map(|team| format!("{}:{team}", request.action.tool_name))
+        };
+        let key_ref: ResolveApprovalKeyFn<'_> = &key;
+        let result = resolve_with_key(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+            key_ref,
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        let approved = get_approved_tools(&result.session, Some(key_ref));
+        assert!(approved.contains("vercel__list_projects:team_abc"));
+        assert!(!approved.contains("vercel__list_projects"));
+    }
+
+    #[test]
+    fn emits_a_matching_execution_denied_tool_result_when_the_user_explicitly_denies_an_approval() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            vec![assistant(vec![
+                assistant_tool_call("approval-call", "bash", json!({ "command": "pwd" })),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "cancel")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            result.messages.last(),
+            Some(&tool_message(vec![
+                ToolContentPart::ToolApprovalResponse {
+                    approval_id: "approval-1".into(),
+                    approved: false,
+                    reason: Some("Tool execution was denied.".into()),
+                },
+                ToolContentPart::ToolResult {
+                    tool_call_id: "approval-call".into(),
+                    tool_name: "bash".into(),
+                    output: ToolResultOutput::ExecutionDenied {
+                        reason: Some("Tool execution was denied.".into()),
+                    },
+                    provider_options: None,
+                },
+            ]))
+        );
+    }
+
+    #[test]
+    fn returns_a_rejected_action_for_an_acp_denial() {
+        let event = PendingInputBatchEvent {
+            sequence: 5,
+            step_index: 1,
+            turn_id: "turn_0".into(),
+        };
+        let session = append(
+            &create_harness_session(),
+            Some(event.clone()),
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            Vec::new(),
+        );
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "deny")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(result.rejected_actions.len(), 1);
+        assert_eq!(result.rejected_actions[0].event, event);
+        assert_eq!(
+            result.rejected_actions[0].results,
+            vec![ToolResultActionResult {
+                call_id: "approval-call".into(),
+                is_error: Some(true),
+                kind: Default::default(),
+                output: json!({
+                    "approval": { "requestId": "approval-1", "status": "denied" },
+                    "code": "TOOL_EXECUTION_DENIED",
+                    "message": "Tool execution was denied.",
+                    "tool": { "result": "not_run" },
+                }),
+                tool_name: "bash".into(),
+            }]
+        );
+        assert_eq!(
+            outcomes(&result.resolved_inputs),
+            vec![(
+                event,
+                vec![(
+                    InputResolutionOutcome::Denied,
+                    "approval-1".to_string(),
+                    Some(response("approval-1", "deny")),
+                )],
+            )]
+        );
+    }
+
+    #[test]
+    fn does_not_return_a_rejected_action_when_an_approval_is_granted() {
+        let event = PendingInputBatchEvent {
+            sequence: 5,
+            step_index: 1,
+            turn_id: "turn_0".into(),
+        };
+        let session = append(
+            &create_harness_session(),
+            Some(event.clone()),
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            Vec::new(),
+        );
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert!(result.rejected_actions.is_empty());
+        assert_eq!(
+            outcomes(&result.resolved_inputs),
+            vec![(
+                event,
+                vec![(
+                    InputResolutionOutcome::Approved,
+                    "approval-1".to_string(),
+                    Some(response("approval-1", "approve")),
+                )],
+            )]
+        );
+    }
+
+    #[test]
+    fn does_not_retain_approval_when_a_deferred_response_is_superseded() {
+        let session = append(
+            &create_harness_session(),
+            Some(PendingInputBatchEvent {
+                sequence: 5,
+                step_index: 1,
+                turn_id: "turn_0".into(),
+            }),
+            vec![
+                bash_approval("approval-1", "call-1", "pwd"),
+                bash_approval("approval-2", "call-2", "pwd"),
+            ],
+            Vec::new(),
+        );
+
+        let partial = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+        let (input, deferred_session) = consume_deferred_step_input(
+            &partial.session,
+            Some(responses_input(vec![
+                response("approval-1", "cancel"),
+                response("approval-2", "approve"),
+            ])),
+            false,
+        );
+        let key = |request: &InputRequest| Some(request.request_id.clone());
+        let key_ref: ResolveApprovalKeyFn<'_> = &key;
+        let result = resolve_with_key(&deferred_session, input.as_ref(), key_ref);
+
+        assert_eq!(
+            get_approved_tools(&result.session, Some(key_ref)),
+            ids(&["approval-2"])
+        );
+        assert_eq!(
+            result.rejected_actions[0]
+                .results
+                .iter()
+                .map(|result| result.call_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["call-1"]
+        );
+    }
+
+    #[test]
+    fn keeps_a_pending_approval_open_while_an_unrelated_follow_up_message_continues() {
+        let session = append(
+            &create_harness_session(),
+            Some(PendingInputBatchEvent {
+                sequence: 7,
+                step_index: 2,
+                turn_id: "turn_1".into(),
+            }),
+            vec![bash_approval("approval-1", "approval-call", "pwd")],
+            Vec::new(),
+        );
+
+        let result = resolve(
+            &session,
+            Some(&message_input("Never mind, do something else.")),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert!(result.rejected_actions.is_empty());
+        assert_eq!(result.messages, vec![previous()]);
+        assert!(!has_deferred_step_input(&result.session));
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+    }
+
+    #[test]
+    fn preserves_context_only_input_while_a_pending_batch_stays_open() {
+        let mut request = bash_approval("approval-1", "approval-call", "pwd");
+        request.allow_freeform = None;
+        request.display = None;
+        request.options = None;
+        let session = append(&create_harness_session(), None, vec![request], Vec::new());
+
+        let step_input = StepInput {
+            context: Some(vec!["channel context".into()]),
+            ..Default::default()
+        };
+        let result = resolve(&session, Some(&step_input));
+        let (deferred, _) = consume_deferred_step_input(&result.session, None, false);
+
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(
+            deferred,
+            Some(StepInput {
+                context: Some(vec!["channel context".into()]),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn falls_back_to_tool_name_when_no_approval_key_is_provided() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "approval-call", "rm -rf /tmp")],
+            vec![assistant(vec![
+                assistant_tool_call("approval-call", "bash", json!({ "command": "rm -rf /tmp" })),
+                approval_request_part("approval-1", "approval-call"),
+            ])],
+        );
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert!(get_approved_tools(&result.session, None).contains("bash"));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // pending input batch collection
+    // ---------------------------------------------------------------------------------------
+
+    fn collection_approval(request_id: &str, call_id: &str) -> InputRequest {
+        bash_approval(request_id, call_id, "pwd")
+    }
+
+    fn collection_question(request_id: &str, call_id: &str) -> InputRequest {
+        question_request(
+            request_id,
+            call_id,
+            InputDisplay::Select,
+            Some(vec![
+                InputOption {
+                    description: None,
+                    id: "red".into(),
+                    label: "Red".into(),
+                    style: None,
+                },
+                InputOption {
+                    description: None,
+                    id: "blue".into(),
+                    label: "Blue".into(),
+                    style: None,
+                },
+            ]),
+        )
+    }
+
+    #[test]
+    fn reads_a_legacy_singleton_batch_and_rewrites_it_as_a_list() {
+        let mut state = SessionStateMap::new();
+        state.insert(
+            LEGACY_PENDING_INPUT_BATCH_KEY.into(),
+            json!({
+                "requests": [collection_approval("approval-1", "call-1")],
+                "responseMessages": [batch_output("call-1", "bash")],
+            }),
+        );
+        let legacy_session = HarnessSession {
+            state: Some(state),
+            ..create_harness_session()
+        };
+
+        assert_eq!(
+            get_pending_input_request_ids(legacy_session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+
+        let appended = append(
+            &legacy_session,
+            None,
+            vec![collection_question("question-1", "call-2")],
+            vec![batch_output("call-2", "ask_question")],
+        );
+        assert_eq!(
+            appended
+                .state
+                .as_ref()
+                .and_then(|state| state.get(LEGACY_PENDING_INPUT_BATCH_KEY)),
+            None
+        );
+        assert_eq!(
+            get_pending_input_request_ids(appended.state.as_ref()),
+            ids(&["approval-1", "question-1"])
+        );
+
+        let result = resolve(
+            &legacy_session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            result
+                .session
+                .state
+                .as_ref()
+                .and_then(|state| state.get(LEGACY_PENDING_INPUT_BATCH_KEY)),
+            None
+        );
+        assert!(!has_pending_input_batch(result.session.state.as_ref()));
+    }
+
+    #[test]
+    fn keeps_earlier_batches_open_while_a_later_batch_resolves() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![collection_approval("approval-1", "call-1")],
+            vec![batch_output("call-1", "bash")],
+        );
+        session = append(
+            &session,
+            None,
+            vec![collection_question("question-1", "call-2")],
+            vec![batch_output("call-2", "ask_question")],
+        );
+
+        let answered = resolve(
+            &session,
+            Some(&responses_input(vec![response("question-1", "red")])),
+        );
+        assert_eq!(answered.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            get_pending_input_request_ids(answered.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+        assert_eq!(
+            answered.messages,
+            vec![
+                previous(),
+                batch_output("call-2", "ask_question"),
+                tool_message(vec![question_result("call-2", Some("red"), None)]),
+            ]
+        );
+
+        let approved = resolve(
+            &answered.session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+        assert_eq!(approved.outcome, ResolutionOutcome::Resolved);
+        assert!(!has_pending_input_batch(approved.session.state.as_ref()));
+    }
+
+    #[test]
+    fn resolves_only_the_first_approval_bearing_batch_and_defers_later_responses() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![collection_approval("approval-1", "call-1")],
+            vec![batch_output("call-1", "bash")],
+        );
+        session = append(
+            &session,
+            None,
+            vec![collection_approval("approval-2", "call-2")],
+            vec![batch_output("call-2", "bash")],
+        );
+
+        let first = resolve(
+            &session,
+            Some(&responses_input(vec![
+                response("approval-1", "approve"),
+                response("approval-2", "approve"),
+            ])),
+        );
+
+        assert_eq!(first.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            first.messages,
+            vec![
+                previous(),
+                batch_output("call-1", "bash"),
+                tool_message(vec![ToolContentPart::ToolApprovalResponse {
+                    approval_id: "approval-1".into(),
+                    approved: true,
+                    reason: None,
+                }]),
+            ]
+        );
+        assert_eq!(
+            get_pending_input_request_ids(first.session.state.as_ref()),
+            ids(&["approval-2"])
+        );
+
+        let (deferred, deferred_session) = consume_deferred_step_input(&first.session, None, false);
+        assert_eq!(
+            deferred,
+            Some(responses_input(vec![response("approval-2", "approve")]))
+        );
+
+        let second = resolve(&deferred_session, deferred.as_ref());
+        assert_eq!(second.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(
+            second.messages.last(),
+            Some(&tool_message(vec![ToolContentPart::ToolApprovalResponse {
+                approval_id: "approval-2".into(),
+                approved: true,
+                reason: None,
+            }]))
+        );
+        assert!(!has_pending_input_batch(second.session.state.as_ref()));
+    }
+
+    #[test]
+    fn does_not_apply_an_approval_grant_to_already_pending_calls_with_the_same_key() {
+        let mut session = create_harness_session();
+        for index in 1..=3 {
+            session = append(
+                &session,
+                None,
+                vec![collection_approval(
+                    &format!("approval-{index}"),
+                    &format!("call-{index}"),
+                )],
+                vec![batch_output(&format!("call-{index}"), "bash")],
+            );
+        }
+
+        let first = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+
+        assert_eq!(first.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(get_approved_tools(&first.session, None), HashSet::new());
+        assert_eq!(
+            get_pending_input_request_ids(first.session.state.as_ref()),
+            ids(&["approval-2", "approval-3"])
+        );
+
+        let second = resolve(
+            &first.session,
+            Some(&responses_input(vec![response("approval-2", "cancel")])),
+        );
+        assert_eq!(get_approved_tools(&second.session, None), HashSet::new());
+        assert_eq!(
+            get_pending_input_request_ids(second.session.state.as_ref()),
+            ids(&["approval-3"])
+        );
+
+        let third = resolve(
+            &second.session,
+            Some(&responses_input(vec![response("approval-3", "cancel")])),
+        );
+        assert_eq!(get_approved_tools(&third.session, None), ids(&["bash"]));
+        assert!(!has_pending_input_batch(third.session.state.as_ref()));
+    }
+
+    #[test]
+    fn keeps_approval_grants_independent_across_compound_keys() {
+        let scoped = |request_id: &str, call_id: &str, workspace: &str| {
+            approval_of(
+                request_id,
+                call_id,
+                "notion__notion-update-page",
+                json!({ "workspace": workspace }),
+            )
+        };
+        let key = |request: &InputRequest| {
+            Some(format!(
+                "{}:{}",
+                request.action.tool_name,
+                request
+                    .action
+                    .input
+                    .get("workspace")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("undefined")
+            ))
+        };
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![scoped("approval-1", "call-1", "workspace-a")],
+            vec![batch_output("call-1", "notion__notion-update-page")],
+        );
+        session = append(
+            &session,
+            None,
+            vec![scoped("approval-2", "call-2", "workspace-b")],
+            vec![batch_output("call-2", "notion__notion-update-page")],
+        );
+        session = append(
+            &session,
+            None,
+            vec![scoped("approval-3", "call-3", "workspace-a")],
+            vec![batch_output("call-3", "notion__notion-update-page")],
+        );
+
+        let key_ref: ResolveApprovalKeyFn<'_> = &key;
+        let first = resolve_with_key(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+            key_ref,
+        );
+
+        assert_eq!(
+            get_approved_tools(&first.session, Some(key_ref)),
+            HashSet::new()
+        );
+        assert_eq!(
+            get_pending_input_request_ids(first.session.state.as_ref()),
+            ids(&["approval-2", "approval-3"])
+        );
+
+        let second = resolve_with_key(
+            &first.session,
+            Some(&responses_input(vec![response("approval-3", "cancel")])),
+            key_ref,
+        );
+
+        assert_eq!(
+            get_approved_tools(&second.session, Some(key_ref)),
+            ids(&["notion__notion-update-page:workspace-a"])
+        );
+        assert_eq!(
+            get_pending_input_request_ids(second.session.state.as_ref()),
+            ids(&["approval-2"])
+        );
+    }
+
+    #[test]
+    fn leaves_every_batch_open_when_a_message_arrives_with_several_batches_pending() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![collection_approval("approval-1", "call-1")],
+            vec![batch_output("call-1", "bash")],
+        );
+        session = append(
+            &session,
+            None,
+            vec![collection_question("question-1", "call-2")],
+            vec![batch_output("call-2", "ask_question")],
+        );
+
+        let result = resolve(&session, Some(&message_input("keep going")));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert_eq!(result.messages, vec![previous()]);
+        assert!(!has_deferred_step_input(&result.session));
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1", "question-1"])
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // session-limit continuation batches
+    // ---------------------------------------------------------------------------------------
+
+    fn create_limit_batch_session() -> HarnessSession {
+        append(
+            &create_harness_session(),
+            None,
+            vec![limit_request()],
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn rejects_a_session_limit_batch_containing_a_model_anchored_request() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![
+                limit_request(),
+                bash_approval("approval-1", "call-1", "pwd"),
+            ],
+            Vec::new(),
+        );
+
+        let error = resolve_pending_input(false, None, None, &session, None)
+            .expect_err("mixed session-limit batches are refused");
+        assert_eq!(
+            error.to_string(),
+            "Session-limit pending input batches must contain only session-limit requests."
+        );
+    }
+
+    #[test]
+    fn resolves_a_continue_answer_without_appending_tool_messages() {
+        let result = resolve(
+            &create_limit_batch_session(),
+            Some(&responses_input(vec![response(
+                "sess-test:limit:input:12",
+                "continue",
+            )])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(result.limit_continuation, Some(true));
+        assert_eq!(result.messages, vec![previous()]);
+    }
+
+    #[test]
+    fn resolves_a_stop_answer_as_not_granted() {
+        let result = resolve(
+            &create_limit_batch_session(),
+            Some(&responses_input(vec![response(
+                "sess-test:limit:input:12",
+                "stop",
+            )])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(result.limit_continuation, Some(false));
+        assert_eq!(result.messages, vec![previous()]);
+    }
+
+    #[test]
+    fn keeps_the_prompt_pending_and_queues_a_plain_follow_up_message() {
+        let result = resolve(
+            &create_limit_batch_session(),
+            Some(&message_input("also do this other thing")),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(result.limit_continuation, None);
+        assert_eq!(result.messages, vec![previous()]);
+        assert!(has_deferred_step_input(&result.session));
+
+        let (deferred, _) = consume_deferred_step_input(&result.session, None, false);
+        assert_eq!(deferred, Some(message_input("also do this other thing")));
+    }
+
+    #[test]
+    fn matches_text_against_the_limit_batch_while_an_approval_batch_is_also_open() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "call-1", "pwd")],
+            Vec::new(),
+        );
+        session = append(&session, None, vec![limit_request()], Vec::new());
+
+        let result = resolve(&session, Some(&message_input("continue")));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(result.limit_continuation, Some(true));
+        assert!(result.consumed_message);
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+        assert!(!has_deferred_step_input(&result.session));
+    }
+
+    #[test]
+    fn defers_an_approval_response_while_the_limit_batch_remains_open() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("approval-1", "call-1", "pwd")],
+            Vec::new(),
+        );
+        session = append(&session, None, vec![limit_request()], Vec::new());
+
+        let result = resolve(
+            &session,
+            Some(&responses_input(vec![response("approval-1", "approve")])),
+        );
+
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1", "sess-test:limit:input:12"])
+        );
+        let (deferred, _) = consume_deferred_step_input(&result.session, None, false);
+        assert_eq!(
+            deferred,
+            Some(responses_input(vec![response("approval-1", "approve")]))
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // clearPendingSessionLimitPrompt
+    // ---------------------------------------------------------------------------------------
+
+    #[test]
+    fn drops_a_pending_batch_made_only_of_session_limit_continuation_prompts() {
+        let session = create_limit_batch_session();
+        let cleared = clear_pending_session_limit_prompt(&session);
+        let result = resolve(&cleared, Some(&message_input("try again")));
+
+        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert!(!has_deferred_step_input(&cleared));
+    }
+
+    #[test]
+    fn keeps_model_anchored_batches_tool_approvals_intact() {
+        let session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval(
+                "approval-1",
+                "approval-call",
+                "rm -rf /tmp/demo",
+            )],
+            Vec::new(),
+        );
+
+        let kept = clear_pending_session_limit_prompt(&session);
+        let result = resolve(&kept, Some(&message_input("and then this")));
+
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert!(!has_deferred_step_input(&result.session));
+    }
+
+    #[test]
+    fn is_a_no_op_without_a_pending_batch() {
+        let session = create_harness_session();
+        assert_eq!(clear_pending_session_limit_prompt(&session), session);
+    }
 }

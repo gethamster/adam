@@ -164,7 +164,47 @@ pub fn append_pending_input_batch(
     response_messages: Vec<ModelMessage>,
 ) -> HarnessSession {
     let mut batches = get_pending_input_batches(session.state.as_ref());
-    batches.push(PendingInputBatch {
+    batches.push(new_pending_input_batch(
+        event,
+        activity_root_turn_id,
+        requests,
+        response_auth_required_request_ids,
+        response_messages,
+    ));
+    set_pending_input_batches(session, batches)
+}
+
+/// Appends one pending HITL batch, refusing to persist a duplicate request id.
+///
+/// eve's `appendPendingInputBatch` throws on the duplicate-id invariant; this is that call.
+pub fn try_append_pending_input_batch(
+    session: &HarnessSession,
+    event: Option<PendingInputBatchEvent>,
+    activity_root_turn_id: Option<String>,
+    requests: Vec<InputRequest>,
+    response_auth_required_request_ids: Option<Vec<String>>,
+    response_messages: Vec<ModelMessage>,
+) -> HarnessResult<HarnessSession> {
+    let mut batches = try_get_pending_input_batches(session.state.as_ref())?;
+    batches.push(new_pending_input_batch(
+        event,
+        activity_root_turn_id,
+        requests,
+        response_auth_required_request_ids,
+        response_messages,
+    ));
+    assert_unique_request_ids(&batches)?;
+    Ok(set_pending_input_batches(session, batches))
+}
+
+fn new_pending_input_batch(
+    event: Option<PendingInputBatchEvent>,
+    activity_root_turn_id: Option<String>,
+    requests: Vec<InputRequest>,
+    response_auth_required_request_ids: Option<Vec<String>>,
+    response_messages: Vec<ModelMessage>,
+) -> PendingInputBatch {
+    PendingInputBatch {
         event,
         activity_root_turn_id: activity_root_turn_id.or_else(|| {
             current_context().and_then(|ctx| ctx.lock().get(&ACTIVITY_ROOT_TURN_ID_KEY).cloned())
@@ -172,8 +212,7 @@ pub fn append_pending_input_batch(
         requests,
         response_auth_required_request_ids,
         response_messages,
-    });
-    set_pending_input_batches(session, batches)
+    }
 }
 
 pub fn activity_root_turn_id_for_input_responses(
@@ -248,4 +287,183 @@ pub fn queue_deferred_step_input(session: &HarnessSession, input: &StepInput) ->
 
 fn clear_deferred_step_input(session: &HarnessSession) -> HarnessSession {
     session.without_state_entry(DEFERRED_STEP_INPUT_KEY)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/pending-input-batches.test.ts`.
+    //!
+    //! eve's `appendPendingInputBatch` / `getPendingInputBatches` throw on the duplicate-id
+    //! invariant; adam's infallible accessors log instead, so the ported tests drive the
+    //! fallible [`try_append_pending_input_batch`] / [`try_get_pending_input_batches`] pair.
+
+    use super::*;
+    use crate::input_requests::resolve_pending_input;
+    use adam_context::container::{ContextContainer, share, with_context};
+    use adam_protocol::{InputDisplay, InputRequestKind, InputResponse, ToolCallActionRequest};
+    use serde_json::json;
+
+    const DUPLICATE_ID_ERROR: &str = "Internal pending input invariant violated: requestId must be unique across all pending batches: \"duplicate\".";
+
+    fn session(state: Option<SessionStateMap>) -> HarnessSession {
+        HarnessSession {
+            continuation_token: "test".into(),
+            session_id: "session-1".into(),
+            state,
+            ..Default::default()
+        }
+    }
+
+    fn approval(request_id: &str, call_id: &str) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: call_id.into(),
+                input: Default::default(),
+                kind: Default::default(),
+                tool_name: "bash".into(),
+            },
+            allow_freeform: None,
+            display: None,
+            kind: InputRequestKind::ToolApproval,
+            options: None,
+            prompt: "Approve bash".into(),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn question(request_id: &str, call_id: &str) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: call_id.into(),
+                input: Default::default(),
+                kind: Default::default(),
+                tool_name: "ask_question".into(),
+            },
+            allow_freeform: None,
+            display: Some(InputDisplay::Text),
+            kind: InputRequestKind::Question,
+            options: None,
+            prompt: "Which option?".into(),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn persisted_batch(requests: &[InputRequest]) -> JsonValue {
+        json!({ "requests": requests, "responseMessages": [] })
+    }
+
+    #[test]
+    fn captures_the_originating_turn_with_a_parked_request() {
+        let mut container = ContextContainer::new();
+        container.set(&ACTIVITY_ROOT_TURN_ID_KEY, "turn-origin".to_string());
+        let ctx = share(container);
+        let parked = with_context(&ctx, || {
+            append_pending_input_batch(
+                &session(None),
+                None,
+                None,
+                vec![approval("approval-1", "call-1")],
+                None,
+                Vec::new(),
+            )
+        });
+
+        assert_eq!(
+            get_pending_input_batches(parked.state.as_ref())[0]
+                .activity_root_turn_id
+                .as_deref(),
+            Some("turn-origin")
+        );
+        assert_eq!(
+            activity_request_ids_for_root_turn(parked.state.as_ref(), "turn-origin"),
+            vec!["approval-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_within_a_newly_appended_batch() {
+        let error = try_append_pending_input_batch(
+            &session(None),
+            None,
+            None,
+            vec![
+                approval("duplicate", "call-1"),
+                question("duplicate", "call-2"),
+            ],
+            None,
+            Vec::new(),
+        )
+        .expect_err("duplicate ids are refused");
+
+        assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
+    }
+
+    #[test]
+    fn rejects_an_approval_question_id_collision_across_newly_appended_batches() {
+        let first = try_append_pending_input_batch(
+            &session(None),
+            None,
+            None,
+            vec![approval("duplicate", "call-1")],
+            None,
+            Vec::new(),
+        )
+        .expect("first batch appends");
+
+        let error = try_append_pending_input_batch(
+            &first,
+            None,
+            None,
+            vec![question("duplicate", "call-2")],
+            None,
+            Vec::new(),
+        )
+        .expect_err("duplicate ids are refused");
+
+        assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_in_a_persisted_batch_collection() {
+        let mut state = SessionStateMap::new();
+        state.insert(
+            PENDING_INPUT_BATCHES_KEY.into(),
+            json!([
+                persisted_batch(&[approval("duplicate", "call-1")]),
+                persisted_batch(&[question("duplicate", "call-2")]),
+            ]),
+        );
+        let persisted = session(Some(state));
+        let step_input = StepInput {
+            input_responses: Some(vec![InputResponse {
+                option_id: Some("approve".into()),
+                request_id: "duplicate".into(),
+                text: None,
+            }]),
+            ..Default::default()
+        };
+
+        let error = resolve_pending_input(false, None, None, &persisted, Some(&step_input))
+            .expect_err("duplicate ids are refused");
+
+        assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_in_a_persisted_legacy_singleton() {
+        let mut state = SessionStateMap::new();
+        state.insert(
+            LEGACY_PENDING_INPUT_BATCH_KEY.into(),
+            persisted_batch(&[
+                question("duplicate", "call-1"),
+                question("duplicate", "call-2"),
+            ]),
+        );
+        let persisted = session(Some(state));
+
+        let error = try_get_pending_input_batches(persisted.state.as_ref())
+            .expect_err("duplicate ids are refused");
+
+        assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
+    }
 }

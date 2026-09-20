@@ -56,3 +56,99 @@ fn approval_identities(requests: &[&InputRequest]) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/hitl/approval-prompt.test.ts`.
+
+    use super::*;
+    use adam_protocol::{InputRequestKind, JsonObject, ToolCallActionRequest};
+    use serde_json::json;
+
+    fn request(
+        kind: InputRequestKind,
+        request_id: &str,
+        tool_name: &str,
+        input: JsonObject,
+    ) -> InputRequest {
+        InputRequest {
+            action: ToolCallActionRequest {
+                call_id: format!("{request_id}-call"),
+                input,
+                kind: Default::default(),
+                tool_name: tool_name.into(),
+            },
+            allow_freeform: None,
+            display: None,
+            kind,
+            options: None,
+            prompt: request_id.into(),
+            request_id: request_id.into(),
+        }
+    }
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn projects_approval_identity_without_exposing_tool_input() {
+        let content = render_pending_approvals_snippet(&[
+            request(
+                InputRequestKind::ToolApproval,
+                "approval-1",
+                "bash",
+                object(json!({ "secret": "do-not-project" })),
+            ),
+            request(
+                InputRequestKind::Question,
+                "question-1",
+                "ask_question",
+                object(json!({ "prompt": "Continue?" })),
+            ),
+        ])
+        .expect("renders");
+
+        assert_eq!(
+            content,
+            [
+                PENDING_APPROVALS_LABEL,
+                "The following tool calls are awaiting approval and have not executed:",
+                r#"{"requestId":"approval-1","toolName":"bash"}"#,
+            ]
+            .join("\n")
+        );
+        assert!(!content.contains("do-not-project"));
+        assert!(!content.contains("question-1"));
+    }
+
+    #[test]
+    fn renders_the_same_redacted_identity_as_trusted_runtime_guidance() {
+        let content = render_pending_approvals_instruction(&[request(
+            InputRequestKind::ToolApproval,
+            "approval-1",
+            "bash",
+            object(json!({ "secret": "do-not-project" })),
+        )])
+        .expect("renders");
+
+        assert!(content.contains("Trusted eve runtime state"));
+        assert!(content.contains(r#"{"requestId":"approval-1","toolName":"bash"}"#));
+        assert!(content.contains("latest user message"));
+        assert!(content.contains("supersede"));
+        assert!(!content.contains("do-not-project"));
+    }
+
+    #[test]
+    fn omits_the_notice_when_no_approval_is_pending() {
+        assert_eq!(
+            render_pending_approvals_snippet(&[request(
+                InputRequestKind::Question,
+                "question-1",
+                "ask_question",
+                object(json!({ "prompt": "Continue?" })),
+            )]),
+            None
+        );
+    }
+}

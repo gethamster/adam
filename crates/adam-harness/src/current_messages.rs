@@ -150,3 +150,300 @@ pub fn has_tail_approval_response(messages: &[ModelMessage]) -> bool {
             if content.iter().any(|part| matches!(part, ToolContentPart::ToolApprovalResponse { .. }))
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_protocol::{AssistantContentPart, AssistantMessageContent, UserMessageContent};
+    use serde_json::json;
+
+    fn user(content: &str) -> ModelMessage {
+        ModelMessage::user_text(content)
+    }
+
+    fn framework_user(content: &str, kind: UserMessageKind) -> ModelMessage {
+        create_framework_user_message(kind, content)
+    }
+
+    fn current(history: &[ModelMessage]) -> CurrentMessages {
+        CurrentMessages::new(history, None, &[], None)
+    }
+
+    #[test]
+    fn partitions_existing_history_by_role() {
+        let current = current(&[ModelMessage::system("system"), user("user")]);
+
+        assert_eq!(
+            current.system_messages(),
+            vec![SystemMessage::new("system")]
+        );
+        assert_eq!(current.non_system_messages(), vec![user("user")]);
+    }
+
+    #[test]
+    fn returns_snapshots_instead_of_exposing_its_backing_arrays() {
+        let current = current(&[ModelMessage::system("system")]);
+        let mut exposed = current.system_messages();
+
+        exposed.push(SystemMessage::new("bypass"));
+
+        assert_eq!(
+            current.system_messages(),
+            vec![SystemMessage::new("system")]
+        );
+    }
+
+    #[test]
+    fn persists_framework_context_as_user_messages_from_the_first_turn() {
+        let mut current = current(&[]);
+
+        current.add("first", UserMessageKind::ContextInstruction, true);
+        current.add("later", UserMessageKind::ContextInstruction, true);
+
+        assert_eq!(current.system_messages(), Vec::new());
+        assert_eq!(
+            current.non_system_messages(),
+            vec![
+                framework_user("first", UserMessageKind::ContextInstruction),
+                framework_user("later", UserMessageKind::ContextInstruction),
+            ]
+        );
+        assert_eq!(current.history(), current.non_system_messages());
+    }
+
+    #[test]
+    fn inserts_later_context_before_the_current_turn_input() {
+        let current_turn_messages = vec![user("channel context"), user("current request")];
+        let mut history = vec![user("history")];
+        history.extend(current_turn_messages.iter().cloned());
+        let mut current = CurrentMessages::new(&history, None, &current_turn_messages, None);
+
+        current.add("task state", UserMessageKind::ContextState, true);
+        current.add(
+            "delivery guidance",
+            UserMessageKind::ContextInstruction,
+            true,
+        );
+
+        assert_eq!(
+            current.non_system_messages(),
+            vec![
+                user("history"),
+                framework_user("task state", UserMessageKind::ContextState),
+                framework_user("delivery guidance", UserMessageKind::ContextInstruction),
+                user("channel context"),
+                user("current request"),
+            ]
+        );
+    }
+
+    #[test]
+    fn appends_messages_without_interpreting_their_text() {
+        let mut current = current(&[user("[Task state]\nuser-authored text")]);
+
+        current.add("[Task state]\nworking", UserMessageKind::ContextState, true);
+        current.add("[Task state]\nworking", UserMessageKind::ContextState, true);
+
+        assert_eq!(
+            current
+                .history()
+                .iter()
+                .map(|message| match message {
+                    ModelMessage::User {
+                        content: UserMessageContent::Text(text),
+                        ..
+                    } => text.clone(),
+                    other => panic!("expected a text user message, got {other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                "[Task state]\nuser-authored text",
+                "[Task state]\nworking",
+                "[Task state]\nworking",
+            ]
+        );
+    }
+
+    #[test]
+    fn prepares_tracked_announcements_without_advancing_the_recorded_baseline() {
+        let recorded = HistoryState {
+            task_state: Some("working".into()),
+            ..Default::default()
+        };
+        let mut current = CurrentMessages::new(&[user("working")], Some(&recorded), &[], None);
+
+        current.add_announcements(&HistoryState {
+            task_state: Some("working".into()),
+            ..Default::default()
+        });
+        current.add_announcements(&HistoryState {
+            task_state: Some("completed".into()),
+            ..Default::default()
+        });
+        current.add_announcements(&HistoryState {
+            task_state: Some("completed".into()),
+            available_skills: Some("completed".into()),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            recorded,
+            HistoryState {
+                task_state: Some("working".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            current.history_state(),
+            HistoryState {
+                task_state: Some("completed".into()),
+                available_skills: Some("completed".into()),
+                delivery_instruction: None,
+            }
+        );
+        assert_eq!(
+            current.history(),
+            vec![
+                user("working"),
+                framework_user("completed", UserMessageKind::ContextState),
+                framework_user("completed", UserMessageKind::ContextState),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_announcement_order_stable_and_ignores_empty_or_absent_values() {
+        let mut current = current(&[]);
+        current.add_announcements(&HistoryState {
+            delivery_instruction: Some("report".into()),
+            task_state: Some("working".into()),
+            available_skills: Some("skills".into()),
+        });
+        current.add_announcements(&HistoryState {
+            available_skills: Some(String::new()),
+            task_state: None,
+            delivery_instruction: None,
+        });
+
+        assert_eq!(
+            current.history(),
+            vec![
+                framework_user("skills", UserMessageKind::ContextState),
+                framework_user("working", UserMessageKind::ContextState),
+                framework_user("report", UserMessageKind::ContextInstruction),
+            ]
+        );
+        assert_eq!(
+            current.history_state(),
+            HistoryState {
+                available_skills: Some("skills".into()),
+                task_state: Some("working".into()),
+                delivery_instruction: Some("report".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn persists_additions_without_storing_client_context_or_replacing_projected_history() {
+        let hidden = user("hidden by projection");
+        let input = user("request");
+        let projected = vec![user("ephemeral client context"), input.clone()];
+        let mut current = CurrentMessages::new(
+            &[hidden.clone(), input.clone()],
+            None,
+            std::slice::from_ref(&input),
+            Some(&projected),
+        );
+
+        current.add("[Task state]\nworking", UserMessageKind::ContextState, true);
+        current.add_system([SystemMessage::new("turn-scoped instructions")]);
+
+        assert_eq!(
+            current.history(),
+            vec![
+                hidden,
+                framework_user("[Task state]\nworking", UserMessageKind::ContextState),
+                input.clone(),
+            ]
+        );
+        assert_eq!(
+            current.non_system_messages(),
+            vec![
+                user("ephemeral client context"),
+                framework_user("[Task state]\nworking", UserMessageKind::ContextState),
+                input,
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_later_context_out_of_the_tail_when_history_ends_with_an_approval_response() {
+        let approval_tail = ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolApprovalResponse {
+                approval_id: "approval-1".into(),
+                approved: true,
+                reason: None,
+            }],
+            provider_options: None,
+        };
+        let mut current = current(&[
+            user("history"),
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![
+                    AssistantContentPart::ToolCall {
+                        tool_call_id: "call-1".into(),
+                        tool_name: "bash".into(),
+                        input: json!({}),
+                        provider_executed: None,
+                        provider_options: None,
+                    },
+                    AssistantContentPart::ToolApprovalRequest {
+                        approval_id: "approval-1".into(),
+                        tool_call_id: "call-1".into(),
+                        is_automatic: None,
+                    },
+                ]),
+                provider_options: None,
+            },
+            approval_tail.clone(),
+        ]);
+
+        current.add_announcements(&HistoryState {
+            task_state: Some("task state".into()),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            current.system_messages(),
+            vec![SystemMessage::new("task state")]
+        );
+        assert_eq!(current.non_system_messages().last(), Some(&approval_tail));
+        assert_eq!(current.history_state(), HistoryState::default());
+    }
+
+    #[test]
+    fn keeps_hierarchy_sensitive_context_in_instructions_when_requested() {
+        let mut current = current(&[]);
+
+        current.add("authoritative", UserMessageKind::ContextInstruction, false);
+
+        assert_eq!(
+            current.system_messages(),
+            vec![SystemMessage::new("authoritative")]
+        );
+        assert_eq!(current.non_system_messages(), Vec::new());
+    }
+
+    #[test]
+    fn adds_prebuilt_system_messages_only_through_the_system_api() {
+        let mut current = current(&[]);
+
+        current.add_system([SystemMessage::new("one"), SystemMessage::new("two")]);
+
+        assert_eq!(
+            current.system_messages(),
+            vec![SystemMessage::new("one"), SystemMessage::new("two")]
+        );
+        assert_eq!(current.non_system_messages(), Vec::new());
+    }
+}

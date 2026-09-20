@@ -347,3 +347,222 @@ fn cap_text(value: &str, limit: usize) -> String {
     }
     format!("{}…", slice_utf16_safe(&normalized, limit).trim_end())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn user(text: impl Into<String>) -> ModelMessage {
+        ModelMessage::user_text(text)
+    }
+
+    fn tool_result(tool_name: &str, output: ToolResultOutput) -> ModelMessage {
+        ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolResult {
+                tool_call_id: "call-1".into(),
+                tool_name: tool_name.into(),
+                output,
+                provider_options: None,
+            }],
+            provider_options: None,
+        }
+    }
+
+    // --- createCompactionPrompt ---
+
+    #[test]
+    fn preserves_the_previous_checkpoint_without_applying_transcript_truncation() {
+        let marker_after_text_limit = "CRITICAL_STATE_AFTER_280_CHARACTERS";
+        let previous_checkpoint =
+            format!("{}{marker_after_text_limit}", "completed work ".repeat(24));
+
+        let result =
+            create_compaction_prompt(&[user("New evidence")], Some(&previous_checkpoint), None);
+
+        assert_eq!(result.system, compaction_prompt_envelope().system);
+        assert!(
+            result
+                .prompt
+                .contains(&format!("<previous-checkpoint>\n{previous_checkpoint}"))
+        );
+        assert!(result.prompt.contains(marker_after_text_limit));
+    }
+
+    #[test]
+    fn passes_tool_payloads_to_the_summarizer_raw_so_it_can_judge_what_matters() {
+        let messages = vec![
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "search".into(),
+                    input: json!({"query": "debug"}),
+                    provider_executed: None,
+                    provider_options: None,
+                }]),
+                provider_options: None,
+            },
+            tool_result(
+                "search",
+                ToolResultOutput::Json {
+                    value: json!(["alpha", "beta", "gamma", "delta"]),
+                },
+            ),
+        ];
+
+        let result = create_compaction_prompt(&messages, None, None);
+
+        assert!(result.prompt.contains("Conversation transcript:"));
+        assert!(result.prompt.contains("### assistant"));
+        // Raw clipped JSON, not a pre-digested skeleton: the checkpoint model decides which
+        // parts of a payload matter.
+        assert!(
+            result
+                .prompt
+                .contains(r#"Called search with {"query":"debug"}"#)
+        );
+        assert!(result.prompt.contains("\"alpha\""));
+        assert!(result.prompt.contains("\"delta\""));
+    }
+
+    #[test]
+    fn clips_oversized_tool_payloads_instead_of_reproducing_them() {
+        let big = "match line ".repeat(1_000);
+        let messages = vec![tool_result(
+            "grep",
+            ToolResultOutput::Json {
+                value: json!({ "content": big }),
+            },
+        )];
+
+        let result = create_compaction_prompt(&messages, None, None);
+
+        assert!(result.prompt.contains("Tool grep returned"));
+        assert!(result.prompt.contains("match line"));
+        assert!(!result.prompt.contains(&big));
+        assert!(result.prompt.contains('…'));
+    }
+
+    #[test]
+    fn stubs_content_output_file_parts_instead_of_reproducing_base64() {
+        let base64 = "iVBORw0KGgo".repeat(500);
+        let messages = vec![tool_result(
+            "render_pixel",
+            ToolResultOutput::Content {
+                value: vec![
+                    ToolResultContentPart::Text {
+                        text: "Rendered pixel for smoke-test:".into(),
+                    },
+                    ToolResultContentPart::FileData {
+                        data: base64,
+                        filename: Some("pixel.png".into()),
+                        media_type: "image/png".into(),
+                    },
+                ],
+            },
+        )];
+
+        let result = create_compaction_prompt(&messages, None, None);
+
+        assert!(result.prompt.contains(
+            "Tool render_pixel returned Rendered pixel for smoke-test: Attached file pixel.png (image/png)"
+        ));
+        assert!(!result.prompt.contains("iVBORw0KGgo"));
+    }
+
+    #[test]
+    fn stubs_content_output_file_parts_without_filenames_as_attachments() {
+        let messages = vec![tool_result(
+            "screenshot",
+            ToolResultOutput::Content {
+                value: vec![ToolResultContentPart::FileData {
+                    data: "aGVsbG8=".into(),
+                    filename: None,
+                    media_type: "image/jpeg".into(),
+                }],
+            },
+        )];
+
+        let result = create_compaction_prompt(&messages, None, None);
+
+        assert!(
+            result
+                .prompt
+                .contains("Tool screenshot returned Attached file attachment (image/jpeg)")
+        );
+        assert!(!result.prompt.contains("aGVsbG8="));
+    }
+
+    #[test]
+    fn renders_conversational_text_verbatim_regardless_of_length() {
+        // A delegated task message destroyed here is unrecoverable after the first compaction,
+        // so user/assistant text must reach the summarizer whole.
+        let task_tail = "CRITICAL_REQUIREMENT_AFTER_280_CHARACTERS";
+        let task = format!("{}{task_tail}", "do the following work item. ".repeat(30));
+
+        let result = create_compaction_prompt(
+            &[
+                user(task.clone()),
+                ModelMessage::Assistant {
+                    content: AssistantMessageContent::Parts(vec![AssistantContentPart::Text {
+                        text: task.clone(),
+                        provider_options: None,
+                    }]),
+                    provider_options: None,
+                },
+            ],
+            None,
+            None,
+        );
+
+        assert!(result.prompt.contains(task_tail));
+        assert_eq!(result.prompt.split(task_tail).count(), 3);
+    }
+
+    #[test]
+    fn degrades_the_oldest_conversational_text_first_under_budget_pressure() {
+        let oldest = format!(
+            "{}OLDEST_TAIL_MARKER",
+            "oldest message padding. ".repeat(400)
+        );
+        let newest = format!(
+            "{}NEWEST_TAIL_MARKER",
+            "newest message padding. ".repeat(400)
+        );
+
+        // Fits one full entry plus a degraded one, but not both full.
+        let result = create_compaction_prompt(&[user(oldest), user(newest)], None, Some(3_500.0));
+
+        assert!(!result.prompt.contains("OLDEST_TAIL_MARKER"));
+        assert!(result.prompt.contains("NEWEST_TAIL_MARKER"));
+    }
+
+    #[test]
+    fn does_not_split_a_utf16_surrogate_pair_when_capping_degraded_conversational_text() {
+        // 📥 is U+1F4E5 — two UTF-16 units. Its high surrogate sits exactly at the
+        // degraded-text limit boundary (index 1999 of the 2000-unit cap).
+        let content = format!("{}📥{}", "x".repeat(1999), " tail ".repeat(400));
+        let result = create_compaction_prompt(&[user(content)], None, Some(100.0));
+
+        assert!(!result.prompt.contains('📥'));
+        assert!(result.prompt.contains(&format!("{}…", "x".repeat(1999))));
+    }
+
+    // --- sliceUtf16Safe ---
+
+    #[test]
+    fn steps_back_when_the_cut_falls_on_a_high_surrogate() {
+        let value = format!("{}📥y", "x".repeat(1999));
+        assert_eq!(js_length(&value), 1999 + 2 + 1);
+
+        let sliced = slice_utf16_safe(&value, TRANSCRIPT_PAYLOAD_LIMIT);
+        assert_eq!(sliced, "x".repeat(1999));
+    }
+
+    #[test]
+    fn keeps_a_complete_astral_character_that_fits_inside_the_limit() {
+        let value = format!("{}📥yyyy", "x".repeat(1998));
+        let sliced = slice_utf16_safe(&value, TRANSCRIPT_PAYLOAD_LIMIT);
+        assert_eq!(sliced, format!("{}📥", "x".repeat(1998)));
+    }
+}

@@ -522,3 +522,280 @@ fn write_approval_state(
         serde_json::to_value(approval_state).expect("serializes"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `harness/approval-candidates.test.ts`.
+
+    use super::*;
+    use adam_protocol::AuthAttributeValue;
+    use std::collections::BTreeMap;
+
+    fn responder(principal_id: &str) -> SessionAuthContext {
+        let mut attributes: BTreeMap<String, AuthAttributeValue> = BTreeMap::new();
+        attributes.insert("workspace".into(), AuthAttributeValue::One("T1".into()));
+        SessionAuthContext {
+            attributes,
+            authenticator: "slack-webhook".into(),
+            issuer: Some("slack:T1".into()),
+            principal_id: principal_id.into(),
+            principal_type: "user".into(),
+            subject: None,
+        }
+    }
+
+    fn create(
+        candidate_id: &str,
+        principal_id: &str,
+        request_id: Option<&str>,
+        state: Option<&SessionStateMap>,
+    ) -> ApprovalStateTransition {
+        create_approval_candidate(CreateApprovalCandidateInput {
+            candidate_id_prefix: candidate_id.into(),
+            created_at: 100,
+            expires_at: 700,
+            request_id: request_id.unwrap_or("request-1").into(),
+            responder: responder(principal_id),
+            state,
+        })
+        .expect("candidate created")
+    }
+
+    fn history_ids(audit: &ApprovalAuditState) -> Vec<(&str, ApprovalCandidateStatus)> {
+        audit
+            .candidate_history
+            .iter()
+            .map(|record| (record.candidate_id.as_str(), record.status))
+            .collect()
+    }
+
+    #[test]
+    fn persists_the_complete_responder_while_a_candidate_is_active() {
+        let transition = create("candidate-1", "U1", None, None);
+
+        assert!(transition.changed);
+        assert_eq!(
+            get_approval_audit_state(transition.state.as_ref()).active_candidates,
+            vec![ActiveApprovalCandidate {
+                candidate_id: "candidate-1".into(),
+                created_at: 100,
+                expires_at: 700,
+                request_id: "request-1".into(),
+                responder: responder("U1"),
+                status: ApprovalCandidateStatus::Pending,
+                authorization_challenges: None,
+                pending_event_emitted: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn silently_deduplicates_one_responders_active_candidate() {
+        let first = create("candidate-1", "U1", None, None);
+        let duplicate = create("candidate-1", "U1", None, first.state.as_ref());
+
+        assert!(!duplicate.changed);
+        assert_eq!(duplicate.state, first.state);
+    }
+
+    #[test]
+    fn defensively_deduplicates_the_same_responder_under_another_id() {
+        let first = create("candidate-1", "U1", None, None);
+        let duplicate = create("candidate-2", "U1", None, first.state.as_ref());
+
+        assert!(!duplicate.changed);
+    }
+
+    #[test]
+    fn allows_different_responders_to_validate_concurrently() {
+        let first = create("candidate-1", "U1", None, None);
+        let second = create("candidate-2", "U2", None, first.state.as_ref());
+
+        assert!(second.changed);
+        assert_eq!(
+            get_approval_audit_state(second.state.as_ref())
+                .active_candidates
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn tracks_authorization_required_state_and_provider_expiry() {
+        let first = create("candidate-1", "U1", None, None);
+        let state = mark_approval_candidate_authorization_required(
+            Vec::new(),
+            "candidate-1",
+            Some(500),
+            first.state.as_ref(),
+        );
+
+        let audit = get_approval_audit_state(state.as_ref());
+        assert_eq!(audit.active_candidates[0].expires_at, 500);
+        assert_eq!(
+            audit.active_candidates[0].status,
+            ApprovalCandidateStatus::AuthorizationRequired
+        );
+    }
+
+    #[test]
+    fn projects_the_responder_to_narrow_identity_in_terminal_history() {
+        let first = create("candidate-1", "U1", None, None);
+        let state = finish_approval_candidate(
+            "candidate-1",
+            200,
+            None,
+            first.state.as_ref(),
+            ApprovalCandidateStatus::Rejected,
+        );
+
+        assert_eq!(
+            get_approval_audit_state(state.as_ref()).candidate_history[0].responder,
+            ApprovalResponderIdentity {
+                authenticator: "slack-webhook".into(),
+                issuer: Some("slack:T1".into()),
+                principal_id: "U1".into(),
+                principal_type: "user".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn persists_safe_rejection_feedback_and_permits_a_later_retry() {
+        let first = create("candidate-1", "U1", None, None);
+        let rejected = finish_approval_candidate(
+            "candidate-1",
+            200,
+            Some("GitHub write permission is required.".into()),
+            first.state.as_ref(),
+            ApprovalCandidateStatus::Rejected,
+        );
+        let retry = create("candidate-1", "U1", None, rejected.as_ref());
+
+        let audit = get_approval_audit_state(retry.state.as_ref());
+        assert_eq!(audit.candidate_history.len(), 1);
+        let record = &audit.candidate_history[0];
+        assert_eq!(record.candidate_id, "candidate-1");
+        assert_eq!(
+            record.reason.as_deref(),
+            Some("GitHub write permission is required.")
+        );
+        assert_eq!(record.status, ApprovalCandidateStatus::Rejected);
+        assert!(retry.changed);
+    }
+
+    #[test]
+    fn expires_stale_candidates_intrinsically_before_creating_another_candidate() {
+        let first = create("candidate-1", "U1", None, None);
+        let next = create_approval_candidate(CreateApprovalCandidateInput {
+            candidate_id_prefix: "candidate-2".into(),
+            created_at: 800,
+            expires_at: 1_400,
+            request_id: "request-1".into(),
+            responder: responder("U2"),
+            state: first.state.as_ref(),
+        })
+        .expect("candidate created");
+
+        let audit = get_approval_audit_state(next.state.as_ref());
+        assert_eq!(
+            audit
+                .active_candidates
+                .iter()
+                .map(|candidate| candidate.candidate_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["candidate-2"]
+        );
+        assert_eq!(
+            history_ids(&audit),
+            vec![("candidate-1", ApprovalCandidateStatus::TimedOut)]
+        );
+    }
+
+    #[test]
+    fn expires_only_candidates_whose_deadline_has_passed() {
+        let first = create("candidate-1", "U1", None, None);
+        let second = create_approval_candidate(CreateApprovalCandidateInput {
+            candidate_id_prefix: "candidate-2".into(),
+            created_at: 100,
+            expires_at: 900,
+            request_id: "request-1".into(),
+            responder: responder("U2"),
+            state: first.state.as_ref(),
+        })
+        .expect("candidate created");
+        let state = expire_approval_candidates(800, second.state.as_ref());
+        let audit = get_approval_audit_state(state.as_ref());
+
+        assert_eq!(
+            audit
+                .active_candidates
+                .iter()
+                .map(|candidate| candidate.candidate_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["candidate-2"]
+        );
+        assert_eq!(
+            history_ids(&audit),
+            vec![("candidate-1", ApprovalCandidateStatus::TimedOut)]
+        );
+    }
+
+    #[test]
+    fn atomically_settles_the_first_allowed_candidate_and_stales_competitors() {
+        let first = create("candidate-1", "U1", None, None);
+        let second = create("candidate-2", "U2", None, first.state.as_ref());
+        let winner =
+            settle_allowed_candidate("candidate-2", 300, second.state.as_ref()).expect("settled");
+        let late =
+            settle_allowed_candidate("candidate-1", 400, winner.state.as_ref()).expect("settled");
+        let audit = get_approval_audit_state(late.state.as_ref());
+
+        assert!(winner.changed);
+        assert!(!late.changed);
+        assert!(audit.active_candidates.is_empty());
+        let history = history_ids(&audit);
+        assert!(history.contains(&("candidate-1", ApprovalCandidateStatus::Stale)));
+        assert!(history.contains(&("candidate-2", ApprovalCandidateStatus::Allowed)));
+    }
+
+    #[test]
+    fn lets_cancel_win_atomically_and_stales_every_allow_candidate() {
+        let first = create("candidate-1", "U1", None, None);
+        let cancelled = settle_direct_approval_response(
+            &responder("U2"),
+            ApprovalSettlementOutcome::Cancelled,
+            "request-1",
+            250,
+            first.state.as_ref(),
+        );
+        let late = settle_allowed_candidate("candidate-1", 300, cancelled.state.as_ref())
+            .expect("settled");
+
+        assert!(cancelled.changed);
+        assert!(!late.changed);
+    }
+
+    #[test]
+    fn does_not_let_a_candidate_start_after_terminal_settlement() {
+        let first = create("candidate-1", "U1", None, None);
+        let settled =
+            settle_allowed_candidate("candidate-1", 300, first.state.as_ref()).expect("settled");
+        let late = create("candidate-2", "U2", None, settled.state.as_ref());
+
+        assert!(!late.changed);
+    }
+
+    #[test]
+    fn keeps_unrelated_requests_active_when_another_request_settles() {
+        let first = create("candidate-1", "U1", None, None);
+        let unrelated = create("candidate-2", "U2", Some("request-2"), first.state.as_ref());
+        let settled = settle_allowed_candidate("candidate-1", 300, unrelated.state.as_ref())
+            .expect("settled");
+
+        let audit = get_approval_audit_state(settled.state.as_ref());
+        assert_eq!(audit.active_candidates.len(), 1);
+        assert_eq!(audit.active_candidates[0].candidate_id, "candidate-2");
+        assert_eq!(audit.active_candidates[0].request_id, "request-2");
+    }
+}
