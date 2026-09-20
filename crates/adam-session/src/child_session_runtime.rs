@@ -240,7 +240,40 @@ pub fn child_session_runtime(ctx: &ContextContainer) -> Arc<dyn ChildSessionRunt
     use adam_context::ContextReaderExt;
     ctx.get(&CHILD_SESSION_RUNTIME_KEY)
         .cloned()
+        .or_else(default_child_session_runtime)
         .unwrap_or_else(|| Arc::new(RootOnlyChildSessionRuntime))
+}
+
+/// The process-wide child-session runtime, used when the durable context carries none.
+///
+/// [`CHILD_SESSION_RUNTIME_KEY`] is transient: it never survives the JSON round trip a durable
+/// step boundary performs, so a session rehydrated inside a worker would otherwise fall back to
+/// [`RootOnlyChildSessionRuntime`] and silently stop serving its children. `adam-subagents`
+/// registers its implementation here once at boot; the context key still wins when present, which
+/// keeps tests able to install a different runtime per container.
+static DEFAULT_CHILD_SESSION_RUNTIME: std::sync::RwLock<Option<Arc<dyn ChildSessionRuntime>>> =
+    std::sync::RwLock::new(None);
+
+/// Registers the process-wide default child-session runtime. Called once at boot.
+pub fn set_default_child_session_runtime(runtime: Arc<dyn ChildSessionRuntime>) {
+    *DEFAULT_CHILD_SESSION_RUNTIME
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(runtime);
+}
+
+/// Clears the process-wide default (tests).
+pub fn clear_default_child_session_runtime() {
+    *DEFAULT_CHILD_SESSION_RUNTIME
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+/// The registered process-wide default, when one exists.
+pub fn default_child_session_runtime() -> Option<Arc<dyn ChildSessionRuntime>> {
+    DEFAULT_CHILD_SESSION_RUNTIME
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 /// Installs a child-session runtime on one context container.

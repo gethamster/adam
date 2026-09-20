@@ -1,0 +1,281 @@
+//! Invoking an agent from a workflow tool (`execution/tools/subagent/invoke-agent.ts`).
+//!
+//! Spawning needs owner-held material (auth, capabilities, the agent handle store) that a workflow
+//! tool body never has, so the body asks its owning session to do it and waits on its own reply
+//! hook for the answer. Child HITL and authorization events arrive on that same hook and are
+//! forwarded straight back to the owner, so a parked child never blocks the run's own protocol.
+
+use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
+use adam_protocol::{
+    HookPayload, InternalAgentInput, JsonObject, JsonValue, RuntimeActionResult,
+    RuntimeActionResultHookPayload, SubagentResult, WorkflowToolAgentRequest, WorkflowToolRequest,
+    WorkflowToolRunRef,
+};
+use adam_session::tools::workflow::agent_delegate::WorkflowDelegateCall;
+use adam_session::tools::workflow::workflow::send_owner_message;
+use adam_workflow::{HookOptions, WorkflowCtx};
+
+/// One reply delivered to the invoking run's hook.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentInvocationReply {
+    /// The owner applied the settlement this run reported.
+    AgentSettled { call_id: String },
+    /// Results the owner routed to this run (the child's terminal answer among them).
+    RuntimeActionResult(RuntimeActionResultHookPayload),
+    /// A child event to re-proxy: HITL batches and authorization events.
+    Event(HookPayload),
+}
+
+/// Parses one raw hook payload into an [`AgentInvocationReply`].
+pub fn parse_agent_invocation_reply(value: &JsonValue) -> Option<AgentInvocationReply> {
+    match value.get("kind").and_then(JsonValue::as_str)? {
+        "agent-settled" => Some(AgentInvocationReply::AgentSettled {
+            call_id: value
+                .get("callId")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        }),
+        "runtime-action-result" => serde_json::from_value(value.clone())
+            .ok()
+            .map(AgentInvocationReply::RuntimeActionResult),
+        "subagent-input-request" | "subagent-authorization-event" => {
+            serde_json::from_value(value.clone())
+                .ok()
+                .map(AgentInvocationReply::Event)
+        }
+        _ => None,
+    }
+}
+
+/// Validates the model-facing / authored `agent()` input.
+pub fn validate_agent_input(input: &InternalAgentInput) -> Result<(), String> {
+    if input.target.trim().is_empty() {
+        return Err("agent() requires a non-empty agent name as its first argument.".into());
+    }
+    let message = match &input.message {
+        adam_protocol::UserContent::Text(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    if message.trim().is_empty() {
+        return Err("agent() requires a non-empty `message`.".into());
+    }
+    Ok(())
+}
+
+/// Invokes an agent with a framework-selected replay-stable invocation id.
+///
+/// Returns the child's terminal output, or an error carrying the child's error output.
+pub async fn invoke_agent(
+    call: WorkflowDelegateCall<'_>,
+    input: InternalAgentInput,
+    invocation_id: Option<String>,
+) -> Result<JsonValue, String> {
+    validate_agent_input(&input)?;
+    let ctx: &WorkflowCtx = call.ctx;
+    let replies = ctx.create_hook(HookOptions::default());
+    let invocation_id =
+        invocation_id.unwrap_or_else(|| format!("{}:{}", call.from.call_id, replies.token()));
+
+    let result = run_invocation(&call, ctx, &replies, &input, &invocation_id).await;
+    replies.dispose();
+    result
+}
+
+async fn run_invocation(
+    call: &WorkflowDelegateCall<'_>,
+    ctx: &WorkflowCtx,
+    replies: &adam_workflow::HookHandle,
+    input: &InternalAgentInput,
+    invocation_id: &str,
+) -> Result<JsonValue, String> {
+    send_request(
+        ctx,
+        call.owner_inbox,
+        call.from,
+        replies.token(),
+        WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
+            input: input.clone(),
+            invocation_id: invocation_id.to_string(),
+        }),
+        None,
+    )
+    .await?;
+
+    loop {
+        let raw = replies.next().await.map_err(|error| error.to_string())?;
+        let Some(reply) = parse_agent_invocation_reply(&raw) else {
+            continue;
+        };
+        match reply {
+            AgentInvocationReply::AgentSettled { .. } => continue,
+            AgentInvocationReply::RuntimeActionResult(payload) => {
+                let Some(result) = payload
+                    .results
+                    .iter()
+                    .find_map(|candidate| match candidate {
+                        RuntimeActionResult::SubagentResult(result)
+                            if result.call_id() == invocation_id =>
+                        {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                else {
+                    continue;
+                };
+                if let SubagentResult::Child(child) = &result {
+                    // The enclosing workflow cannot finish before its owner applies settlement.
+                    send_request(
+                        ctx,
+                        call.owner_inbox,
+                        call.from,
+                        replies.token(),
+                        WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentSettled {
+                            result: child.clone(),
+                        }),
+                        None,
+                    )
+                    .await?;
+                    loop {
+                        let raw = replies.next().await.map_err(|error| error.to_string())?;
+                        match parse_agent_invocation_reply(&raw) {
+                            Some(AgentInvocationReply::AgentSettled { call_id })
+                                if call_id == invocation_id =>
+                            {
+                                break;
+                            }
+                            _ => continue,
+                        }
+                    }
+                }
+                if result.is_error() {
+                    return Err(serde_json::to_string(result.output()).unwrap_or_default());
+                }
+                return Ok(result.output().clone());
+            }
+            AgentInvocationReply::Event(HookPayload::SubagentInputRequest(payload)) => {
+                // Current session inboxes use their physical token. A remote child's create-once
+                // operation hook is already a narrowed reply capability.
+                let reply_to = match &payload.child_session_inbox {
+                    Some(inbox) if inbox.session_id == payload.child_session_id => {
+                        session_inbox_hook_token(&session_command_hook_token(&inbox.session_id))
+                    }
+                    _ => payload.child_continuation_token.clone(),
+                };
+                send_request(
+                    ctx,
+                    call.owner_inbox,
+                    call.from,
+                    &reply_to,
+                    WorkflowToolRequest::InputBatch {
+                        requests: payload.event.requests.clone(),
+                    },
+                    Some(adam_protocol::RequestCoordinates {
+                        sequence: payload.event.sequence,
+                        step_index: payload.event.step_index,
+                        turn_id: payload.event.turn_id.clone(),
+                    }),
+                )
+                .await?;
+            }
+            AgentInvocationReply::Event(HookPayload::SubagentAuthorizationEvent(event)) => {
+                send_request(
+                    ctx,
+                    call.owner_inbox,
+                    call.from,
+                    replies.token(),
+                    WorkflowToolRequest::Authorization { event },
+                    None,
+                )
+                .await?;
+            }
+            AgentInvocationReply::Event(_) => continue,
+        }
+    }
+}
+
+async fn send_request(
+    ctx: &WorkflowCtx,
+    owner_inbox: &str,
+    from: &WorkflowToolRunRef,
+    reply_to: &str,
+    request: WorkflowToolRequest,
+    coordinates: Option<adam_protocol::RequestCoordinates>,
+) -> Result<(), String> {
+    let mut message = JsonObject::new();
+    message.insert("kind".into(), JsonValue::String("request".into()));
+    message.insert(
+        "from".into(),
+        serde_json::to_value(from).map_err(|error| error.to_string())?,
+    );
+    message.insert("replyTo".into(), JsonValue::String(reply_to.to_string()));
+    message.insert(
+        "request".into(),
+        serde_json::to_value(&request).map_err(|error| error.to_string())?,
+    );
+    if let Some(coordinates) = coordinates {
+        message.insert(
+            "requestCoordinates".into(),
+            serde_json::to_value(coordinates).map_err(|error| error.to_string())?,
+        );
+    }
+    send_owner_message(ctx, owner_inbox, JsonValue::Object(message))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `execution/tools/subagent/invoke-agent.test.ts` (the pure half).
+
+    use super::*;
+    use adam_protocol::UserContent;
+    use serde_json::json;
+
+    fn input(target: &str, message: &str) -> InternalAgentInput {
+        InternalAgentInput {
+            agent_id: None,
+            message: UserContent::Text(message.into()),
+            output_schema: None,
+            target: target.into(),
+        }
+    }
+
+    #[test]
+    fn rejects_an_empty_target_or_message() {
+        assert_eq!(
+            validate_agent_input(&input("  ", "go")),
+            Err("agent() requires a non-empty agent name as its first argument.".into())
+        );
+        assert_eq!(
+            validate_agent_input(&input("writer", "   ")),
+            Err("agent() requires a non-empty `message`.".into())
+        );
+        assert_eq!(validate_agent_input(&input("writer", "go")), Ok(()));
+    }
+
+    #[test]
+    fn parses_every_reply_arm() {
+        assert_eq!(
+            parse_agent_invocation_reply(&json!({"kind": "agent-settled", "callId": "c1"})),
+            Some(AgentInvocationReply::AgentSettled {
+                call_id: "c1".into()
+            })
+        );
+        let result = json!({
+            "kind": "runtime-action-result",
+            "results": [{
+                "callId": "c1", "kind": "subagent-result", "origin": "child",
+                "outcome": {"kind": "terminal", "result": {"kind": "succeeded", "output": "ok"},
+                            "usageDelta": {"cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 0, "outputTokens": 0}},
+                "output": "ok", "subagentName": "writer",
+            }],
+        });
+        assert!(matches!(
+            parse_agent_invocation_reply(&result),
+            Some(AgentInvocationReply::RuntimeActionResult(_))
+        ));
+        assert_eq!(parse_agent_invocation_reply(&json!({"kind": "nope"})), None);
+    }
+}

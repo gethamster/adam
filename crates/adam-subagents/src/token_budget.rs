@@ -1,0 +1,241 @@
+//! Token budget a delegated child inherits from its parent (`subagents/token-budget.ts`).
+
+use adam_harness::turn_tag_state::get_session_remaining_usage_quota;
+use adam_harness::types::HarnessSession;
+use adam_protocol::{Limit, RunSessionLimits};
+
+/// Computes the session token limits a delegated child inherits from its parent: the parent's
+/// remaining runtime-limit quota split evenly across the batch's delegated calls, per axis, at
+/// dispatch time. [`Limit::Off`] marks an axis with no inherited cap.
+///
+/// Splitting by `fanout_size` makes one dispatch batch collectively bounded by the parent's
+/// remainder. N parallel children cannot each spend the full remainder. Sequential batches see the
+/// quota net of completed children because their usage folds back into the parent's session
+/// totals. A granted continuation bumps the parent's runtime limit, so children dispatched after a
+/// grant draw from the fresh window.
+pub fn resolve_remaining_session_token_limits(
+    session: &HarnessSession,
+    fanout_size: u32,
+) -> RunSessionLimits {
+    let normalized_fanout_size = fanout_size.max(1);
+    let remaining = get_session_remaining_usage_quota(session);
+    RunSessionLimits {
+        max_input_tokens_per_session: Some(grant_token_share(
+            remaining.input_tokens,
+            normalized_fanout_size,
+        )),
+        max_output_tokens_per_session: Some(grant_token_share(
+            remaining.output_tokens,
+            normalized_fanout_size,
+        )),
+        max_token_cost_usd_per_session: remaining
+            .cost_usd
+            .map(|cost| Limit::Value(cost / f64::from(normalized_fanout_size))),
+    }
+}
+
+fn grant_token_share(remaining: Option<u64>, fan_out: u32) -> Limit<u64> {
+    match remaining {
+        None => Limit::Off(adam_protocol::False),
+        Some(remaining) => Limit::Value(remaining / u64::from(fan_out)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/token-budget.test.ts`.
+
+    use super::*;
+    use adam_harness::turn_tag_state::{
+        TokenUsageTotals, TurnUsageState, bump_session_runtime_usage_limits, set_turn_usage_state,
+    };
+    use adam_harness::types::SessionLimits;
+
+    fn create_session_with_usage(
+        limits: Option<SessionLimits>,
+        used_cost_usd: Option<f64>,
+        used_input_tokens: Option<u64>,
+        used_output_tokens: Option<u64>,
+    ) -> HarnessSession {
+        let base = HarnessSession {
+            continuation_token: "http:test-session".into(),
+            session_id: "test-session".into(),
+            limits,
+            ..Default::default()
+        };
+        if used_cost_usd.is_none() && used_input_tokens.is_none() && used_output_tokens.is_none() {
+            return base;
+        }
+        let usage = TokenUsageTotals {
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: used_cost_usd.unwrap_or(0.0),
+            input_tokens: used_input_tokens.unwrap_or(0),
+            output_tokens: used_output_tokens.unwrap_or(0),
+            saw_cost: used_cost_usd.is_some(),
+        };
+        set_turn_usage_state(
+            &base,
+            &TurnUsageState {
+                turn: usage,
+                session: usage,
+                turn_id: "turn_0".into(),
+            },
+        )
+    }
+
+    fn limits(input: Option<u64>, output: Option<u64>, cost: Option<f64>) -> SessionLimits {
+        SessionLimits {
+            max_input_tokens_per_session: input,
+            max_output_tokens_per_session: output,
+            max_token_cost_usd_per_session: cost,
+        }
+    }
+
+    fn axes(limits: &RunSessionLimits) -> (Option<u64>, Option<u64>) {
+        (
+            limits
+                .max_input_tokens_per_session
+                .as_ref()
+                .and_then(Limit::value),
+            limits
+                .max_output_tokens_per_session
+                .as_ref()
+                .and_then(Limit::value),
+        )
+    }
+
+    #[test]
+    fn returns_false_axes_for_an_uncapped_session() {
+        let resolved = resolve_remaining_session_token_limits(
+            &create_session_with_usage(None, None, None, None),
+            1,
+        );
+        assert_eq!(axes(&resolved), (None, None));
+        assert_eq!(resolved.max_token_cost_usd_per_session, None);
+    }
+
+    #[test]
+    fn returns_the_configured_limits_minus_accumulated_usage() {
+        let session = create_session_with_usage(
+            Some(limits(Some(1_000_000), Some(50_000), None)),
+            None,
+            Some(300_000),
+            Some(20_000),
+        );
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 1)),
+            (Some(700_000), Some(30_000))
+        );
+    }
+
+    #[test]
+    fn returns_the_full_limit_when_the_session_has_no_usage_yet() {
+        let session =
+            create_session_with_usage(Some(limits(Some(1_000_000), None, None)), None, None, None);
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 1)),
+            (Some(1_000_000), None)
+        );
+    }
+
+    #[test]
+    fn measures_a_delegated_grant_from_the_bumped_runtime_limit() {
+        let exhausted = create_session_with_usage(
+            Some(limits(Some(1_000_000), Some(100_000), None)),
+            None,
+            Some(1_100_000),
+            Some(110_000),
+        );
+        let continued = bump_session_runtime_usage_limits(&exhausted);
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&continued, 1)),
+            (Some(1_000_000), Some(100_000))
+        );
+    }
+
+    #[test]
+    fn clamps_an_overspent_axis_to_zero() {
+        let session = create_session_with_usage(
+            Some(limits(Some(100_000), None, None)),
+            None,
+            Some(150_000),
+            None,
+        );
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 1)),
+            (Some(0), None)
+        );
+    }
+
+    #[test]
+    fn splits_the_remaining_quota_across_the_batchs_delegated_calls() {
+        let session = create_session_with_usage(
+            Some(limits(Some(1_000_000), Some(50_000), None)),
+            None,
+            Some(100_000),
+            Some(20_000),
+        );
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 3)),
+            (Some(300_000), Some(10_000))
+        );
+    }
+
+    #[test]
+    fn splits_the_remaining_model_token_cost_budget_across_delegated_calls() {
+        let session =
+            create_session_with_usage(Some(limits(None, None, Some(1.5))), Some(0.3), None, None);
+        let resolved = resolve_remaining_session_token_limits(&session, 3);
+        assert_eq!(axes(&resolved), (None, None));
+        let cost = resolved
+            .max_token_cost_usd_per_session
+            .as_ref()
+            .and_then(Limit::value)
+            .expect("cost limit");
+        assert!((cost - 0.4).abs() < 1e-9, "expected ~0.4, got {cost}");
+    }
+
+    #[test]
+    fn floors_uneven_splits_so_a_batch_can_never_exceed_the_remainder() {
+        let session =
+            create_session_with_usage(Some(limits(Some(100), None, None)), None, None, None);
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 3)),
+            (Some(33), None)
+        );
+    }
+
+    #[test]
+    fn treats_a_non_positive_fan_out_as_a_single_delegation() {
+        let session =
+            create_session_with_usage(Some(limits(Some(100), None, None)), None, None, None);
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 0)),
+            (Some(100), None)
+        );
+    }
+
+    #[test]
+    fn keeps_uncapped_parents_uncapped_regardless_of_fan_out() {
+        let resolved = resolve_remaining_session_token_limits(
+            &create_session_with_usage(None, None, None, None),
+            5,
+        );
+        assert_eq!(axes(&resolved), (None, None));
+    }
+
+    #[test]
+    fn marks_uncapped_axes_as_false() {
+        let session = create_session_with_usage(
+            Some(limits(None, Some(50_000), None)),
+            None,
+            None,
+            Some(10_000),
+        );
+        assert_eq!(
+            axes(&resolve_remaining_session_token_limits(&session, 1)),
+            (None, Some(40_000))
+        );
+    }
+}

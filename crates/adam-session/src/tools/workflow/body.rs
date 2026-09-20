@@ -221,16 +221,33 @@ impl ToolContext for WorkflowBodyContext {
     }
 }
 
+impl WorkflowBodyContext {
+    /// The delegated call one `ctx.agent()` / `ctx.ask()` makes on its owner.
+    fn delegate_call(&self) -> crate::tools::workflow::agent_delegate::WorkflowDelegateCall<'_> {
+        crate::tools::workflow::agent_delegate::WorkflowDelegateCall {
+            ctx: &self.ctx,
+            from: &self.from,
+            owner_inbox: &self.owner_inbox,
+            reply_to: &self.reply_to,
+        }
+    }
+}
+
 impl WorkflowToolContext for WorkflowBodyContext {
     fn agent(
         &self,
-        _target: &str,
-        _input: AgentInput,
+        target: &str,
+        input: AgentInput,
     ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        let target = target.to_string();
         Box::pin(async move {
-            Err(ToolError::message(
-                "Agent delegation from a workflow tool requires the subagent runtime (adam-subagents).",
-            ))
+            let Some(delegate) = crate::tools::workflow::agent_delegate::workflow_agent_delegate()
+            else {
+                return Err(ToolError::message(
+                    "Agent delegation from a workflow tool requires the subagent runtime (adam-subagents).",
+                ));
+            };
+            delegate.agent(self.delegate_call(), &target, input).await
         })
     }
     fn agents(&self) -> std::collections::BTreeMap<String, WorkflowAgentMetadata> {
@@ -241,6 +258,11 @@ impl WorkflowToolContext for WorkflowBodyContext {
         request: ToolInputRequest,
     ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
         Box::pin(async move {
+            if let Some(delegate) =
+                crate::tools::workflow::agent_delegate::workflow_agent_delegate()
+            {
+                return delegate.ask(self.delegate_call(), request).await;
+            }
             let message = WorkflowToolRunRequestMessage {
                 from: self.from.clone(),
                 reply_to: self.reply_to.clone(),

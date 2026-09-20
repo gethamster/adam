@@ -4,6 +4,7 @@
 #[allow(clippy::module_inception)]
 pub mod workflow;
 
+pub mod agent_delegate;
 pub mod body;
 pub mod cancel;
 pub mod messages;

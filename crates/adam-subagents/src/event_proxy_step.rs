@@ -1,0 +1,178 @@
+//! Proxying one child event through its parent channel across a durable step boundary
+//! (`subagents/event-proxy-step.ts`).
+
+use std::sync::Arc;
+
+use adam_context::keys::{CONTINUATION_TOKEN_KEY, MODE_KEY};
+use adam_context::{ContextContainer, ContextReaderExt, SharedContext, serialize_context};
+use adam_harness::emission::emit_turn_epilogue;
+use adam_harness::emission_state::set_harness_emission_state;
+use adam_harness::proxy_input_requests::{AnswerHookRoute, upsert_proxy_input_request_state};
+use adam_harness::types::HarnessSession;
+use adam_protocol::{
+    HookPayload, JsonObject, RunMode, StreamEventBody, SubagentAuthorizationEvent,
+    SubagentInputRequestHookPayload,
+};
+use adam_runtime::runtime_context_keys::BUNDLE_KEY;
+use adam_session::child_session_runtime::SessionStateTransition;
+use adam_session::durable_session_store::{DurableSessionState, read_durable_session};
+use adam_session::session::event_sink::{
+    NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+};
+use adam_workflow::RunWritable;
+use parking_lot::Mutex;
+
+use crate::hitl_proxy::{create_proxied_input_requested_event, proxied_input_request_entries};
+
+/// Emits one proxied child event on the parent's stream and records the routes its answer will
+/// take back down.
+pub async fn proxy_subagent_event(
+    container: ContextContainer,
+    session_state: &DurableSessionState,
+    session_writable: RunWritable,
+    payload: &HookPayload,
+    answer_hook: Option<&AnswerHookRoute>,
+    task_id: Option<&str>,
+    record_proxy_input_requests: bool,
+) -> Result<SessionStateTransition, String> {
+    let durable = read_durable_session(session_state).map_err(|error| error.to_string())?;
+    let mode = container
+        .get(&MODE_KEY)
+        .copied()
+        .unwrap_or(RunMode::Conversation);
+    let continuation_token = container
+        .get(&CONTINUATION_TOKEN_KEY)
+        .cloned()
+        .unwrap_or_else(|| durable.continuation_token.clone());
+    let bundle = container
+        .get(&BUNDLE_KEY)
+        .cloned()
+        .ok_or_else(|| "The compiled bundle is missing from the run context.".to_string())?;
+    let adapter = container
+        .get(&adam_runtime::runtime_context_keys::CHANNEL_KEY)
+        .cloned()
+        .ok_or_else(|| "The channel adapter is missing from the run context.".to_string())?;
+
+    let ctx: SharedContext = Arc::new(Mutex::new(container));
+    let sink = create_session_event_sink(SessionEventSinkInput {
+        adapter,
+        ctx: ctx.clone(),
+        agent_id: durable.session_id.clone(),
+        agent_name: None,
+        hook_registry: Arc::new(bundle.hook_registry().clone()),
+        session_writable,
+        session_id: durable.session_id.clone(),
+        extensions: Arc::new(NoSessionEventSinkExtensions),
+    });
+
+    // A re-emitted child event is a distinct event on the parent stream, so it gets its own id
+    // rather than the child's.
+    let emission_state =
+        adam_context::emission_state::get_harness_emission_state(durable.state.as_ref());
+    let mut next_state = durable.state.clone();
+
+    match payload {
+        HookPayload::SubagentAuthorizationEvent(event) => {
+            (sink.handle_event)(StreamEventBody::from(event.event.clone()), None)
+                .await
+                .map_err(|error| error.to_string())?;
+            if mode == RunMode::Conversation
+                && matches!(
+                    event.event,
+                    SubagentAuthorizationEvent::AuthorizationRequired(_)
+                        | SubagentAuthorizationEvent::AuthorizationCompleted(_)
+                )
+            {
+                let advanced = emit_turn_epilogue(
+                    &sink.handle_event,
+                    &emission_state,
+                    mode,
+                    &continuation_token,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                next_state = write_emission_state(&durable, &advanced);
+            }
+        }
+        HookPayload::SubagentInputRequest(request) => {
+            (sink.handle_event)(create_proxied_input_requested_event(request), None)
+                .await
+                .map_err(|error| error.to_string())?;
+            if mode == RunMode::Conversation {
+                let advanced = emit_turn_epilogue(
+                    &sink.handle_event,
+                    &emission_state,
+                    mode,
+                    &continuation_token,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                next_state = write_emission_state(&durable, &advanced);
+            }
+            if record_proxy_input_requests {
+                next_state = upsert_proxy_input_request_state(
+                    &proxied_input_request_entries(request, task_id, answer_hook),
+                    &request.child_continuation_token,
+                    next_state.as_ref(),
+                );
+            }
+        }
+        _ => return Err("Only subagent proxy payloads can be re-emitted.".into()),
+    }
+
+    let mut next_durable = durable;
+    next_durable.state = next_state;
+    let serialized = {
+        let guard = ctx.lock();
+        serialize_context(&guard).map_err(|error| error.to_string())?
+    };
+    Ok(SessionStateTransition {
+        serialized_context: Some(serialized),
+        session_state: Some(
+            adam_session::durable_session_store::replace_durable_session_snapshot(
+                session_state,
+                &next_durable,
+            ),
+        ),
+    })
+}
+
+/// Builds the synthetic proxy payload one task input-request delivery re-emits
+/// (`emitRecordedTaskInputRequestStep`). Its routes were committed by a prior step, so the
+/// emission never records them again.
+pub fn task_input_request_payload(
+    request: &adam_protocol::TaskInputRequestDelivery,
+) -> Option<SubagentInputRequestHookPayload> {
+    let requests: Vec<adam_protocol::InputRequest> = request
+        .requests()
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value.clone()).ok())
+        .collect();
+    (!requests.is_empty()).then(|| SubagentInputRequestHookPayload {
+        call_id: request.task_id.clone(),
+        child_continuation_token: request.reply_to.clone(),
+        child_session_id: request.task_id.clone(),
+        child_session_inbox: None,
+        event: adam_protocol::SubagentInputRequestEvent {
+            requests,
+            sequence: request.sequence,
+            step_index: request.step_index,
+            turn_id: request.turn_id.clone(),
+        },
+        kind: Default::default(),
+        subagent_name: request.task_id.clone(),
+    })
+}
+
+fn write_emission_state(
+    durable: &adam_session::durable_session_store::DurableSession,
+    state: &adam_context::emission_state::HarnessEmissionState,
+) -> Option<JsonObject> {
+    let session = HarnessSession {
+        session_id: durable.session_id.clone(),
+        continuation_token: durable.continuation_token.clone(),
+        state: durable.state.clone(),
+        ..Default::default()
+    };
+    set_harness_emission_state(&session, state).state
+}

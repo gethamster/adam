@@ -1,0 +1,48 @@
+[package]
+name = "adam-subagents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Subagent dispatch, HITL proxy and child-session runtime for adam"
+
+[dependencies]
+adam-protocol = { workspace = true }
+adam-definitions = { workspace = true }
+adam-context = { workspace = true }
+adam-tasks = { workspace = true }
+adam-model = { workspace = true }
+adam-workflow = { workspace = true }
+adam-harness = { workspace = true }
+adam-runtime = { workspace = true }
+adam-channel = { workspace = true }
+adam-session = { workspace = true }
+adam-tools = { workspace = true }
+adam-compiler = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+url = "2"
+http = "1"
+parking_lot = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[features]
+# Exposes the recording HTTP double to downstream integration tests.
+testing = []
+
+[dev-dependencies]
+indexmap = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+pretty_assertions = { workspace = true }
+serde_json = { workspace = true }

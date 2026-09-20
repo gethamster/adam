@@ -1,0 +1,95 @@
+//! The runtime a parent starts and addresses local children through
+//! (`execution/workflow-runtime.ts` `createWorkflowRuntime` as the subagent tier uses it).
+
+use std::sync::Arc;
+
+use adam_channel::runtime::Runtime;
+use adam_context::keys::DynamicSubagentAgentConfig;
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
+use adam_workflow::Engine;
+
+use crate::http::{RemoteHttp, ReqwestRemoteHttp};
+
+/// Creates the runtime that owns local child sessions of one graph node.
+pub trait ChildRuntimeFactory: Send + Sync {
+    /// `createWorkflowRuntime({ compiledArtifactsSource, dynamicSubagentAgentConfig, nodeId })`.
+    fn child_runtime(
+        &self,
+        node_id: Option<&str>,
+        dynamic_subagent_agent_config: Option<DynamicSubagentAgentConfig>,
+    ) -> Arc<dyn Runtime>;
+}
+
+/// Everything the subagent tier needs to reach the world: the durable engine that starts child
+/// runs, the artifacts every child resolves its bundle from, the parent's public callback origin,
+/// and the outbound HTTP client remote dispatch uses.
+#[derive(Clone)]
+pub struct SubagentTierConfig {
+    pub engine: Arc<Engine>,
+    pub compiled_artifacts_source: RuntimeCompiledArtifactsSource,
+    /// Session lifetime for child runs, in the nested-option shape
+    /// [`SessionRuntimeConfig`] uses (`None` = default, `Some(None)` = no deadline).
+    pub session_timeout_ms: Option<Option<i64>>,
+    pub model_calls_per_step: u32,
+    /// Public origin a remote child posts its callback to. Absent on a deployment with no public
+    /// URL, which makes remote dispatch fail closed.
+    pub callback_base_url: Option<String>,
+    pub http: Arc<dyn RemoteHttp>,
+}
+
+impl std::fmt::Debug for SubagentTierConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentTierConfig")
+            .field("deployment_id", &self.engine.deployment_id())
+            .field("callback_base_url", &self.callback_base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SubagentTierConfig {
+    /// A config over `engine` with the process HTTP client and no public callback origin.
+    pub fn new(
+        engine: Arc<Engine>,
+        compiled_artifacts_source: RuntimeCompiledArtifactsSource,
+    ) -> Self {
+        SubagentTierConfig {
+            engine,
+            compiled_artifacts_source,
+            session_timeout_ms: None,
+            model_calls_per_step: 1,
+            callback_base_url: None,
+            http: Arc::new(ReqwestRemoteHttp::default()),
+        }
+    }
+    pub fn with_callback_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.callback_base_url = Some(base_url.into());
+        self
+    }
+    pub fn with_http(mut self, http: Arc<dyn RemoteHttp>) -> Self {
+        self.http = http;
+        self
+    }
+}
+
+impl ChildRuntimeFactory for SubagentTierConfig {
+    fn child_runtime(
+        &self,
+        node_id: Option<&str>,
+        dynamic_subagent_agent_config: Option<DynamicSubagentAgentConfig>,
+    ) -> Arc<dyn Runtime> {
+        let runtime = SessionRuntime::new(
+            self.engine.clone(),
+            SessionRuntimeConfig {
+                compiled_artifacts_source: self.compiled_artifacts_source.clone(),
+                node_id: node_id.map(str::to_string),
+                session_timeout_ms: self.session_timeout_ms,
+                model_calls_per_step: self.model_calls_per_step,
+            },
+        );
+        match dynamic_subagent_agent_config {
+            None => runtime,
+            Some(config) => runtime.with_dynamic_subagent_agent_config(Some(config)),
+        }
+    }
+}

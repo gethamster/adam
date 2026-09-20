@@ -1,0 +1,580 @@
+//! The child→parent callback route, `POST /eve/v1/callback/:token` (`subagents/callback-route.ts`).
+//!
+//! Possession of the callback token is the authorization to settle; results bind to the pending
+//! call by `callId`. `sessionId` is informational (tracing and diagnostics) and never verified —
+//! new senders emit it, older eve deployments may omit it.
+
+use std::sync::Arc;
+
+use adam_channel::http::{ChannelRequest, ChannelResponse, json_error};
+use adam_channel::routes::{RouteHandler, RouteHandlerArgs, route_handler};
+use adam_protocol::{
+    AgentTurnOutcome, AgentTurnResult, HookPayload, JsonValue, RuntimeActionResult,
+    RuntimeActionResultHookPayload, SubagentAuthorizationEvent,
+    SubagentAuthorizationEventHookPayload, SubagentChildResult, SubagentInputRequestEvent,
+    SubagentInputRequestHookPayload, SubagentResult, TokenUsage, is_input_request,
+};
+use adam_tasks::inbox_token::read_task_id_from_inbox_token;
+use adam_workflow::Engine;
+use http::StatusCode;
+
+use crate::agent_handle_errors::REMOTE_AGENT_FAILED;
+
+const ZERO_TOKEN_USAGE: TokenUsage = TokenUsage {
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    cost_usd: None,
+    input_tokens: 0,
+    output_tokens: 0,
+};
+
+/// What one accepted callback body asks the parent to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionCallbackEffect {
+    /// Resume the callback token's hook with this payload.
+    ResumeHook(HookPayload),
+}
+
+/// Rejection of one callback body, already projected onto its HTTP response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionCallbackRejection {
+    pub status: u16,
+    pub message: &'static str,
+}
+
+impl SessionCallbackRejection {
+    fn new(status: u16, message: &'static str) -> Self {
+        SessionCallbackRejection { status, message }
+    }
+    pub fn into_response(self) -> ChannelResponse {
+        json_error(
+            StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_REQUEST),
+            self.message,
+        )
+    }
+}
+
+/// Projects one callback body onto the effect its token's owner must apply.
+pub fn project_session_callback(
+    token: &str,
+    body: &JsonValue,
+) -> Result<SessionCallbackEffect, SessionCallbackRejection> {
+    if token.is_empty() {
+        return Err(SessionCallbackRejection::new(
+            400,
+            "Missing callback token.",
+        ));
+    }
+    if !body.is_object() {
+        return Err(SessionCallbackRejection::new(
+            400,
+            "Expected a JSON object.",
+        ));
+    }
+    let kind = body.get("kind").and_then(JsonValue::as_str).unwrap_or("");
+
+    if kind == "task.input-requested" || kind == "task.authorization" {
+        return project_task_event(token, kind, body).map(SessionCallbackEffect::ResumeHook);
+    }
+    if kind == "turn.started" {
+        return Err(reject_direct_task_turn_started(token, body));
+    }
+
+    project_session_callback_result(body).map(|result| {
+        SessionCallbackEffect::ResumeHook(HookPayload::RuntimeActionResult(
+            RuntimeActionResultHookPayload {
+                kind: Default::default(),
+                results: vec![RuntimeActionResult::SubagentResult(SubagentResult::Child(
+                    result,
+                ))],
+            },
+        ))
+    })
+}
+
+fn project_task_event(
+    token: &str,
+    kind: &str,
+    body: &JsonValue,
+) -> Result<HookPayload, SessionCallbackRejection> {
+    let invalid = SessionCallbackRejection::new(400, "Invalid task event callback.");
+    let object = body.as_object().ok_or(invalid.clone())?;
+    let string = |key: &str| {
+        object
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .map(str::to_string)
+    };
+    let (Some(call_id), Some(child_session_id), Some(subagent_name), Some(task_id)) = (
+        string("callId"),
+        string("childSessionId"),
+        string("subagentName"),
+        string("taskId"),
+    ) else {
+        return Err(invalid);
+    };
+    let child_continuation_token = string("childContinuationToken").ok_or(invalid.clone())?;
+    let event = object.get("event").ok_or(invalid.clone())?;
+
+    if read_task_id_from_inbox_token(token).is_some() {
+        if read_task_id_from_inbox_token(token) != Some(task_id.as_str()) {
+            return Err(SessionCallbackRejection::new(
+                403,
+                "Task callback token mismatch.",
+            ));
+        }
+        return Err(SessionCallbackRejection::new(
+            410,
+            "Direct subagent task events are no longer accepted.",
+        ));
+    }
+
+    if kind == "task.input-requested" {
+        let requests = event
+            .get("requests")
+            .and_then(JsonValue::as_array)
+            .filter(|requests| !requests.is_empty() && requests.iter().all(is_input_request))
+            .ok_or(invalid.clone())?;
+        let parsed_event = SubagentInputRequestEvent {
+            requests: serde_json::from_value(JsonValue::Array(requests.clone()))
+                .map_err(|_| invalid.clone())?,
+            sequence: event
+                .get("sequence")
+                .and_then(JsonValue::as_u64)
+                .ok_or(invalid.clone())?,
+            step_index: event
+                .get("stepIndex")
+                .and_then(JsonValue::as_u64)
+                .ok_or(invalid.clone())?,
+            turn_id: event
+                .get("turnId")
+                .and_then(JsonValue::as_str)
+                .ok_or(invalid.clone())?
+                .to_string(),
+        };
+        return Ok(HookPayload::SubagentInputRequest(
+            SubagentInputRequestHookPayload {
+                call_id,
+                child_continuation_token,
+                child_session_id,
+                child_session_inbox: None,
+                event: parsed_event,
+                kind: Default::default(),
+                subagent_name,
+            },
+        ));
+    }
+
+    let event: SubagentAuthorizationEvent =
+        serde_json::from_value(event.clone()).map_err(|_| invalid.clone())?;
+    if !matches!(
+        event,
+        SubagentAuthorizationEvent::AuthorizationRequired(_)
+            | SubagentAuthorizationEvent::AuthorizationCompleted(_)
+    ) {
+        return Err(invalid);
+    }
+    Ok(HookPayload::SubagentAuthorizationEvent(
+        SubagentAuthorizationEventHookPayload {
+            call_id,
+            child_session_id,
+            event,
+            kind: Default::default(),
+            subagent_name,
+        },
+    ))
+}
+
+fn reject_direct_task_turn_started(token: &str, body: &JsonValue) -> SessionCallbackRejection {
+    let non_empty = |key: &str| {
+        body.get(key)
+            .and_then(JsonValue::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let (Some(_), Some(task_id), Some(_)) = (
+        non_empty("sessionId"),
+        non_empty("taskId"),
+        non_empty("turnId"),
+    ) else {
+        return SessionCallbackRejection::new(400, "Invalid task turn-start callback.");
+    };
+    if read_task_id_from_inbox_token(token) != Some(task_id) {
+        return SessionCallbackRejection::new(403, "Task callback token mismatch.");
+    }
+    SessionCallbackRejection::new(
+        410,
+        "Direct subagent task turn callbacks are no longer accepted.",
+    )
+}
+
+/// Projects one terminal callback body onto the subagent result it settles.
+pub fn project_session_callback_result(
+    body: &JsonValue,
+) -> Result<SubagentChildResult, SessionCallbackRejection> {
+    let unsupported = SessionCallbackRejection::new(400, "Unsupported callback kind.");
+    let invalid = SessionCallbackRejection::new(400, "Invalid session result callback.");
+    let object = body.as_object().ok_or(unsupported.clone())?;
+    let kind = object.get("kind").and_then(JsonValue::as_str).unwrap_or("");
+    if !matches!(
+        kind,
+        "session.completed" | "session.failed" | "turn.completed" | "turn.failed"
+    ) {
+        return Err(unsupported);
+    }
+    let non_empty = |key: &str| {
+        object
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let (Some(call_id), Some(subagent_name)) = (non_empty("callId"), non_empty("subagentName"))
+    else {
+        return Err(invalid);
+    };
+
+    // Task-session terminal callbacks carry no outcome envelope on the wire; this boundary
+    // synthesizes the terminal verdict (a task session always ends with its result) so the parent
+    // settles from an explicit outcome.
+    match kind {
+        "session.completed" => {
+            let output = object
+                .get("output")
+                .cloned()
+                .unwrap_or(JsonValue::String(String::new()));
+            let usage = parse_callback_usage(object.get("usage"));
+            Ok(SubagentChildResult {
+                background_task: None,
+                call_id,
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Succeeded {
+                        output: output.clone(),
+                    },
+                    usage_delta: usage.clone().unwrap_or(ZERO_TOKEN_USAGE),
+                },
+                output,
+                subagent_name,
+                usage,
+            })
+        }
+        "session.failed" => {
+            let error = object.get("error").cloned().unwrap_or_else(|| {
+                serde_json::json!({
+                    "code": REMOTE_AGENT_FAILED,
+                    "message": "Remote agent failed.",
+                })
+            });
+            let usage = parse_callback_usage(object.get("usage"));
+            Ok(SubagentChildResult {
+                background_task: None,
+                call_id,
+                is_error: Some(true),
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome: AgentTurnOutcome::Terminal {
+                    result: AgentTurnResult::Failed {
+                        error: error.clone(),
+                    },
+                    usage_delta: usage.clone().unwrap_or(ZERO_TOKEN_USAGE),
+                },
+                output: error,
+                subagent_name,
+                usage,
+            })
+        }
+        "turn.completed" => {
+            // A turn callback that cannot state its lifecycle is rejected rather than guessed at.
+            let outcome: AgentTurnOutcome =
+                serde_json::from_value(object.get("outcome").cloned().unwrap_or(JsonValue::Null))
+                    .map_err(|_| invalid.clone())?;
+            let usage = outcome.usage_delta().clone();
+            Ok(SubagentChildResult {
+                background_task: None,
+                call_id,
+                is_error: None,
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome,
+                output: object
+                    .get("output")
+                    .cloned()
+                    .unwrap_or(JsonValue::String(String::new())),
+                subagent_name,
+                // Per-result usage projection (usage spans); the parent folds
+                // `outcome.usageDelta`, never this field, when an outcome is present.
+                usage: Some(usage),
+            })
+        }
+        _ => {
+            let outcome: AgentTurnOutcome =
+                serde_json::from_value(object.get("outcome").cloned().unwrap_or(JsonValue::Null))
+                    .map_err(|_| invalid.clone())?;
+            let error = object.get("error").cloned().ok_or(invalid)?;
+            Ok(SubagentChildResult {
+                background_task: None,
+                call_id,
+                is_error: Some(true),
+                kind: Default::default(),
+                origin: Default::default(),
+                outcome,
+                output: error,
+                subagent_name,
+                usage: None,
+            })
+        }
+    }
+}
+
+/// `TokenUsage` arrives from a remote callee that may run a different eve version, so it is
+/// validated independently and dropped — never rejected — when malformed. The rest of the
+/// callback still resumes the parent.
+fn parse_callback_usage(value: Option<&JsonValue>) -> Option<TokenUsage> {
+    serde_json::from_value(value?.clone()).ok()
+}
+
+/// The live `POST /eve/v1/callback/:token` handler the host mounts.
+pub fn session_callback_route_handler(engine: Arc<Engine>) -> RouteHandler {
+    route_handler(move |request: ChannelRequest, args: RouteHandlerArgs| {
+        let engine = engine.clone();
+        async move { Ok(handle_session_callback_request(&engine, &request, &args).await) }
+    })
+}
+
+/// Handles one callback request end to end.
+pub async fn handle_session_callback_request(
+    engine: &Engine,
+    request: &ChannelRequest,
+    args: &RouteHandlerArgs,
+) -> ChannelResponse {
+    let token = args.params.get("token").cloned().unwrap_or_default();
+    if token.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Missing callback token.");
+    }
+    let Ok(body) = serde_json::from_slice::<JsonValue>(&request.body) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid JSON body.");
+    };
+    match project_session_callback(&token, &body) {
+        Err(rejection) => rejection.into_response(),
+        Ok(SessionCallbackEffect::ResumeHook(payload)) => {
+            let payload = serde_json::to_value(&payload).unwrap_or(JsonValue::Null);
+            match engine.resume_hook(&token, payload).await {
+                Ok(_) => {
+                    ChannelResponse::json(StatusCode::ACCEPTED, &serde_json::json!({ "ok": true }))
+                }
+                Err(_) => json_error(StatusCode::NOT_FOUND, "Session callback not pending."),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/callback-route.test.ts`.
+
+    use super::*;
+    use serde_json::json;
+
+    fn usage() -> JsonValue {
+        json!({"cacheReadTokens": 1, "cacheWriteTokens": 2, "inputTokens": 3, "outputTokens": 4})
+    }
+
+    fn outcome(kind: &str) -> JsonValue {
+        json!({
+            "kind": kind,
+            "result": {"kind": "succeeded", "output": "done"},
+            "usageDelta": usage(),
+        })
+    }
+
+    fn expect_result(token: &str, body: &JsonValue) -> SubagentChildResult {
+        match project_session_callback(token, body).expect("accepted") {
+            SessionCallbackEffect::ResumeHook(HookPayload::RuntimeActionResult(payload)) => {
+                match payload.results.into_iter().next().expect("one result") {
+                    RuntimeActionResult::SubagentResult(SubagentResult::Child(child)) => child,
+                    other => panic!("unexpected result {other:?}"),
+                }
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_a_missing_token_and_a_non_object_body() {
+        assert_eq!(
+            project_session_callback("", &json!({})),
+            Err(SessionCallbackRejection::new(
+                400,
+                "Missing callback token."
+            ))
+        );
+        assert_eq!(
+            project_session_callback("t", &json!("nope")),
+            Err(SessionCallbackRejection::new(
+                400,
+                "Expected a JSON object."
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_an_unsupported_kind() {
+        assert_eq!(
+            project_session_callback("t", &json!({"kind": "nope"})),
+            Err(SessionCallbackRejection::new(
+                400,
+                "Unsupported callback kind."
+            ))
+        );
+    }
+
+    #[test]
+    fn projects_a_completed_session_into_a_terminal_success() {
+        let result = expect_result(
+            "t",
+            &json!({
+                "callId": "call-1", "kind": "session.completed",
+                "output": {"answer": 42}, "subagentName": "writer", "usage": usage(),
+            }),
+        );
+        assert_eq!(result.call_id, "call-1");
+        assert_eq!(result.output, json!({"answer": 42}));
+        assert!(matches!(
+            result.outcome,
+            AgentTurnOutcome::Terminal {
+                result: AgentTurnResult::Succeeded { .. },
+                ..
+            }
+        ));
+        assert_eq!(result.outcome.usage_delta().input_tokens, 3);
+    }
+
+    #[test]
+    fn a_completed_session_without_output_settles_with_an_empty_string() {
+        let result = expect_result(
+            "t",
+            &json!({"callId": "c", "kind": "session.completed", "subagentName": "w"}),
+        );
+        assert_eq!(result.output, json!(""));
+        assert_eq!(result.usage, None);
+        assert_eq!(result.outcome.usage_delta(), &ZERO_TOKEN_USAGE);
+    }
+
+    #[test]
+    fn a_failed_session_without_error_detail_gets_the_fallback_code() {
+        let result = expect_result(
+            "t",
+            &json!({"callId": "c", "kind": "session.failed", "subagentName": "w"}),
+        );
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.output,
+            json!({"code": REMOTE_AGENT_FAILED, "message": "Remote agent failed."})
+        );
+    }
+
+    #[test]
+    fn a_turn_callback_must_carry_its_outcome_envelope() {
+        assert_eq!(
+            project_session_callback(
+                "t",
+                &json!({"callId": "c", "kind": "turn.completed", "subagentName": "w"})
+            ),
+            Err(SessionCallbackRejection::new(
+                400,
+                "Invalid session result callback."
+            ))
+        );
+        let result = expect_result(
+            "t",
+            &json!({
+                "callId": "c", "kind": "turn.completed", "outcome": outcome("parked"),
+                "output": "done", "subagentName": "w",
+            }),
+        );
+        assert!(matches!(result.outcome, AgentTurnOutcome::Parked { .. }));
+        assert_eq!(result.usage.expect("usage").output_tokens, 4);
+    }
+
+    #[test]
+    fn a_failed_turn_carries_its_error_and_outcome() {
+        let result = expect_result(
+            "t",
+            &json!({
+                "callId": "c", "error": {"code": "X", "message": "boom"},
+                "kind": "turn.failed",
+                "outcome": {"kind": "terminal", "result": {"kind": "failed", "error": "boom"},
+                            "usageDelta": usage()},
+                "subagentName": "w",
+            }),
+        );
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.output, json!({"code": "X", "message": "boom"}));
+    }
+
+    #[test]
+    fn malformed_usage_is_dropped_not_rejected() {
+        let result = expect_result(
+            "t",
+            &json!({
+                "callId": "c", "kind": "session.completed", "output": "ok",
+                "subagentName": "w", "usage": "nope",
+            }),
+        );
+        assert_eq!(result.usage, None);
+        assert_eq!(result.output, json!("ok"));
+    }
+
+    #[test]
+    fn a_task_input_event_projects_onto_a_proxy_payload() {
+        let body = json!({
+            "callId": "call-1",
+            "childContinuationToken": "child-token",
+            "childSessionId": "child",
+            "event": {
+                "requests": [{
+                    "action": {"callId": "a", "input": {}, "kind": "tool-call", "toolName": "bash"},
+                    "kind": "tool-approval",
+                    "prompt": "Allow?",
+                    "requestId": "req-1",
+                }],
+                "sequence": 1, "stepIndex": 2, "turnId": "turn-1",
+            },
+            "kind": "task.input-requested",
+            "subagentName": "writer",
+            "taskId": "task_1",
+        });
+        match project_session_callback("plain-token", &body).expect("accepted") {
+            SessionCallbackEffect::ResumeHook(HookPayload::SubagentInputRequest(payload)) => {
+                assert_eq!(payload.call_id, "call-1");
+                assert_eq!(payload.child_continuation_token, "child-token");
+                assert_eq!(payload.event.requests.len(), 1);
+                assert_eq!(payload.event.turn_id, "turn-1");
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_turn_started_callback_is_gone() {
+        assert_eq!(
+            project_session_callback(
+                "plain",
+                &json!({"kind": "turn.started", "sessionId": "s", "taskId": "task_1", "turnId": "t"})
+            ),
+            Err(SessionCallbackRejection::new(
+                403,
+                "Task callback token mismatch."
+            ))
+        );
+        assert_eq!(
+            project_session_callback("plain", &json!({"kind": "turn.started"})),
+            Err(SessionCallbackRejection::new(
+                400,
+                "Invalid task turn-start callback."
+            ))
+        );
+    }
+}

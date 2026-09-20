@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask", "examples/*", "e2e/fixtures/*"]
+members = ["crates/*", "xtask", "examples/*", "e2e/fixtures/*", "docs/snippets"]
 
 [workspace.package]
 version = "0.1.0"
@@ -65,6 +65,8 @@ adam-channel-slack = { path = "crates/adam-channel-slack" }
 adam-tui = { path = "crates/adam-tui" }
 adam-registry = { path = "crates/adam-registry" }
 adam-extension = { path = "crates/adam-extension" }
+adam-self-modification = { path = "crates/adam-self-modification" }
+adam-setup = { path = "crates/adam-setup" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
@@ -82,6 +84,7 @@ ulid = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 bytes = "1"
 sha2 = "0.10"
+sha1 = "0.10"
 hex = "0.4"
 
 # errors, tracing
@@ -118,6 +121,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-pemfile = "2"
 rustls-pki-types = "1"
+http = "1"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "webpki-roots", "logging", "tls12"] }
@@ -125,6 +129,9 @@ http-body-util = "0.1"
 url = "2"
 webpki-roots = "1"
 wiremock = "0.6"
+
+# github (adam-self-modification draft-PR publisher)
+octocrab = "0.54"
 
 # proc macros and source editing
 syn = { version = "2", features = ["full", "extra-traits", "visit"] }
@@ -134,8 +141,13 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 # cli
 clap = { version = "4", features = ["derive", "env"] }
 
-# templating (adam-extension scaffolding)
+# templating (adam-extension scaffolding, adam-setup codegen)
 minijinja = "2"
+
+# adam-setup: OS credential store, ssh deploy driver
+keyring = "4"
+russh = "0.63"
+dirs = "6"
 
 # tui (adam-tui)
 ratatui = { version = "0.29", default-features = false, features = ["crossterm", "unstable-widget-ref"] }
@@ -152,6 +164,7 @@ quick-xml = "0.37"
 insta = { version = "1", features = ["json", "yaml"] }
 proptest = "1"
 pretty_assertions = "1"
+tempfile = "3"
 
 [profile.adam-dev]
 inherits = "dev"

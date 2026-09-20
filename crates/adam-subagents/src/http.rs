@@ -1,0 +1,164 @@
+//! The outbound HTTP seam for remote agent dispatch.
+//!
+//! eve calls the global `fetch`; adam injects this trait so every remote-dispatch code path is
+//! testable without a live server and so the host can supply one configured client.
+
+use std::collections::BTreeMap;
+
+use adam_definitions::BoxFuture;
+use serde::Serialize;
+
+pub type HttpResult<T> = Result<T, HttpError>;
+
+/// A transport-level failure (DNS, connect, TLS, body read). Never an HTTP status.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct HttpError(pub String);
+
+impl HttpError {
+    pub fn new(message: impl std::fmt::Display) -> Self {
+        HttpError(message.to_string())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    /// Already-serialized JSON body, or `None` for a bodyless request.
+    pub body: Option<String>,
+}
+
+impl HttpRequest {
+    pub fn post(url: impl Into<String>) -> Self {
+        HttpRequest {
+            method: "POST",
+            url: url.into(),
+            headers: BTreeMap::new(),
+            body: None,
+        }
+    }
+    pub fn with_json_body<T: Serialize>(mut self, body: &T) -> HttpResult<Self> {
+        self.body = Some(serde_json::to_string(body).map_err(HttpError::new)?);
+        self.headers
+            .insert("content-type".into(), "application/json".into());
+        Ok(self)
+    }
+    pub fn with_headers(mut self, headers: BTreeMap<String, String>) -> Self {
+        self.headers.extend(headers);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+impl HttpResponse {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+    pub fn json(&self) -> Option<adam_protocol::JsonValue> {
+        serde_json::from_str(&self.body).ok()
+    }
+}
+
+/// One outbound request/response round trip.
+pub trait RemoteHttp: Send + Sync {
+    fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>>;
+}
+
+/// The process HTTP client.
+#[derive(Clone, Debug, Default)]
+pub struct ReqwestRemoteHttp {
+    client: reqwest::Client,
+}
+
+impl ReqwestRemoteHttp {
+    pub fn new(client: reqwest::Client) -> Self {
+        Self { client }
+    }
+}
+
+impl RemoteHttp for ReqwestRemoteHttp {
+    fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            let mut builder = match request.method {
+                "GET" => client.get(&request.url),
+                _ => client.post(&request.url),
+            };
+            for (name, value) in &request.headers {
+                builder = builder.header(name, value);
+            }
+            if let Some(body) = request.body {
+                builder = builder.body(body);
+            }
+            let response = builder.send().await.map_err(HttpError::new)?;
+            let status = response.status().as_u16();
+            let body = response.text().await.map_err(HttpError::new)?;
+            Ok(HttpResponse { status, body })
+        })
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    //! A recording double for the outbound HTTP seam.
+
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    type Responder = Arc<dyn Fn(&HttpRequest) -> HttpResult<HttpResponse> + Send + Sync>;
+
+    #[derive(Clone)]
+    pub struct FakeRemoteHttp {
+        requests: Arc<Mutex<Vec<HttpRequest>>>,
+        respond: Responder,
+    }
+
+    impl FakeRemoteHttp {
+        /// Answers every request with `status` and `body`.
+        pub fn constant(status: u16, body: impl Into<String>) -> Self {
+            let body = body.into();
+            Self::responding(move |_| {
+                Ok(HttpResponse {
+                    status,
+                    body: body.clone(),
+                })
+            })
+        }
+        pub fn responding(
+            respond: impl Fn(&HttpRequest) -> HttpResult<HttpResponse> + Send + Sync + 'static,
+        ) -> Self {
+            FakeRemoteHttp {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                respond: Arc::new(respond),
+            }
+        }
+        pub fn requests(&self) -> Vec<HttpRequest> {
+            self.requests.lock().expect("not poisoned").clone()
+        }
+        pub fn last_request(&self) -> Option<HttpRequest> {
+            self.requests.lock().expect("not poisoned").last().cloned()
+        }
+        pub fn last_body(&self) -> Option<adam_protocol::JsonValue> {
+            serde_json::from_str(&self.last_request()?.body?).ok()
+        }
+    }
+
+    impl RemoteHttp for FakeRemoteHttp {
+        fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
+            self.requests
+                .lock()
+                .expect("not poisoned")
+                .push(request.clone());
+            let result = (self.respond)(&request);
+            Box::pin(async move { result })
+        }
+    }
+}

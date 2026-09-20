@@ -94,6 +94,33 @@ const MEMORY_ALLOWED: &[&str] = &[
 /// into it (the memory lifecycle dispatchers only ever see `adam_context::ContextContainer`).
 const MEMORY_FORBIDDEN: &[&str] = &["adam-harness", "adam-runtime", "adam-session", "adam-host"];
 
+/// `adam-oauth` is the standalone OAuth broker (plan decision 11): discovery, the pending table,
+/// the token vault and the stable redirect. It programs against the definition contracts only.
+const OAUTH_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-context",
+    "adam-catalog",
+];
+
+/// `adam-connections` owns the connection clients, the registry and scoped authorization. It may
+/// use the tool, approval, model, harness and channel tiers, but never the runtime above it.
+const CONNECTIONS_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-context",
+    "adam-catalog",
+    "adam-tools",
+    "adam-approval",
+    "adam-model",
+    "adam-harness",
+    "adam-channel",
+    "adam-oauth",
+];
+
+/// Both connection crates sit below the runtime/session/host layer.
+const CONNECTIONS_FORBIDDEN: &[&str] = &["adam-runtime", "adam-session", "adam-host"];
+
 /// `adam-subagents` sits above the session tier: it implements `ChildSessionRuntime` and starts
 /// child sessions through `adam-session`'s runtime. Only these adam crates may sit below it, and
 /// `adam-session` must never depend back on it (the session installs the child runtime through a
@@ -113,6 +140,27 @@ const SUBAGENTS_ALLOWED: &[&str] = &[
     "adam-channel",
     "adam-session",
 ];
+
+/// `adam-evals` is the eval driver: it talks to a target over HTTP through `adam-client` and to
+/// the mock model through `adam-model`, so it may sit above the pure tiers and the client, but
+/// never on the concrete server crates it drives from the outside.
+const EVALS_ALLOWED: &[&str] = &[
+    "adam-protocol",
+    "adam-definitions",
+    "adam-context",
+    "adam-model",
+    "adam-client",
+    "adam-runtime",
+    "adam-compiler",
+    "adam-discover",
+    "adam-macros",
+    "adam-build",
+    "adam-tasks",
+];
+
+/// `adam-evals` drives a spawned server over HTTP; embedding the host or the session tier would
+/// make the eval runner part of the thing it is meant to test from the outside.
+const EVALS_FORBIDDEN: &[&str] = &["adam-host", "adam-session"];
 
 /// `adam-host` is the axum HTTP host at the top of the runtime slice: it mounts an already-
 /// resolved agent graph and dispatches through the `adam_channel::Runtime` trait object, so it
@@ -263,6 +311,22 @@ fn check_deps() -> Result<()> {
                 }
             }
         }
+        if *name == "adam-evals" {
+            for d in &deps {
+                if d.starts_with("adam-") && !EVALS_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-evals may only depend on {EVALS_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+            for f in EVALS_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "adam-evals drives a spawned server over HTTP and must not depend on {f}"
+                    ));
+                }
+            }
+        }
         if *name == "adam-sandbox" {
             for d in &deps {
                 if d.starts_with("adam-") && !SANDBOX_ALLOWED.contains(d) {
@@ -324,6 +388,33 @@ fn check_deps() -> Result<()> {
                 if deps.contains(f) {
                     errors.push(format!(
                         "adam-memory sits below the runtime and must not depend on {f}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-oauth" {
+            for d in &deps {
+                if d.starts_with("adam-") && !OAUTH_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-oauth may only depend on {OAUTH_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-connections" {
+            for d in &deps {
+                if d.starts_with("adam-") && !CONNECTIONS_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-connections may only depend on {CONNECTIONS_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-oauth" || *name == "adam-connections" {
+            for f in CONNECTIONS_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "{name} sits below the runtime and must not depend on {f}"
                     ));
                 }
             }

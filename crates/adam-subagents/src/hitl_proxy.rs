@@ -1,0 +1,508 @@
+//! The parent side of a proxied child HITL batch (`subagents/hitl-proxy.ts`).
+//!
+//! Upward: a child's `input.requested` batch is re-emitted verbatim on the parent stream and the
+//! routes that will carry the answer back down are recorded. Downward: one deliver payload is
+//! split into the parent-local remainder and one bucket per descendant.
+
+use adam_harness::proxy_input_requests::{
+    AnswerHookRoute, ProxyInputRequest, ProxyInputRequestBatch, get_proxy_input_requests,
+    to_proxy_input_request_entries,
+};
+use adam_harness::session_limit_continuation::SESSION_LIMIT_STOP_OPTION_ID;
+use adam_harness::types::SessionStateMap;
+use adam_protocol::inbox::SessionInboxAddress;
+use adam_protocol::{
+    DeliverPayload, InputRequestKind, InputResponse, JsonValue, StreamEventBody,
+    SubagentInputRequestHookPayload,
+};
+use indexmap::IndexMap;
+
+/// The `input.requested` event a proxied child batch re-emits on the parent stream.
+pub fn create_proxied_input_requested_event(
+    payload: &SubagentInputRequestHookPayload,
+) -> StreamEventBody {
+    StreamEventBody::InputRequested(adam_protocol::InputRequestedData {
+        requests: payload.event.requests.clone(),
+        sequence: payload.event.sequence,
+        step_index: payload.event.step_index,
+        turn_id: payload.event.turn_id.clone(),
+    })
+}
+
+/// The proxy routes one child batch installs on the parent session, optionally stamped with the
+/// answer hook of the workflow-tool run that owns them.
+pub fn proxied_input_request_entries(
+    payload: &SubagentInputRequestHookPayload,
+    task_id: Option<&str>,
+    answer_hook: Option<&AnswerHookRoute>,
+) -> Vec<(String, ProxyInputRequest)> {
+    let mut entries = to_proxy_input_request_entries(payload, task_id);
+    if let Some(answer_hook) = answer_hook {
+        for (_, route) in entries.iter_mut() {
+            route.answer_hook = Some(answer_hook.clone());
+        }
+    }
+    entries
+}
+
+// -------------------------------------------------------------------------------------------
+// Downward deliver routing
+// -------------------------------------------------------------------------------------------
+
+/// One proxied-child bucket of a routed deliver payload.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutedChildDelivery {
+    pub answer_hook: Option<AnswerHookRoute>,
+    pub child_continuation_token: String,
+    pub child_session_inbox: Option<SessionInboxAddress>,
+    pub child_response_url: Option<String>,
+    pub payload: Vec<InputResponse>,
+    /// Parent-visible request IDs safe to retire once this bucket is forwarded.
+    pub retire_request_ids: Vec<String>,
+    /// Present when the child is owned by a task run, which delivers on the parent's behalf.
+    pub task_id: Option<String>,
+}
+
+/// What the parent must do to its own turn because of a routed response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutedParentAction {
+    CancelTurn,
+}
+
+/// Outcome of splitting one deliver payload by the session's proxy map.
+///
+/// `for_self` is the parent-local remainder (or `None` when fully routed); `for_children` carries
+/// one entry per descendant token.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoutedDeliverPayload {
+    pub for_children: Vec<RoutedChildDelivery>,
+    pub for_self: Option<DeliverPayload>,
+    pub parent_action: Option<RoutedParentAction>,
+}
+
+/// In-progress accumulation for one `for_children` bucket.
+#[derive(Clone, Debug)]
+struct ChildResponseBucket {
+    answer_hook: Option<AnswerHookRoute>,
+    child_continuation_token: String,
+    child_session_inbox: Option<SessionInboxAddress>,
+    child_response_url: Option<String>,
+    /// Parent-visible request IDs answered in this bucket.
+    parent_request_ids: Vec<String>,
+    responses: Vec<InputResponse>,
+    routes: Vec<ProxyInputRequest>,
+    task_id: Option<String>,
+}
+
+/// Splits a deliver payload into parent-local and proxied-child buckets.
+///
+/// `allow_route` vetoes individual routes (the task tier refuses routes it does not own); a
+/// vetoed response falls back into the parent-local remainder.
+pub fn route_deliver_payload(
+    payload: &DeliverPayload,
+    state: Option<&SessionStateMap>,
+    allow_route: Option<&dyn Fn(&str, &ProxyInputRequest) -> bool>,
+) -> RoutedDeliverPayload {
+    let entries = get_proxy_input_requests(state);
+    let input_responses = payload.input_responses.clone().unwrap_or_default();
+
+    let mut responses_by_child: IndexMap<String, ChildResponseBucket> = IndexMap::new();
+    let mut unrouted_responses: Vec<InputResponse> = Vec::new();
+    let mut parent_action: Option<RoutedParentAction> = None;
+
+    for response in input_responses {
+        let Some(route) = entries.get(&response.request_id) else {
+            unrouted_responses.push(response);
+            continue;
+        };
+        if let Some(allow_route) = allow_route
+            && !allow_route(&response.request_id, route)
+        {
+            unrouted_responses.push(response);
+            continue;
+        }
+
+        if route.kind == InputRequestKind::SessionLimit
+            && response.option_id.as_deref() == Some(SESSION_LIMIT_STOP_OPTION_ID)
+        {
+            parent_action = Some(RoutedParentAction::CancelTurn);
+        }
+
+        let bucket_key = [
+            route.child_continuation_token.as_str(),
+            route
+                .child_session_inbox
+                .as_ref()
+                .map(|inbox| inbox.session_id.as_str())
+                .unwrap_or(""),
+            route.child_response_url.as_deref().unwrap_or("local"),
+            route.task_id.as_deref().unwrap_or(""),
+        ]
+        .join("\0");
+
+        let child_response = to_child_input_response(&response, route);
+        match responses_by_child.get_mut(&bucket_key) {
+            Some(existing) => {
+                existing
+                    .parent_request_ids
+                    .push(response.request_id.clone());
+                existing.responses.push(child_response);
+                existing.routes.push(route.clone());
+            }
+            None => {
+                responses_by_child.insert(
+                    bucket_key,
+                    ChildResponseBucket {
+                        answer_hook: route.answer_hook.clone(),
+                        child_continuation_token: route.child_continuation_token.clone(),
+                        child_session_inbox: route.child_session_inbox.clone(),
+                        child_response_url: route.child_response_url.clone(),
+                        parent_request_ids: vec![response.request_id.clone()],
+                        responses: vec![child_response],
+                        routes: vec![route.clone()],
+                        task_id: route.task_id.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let for_children = responses_by_child
+        .into_values()
+        .map(|bucket| {
+            let response_ids: Vec<String> = bucket.parent_request_ids.clone();
+            let mut retire_request_ids: Vec<String> = response_ids.clone();
+
+            // A fully-answered approval batch retires its sibling requests too, so a late
+            // free-form answer cannot route through a stale sibling entry after the batch
+            // already resolved.
+            for route in &bucket.routes {
+                if let Some(batch) = &route.batch
+                    && batch_resolves(
+                        batch,
+                        &bucket.child_continuation_token,
+                        &entries,
+                        &response_ids,
+                    )
+                {
+                    for request_id in &batch.request_ids {
+                        if !retire_request_ids.contains(request_id) {
+                            retire_request_ids.push(request_id.clone());
+                        }
+                    }
+                }
+            }
+
+            RoutedChildDelivery {
+                answer_hook: bucket.answer_hook,
+                child_continuation_token: bucket.child_continuation_token,
+                child_session_inbox: bucket.child_session_inbox,
+                child_response_url: bucket.child_response_url,
+                payload: bucket.responses,
+                retire_request_ids,
+                task_id: bucket.task_id,
+            }
+        })
+        .collect();
+
+    // Preserve every non-`inputResponses` field on the original payload and restore un-routed
+    // responses. `None` when the resulting payload has no actionable signal.
+    let mut remainder = DeliverPayload {
+        input_responses: None,
+        ..payload.clone()
+    };
+    if !unrouted_responses.is_empty() {
+        remainder.input_responses = Some(unrouted_responses);
+    }
+    let for_self = (!is_empty_deliver_payload(&remainder)).then_some(remainder);
+
+    RoutedDeliverPayload {
+        for_children,
+        for_self,
+        parent_action,
+    }
+}
+
+fn is_empty_deliver_payload(payload: &DeliverPayload) -> bool {
+    payload.input_responses.is_none()
+        && payload.message.is_none()
+        && payload.context.is_none()
+        && payload.output_schema.is_none()
+        && payload.task.is_none()
+        && payload
+            .extra
+            .values()
+            .all(|value| matches!(value, JsonValue::Null))
+}
+
+fn batch_resolves(
+    batch: &ProxyInputRequestBatch,
+    child_continuation_token: &str,
+    entries: &IndexMap<String, ProxyInputRequest>,
+    response_ids: &[String],
+) -> bool {
+    if batch.approval_request_ids.is_empty() {
+        return true;
+    }
+    batch.approval_request_ids.iter().all(|request_id| {
+        let Some(route) = entries.get(request_id) else {
+            return true;
+        };
+        if !same_batch(route, batch, child_continuation_token) {
+            return true;
+        }
+        response_ids.iter().any(|id| id == request_id)
+    })
+}
+
+fn same_batch(
+    route: &ProxyInputRequest,
+    batch: &ProxyInputRequestBatch,
+    child_continuation_token: &str,
+) -> bool {
+    route.child_continuation_token == child_continuation_token
+        && route
+            .batch
+            .as_ref()
+            .is_some_and(|candidate| candidate.request_ids == batch.request_ids)
+}
+
+fn to_child_input_response(response: &InputResponse, route: &ProxyInputRequest) -> InputResponse {
+    match &route.child_request_id {
+        None => response.clone(),
+        Some(child_request_id) => InputResponse {
+            request_id: child_request_id.clone(),
+            ..response.clone()
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/hitl-proxy.test.ts`.
+
+    use super::*;
+    use adam_harness::proxy_input_requests::PROXY_INPUT_REQUESTS_KEY;
+    use serde_json::json;
+
+    fn state(routes: JsonValue) -> SessionStateMap {
+        json!({ PROXY_INPUT_REQUESTS_KEY: routes })
+            .as_object()
+            .cloned()
+            .expect("object")
+    }
+
+    fn response(request_id: &str) -> InputResponse {
+        InputResponse {
+            option_id: None,
+            request_id: request_id.into(),
+            text: None,
+        }
+    }
+
+    fn payload(responses: Vec<InputResponse>) -> DeliverPayload {
+        DeliverPayload {
+            input_responses: Some(responses),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn returns_the_payload_unchanged_when_no_route_matches() {
+        let delivery = payload(vec![response("req-1")]);
+        let routed = route_deliver_payload(&delivery, None, None);
+        assert!(routed.for_children.is_empty());
+        assert_eq!(routed.for_self, Some(delivery));
+        assert_eq!(routed.parent_action, None);
+    }
+
+    #[test]
+    fn routes_a_matching_response_to_its_child() {
+        let state = state(json!({
+            "req-1": {"childContinuationToken": "child-a", "kind": "question"},
+        }));
+        let routed = route_deliver_payload(&payload(vec![response("req-1")]), Some(&state), None);
+        assert_eq!(routed.for_self, None);
+        assert_eq!(routed.for_children.len(), 1);
+        let bucket = &routed.for_children[0];
+        assert_eq!(bucket.child_continuation_token, "child-a");
+        assert_eq!(bucket.payload, vec![response("req-1")]);
+        assert_eq!(bucket.retire_request_ids, vec!["req-1".to_string()]);
+    }
+
+    #[test]
+    fn groups_responses_by_child_and_keeps_the_unrouted_remainder() {
+        let state = state(json!({
+            "req-1": {"childContinuationToken": "child-a", "kind": "question"},
+            "req-2": {"childContinuationToken": "child-a", "kind": "question"},
+            "req-3": {"childContinuationToken": "child-b", "kind": "question"},
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![
+                response("req-1"),
+                response("req-3"),
+                response("req-2"),
+                response("req-4"),
+            ]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.for_children.len(), 2);
+        assert_eq!(routed.for_children[0].child_continuation_token, "child-a");
+        assert_eq!(
+            routed.for_children[0].payload,
+            vec![response("req-1"), response("req-2")]
+        );
+        assert_eq!(routed.for_children[1].child_continuation_token, "child-b");
+        assert_eq!(routed.for_self, Some(payload(vec![response("req-4")])));
+    }
+
+    #[test]
+    fn preserves_other_payload_fields_on_the_remainder() {
+        let state = state(json!({
+            "req-1": {"childContinuationToken": "child-a", "kind": "question"},
+        }));
+        let delivery = DeliverPayload {
+            input_responses: Some(vec![response("req-1")]),
+            message: Some(adam_protocol::UserContent::Text("hello".into())),
+            ..Default::default()
+        };
+        let routed = route_deliver_payload(&delivery, Some(&state), None);
+        let remainder = routed.for_self.expect("remainder");
+        assert_eq!(remainder.input_responses, None);
+        assert_eq!(
+            remainder.message,
+            Some(adam_protocol::UserContent::Text("hello".into()))
+        );
+    }
+
+    #[test]
+    fn restores_a_namespaced_task_response_to_its_child_local_id() {
+        let state = state(json!({
+            "task-1:req-1": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-1",
+                "kind": "question",
+                "taskId": "task-1",
+            },
+        }));
+        let routed =
+            route_deliver_payload(&payload(vec![response("task-1:req-1")]), Some(&state), None);
+        let bucket = &routed.for_children[0];
+        assert_eq!(bucket.payload, vec![response("req-1")]);
+        assert_eq!(bucket.task_id.as_deref(), Some("task-1"));
+        assert_eq!(bucket.retire_request_ids, vec!["task-1:req-1".to_string()]);
+    }
+
+    #[test]
+    fn asks_the_parent_to_cancel_its_turn_on_a_session_limit_stop() {
+        let state = state(json!({
+            "req-1": {"childContinuationToken": "child-a", "kind": "session-limit"},
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![InputResponse {
+                option_id: Some(SESSION_LIMIT_STOP_OPTION_ID.into()),
+                request_id: "req-1".into(),
+                text: None,
+            }]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.parent_action, Some(RoutedParentAction::CancelTurn));
+    }
+
+    #[test]
+    fn retires_the_siblings_of_a_fully_answered_approval_batch() {
+        let batch = json!({
+            "approvalRequestIds": ["approval-1", "approval-2"],
+            "requestIds": ["approval-1", "approval-2"],
+        });
+        let state = state(json!({
+            "approval-1": {
+                "batch": batch,
+                "childContinuationToken": "child-a",
+                "kind": "tool-approval",
+            },
+            "approval-2": {
+                "batch": batch,
+                "childContinuationToken": "child-a",
+                "kind": "tool-approval",
+            },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![response("approval-1"), response("approval-2")]),
+            Some(&state),
+            None,
+        );
+        let mut retired = routed.for_children[0].retire_request_ids.clone();
+        retired.sort();
+        assert_eq!(
+            retired,
+            vec!["approval-1".to_string(), "approval-2".to_string()]
+        );
+    }
+
+    #[test]
+    fn keeps_unanswered_siblings_of_a_partially_answered_batch() {
+        let batch = json!({
+            "approvalRequestIds": ["approval-1", "approval-2"],
+            "requestIds": ["approval-1", "approval-2"],
+        });
+        let state = state(json!({
+            "approval-1": {
+                "batch": batch,
+                "childContinuationToken": "child-a",
+                "kind": "tool-approval",
+            },
+            "approval-2": {
+                "batch": batch,
+                "childContinuationToken": "child-a",
+                "kind": "tool-approval",
+            },
+        }));
+        let routed =
+            route_deliver_payload(&payload(vec![response("approval-1")]), Some(&state), None);
+        assert_eq!(
+            routed.for_children[0].retire_request_ids,
+            vec!["approval-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_vetoed_route_falls_back_to_the_parent_remainder() {
+        let state = state(json!({
+            "req-1": {"childContinuationToken": "child-a", "kind": "question"},
+        }));
+        let veto = |_: &str, _: &ProxyInputRequest| false;
+        let routed =
+            route_deliver_payload(&payload(vec![response("req-1")]), Some(&state), Some(&veto));
+        assert!(routed.for_children.is_empty());
+        assert_eq!(routed.for_self, Some(payload(vec![response("req-1")])));
+    }
+
+    #[test]
+    fn splits_one_child_token_across_distinct_task_owners() {
+        let state = state(json!({
+            "task-1:req-1": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-1",
+                "kind": "question",
+                "taskId": "task-1",
+            },
+            "task-2:req-1": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-1",
+                "kind": "question",
+                "taskId": "task-2",
+            },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![response("task-1:req-1"), response("task-2:req-1")]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.for_children.len(), 2);
+        assert_eq!(routed.for_children[0].task_id.as_deref(), Some("task-1"));
+        assert_eq!(routed.for_children[1].task_id.as_deref(), Some("task-2"));
+    }
+}

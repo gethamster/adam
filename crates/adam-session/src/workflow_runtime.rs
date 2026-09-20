@@ -56,6 +56,10 @@ impl Default for SessionRuntimeConfig {
 pub struct SessionRuntime {
     engine: Arc<Engine>,
     config: SessionRuntimeConfig,
+    /// Dynamic `defineAgent` result every session this runtime starts runs under
+    /// (`createWorkflowRuntime({ dynamicSubagentAgentConfig })`). Set only on the child runtime a
+    /// dynamic subagent dispatch builds.
+    dynamic_subagent_agent_config: Option<adam_context::keys::DynamicSubagentAgentConfig>,
 }
 
 impl std::fmt::Debug for SessionRuntime {
@@ -71,7 +75,26 @@ impl SessionRuntime {
     /// Creates a runtime over `engine`. The caller must have registered the session workflows
     /// (see [`crate::workflow_registry::register_session_workflows`]) on the engine's registry.
     pub fn new(engine: Arc<Engine>, config: SessionRuntimeConfig) -> Arc<Self> {
-        Arc::new(SessionRuntime { engine, config })
+        Arc::new(SessionRuntime {
+            engine,
+            config,
+            dynamic_subagent_agent_config: None,
+        })
+    }
+
+    /// The same runtime with a dynamic subagent agent config every session it starts inherits
+    /// (`createWorkflowRuntime({ dynamicSubagentAgentConfig })`). The config lands on the child's
+    /// durable context under `eve.dynamicSubagentAgentConfig`, where
+    /// [`crate::effective_agent_config::resolve_effective_agent_runtime`] reads it.
+    pub fn with_dynamic_subagent_agent_config(
+        self: &Arc<Self>,
+        config: Option<adam_context::keys::DynamicSubagentAgentConfig>,
+    ) -> Arc<Self> {
+        Arc::new(SessionRuntime {
+            engine: self.engine.clone(),
+            config: self.config.clone(),
+            dynamic_subagent_agent_config: config,
+        })
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
@@ -97,7 +120,13 @@ impl SessionRuntime {
         )
         .await
         .map_err(SessionError::from_box)?;
-        let ctx = build_run_context(bundle, &input)?;
+        let mut ctx = build_run_context(bundle, &input)?;
+        if let Some(config) = &self.dynamic_subagent_agent_config {
+            ctx.set(
+                &adam_context::keys::DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY,
+                config.clone(),
+            );
+        }
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = adam_workflow::create_run_id();
