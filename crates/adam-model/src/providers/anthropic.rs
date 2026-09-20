@@ -192,6 +192,7 @@ fn convert_messages(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
             ModelMessage::User {
                 content,
                 provider_options,
+                ..
             } => {
                 let mut blocks = match content {
                     UserMessageContent::Text(text) => vec![json!({ "type": "text", "text": text })],

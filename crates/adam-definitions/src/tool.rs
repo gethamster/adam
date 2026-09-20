@@ -8,8 +8,10 @@ pub use adam_protocol::{ToolInputRequest, ToolInputResponse};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::Approval;
+use crate::authorization::AuthorizationSignal;
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};
+use crate::durable_callbacks::LiveDurableDynamicToolCallbacks;
 use crate::{BoxError, BoxFuture, BoxStream, DefinitionKey};
 
 /// Model-facing tool result produced by `to_model_output` (`ToolModelOutput`).
@@ -112,11 +114,12 @@ impl ToolError {
     }
 }
 
-/// What an `execute` produces: one value, or a stream of preliminary snapshots whose last item is
-/// the final result.
+/// What an `execute` produces: one value, a stream of preliminary snapshots whose last item is
+/// the final result, or an authorization signal that parks the turn until the user signs in.
 pub enum ToolOutcome {
     Value(JsonValue),
     Stream(BoxStream<'static, Result<JsonValue, ToolError>>),
+    Authorization(AuthorizationSignal),
 }
 
 impl From<JsonValue> for ToolOutcome {
@@ -171,6 +174,8 @@ pub trait WorkflowToolContext: ToolContext {
     /// Asks the human on the session's channel; awaiting the answer suspends the run.
     fn ask(&self, request: ToolInputRequest)
     -> BoxFuture<'_, Result<ToolInputResponse, ToolError>>;
+    /// Waits durably for `ms` milliseconds without holding a runtime open.
+    fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>>;
 }
 
 pub type ToolExecuteFn = Arc<
@@ -399,6 +404,9 @@ pub struct ToolDefinition {
     /// Generated-program limits read from a workflow-program tool.
     pub workflow_program: Option<WorkflowProgramOptions>,
     pub definition_key: DefinitionKey,
+    /// Durable callback bindings stamped by a dynamic tool resolver
+    /// (`stampDurableDynamicToolCallbacks`); `None` for static tools.
+    pub durable_callbacks: Option<LiveDurableDynamicToolCallbacks>,
 }
 
 impl ToolDefinition {
@@ -421,6 +429,7 @@ impl ToolDefinition {
             to_model_output: None,
             behavior: None,
             workflow_program: None,
+            durable_callbacks: None,
         }
     }
 

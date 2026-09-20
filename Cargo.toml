@@ -21,6 +21,7 @@ adam-tasks = { path = "crates/adam-tasks" }
 adam-context = { path = "crates/adam-context" }
 adam-workflow = { path = "crates/adam-workflow" }
 adam-model = { path = "crates/adam-model" }
+adam-tools = { path = "crates/adam-tools" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }

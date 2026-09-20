@@ -143,6 +143,28 @@ pub struct SandboxCommandResult {
     pub stderr: String,
 }
 
+impl SandboxRunOptions {
+    /// Runs one shell command string the way eve's `sandbox.run({ command })` does. Backends
+    /// recognize the canonical `bash -c <command>` form and may route it to their own interpreter.
+    pub fn shell(command: impl Into<String>) -> Self {
+        Self {
+            cmd: "bash".to_string(),
+            args: vec!["-c".to_string(), command.into()],
+            ..Default::default()
+        }
+    }
+
+    /// The shell command string when this is a [`SandboxRunOptions::shell`] invocation.
+    pub fn shell_command(&self) -> Option<&str> {
+        match (self.cmd.as_str(), self.args.as_slice()) {
+            ("bash", [flag, command]) | ("sh", [flag, command]) if flag == "-c" => {
+                Some(command.as_str())
+            }
+            _ => None,
+        }
+    }
+}
+
 pub type SandboxSpawnOptions = SandboxRunOptions;
 
 /// Handle to a long-running process spawned in a sandbox.

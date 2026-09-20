@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+use adam_definitions::connection::{
+    ConnectionAuthError, ConnectionPrincipal, TokenRequest, TokenResult, ToolAuthOptions,
+    ToolAuthProvider,
+};
 use adam_definitions::context::{CancelToken, SessionContext, SessionInfo};
 use adam_definitions::sandbox::{
     RuntimeSandboxSession, SandboxCommandResult, SandboxDeleteOptions, SandboxNetworkPolicy,
@@ -10,6 +14,7 @@ use adam_definitions::sandbox::{
     SandboxSession, SandboxSpawnOptions,
 };
 use adam_definitions::skill::SkillHandle;
+use adam_definitions::tool::{ToolContext, ToolError};
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
 use bytes::Bytes;
 
@@ -54,6 +59,62 @@ impl SessionContext for BaseToolContext {
     }
     fn get_skill(&self, identifier: &str) -> Result<Box<dyn SkillHandle>, BoxError> {
         self.callback.get_skill(identifier)
+    }
+}
+
+impl ToolContext for BaseToolContext {
+    fn abort(&self) -> &CancelToken {
+        &self.abort
+    }
+    fn call_id(&self) -> &str {
+        &self.call_id
+    }
+    fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+    fn get_token(
+        &self,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        Box::pin(async move {
+            let options = options.unwrap_or_default();
+            let Some(connection) = options.connection else {
+                return Err(ConnectionAuthError::Other(
+                    "ctx.getToken() requires a connection context with the provider's URL.".into(),
+                ));
+            };
+            provider
+                .get_token(TokenRequest {
+                    principal: session_principal(self.session()),
+                    connection,
+                })
+                .await
+        })
+    }
+    fn require_auth(
+        &self,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
+    ) -> ToolError {
+        let name = options
+            .as_ref()
+            .and_then(|options| options.display_name.clone())
+            .or_else(|| provider.display_name().map(str::to_string))
+            .unwrap_or_else(|| "provider".to_string());
+        ToolError::Authorization(ConnectionAuthError::required(name))
+    }
+}
+
+/// The connection principal for the session's current caller (`app` when anonymous).
+pub fn session_principal(session: &SessionInfo) -> ConnectionPrincipal {
+    match &session.auth.current {
+        Some(auth) => ConnectionPrincipal::User {
+            id: auth.principal_id.clone(),
+            issuer: auth.issuer.clone(),
+            attributes: Some(auth.attributes.clone()),
+        },
+        None => ConnectionPrincipal::App,
     }
 }
 

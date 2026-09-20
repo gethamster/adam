@@ -20,6 +20,12 @@ pub enum ModelMessage {
     },
     User {
         content: UserMessageContent,
+        /// Semantic classification of the message (`UserMessageKind`); framework history requires
+        /// it, wire clients may omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<UserMessageKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<JsonObject>,
         #[serde(
             rename = "providerOptions",
             default,
@@ -57,8 +63,38 @@ impl ModelMessage {
     pub fn user_text(content: impl Into<String>) -> Self {
         ModelMessage::User {
             content: UserMessageContent::Text(content.into()),
+            kind: Some(UserMessageKind::User),
+            metadata: None,
             provider_options: None,
         }
+    }
+    /// Builds a classified user-role message (`createUserMessage`).
+    pub fn user_with_kind(
+        kind: UserMessageKind,
+        content: UserMessageContent,
+        metadata: Option<JsonObject>,
+    ) -> Self {
+        ModelMessage::User {
+            content,
+            kind: Some(kind),
+            metadata,
+            provider_options: None,
+        }
+    }
+    /// Builds a framework-authored user-role message (`createFrameworkUserMessage`).
+    pub fn framework_user(kind: UserMessageKind, content: impl Into<UserMessageContent>) -> Self {
+        Self::user_with_kind(kind, content.into(), None)
+    }
+    /// The classification of a user-role message, if any.
+    pub fn user_kind(&self) -> Option<UserMessageKind> {
+        match self {
+            ModelMessage::User { kind, .. } => *kind,
+            _ => None,
+        }
+    }
+    /// True when a user-role message was authored by the framework.
+    pub fn is_framework_user_message(&self) -> bool {
+        matches!(self.user_kind(), Some(kind) if kind != UserMessageKind::User)
     }
     pub fn assistant_text(content: impl Into<String>) -> Self {
         ModelMessage::Assistant {
@@ -76,11 +112,59 @@ impl ModelMessage {
     }
 }
 
+/// Semantic classification for every user-role message in model history
+/// (`harness/messages.ts` `UserMessageKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UserMessageKind {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "context.instruction")]
+    ContextInstruction,
+    #[serde(rename = "context.state")]
+    ContextState,
+    #[serde(rename = "context.compaction")]
+    ContextCompaction,
+    #[serde(rename = "memory.load")]
+    MemoryLoad,
+    #[serde(rename = "execution.background_task")]
+    ExecutionBackgroundTask,
+    #[serde(rename = "execution.continuation")]
+    ExecutionContinuation,
+    #[serde(rename = "execution.retry")]
+    ExecutionRetry,
+}
+
+impl UserMessageKind {
+    /// True for every framework-authored kind.
+    pub fn is_framework(self) -> bool {
+        self != UserMessageKind::User
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UserMessageContent {
     Text(String),
     Parts(Vec<UserContentPart>),
+}
+
+impl From<String> for UserMessageContent {
+    fn from(value: String) -> Self {
+        UserMessageContent::Text(value)
+    }
+}
+impl From<&str> for UserMessageContent {
+    fn from(value: &str) -> Self {
+        UserMessageContent::Text(value.to_string())
+    }
+}
+impl From<crate::UserContent> for UserMessageContent {
+    fn from(value: crate::UserContent) -> Self {
+        match value {
+            crate::UserContent::Text(text) => UserMessageContent::Text(text),
+            crate::UserContent::Parts(parts) => UserMessageContent::Parts(parts),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

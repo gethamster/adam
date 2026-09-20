@@ -96,6 +96,12 @@ pub struct RuntimeSandboxLifecycle {
     access: Arc<dyn SandboxAccess>,
 }
 
+impl RuntimeSandboxLifecycle {
+    pub fn new(sandbox: Arc<dyn SandboxSession>, access: Arc<dyn SandboxAccess>) -> Self {
+        Self { sandbox, access }
+    }
+}
+
 impl SandboxSession for RuntimeSandboxLifecycle {
     fn id(&self) -> &str {
         self.sandbox.id()

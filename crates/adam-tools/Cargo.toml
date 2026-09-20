@@ -1,0 +1,37 @@
+[package]
+name = "adam-tools"
+description = "adam's framework tools with eve's schemas and behavior: bash, read_file, write_file, glob, grep, todo, web_fetch, web_search, load_skill, ask_question, sleep, agent, agent_router, connection_search, task_cancel and workflow, plus the framework source registry the compiler composes at the framework-default layer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-compiler.workspace = true
+adam-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+reqwest.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex = "1"
+url = "2"
+ipnet = "2"
+htmd = "0.5"
+futures-core = "0.3"
+
+[dev-dependencies]
+adam-discover.workspace = true
+pretty_assertions.workspace = true
+insta.workspace = true

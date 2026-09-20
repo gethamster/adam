@@ -1,0 +1,737 @@
+---
+source: crates/adam-tools/tests/framework_registry.rs
+assertion_line: 63
+expression: tools
+---
+[
+  {
+    "behavior": {
+      "availability": [
+        "root-session"
+      ],
+      "handling": {
+        "action": "self-agent",
+        "kind": "dispatch"
+      },
+      "shape": {
+        "lifetime": "task",
+        "suspend": "none"
+      }
+    },
+    "description": "Delegate a focused subtask to a copy of yourself, or continue or steer a previous delegation with `agentId`. Use it to isolate complex work or split a large task into independent pieces. Issue multiple `agent` calls in one response to run a small fixed set in parallel. A new child has fresh history and state but shares your tools and sandbox, so include essential context in `message` and give parallel writers non-overlapping scopes. This call starts a background task and returns a task receipt immediately.",
+    "execution": "background",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "description": "The id of an existing agent from the <agents> list or a task receipt. A message to a busy agent steers it: its previous task is cancelled and the updated work runs in the same child session. Omit this field (or pass null or an empty string) to start a new agent.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "description": "The message to send to the subagent. Provide all context the subagent needs to complete the task; the subagent does not see the parent's history.",
+          "type": "string"
+        },
+        "outputSchema": {
+          "description": "Only provide a non-empty JSON Schema when the caller explicitly requests structured output; otherwise omit this field. The subagent must match a provided schema, and that structured output becomes the tool result.",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/agent.ts",
+    "name": "agent",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "const": "working"
+        },
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "status",
+        "taskId"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:root-defaults:tools/agent.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [
+        "requires-request-input"
+      ],
+      "handling": {
+        "kind": "request-input",
+        "request": "question"
+      },
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Ask the user a question and wait for their response before continuing. Use this when you need clarification or a choice from the user.",
+    "hasExecute": false,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allowFreeform": {
+          "description": "Whether the user may answer with freeform text instead of selecting one of the provided options.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Selectable answer options to present to the user.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "description": "Optional additional context for this option.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable identifier for the option.",
+                "type": "string"
+              },
+              "label": {
+                "description": "User-facing label for the option.",
+                "type": "string"
+              },
+              "style": {
+                "description": "Visual treatment hint for the option.",
+                "type": "string",
+                "enum": [
+                  "primary",
+                  "danger",
+                  "default"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "prompt": {
+          "description": "The prompt to present to the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/ask_question.ts",
+    "name": "ask_question",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "optionId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "ignored"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/ask_question.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Execute a shell command in the shared workspace environment.",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The shell command to execute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/bash.ts",
+    "name": "bash",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": "number"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "exitCode",
+        "stderr",
+        "stdout",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/bash.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "presentation": "load-skill",
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Load the full instructions for one available skill by name or id. Use this tool when the request clearly matches a listed skill description or when the user explicitly asks for that skill. Loading adds the skill instructions to the current turn. Choose the \"skill\" value from the Available skills block.",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "description": "Available skill name or id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/load_skill.ts",
+    "name": "load_skill",
+    "outputSchema": {
+      "type": "string"
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/load_skill.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Read a file from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path or begin with $HOME/.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\".\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "filePath": {
+          "description": "The absolute path to the file to read. A leading $HOME is supported.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum number of lines to return. Defaults to 2000.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "description": "1-based line number to start from. Defaults to 1.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "filePath"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/read_file.ts",
+    "name": "read_file",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "nextOffset": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": "string"
+        },
+        "totalLines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "path",
+        "totalLines",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/read_file.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [
+        "root-session"
+      ],
+      "handling": {
+        "action": "task-cancel",
+        "kind": "dispatch"
+      },
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Request cooperative cancellation of one or more background tasks. Cancellation is final: a task that finishes after you cancel it stays cancelled. Cancelling an already-finished task changes nothing.",
+    "hasExecute": false,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskIds": {
+          "description": "Task ids from earlier subagent task receipts.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "taskIds"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/task_cancel.ts",
+    "name": "task_cancel",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "inputRequests": {
+                "type": "array",
+                "items": {}
+              },
+              "lastOutput": {
+                "type": "object",
+                "properties": {
+                  "data": {},
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "result",
+                      "error"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": false
+              },
+              "metadata": {
+                "type": "object",
+                "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "local",
+                      "remote"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "working",
+                  "input_required",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "taskId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "metadata",
+              "status",
+              "taskId"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/task_cancel.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Use this tool to create and manage a structured task list for the current session.\nThis helps you track progress, organize complex tasks, and demonstrate thoroughness.\n\nWhen to use:\n- Complex multistep tasks requiring 3 or more distinct steps\n- When the user provides multiple tasks or a numbered list\n- After receiving new instructions, to capture requirements\n- After completing a task, to mark it complete and add follow-ups\n\nWhen NOT to use:\n- Single, straightforward tasks that need no tracking\n- Purely conversational or informational requests\n\nUsage:\n- Call with `todos` to replace the entire list (full replacement write)\n- Call without `todos` to read the current list\n- Both return the full current list with status counts\n- Mark tasks in_progress when you start, completed when done\n- Only have ONE task in_progress at a time",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "todos": {
+          "description": "The updated todo list. Omit to read the current list without modifying it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "content": {
+                "description": "Brief description of the task.",
+                "type": "string"
+              },
+              "priority": {
+                "description": "Priority level of the task.",
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              "status": {
+                "description": "Current status of the task.",
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "completed",
+                  "cancelled"
+                ]
+              }
+            },
+            "required": [
+              "content",
+              "priority",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/todo.ts",
+    "name": "todo",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "counts": {
+          "type": "object",
+          "properties": {
+            "cancelled": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "completed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in_progress": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pending": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "cancelled",
+            "completed",
+            "in_progress",
+            "pending",
+            "total"
+          ],
+          "additionalProperties": false
+        },
+        "todos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "content": {
+                "description": "Brief description of the task.",
+                "type": "string"
+              },
+              "priority": {
+                "description": "Priority level of the task.",
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              "status": {
+                "description": "Current status of the task.",
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "completed",
+                  "cancelled"
+                ]
+              }
+            },
+            "required": [
+              "content",
+              "priority",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "counts",
+        "todos"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/todo.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Fetch a webpage and return its content in the requested format. Use this to retrieve and analyze content from URLs.\n\nUsage notes:\n- The URL must be a fully-formed valid URL starting with https://\n- HTML responses are automatically converted to markdown or plain text based on the requested format\n- Format options: \"markdown\" (default), \"text\", or \"html\"\n- Default timeout is 30 seconds (max 120 seconds)\n- Maximum response size is 5 MB; content is further capped at the shared tool-output budget (50 KB / 2000 lines)\n- This tool is read-only and does not modify any files",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "description": "The format to return the content in (text, markdown, or html). HTML responses are automatically converted to the requested format. Defaults to \"markdown\".",
+          "type": "string",
+          "enum": [
+            "markdown",
+            "text",
+            "html"
+          ]
+        },
+        "timeout": {
+          "description": "Optional timeout in seconds. Defaults to 30, max 120.",
+          "type": "number"
+        },
+        "url": {
+          "description": "The fully-formed URL to fetch content from. Must start with https://.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/web_fetch.ts",
+    "name": "web_fetch",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "contentType": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "contentType",
+        "truncated",
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/web_fetch.ts",
+    "sourceKind": "module"
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "handling": {
+        "kind": "provider-tool",
+        "provider": "exa"
+      }
+    },
+    "description": "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.",
+    "hasExecute": false,
+    "hasModelOutputProjection": false,
+    "inputSchema": null,
+    "logicalPath": "tools/web_search.ts",
+    "name": "web_search",
+    "sourceId": "eve:defaults:tools/web_search.ts",
+    "sourceKind": "module",
+    "requiresApproval": false
+  },
+  {
+    "behavior": {
+      "availability": [],
+      "shape": {
+        "lifetime": "step",
+        "suspend": "none"
+      }
+    },
+    "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the read_file tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.",
+    "hasExecute": true,
+    "hasModelOutputProjection": false,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "description": "Complete replacement file contents.",
+          "type": "string"
+        },
+        "filePath": {
+          "description": "The absolute path to the file to write. A leading $HOME is supported.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "filePath"
+      ],
+      "additionalProperties": false
+    },
+    "logicalPath": "tools/write_file.ts",
+    "name": "write_file",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "existed": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "existed",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "requiresApproval": false,
+    "sourceId": "eve:defaults:tools/write_file.ts",
+    "sourceKind": "module"
+  }
+]

@@ -13,6 +13,7 @@
 
 pub mod agent;
 pub mod approval;
+pub mod authorization;
 pub mod channel;
 pub mod connection;
 pub mod context;
@@ -34,6 +35,7 @@ pub mod tool;
 
 pub use agent::*;
 pub use approval::*;
+pub use authorization::*;
 pub use channel::*;
 pub use connection::*;
 pub use context::*;
