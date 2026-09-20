@@ -172,6 +172,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-source-change"
+version = "0.1.0"
+dependencies = [
+ "adam-definitions",
+ "adam-discover",
+ "pretty_assertions",
+ "proc-macro2",
+ "syn 2.0.119",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "adam-tasks"
 version = "0.1.0"
 dependencies = [

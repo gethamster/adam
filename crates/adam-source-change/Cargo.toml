@@ -1,0 +1,19 @@
+[package]
+name = "adam-source-change"
+description = "AST-guided edits of an agent's authored `agent.rs` (`adam::agent! { .. }`) for `adam set --model`, the TUI model picker and fast mode: model selection, reasoning effort and gateway service tier, with bail-instead-of-break guarantees."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-definitions.workspace = true
+adam-discover.workspace = true
+syn.workspace = true
+proc-macro2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"
