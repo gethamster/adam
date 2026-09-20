@@ -86,6 +86,53 @@ pub async fn materialize_skills(
     Ok(())
 }
 
+/// Writes one skill package into an already-resolved skill root
+/// (`shared/skill-package.ts` `writeSkillPackageToSandbox`).
+///
+/// Split out of [`materialize_skills`] so the dynamic skill lifecycle can materialize one
+/// resolver's output without re-probing `$HOME` for every skill.
+pub async fn write_skill_package(
+    session: &dyn SandboxSession,
+    root: &str,
+    skill: &NamedSkillDefinition,
+) -> Result<(), BoxError> {
+    let skill_dir = format!("{root}/{}", skill.name);
+    session
+        .write_text_file(
+            &format!("{skill_dir}/SKILL.md"),
+            render_skill_markdown(skill),
+        )
+        .await?;
+    if let Some(files) = &skill.skill.files {
+        for (relative_path, content) in files {
+            session
+                .write_binary_file(
+                    &format!("{skill_dir}/{relative_path}"),
+                    bytes::Bytes::copy_from_slice(content.as_bytes()),
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes one skill package directory (`shared/skill-package.ts`
+/// `removeSkillPackageFromSandbox`). Missing directories are not an error.
+pub async fn remove_skill_package(
+    session: &dyn SandboxSession,
+    root: &str,
+    name: &str,
+) -> Result<(), BoxError> {
+    session
+        .remove_path(adam_definitions::sandbox::SandboxRemovePathOptions {
+            path: format!("{root}/{name}"),
+            force: true,
+            recursive: true,
+            abort: None,
+        })
+        .await
+}
+
 /// Renders a skill's `SKILL.md`: YAML frontmatter (`description`, optional `license`, optional
 /// metadata) followed by the authored markdown body.
 fn render_skill_markdown(skill: &NamedSkillDefinition) -> String {

@@ -177,8 +177,20 @@ fn collect_resolved_channels(bundle: &ResolvedAgentGraphBundle) -> Vec<ResolvedC
     nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     for node in nodes {
         for channel in &node.channels {
+            // eve keys this map `sourceId:name`, because its host mounts routes from the
+            // compiled manifest's route plan and only ever reads one entry per channel back out
+            // of it. adam-host mounts straight off this list, so the key has to keep every
+            // *route* of a channel (a `ResolvedChannelDefinition` is one method+path), not just
+            // the last one — otherwise `channels/eve` contributes a single route and
+            // `/eve/v1/health` and friends 404.
             channels.insert(
-                format!("{}:{}", channel.source_id, channel.name),
+                format!(
+                    "{}:{}:{} {}",
+                    channel.source_id,
+                    channel.name,
+                    channel.method.as_str(),
+                    channel.url_path
+                ),
                 channel.clone(),
             );
         }

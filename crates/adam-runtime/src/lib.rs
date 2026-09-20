@@ -21,6 +21,7 @@ pub mod compiled_agent_cache;
 pub mod error;
 pub mod graph;
 pub mod hook_registry;
+pub mod lifecycles;
 pub mod loaders;
 pub mod local_dev_capability;
 pub mod model;

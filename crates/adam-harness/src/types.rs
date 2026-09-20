@@ -166,6 +166,25 @@ impl HarnessSession {
     }
 }
 
+/// Lets the framework session provider read this session's durable state map
+/// (`context/providers/session.ts`).
+impl adam_context::session_provider::SessionStateAccess for HarnessSession {
+    fn state(&self) -> Option<&JsonObject> {
+        self.state.as_ref()
+    }
+}
+
+/// Lets `context/run-step.ts`'s provider engine carry the session through one step result.
+impl adam_context::provider::StepResultLike<HarnessSession> for StepResult {
+    fn session(&self) -> &HarnessSession {
+        &self.session
+    }
+    fn with_session(mut self, session: HarnessSession) -> Self {
+        self.session = session;
+        self
+    }
+}
+
 /// `Object.keys(state).length > 0 ? state : undefined`.
 pub fn normalize_state(state: Option<SessionStateMap>) -> Option<SessionStateMap> {
     match state {
