@@ -1,0 +1,421 @@
+//! `tasks/delivery-policy.test.ts`, `tasks/delivery-context.test.ts`, `tasks/session-task-cohorts.test.ts`.
+
+use adam_protocol::{
+    JsonObject, JsonValue, TaskErrorOutput, TaskMetadata, TaskResultOutput, TaskView, TaskViewState,
+};
+use adam_tasks::*;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+fn metadata() -> TaskMetadata {
+    TaskMetadata {
+        kind: "report-probe".into(),
+        name: "report_probe".into(),
+        extra: Default::default(),
+    }
+}
+
+#[test]
+fn resolves_delivery_policies_by_phase() {
+    let cases = [
+        (
+            TaskDeliveryPhase::Initiating,
+            true,
+            true,
+            Some(CONDITIONAL_DELIVERY_INSTRUCTION),
+            true,
+        ),
+        (
+            TaskDeliveryPhase::Initiating,
+            true,
+            false,
+            Some(TASK_DELIVERY_INITIATING_INSTRUCTION),
+            false,
+        ),
+        (
+            TaskDeliveryPhase::Settled,
+            false,
+            true,
+            Some(TASK_DELIVERY_SETTLED_INSTRUCTION),
+            false,
+        ),
+    ];
+    for (phase, is_first_turn, has_schedule_provenance, instruction, allows_empty_delivery) in cases
+    {
+        assert_eq!(
+            resolve_delivery_policy(ResolveDeliveryPolicyInput {
+                has_schedule_provenance,
+                has_output_schema: false,
+                is_child: false,
+                is_first_turn,
+                task_delivery_phase: Some(phase),
+            }),
+            DeliveryPolicy {
+                allows_empty_delivery,
+                instruction
+            }
+        );
+    }
+}
+
+#[test]
+fn allows_an_empty_pending_wake_without_instructing_the_model_to_stay_silent() {
+    assert_eq!(
+        resolve_delivery_policy(ResolveDeliveryPolicyInput {
+            has_schedule_provenance: false,
+            has_output_schema: false,
+            is_child: false,
+            is_first_turn: false,
+            task_delivery_phase: Some(TaskDeliveryPhase::Pending),
+        }),
+        DeliveryPolicy {
+            allows_empty_delivery: true,
+            instruction: None
+        }
+    );
+}
+
+#[test]
+fn keeps_structured_output_and_child_sessions_mandatory() {
+    for (has_output_schema, is_child) in [(true, false), (false, true)] {
+        assert_eq!(
+            resolve_delivery_policy(ResolveDeliveryPolicyInput {
+                has_schedule_provenance: true,
+                has_output_schema,
+                is_child,
+                is_first_turn: true,
+                task_delivery_phase: Some(TaskDeliveryPhase::Initiating),
+            }),
+            DeliveryPolicy {
+                allows_empty_delivery: false,
+                instruction: None
+            }
+        );
+    }
+}
+
+#[test]
+fn acknowledges_background_work_launched_on_a_later_turn() {
+    assert_eq!(
+        resolve_delivery_policy(ResolveDeliveryPolicyInput {
+            has_output_schema: false,
+            has_schedule_provenance: true,
+            is_child: false,
+            is_first_turn: false,
+            task_delivery_phase: Some(TaskDeliveryPhase::Initiating),
+        }),
+        DeliveryPolicy {
+            allows_empty_delivery: false,
+            instruction: Some(TASK_DELIVERY_INITIATING_INSTRUCTION)
+        }
+    );
+}
+
+#[test]
+fn initiating_instruction_requires_one_launch_acknowledgement() {
+    let text = TASK_DELIVERY_INITIATING_INSTRUCTION;
+    assert!(text.contains(TASK_DELIVERY_CONTEXT_LABEL));
+    assert!(text.contains("runtime-authored"));
+    assert!(text.contains("continue independently after this turn"));
+    assert!(text.contains("including starting any remaining background work"));
+    assert!(text.contains("When no further tool calls are needed in this turn"));
+    assert!(text.contains("one brief user-facing acknowledgement"));
+    assert!(!text.contains(EMPTY_DELIVERY_SENTINEL));
+}
+
+#[test]
+fn settled_instruction_unconditionally_forbids_the_sentinel_and_requires_one_combined_response() {
+    let text = TASK_DELIVERY_SETTLED_INSTRUCTION;
+    assert!(text.contains(TASK_DELIVERY_CONTEXT_LABEL));
+    assert!(text.contains("runtime-authored"));
+    assert!(text.contains("terminal output"));
+    assert!(text.contains(&format!("Do not reply with {EMPTY_DELIVERY_SENTINEL}")));
+    assert!(text.contains("one user-facing response"));
+    assert!(!text.contains("When no task"));
+}
+
+#[test]
+fn recognizes_task_owned_deliveries_independently_of_their_payload() {
+    let delivery = get_background_task_delivery(&json!({
+        "kind": "deliver",
+        "payloads": [{"message": "Background task task_1 completed."}],
+        "taskDeliveryId": "task_1:ready:completed"
+    }))
+    .unwrap();
+    assert_eq!(delivery.1, "task_1:ready:completed");
+    assert_eq!(
+        delivery.0.task_delivery_id.as_deref(),
+        Some("task_1:ready:completed")
+    );
+    assert!(
+        get_background_task_delivery(
+            &json!({"kind": "deliver", "payloads": [{"message": "Hello."}]})
+        )
+        .is_none()
+    );
+}
+
+fn task_entry(
+    task_id: &str,
+    created_by_turn_id: &str,
+    outcome: Option<&TaskView>,
+) -> BackgroundWorkflowToolRun {
+    let mut task =
+        WorkflowTaskPayload::new(task_id, metadata(), TaskAgentDispatchContext::anonymous());
+    task.outcome = outcome.map(|view| {
+        let mut value = serde_json::to_value(view).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("taskId");
+        object.remove("metadata");
+        value
+    });
+    BackgroundWorkflowToolRun {
+        call_id: task_id.into(),
+        tool_name: metadata().name,
+        origin: WorkflowToolRunOrigin {
+            turn_id: created_by_turn_id.into(),
+            step_index: 0,
+        },
+        address: WorkflowToolRunAddress {
+            run_id: format!("run-{task_id}"),
+            hook_token: format!("inbox-{task_id}"),
+        },
+        task,
+        extra: Default::default(),
+    }
+}
+
+fn with_cohort(mut entry: BackgroundWorkflowToolRun, cohort_id: &str) -> BackgroundWorkflowToolRun {
+    entry.task.cohort_id = Some(cohort_id.into());
+    entry
+}
+
+fn task_state(tasks: Vec<BackgroundWorkflowToolRun>) -> JsonObject {
+    let runs: Vec<JsonValue> = tasks
+        .into_iter()
+        .map(|entry| serde_json::to_value(WorkflowToolRun::Background(entry)).unwrap())
+        .collect();
+    let mut state = JsonObject::new();
+    state.insert(
+        "eve.workflowTool".into(),
+        json!({"version": 3, "runs": runs}),
+    );
+    state
+}
+
+fn completed(task_id: &str, data: JsonValue) -> TaskView {
+    TaskView {
+        task_id: task_id.into(),
+        metadata: metadata(),
+        usage: None,
+        state: TaskViewState::Completed {
+            last_output: TaskResultOutput {
+                output_type: Default::default(),
+                data,
+            },
+        },
+    }
+}
+
+#[test]
+fn projects_the_active_turns_accepted_background_tasks_as_initiating() {
+    let state = task_state(vec![
+        task_entry("task_1", "turn_1", None),
+        with_cohort(task_entry("task_2", "turn_2", None), "task_1"),
+    ]);
+    assert_eq!(
+        resolve_initiating_task_context(Some(&state), "turn_1").unwrap(),
+        Some(InitiatingTaskContext {
+            context: "[Task state]\n{\"tasks\":[{\"name\":\"report_probe\",\"status\":\"pending\",\"taskId\":\"task_1\"}]}".into(),
+        })
+    );
+}
+
+#[test]
+fn recognizes_an_indexed_invocation_without_an_executor_binding() {
+    let state = task_state(vec![task_entry("task_1", "turn_1", None)]);
+    assert!(
+        resolve_initiating_task_context(Some(&state), "turn_1")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        resolve_initiating_task_context(Some(&state), "turn_9")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn includes_completed_siblings_while_a_cross_turn_cohort_is_pending() {
+    let first = completed("task_1", json!({"result": "first"}));
+    let state = task_state(vec![
+        task_entry("task_1", "turn_1", Some(&first)),
+        with_cohort(task_entry("task_2", "turn_2", None), "task_1"),
+        task_entry("task_3", "turn_1", None),
+    ]);
+    assert_eq!(
+        resolve_task_delivery_context(Some(&state), "task_1:ready:completed").unwrap(),
+        Some(TaskDeliveryContext {
+            context: "[Task state]\n{\"tasks\":[{\"name\":\"report_probe\",\"status\":\"completed\",\"taskId\":\"task_1\"},{\"name\":\"report_probe\",\"status\":\"pending\",\"taskId\":\"task_2\"}]}".into(),
+            phase: CohortPhase::Pending,
+            root_turn_id: "turn_1".into(),
+        })
+    );
+}
+
+#[test]
+fn includes_every_output_once_the_parent_has_received_the_whole_terminal_cohort() {
+    let first = completed("task_1", json!({"result": "first"}));
+    let second = completed("task_2", json!({"result": "second"}));
+    let state = task_state(vec![
+        task_entry("task_1", "turn_1", Some(&first)),
+        with_cohort(task_entry("task_2", "turn_2", Some(&second)), "task_1"),
+    ]);
+    assert_eq!(
+        resolve_task_delivery_context(Some(&state), "task_2:ready:completed").unwrap(),
+        Some(TaskDeliveryContext {
+            context: "[Task state]\n{\"tasks\":[{\"name\":\"report_probe\",\"output\":{\"type\":\"result\",\"data\":{\"result\":\"first\"}},\"status\":\"completed\",\"taskId\":\"task_1\"},{\"name\":\"report_probe\",\"output\":{\"type\":\"result\",\"data\":{\"result\":\"second\"}},\"status\":\"completed\",\"taskId\":\"task_2\"}]}".into(),
+            phase: CohortPhase::Settled,
+            root_turn_id: "turn_2".into(),
+        })
+    );
+}
+
+#[test]
+fn includes_failure_and_cancellation_in_the_terminal_cohort_but_not_an_earlier_settled_report() {
+    let failed = TaskView {
+        task_id: "task_failed".into(),
+        metadata: metadata(),
+        usage: None,
+        state: TaskViewState::Failed {
+            last_output: TaskErrorOutput {
+                output_type: Default::default(),
+                data: json!("Worker failed"),
+            },
+        },
+    };
+    let cancelled = TaskView {
+        task_id: "task_cancelled".into(),
+        metadata: metadata(),
+        usage: None,
+        state: TaskViewState::Cancelled,
+    };
+    let previous = completed("task_previous", json!("Already reported"));
+    let state = task_state(vec![
+        task_entry("task_previous", "turn_1", Some(&previous)),
+        task_entry("task_failed", "turn_1", Some(&failed)),
+        with_cohort(
+            task_entry("task_cancelled", "turn_2", Some(&cancelled)),
+            "task_failed",
+        ),
+    ]);
+    let result = resolve_task_delivery_context(Some(&state), "task_cancelled:ready:cancelled")
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.phase, CohortPhase::Settled);
+    assert_eq!(result.root_turn_id, "turn_2");
+    let payload: JsonValue =
+        serde_json::from_str(&result.context[format!("{TASK_DELIVERY_CONTEXT_LABEL}\n").len()..])
+            .unwrap();
+    assert_eq!(
+        payload,
+        json!({"tasks": [
+            {"name": "report_probe", "output": {"type": "error", "data": "Worker failed"}, "status": "failed", "taskId": "task_failed"},
+            {"name": "report_probe", "status": "cancelled", "taskId": "task_cancelled"}
+        ]})
+    );
+    assert!(!result.context.contains("Already reported"));
+    assert!(!result.context.contains("inbox-"));
+    assert!(!result.context.contains("cohortId"));
+    assert!(!result.context.contains("createdByTurnId"));
+}
+
+#[test]
+fn returns_no_context_when_the_delivery_is_not_owned_by_the_session_task_index() {
+    let state = task_state(vec![task_entry("task_1", "turn_1", None)]);
+    assert_eq!(
+        resolve_task_delivery_context(Some(&state), "task_unknown:ready:completed").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn cohort_lookup_projects_the_same_identities_as_the_full_task_index() {
+    let runs: Vec<JsonValue> = ["turn-1", "turn-2", "turn-2"]
+        .iter()
+        .enumerate()
+        .map(|(index, turn)| {
+            let mut task = json!({
+                "taskId": format!("task_{index}"),
+                "dispatchContext": {"auth": {"current": null, "initiator": null}},
+                "metadata": {"kind": "subagent", "name": "worker"}
+            });
+            if index == 1 {
+                task["cohortId"] = json!("task_0");
+            }
+            json!({
+                "callId": format!("task_{index}"),
+                "toolName": "worker",
+                "lifetime": "session",
+                "origin": {"turnId": turn, "stepIndex": 0},
+                "address": {"runId": format!("run-{index}"), "hookToken": format!("inbox-{index}")},
+                "task": task
+            })
+        })
+        .collect();
+    let mut state = JsonObject::new();
+    state.insert(
+        "eve.workflowTool".into(),
+        json!({"version": 3, "runs": runs}),
+    );
+    let expected: Vec<(String, String)> = get_background_workflow_tool_runs(Some(&state))
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry.task.task_id.clone(),
+                get_task_cohort_id(&entry.task).to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(get_session_task_cohorts(Some(&state)).unwrap(), expected);
+    assert_eq!(
+        expected,
+        vec![
+            ("task_0".to_string(), "task_0".to_string()),
+            ("task_1".to_string(), "task_0".to_string()),
+            ("task_2".to_string(), "task_2".to_string())
+        ]
+    );
+}
+
+#[test]
+fn returns_no_cohorts_when_the_task_index_is_absent() {
+    assert!(get_session_task_cohorts(None).unwrap().is_empty());
+    assert!(
+        get_session_task_cohorts(Some(&JsonObject::new()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn rejects_invalid_registry_state() {
+    for raw in [
+        json!(null),
+        json!({"version": 99, "runs": []}),
+        json!({"version": 1, "runs": null}),
+        json!({"version": 1, "runs": [null]}),
+    ] {
+        let mut state = JsonObject::new();
+        state.insert("eve.workflowTool".into(), raw);
+        let error = get_session_task_cohorts(Some(&state)).unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("Corrupt workflow tool run registry"),
+            "{error}"
+        );
+    }
+}

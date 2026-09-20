@@ -79,6 +79,17 @@ pub struct SessionAuthContext {
     pub subject: Option<String>,
 }
 
+/// Auth metadata on the active session (`context/keys.ts` `SessionAuth`).
+///
+/// `current` is the caller of the most recent request; `initiator` is the caller who originally
+/// created the session. Both are `null` on the wire when anonymous.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionAuth {
+    pub current: Option<SessionAuthContext>,
+    pub initiator: Option<SessionAuthContext>,
+}
+
 /// Runtime-owned authenticator kinds projected into eve session auth metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

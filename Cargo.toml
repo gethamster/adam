@@ -17,6 +17,7 @@ adam-definitions = { path = "crates/adam-definitions" }
 adam-catalog = { path = "crates/adam-catalog" }
 adam-discover = { path = "crates/adam-discover" }
 adam-compiler = { path = "crates/adam-compiler" }
+adam-tasks = { path = "crates/adam-tasks" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }

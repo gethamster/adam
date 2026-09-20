@@ -1,0 +1,19 @@
+[package]
+name = "adam-tasks"
+description = "Executor-neutral task kernel: status transitions, task ids, inbox tokens, workflow tool run registry, delivery policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
