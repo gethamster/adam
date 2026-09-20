@@ -1,0 +1,369 @@
+//! Mounts the resolved channel route plan onto an axum [`Router`]
+//! (`internal/nitro/routes/channel-dispatch.ts`, `routes/channel-route-context.ts`,
+//! `host/application-route-registry.ts`, `host/channel-routes.ts`).
+//!
+//! One axum route is registered per distinct path pattern; the handler picks the matching
+//! [`adam_channel::resolved::ResolvedChannelDefinition`] by method itself (mirroring how a single
+//! Nitro virtual handler answers every verb eve registered at that path), so a path can carry an
+//! HTTP route, a WebSocket route, or both without fighting axum's per-method routing table.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use adam_channel::adapter::ChannelAdapter;
+use adam_channel::channel_address::ChannelAddressInput;
+use adam_channel::channel_operations::create_channel_operations;
+use adam_channel::http::{ChannelResponse, json_error};
+use adam_channel::http_adapter::http_adapter;
+use adam_channel::resolved::ResolvedChannelDefinition;
+use adam_channel::route_context::TypeMap;
+use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator, RouteSessionInput};
+use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
+use adam_channel_eve::framework_routes::FrameworkRouteHandlers;
+use adam_definitions::channel::ChannelRouteMethod;
+use axum::Router;
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Request};
+use axum::response::Response;
+use axum::routing::{any, get};
+use http::{Method, StatusCode, header};
+
+use crate::bridge::{to_axum_response, to_channel_request};
+use crate::path_pattern::to_axum_path;
+use crate::state::AppState;
+use crate::websocket::handle_websocket_upgrade;
+use crate::{agent_info, cors, cron, dev_routes, home};
+
+/// Builds the full router for one resolved bundle: every effective channel route, derived CORS
+/// preflight, the home page, health/info (both served by the resolved `channels/eve`/`channels/home`
+/// nodes when present, with a host-side fallback below when they are not), the cron trigger, and
+/// dev routes in development mode.
+pub fn mount(state: Arc<AppState>) -> Router {
+    let mut router = Router::new();
+    let mut groups: HashMap<String, Vec<ResolvedChannelDefinition>> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for channel in state.all_channels.iter() {
+        let axum_path = to_axum_path(&channel.url_path);
+        if !groups.contains_key(&axum_path) {
+            order.push(axum_path.clone());
+        }
+        groups.entry(axum_path).or_default().push(channel.clone());
+    }
+
+    let has_home = groups
+        .get("/")
+        .is_some_and(|group| group.iter().any(|c| c.method == ChannelRouteMethod::Get));
+
+    for path in order {
+        let Some(group) = groups.remove(&path) else {
+            continue;
+        };
+        let group = Arc::new(group);
+        let state = state.clone();
+        router = router.route(
+            &path,
+            any(
+                move |Path(params): Path<HashMap<String, String>>, request: Request| {
+                    let state = state.clone();
+                    let group = group.clone();
+                    async move { dispatch_group(state, group, params, request).await }
+                },
+            ),
+        );
+    }
+
+    for preflight in &state.preflight {
+        let axum_path = to_axum_path(&preflight.url_path);
+        let cors_options = preflight.cors.clone();
+        router = router.route(
+            &axum_path,
+            axum::routing::options(move |request: Request| {
+                let cors_options = cors_options.clone();
+                async move {
+                    match to_channel_request(request, crate::bridge::MAX_BODY_BYTES).await {
+                        Ok(channel_request) => to_axum_response(cors::preflight_response(
+                            &cors_options,
+                            &channel_request,
+                        )),
+                        Err(response) => to_axum_response(response),
+                    }
+                }
+            }),
+        );
+    }
+
+    if !has_home {
+        let state = state.clone();
+        router = router.route(
+            "/",
+            get(move |request: Request| {
+                let state = state.clone();
+                async move {
+                    match to_channel_request(request, crate::bridge::MAX_BODY_BYTES).await {
+                        Ok(channel_request) => to_axum_response(home::build_home_page_response(
+                            &state.agent_name,
+                            &channel_request,
+                        )),
+                        Err(response) => to_axum_response(response),
+                    }
+                }
+            }),
+        );
+    }
+
+    let cron_path = to_axum_path(adam_protocol::routes::EVE_PRODUCTION_CRON_ROUTE_PATTERN);
+    router = router.route(
+        &cron_path,
+        axum::routing::post({
+            let state = state.clone();
+            move |axum::extract::Path(token): axum::extract::Path<String>, request: Request| {
+                let state = state.clone();
+                async move {
+                    match to_channel_request(request, crate::bridge::MAX_BODY_BYTES).await {
+                        Ok(channel_request) => {
+                            to_axum_response(cron::cron_route(state, token, &channel_request).await)
+                        }
+                        Err(response) => to_axum_response(response),
+                    }
+                }
+            }
+        }),
+    );
+
+    if state.config.mode.is_development() {
+        router = mount_dev_routes(router, state.clone());
+    }
+
+    router
+}
+
+fn mount_dev_routes(router: Router, state: Arc<AppState>) -> Router {
+    use adam_protocol::routes::{
+        EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH, EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
+        EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH, EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
+    };
+    let router = router.route(
+        EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+        get({
+            let state = state.clone();
+            move || {
+                let state = state.clone();
+                async move { to_axum_response(dev_routes::runtime_artifacts_response(&state).await) }
+            }
+        }),
+    );
+    let router = router.route(
+        EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
+        axum::routing::post(|| async {
+            to_axum_response(dev_routes::runtime_artifacts_not_implemented())
+        })
+        .get(|| async { to_axum_response(dev_routes::runtime_artifacts_not_implemented()) }),
+    );
+    let router = router.route(
+        EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
+        axum::routing::post(|| async {
+            to_axum_response(dev_routes::runtime_artifacts_not_implemented())
+        }),
+    );
+    let router = router.route(
+        EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
+        axum::routing::post(|| async {
+            to_axum_response(dev_routes::runtime_artifacts_not_implemented())
+        }),
+    );
+    router.route(
+        &to_axum_path(adam_protocol::routes::EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN),
+        axum::routing::post({
+            let state = state.clone();
+            move |axum::extract::Path(schedule_id): axum::extract::Path<String>,
+                  request: Request| {
+                let state = state.clone();
+                async move {
+                    match to_channel_request(request, crate::bridge::MAX_BODY_BYTES).await {
+                        Ok(channel_request) => to_axum_response(
+                            dev_routes::dispatch_schedule_route(
+                                &state,
+                                &schedule_id,
+                                &channel_request,
+                            )
+                            .await,
+                        ),
+                        Err(response) => to_axum_response(response),
+                    }
+                }
+            }
+        }),
+    )
+}
+
+async fn dispatch_group(
+    state: Arc<AppState>,
+    group: Arc<Vec<ResolvedChannelDefinition>>,
+    params: HashMap<String, String>,
+    request: Request,
+) -> Response {
+    let is_upgrade = request
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+
+    let request_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string())
+        .or_else(|| crate::bridge::forwarded_client_ip(request.headers()));
+
+    let params: BTreeMap<String, String> = params.into_iter().collect();
+
+    if is_upgrade
+        && let Some(entry) = group
+            .iter()
+            .find(|c| c.method == ChannelRouteMethod::Websocket)
+    {
+        let Some(handler) = entry.websocket.clone() else {
+            return to_axum_response(json_error(
+                StatusCode::NOT_IMPLEMENTED,
+                "This route declares a WebSocket method with no handler.",
+            ));
+        };
+        let (mut parts, body) = request.into_parts();
+        let upgrade =
+            match axum::extract::WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+                Ok(upgrade) => upgrade,
+                Err(rejection) => {
+                    return to_axum_response(json_error(
+                        StatusCode::BAD_REQUEST,
+                        rejection.to_string(),
+                    ));
+                }
+            };
+        let request = Request::from_parts(parts, body);
+        let channel_request = match to_channel_request(request, crate::bridge::MAX_BODY_BYTES).await
+        {
+            Ok(channel_request) => channel_request,
+            Err(response) => return to_axum_response(response),
+        };
+        let args = build_route_handler_args(&state, entry, params, request_ip);
+        return match handle_websocket_upgrade(handler, channel_request, args, upgrade).await {
+            Ok(response) => response,
+            Err(response) => to_axum_response(response),
+        };
+    }
+
+    let method = request.method().clone();
+    let matched = group.iter().find(|entry| {
+        entry.method != ChannelRouteMethod::Websocket && matches_method(entry.method, &method)
+    });
+    let Some(entry) = matched else {
+        let allowed: Vec<&str> = group
+            .iter()
+            .filter(|c| c.method != ChannelRouteMethod::Websocket)
+            .map(|c| c.method.as_str())
+            .collect();
+        return to_axum_response(json_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            format!("Allowed methods: {}", allowed.join(", ")),
+        ));
+    };
+    let Some(handler) = entry.handler.clone() else {
+        return to_axum_response(json_error(
+            StatusCode::NOT_FOUND,
+            "No matching route handler.",
+        ));
+    };
+    let channel_request = match to_channel_request(request, state.config.max_body_bytes).await {
+        Ok(channel_request) => channel_request,
+        Err(response) => return to_axum_response(response),
+    };
+    let cors = entry.cors.clone();
+    let args = build_route_handler_args(&state, entry, params, request_ip);
+    let response = match handler(channel_request.clone(), args).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, path = %channel_request.path(), "channel route handler failed");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+        }
+    };
+    let response = match &cors {
+        Some(cors) => cors::apply_cors_headers(response, cors, &channel_request),
+        None => response,
+    };
+    // Ties a leased NDJSON stream's lifetime (or any other streaming route response) to the
+    // real connection: if the client disconnects mid-stream, hyper drops the response body
+    // without exhausting it, and `cancel_stream_on_drop` turns that drop into the same
+    // `ChannelRequest.abort` cancellation `adam-channel-eve`'s `serialize_as_ndjson` is already
+    // racing against. A no-op for buffered (non-streaming) responses.
+    let response = crate::bridge::cancel_stream_on_drop(response, channel_request.abort.clone());
+    to_axum_response(response)
+}
+
+fn matches_method(entry: ChannelRouteMethod, method: &Method) -> bool {
+    entry.as_str().eq_ignore_ascii_case(method.as_str())
+}
+
+fn build_route_handler_args(
+    state: &Arc<AppState>,
+    channel: &ResolvedChannelDefinition,
+    params: BTreeMap<String, String>,
+    request_ip: Option<String>,
+) -> RouteHandlerArgs {
+    let adapter: ChannelAdapter = channel.adapter.clone().unwrap_or_else(http_adapter);
+    let ops = create_channel_operations(ChannelAddressInput {
+        adapter: adapter.clone(),
+        channel_name: channel.name.clone(),
+        metadata: None,
+        runtime: state.config.runtime.clone(),
+        turn_policy: channel.turn_policy,
+    });
+
+    let mut extensions = TypeMap::default();
+    extensions.insert(FrameworkRouteHandlers::default());
+    extensions.insert(build_agent_info_extension(state.clone()));
+
+    let runtime = state.config.runtime.clone();
+    let channel_name = channel.name.clone();
+    let session_adapter = adapter.clone();
+    extensions.insert(RouteSessionCreator::new(move |input: RouteSessionInput| {
+        let runtime = runtime.clone();
+        let channel_name = channel_name.clone();
+        let adapter = session_adapter.clone();
+        async move {
+            let request_id = adam_protocol::ulid::create_ulid();
+            runtime
+                .create_session(input.into_run_input(adapter, Some(channel_name), Some(request_id)))
+                .await
+        }
+    }));
+
+    let tracker = state.wait_until_tracker.clone();
+    let wait_until: WaitUntilFn = Arc::new(move |task| {
+        tracker.spawn(task);
+    });
+
+    RouteHandlerArgs {
+        from: ops.from,
+        resolve_session: ops.resolve_session,
+        attach_session: state.attach_session.clone(),
+        to: state.cross_channel_to.clone(),
+        params,
+        wait_until,
+        request_ip,
+        extensions,
+    }
+}
+
+fn build_agent_info_extension(state: Arc<AppState>) -> AgentInfoRouteResponse {
+    AgentInfoRouteResponse::new(move || {
+        let state = state.clone();
+        async move {
+            Ok(
+                ChannelResponse::ok_json(&agent_info::build_agent_info_response(
+                    &state.manifest,
+                    state.config.mode,
+                ))
+                .with_header("cache-control", "no-store"),
+            )
+        }
+    })
+}

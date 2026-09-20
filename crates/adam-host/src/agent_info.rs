@@ -1,0 +1,581 @@
+//! Builds the `GET /eve/v1/info` inspection payload (`internal/nitro/routes/info.ts`,
+//! `routes/agent-info/build-agent-info-response.ts`).
+//!
+//! Ports every field computable from the compiled manifest today: `agent` (including the
+//! composed `providerOptions` with eve's credential-key redaction), `capabilities`, `channels`,
+//! `composition` (shadowed/disabled diagnostics across the root and every statically compiled
+//! subagent), `connections`, `diagnostics`, `hooks`, `instructions`, `kernelEffects` (derived from
+//! each tool's `CompiledToolBehavior.handling`, matching `projectPreparedKernelEffects`),
+//! `memories`, `remoteAgents`, `sandbox`, `schedules`, `skills`, `subagents`, `tools`, `workspace`,
+//! plus the `{logicalPath, owner, sourceId, sourceKind, binding?, exportName?}` source projection
+//! (`toModuleSource`/`toOwnedSource`) every entry carries in eve.
+//!
+//! Two fields stay explicit gaps, both needing crates later phases build:
+//! - `agent.model.endpoint` (gateway API-key/OIDC presence, ChatGPT/Claude OAuth state): needs
+//!   `adam-model`'s gateway credential resolution and OAuth brokers. Reported as `null` with a
+//!   `"pending": "adam-model"` marker rather than fabricated.
+//! - `chatgptAuth`: same crate, omitted entirely (eve only includes it for ChatGPT-routed models).
+//!
+//! One smaller, rarer gap: a *dynamic* subagent's `configResolver` binding is looked up against
+//! the root manifest's `bindings` rather than that dynamic subagent's own resource tree (eve looks
+//! it up against the subagent node itself) — static subagents (the common case) are unaffected.
+
+use adam_compiler::manifest::{
+    CompiledAgentManifest, CompiledAgentResources, CompiledSubagentAgent, CompiledToolDefinition,
+    ROOT_COMPILED_AGENT_NODE_ID,
+};
+use adam_compiler::source_graph::{
+    AgentSourceComposition, AgentSourceCompositionEntry, AgentSourceOwner, CompiledModuleBinding,
+};
+use adam_definitions::tool::{CompiledToolHandling, DispatchAction};
+use adam_protocol::{JsonObject, JsonValue};
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+
+use crate::config::HostMode;
+
+type Bindings = IndexMap<String, CompiledModuleBinding>;
+
+fn owner_json(owner: &AgentSourceOwner) -> Value {
+    serde_json::to_value(owner).expect("AgentSourceOwner serializes")
+}
+
+fn binding_json(binding: &CompiledModuleBinding) -> Value {
+    json!({
+        "backing": binding.backing,
+        "logicalPath": binding.logical_path,
+        "owner": binding.owner,
+    })
+}
+
+/// `toModuleSource`: the binding is expected to exist for a module-backed entry; when it is
+/// somehow missing this degrades to an owner-less projection rather than failing the whole
+/// response (eve throws — a single malformed entry should not break the inspection route here).
+fn module_source(
+    bindings: &Bindings,
+    source_id: &str,
+    logical_path: &str,
+    source_kind: &str,
+    export_name: Option<&str>,
+) -> Value {
+    let binding = bindings.get(source_id);
+    let mut obj = json!({
+        "logicalPath": logical_path,
+        "owner": binding.map(|b| owner_json(&b.owner)).unwrap_or(Value::Null),
+        "sourceId": source_id,
+        "sourceKind": source_kind,
+    });
+    if let Some(binding) = binding {
+        obj["binding"] = binding_json(binding);
+    }
+    if let Some(export_name) = export_name {
+        obj["exportName"] = json!(export_name);
+    }
+    obj
+}
+
+/// `toOwnedSource`: prefers the binding's owner (when the entry happens to be module-backed) and
+/// falls back to the entry's own recorded owner (markdown/config-resolver entries without a
+/// module binding).
+fn owned_source(
+    bindings: &Bindings,
+    source_id: &str,
+    logical_path: &str,
+    source_kind: &str,
+    owner: Option<&AgentSourceOwner>,
+    export_name: Option<&str>,
+) -> Value {
+    let binding = bindings.get(source_id);
+    let resolved_owner = binding.map(|b| &b.owner).or(owner);
+    let mut obj = json!({
+        "logicalPath": logical_path,
+        "owner": resolved_owner.map(owner_json).unwrap_or(Value::Null),
+        "sourceId": source_id,
+        "sourceKind": source_kind,
+    });
+    if let Some(binding) = binding {
+        obj["binding"] = binding_json(binding);
+    }
+    if let Some(export_name) = export_name {
+        obj["exportName"] = json!(export_name);
+    }
+    obj
+}
+
+/// `renderDynamicResolver`.
+fn dynamic_resolver(
+    bindings: &Bindings,
+    source_id: &str,
+    logical_path: &str,
+    export_name: Option<&str>,
+    event_names: &[String],
+    slug: &str,
+) -> Value {
+    let mut obj = module_source(bindings, source_id, logical_path, "module", export_name);
+    obj["eventNames"] = json!(event_names);
+    obj["slug"] = json!(slug);
+    obj
+}
+
+/// eve's `CREDENTIAL_OPTION_KEY` regex, matched as a normalized (case-insensitive, `-`/`_`
+/// stripped) exact key match rather than a compiled regex.
+fn is_credential_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .collect::<String>()
+        .to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "apikey"
+            | "accesstoken"
+            | "auth"
+            | "authorization"
+            | "bearer"
+            | "clientsecret"
+            | "credential"
+            | "credentials"
+            | "headers"
+            | "password"
+            | "privatekey"
+            | "secret"
+            | "token"
+    )
+}
+
+/// `redactCredentialOptions`.
+fn redact_credential_options(value: &JsonValue) -> JsonObject {
+    let mut redacted = JsonObject::new();
+    let Some(obj) = value.as_object() else {
+        return redacted;
+    };
+    for (key, entry) in obj {
+        if key == "byok" {
+            // BYOK entries are `{ apiKey }` credential objects; the provider slug is already
+            // exposed through `routing.byok`.
+            continue;
+        }
+        if is_credential_key(key) {
+            redacted.insert(key.clone(), JsonValue::String("[redacted]".into()));
+            continue;
+        }
+        match entry {
+            JsonValue::Array(items) => {
+                let mapped: Vec<JsonValue> = items
+                    .iter()
+                    .map(|item| {
+                        if item.is_object() {
+                            JsonValue::Object(redact_credential_options(item))
+                        } else {
+                            item.clone()
+                        }
+                    })
+                    .collect();
+                redacted.insert(key.clone(), JsonValue::Array(mapped));
+            }
+            JsonValue::Object(_) => {
+                redacted.insert(
+                    key.clone(),
+                    JsonValue::Object(redact_credential_options(entry)),
+                );
+            }
+            other => {
+                redacted.insert(key.clone(), other.clone());
+            }
+        }
+    }
+    redacted
+}
+
+/// `sanitizeProviderOptionsForInfo`. `pub` (rather than crate-private) so the redaction contract
+/// has its own direct test seam — `tests/host.rs` exercises it without needing to thread
+/// credential-shaped provider options through the full memory-compile pipeline.
+pub fn sanitize_provider_options(provider_options: &Option<IndexMap<String, JsonObject>>) -> Value {
+    match provider_options {
+        None => Value::Null,
+        Some(provider_options) => {
+            let mut sanitized = JsonObject::new();
+            for (provider, options) in provider_options {
+                sanitized.insert(
+                    provider.clone(),
+                    JsonValue::Object(redact_credential_options(&JsonValue::Object(
+                        options.clone(),
+                    ))),
+                );
+            }
+            JsonValue::Object(sanitized)
+        }
+    }
+}
+
+/// `projectPreparedKernelEffects`.
+fn kernel_effects(tools: &[CompiledToolDefinition]) -> Vec<Value> {
+    let mut effects = Vec::new();
+    for tool in tools {
+        let Some(behavior) = &tool.behavior else {
+            continue;
+        };
+        let Some(handling) = &behavior.handling else {
+            continue;
+        };
+        let effect = match handling {
+            CompiledToolHandling::Dispatch { action } => {
+                let action_wire = if matches!(action, DispatchAction::SelfAgent) {
+                    "subagent-call".to_string()
+                } else {
+                    serde_json::to_value(action)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default()
+                };
+                json!({
+                    "action": action_wire,
+                    "audience": behavior.availability,
+                    "kind": "dispatch",
+                    "sourceId": tool.source_id,
+                })
+            }
+            CompiledToolHandling::ProviderTool { .. } => json!({
+                "audience": behavior.availability,
+                "kind": "provider-tool",
+                "sourceId": tool.source_id,
+            }),
+            CompiledToolHandling::RequestInput { .. } => json!({
+                "audience": behavior.availability,
+                "kind": "request-input",
+                "sourceId": tool.source_id,
+            }),
+            CompiledToolHandling::WorkflowTool { .. } => json!({
+                "action": "workflow-tool-call",
+                "audience": behavior.availability,
+                "kind": "dispatch",
+                "sourceId": tool.source_id,
+            }),
+        };
+        effects.push(effect);
+    }
+    effects
+}
+
+/// `summarizeNode`.
+fn summarize_node(resources: &CompiledAgentResources) -> Value {
+    json!({
+        "channels": resources.channel_routes.effective.len(),
+        "connections": resources.connections.len(),
+        "hooks": resources.hooks.len(),
+        "instructions": resources.instructions.len(),
+        "memories": resources.memories.len(),
+        "schedules": resources.schedules.len(),
+        "skills": resources.skills.len(),
+        "tools": resources.tools.len(),
+    })
+}
+
+/// `collectCompositionDiagnostics`.
+fn composition_diagnostics(all_resources: &[&CompiledAgentResources]) -> Value {
+    let mut disabled = Vec::new();
+    let mut shadowed = Vec::new();
+    for resources in all_resources {
+        let AgentSourceComposition { entries } = &resources.source_composition;
+        for entry in entries {
+            match entry {
+                AgentSourceCompositionEntry::Disabled { source } => disabled.push(json!({
+                    "kind": "disabled",
+                    "logicalPath": source.logical_path,
+                    "owner": source.owner,
+                    "sourceId": source.source_id,
+                })),
+                AgentSourceCompositionEntry::Shadowed {
+                    source,
+                    winner_source_id,
+                } => shadowed.push(json!({
+                    "kind": "shadowed",
+                    "logicalPath": source.logical_path,
+                    "owner": source.owner,
+                    "sourceId": source.source_id,
+                    "winnerSourceId": winner_source_id,
+                })),
+            }
+        }
+    }
+    json!({ "disabled": disabled, "shadowed": shadowed })
+}
+
+/// `collectRemoteAgents`.
+fn remote_agents(all_resources: &[&CompiledAgentResources]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for resources in all_resources {
+        for remote in &resources.remote_agents {
+            let mut obj = json!({
+                "logicalPath": remote.logical_path,
+                "owner": remote.owner,
+                "sourceId": remote.source_id,
+                "sourceKind": "module",
+                "binding": binding_json(&remote.binding),
+                "description": remote.description,
+                "name": remote.name,
+                "nodeId": remote.node_id,
+                "parentNodeId": remote.parent_node_id,
+                "url": remote.url,
+            });
+            if let Some(export_name) = &remote.export_name {
+                obj["exportName"] = json!(export_name);
+            }
+            out.push(obj);
+        }
+    }
+    out
+}
+
+fn remote_agents_section(all_resources: &[&CompiledAgentResources]) -> Value {
+    let entries = remote_agents(all_resources);
+    json!({ "total": entries.len(), "entries": entries })
+}
+
+fn subagents_local(manifest: &CompiledAgentManifest, bindings: &Bindings) -> Value {
+    let local: Vec<Value> = manifest
+        .subagents
+        .iter()
+        .map(|node| {
+            let description = match &node.agent {
+                CompiledSubagentAgent::Static { description, .. } => description.clone(),
+                CompiledSubagentAgent::Dynamic { .. } => String::new(),
+            };
+            let mut obj = owned_source(
+                bindings,
+                &node.source_id,
+                &node.logical_path,
+                "module",
+                Some(&node.owner),
+                node.export_name.as_deref(),
+            );
+            obj["description"] = json!(description);
+            obj["entryPath"] = json!(node.entry_path);
+            obj["name"] = json!(node.name);
+            obj["nodeId"] = json!(node.node_id);
+            obj["parentNodeId"] = json!(node.parent_node_id);
+            obj["rootPath"] = json!(node.root_path);
+            obj["summary"] = summarize_node(node.resources());
+            if let CompiledSubagentAgent::Dynamic {
+                config_resolver, ..
+            } = &node.agent
+            {
+                obj["configResolver"] = dynamic_resolver(
+                    bindings,
+                    &config_resolver.source_id,
+                    &config_resolver.logical_path,
+                    config_resolver.export_name.as_deref(),
+                    &config_resolver.event_names,
+                    "config",
+                );
+            }
+            obj
+        })
+        .collect();
+    json!({ "local": local, "total": manifest.subagents.len() })
+}
+
+/// Builds the `/eve/v1/info` JSON body for the root agent.
+pub fn build_agent_info_response(
+    manifest: &CompiledAgentManifest,
+    mode: HostMode,
+) -> serde_json::Value {
+    let config = &manifest.config;
+    let bindings = &manifest.node.resources.bindings;
+    let all_resources: Vec<&CompiledAgentResources> = std::iter::once(&manifest.node.resources)
+        .chain(manifest.subagents.iter().map(|s| s.resources()))
+        .collect();
+
+    let model = if let Some(model) = &config.model {
+        let mut obj = json!({
+            "id": model.id,
+            "routing": model.routing,
+            "contextWindowTokens": model.context_window_tokens,
+            "maxOutputTokens": model.max_output_tokens,
+            "providerOptions": sanitize_provider_options(&model.provider_options),
+            "reasoning": config.reasoning,
+            // TODO(adam-model): gateway API-key/OIDC presence and ChatGPT/Claude OAuth state.
+            // `resolveModelEndpointStatus` in eve needs the gateway credential broker and the
+            // ChatGPT/Claude OAuth token brokers, neither of which exist yet.
+            "endpoint": Value::Null,
+            "endpointPending": "adam-model",
+        });
+        if let Some(source) = &model.source {
+            obj["source"] = module_source(
+                bindings,
+                &source.source_id,
+                &source.logical_path,
+                "module",
+                source.export_name.as_deref(),
+            );
+        }
+        obj
+    } else if let Some(dynamic) = &config.dynamic_model {
+        let resolver = dynamic_resolver(
+            bindings,
+            &dynamic.source_id,
+            &dynamic.logical_path,
+            dynamic.export_name.as_deref(),
+            &dynamic.event_names,
+            "model",
+        );
+        json!({
+            "reasoning": config.reasoning,
+            "routing": { "kind": "dynamic", "resolver": resolver },
+        })
+    } else {
+        Value::Null
+    };
+
+    let agent_config_source = module_source(
+        bindings,
+        &config.source.source_id,
+        &config.source.logical_path,
+        "module",
+        config.source.export_name.as_deref(),
+    );
+
+    json!({
+        "kind": "eve-agent-info",
+        "mode": mode.as_wire_str(),
+        "version": 4,
+        "capabilities": { "devRoutes": mode.is_development() },
+        "agent": {
+            "agentRoot": manifest.agent_root,
+            "appRoot": manifest.app_root,
+            "config": agent_config_source,
+            "description": config.description,
+            "model": model,
+            "name": config.name,
+            "nodeId": ROOT_COMPILED_AGENT_NODE_ID,
+            "outputSchema": config.output_schema,
+        },
+        "channels": {
+            "routes": manifest.channel_routes.effective.iter().map(|route| {
+                let mut obj = module_source(
+                    bindings,
+                    &route.source_id,
+                    &route.logical_path,
+                    "module",
+                    route.export_name.as_deref(),
+                );
+                obj["adapterKind"] = json!(route.adapter_kind);
+                obj["method"] = json!(route.method);
+                obj["name"] = json!(route.name);
+                obj["urlPath"] = json!(route.url_path);
+                obj
+            }).collect::<Vec<_>>(),
+            "shadowed": manifest.channel_routes.shadowed,
+        },
+        "composition": composition_diagnostics(&all_resources),
+        "connections": manifest.connections.iter().map(|c| {
+            let mut obj = module_source(bindings, &c.source_id, &c.logical_path, "module", c.export_name.as_deref());
+            obj["connectionName"] = json!(c.connection_name);
+            obj["description"] = json!(c.description);
+            obj["hasApproval"] = json!(false);
+            obj["hasAuthorization"] = json!(c.vercel_connect.is_some());
+            obj["hasHeaders"] = json!(false);
+            obj["protocol"] = json!(c.protocol);
+            obj["url"] = json!(c.url);
+            obj
+        }).collect::<Vec<_>>(),
+        "diagnostics": {
+            "discoveryErrors": manifest.diagnostics_summary.errors,
+            "discoveryWarnings": manifest.diagnostics_summary.warnings,
+        },
+        "hooks": manifest.hooks.iter().map(|h| {
+            let mut obj = module_source(bindings, &h.source_id, &h.logical_path, "module", h.export_name.as_deref());
+            obj["eventNames"] = json!(h.event_names);
+            obj["slug"] = json!(h.slug);
+            obj
+        }).collect::<Vec<_>>(),
+        "instructions": {
+            "dynamic": manifest.dynamic_instructions.iter().map(|d| {
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+            }).collect::<Vec<_>>(),
+            "static": manifest.instructions.iter().map(|i| {
+                let (owner, source_kind) = match i {
+                    adam_compiler::manifest::CompiledInstructionsDefinition::Markdown { owner, .. } => (Some(owner), "markdown"),
+                    adam_compiler::manifest::CompiledInstructionsDefinition::Module { .. } => (None, "module"),
+                };
+                let mut obj = owned_source(bindings, i.source_id(), i.logical_path(), source_kind, owner, None);
+                obj["content"] = json!(i.content());
+                obj["name"] = json!(i.name());
+                obj["role"] = json!(i.role());
+                obj
+            }).collect::<Vec<_>>(),
+        },
+        "kernelEffects": kernel_effects(&manifest.tools),
+        "memories": manifest.memories.iter().map(|m| {
+            let mut obj = module_source(bindings, &m.source_id, &m.logical_path, "module", m.export_name.as_deref());
+            obj["description"] = json!(m.description);
+            obj["slot"] = json!(m.slot);
+            obj["visibility"] = json!(m.visibility);
+            obj
+        }).collect::<Vec<_>>(),
+        "remoteAgents": remote_agents_section(&all_resources),
+        "sandbox": {
+            "backendKind": manifest.sandbox.backend_name,
+            "description": manifest.sandbox.description,
+            "hasBootstrap": false,
+            "hasOnSession": false,
+            "revalidationKey": manifest.sandbox.revalidation_key,
+            "sourceHash": manifest.sandbox.source_hash,
+            "binding": bindings.get(&manifest.sandbox.source_id).map(binding_json),
+            "logicalPath": manifest.sandbox.logical_path,
+            "owner": bindings.get(&manifest.sandbox.source_id).map(|b| owner_json(&b.owner)),
+            "sourceId": manifest.sandbox.source_id,
+            "sourceKind": "module",
+        },
+        "schedules": manifest.schedules.iter().map(|s| {
+            let mut obj = owned_source(bindings, &s.source_id, &s.logical_path, "markdown", s.owner.as_ref(), None);
+            obj["cron"] = json!(s.cron);
+            obj["hasRun"] = json!(s.has_run);
+            obj["markdown"] = json!(s.markdown);
+            obj["name"] = json!(s.name);
+            obj
+        }).collect::<Vec<_>>(),
+        "skills": {
+            "dynamic": manifest.dynamic_skills.iter().map(|d| {
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+            }).collect::<Vec<_>>(),
+            "static": manifest.skills.iter().map(|s| {
+                let source_kind = match s.source_kind {
+                    adam_compiler::manifest::CompiledSkillSourceKind::Markdown => "markdown",
+                    adam_compiler::manifest::CompiledSkillSourceKind::Module => "module",
+                    adam_compiler::manifest::CompiledSkillSourceKind::SkillPackage => "skill-package",
+                };
+                let mut obj = owned_source(bindings, &s.source_id, &s.logical_path, source_kind, s.owner.as_ref(), s.export_name.as_deref());
+                obj["description"] = json!(s.description);
+                obj["license"] = json!(s.license);
+                obj["markdown"] = json!(s.markdown);
+                obj["metadata"] = json!(s.metadata);
+                obj["name"] = json!(s.name);
+                obj
+            }).collect::<Vec<_>>(),
+        },
+        "subagents": subagents_local(manifest, bindings),
+        "tools": {
+            "dynamic": manifest.dynamic_tools.iter().map(|d| {
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+            }).collect::<Vec<_>>(),
+            "static": manifest.tools.iter().map(|t| {
+                let mut obj = module_source(bindings, &t.source_id, &t.logical_path, "module", t.export_name.as_deref());
+                obj["description"] = json!(t.description);
+                obj["hasAuth"] = json!(false);
+                obj["hasExecute"] = json!(t.has_execute);
+                obj["hasModelOutputProjection"] = json!(t.has_model_output_projection);
+                obj["hasOutputSchema"] = json!(t.output_schema.is_some());
+                obj["inputSchema"] = json!(t.input_schema);
+                obj["name"] = json!(t.name);
+                obj["outputSchema"] = json!(t.output_schema);
+                obj["requiresApproval"] = json!(t.requires_approval);
+                obj
+            }).collect::<Vec<_>>(),
+        },
+        "workspace": {
+            "resourceRoot": manifest.workspace_resource_root,
+            "rootEntries": manifest.workspace_resource_root.root_entries,
+        },
+    })
+}

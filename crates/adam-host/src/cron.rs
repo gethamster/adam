@@ -1,0 +1,231 @@
+//! In-process cron scheduling plus the `/eve/v1/cron/:token` trigger route.
+//!
+//! eve has no in-process scheduler: Vercel Cron hits an unguessable path
+//! (`internal/nitro/host/cron-handler-route.ts`) on a schedule *it* owns, and separately Nitro's
+//! own `scheduledTasks` option (`host/schedule-task-routes.ts`) drives `eve dev`'s local ticking.
+//! adam is self-hosted, so this crate is authoritative for both halves: [`CronScheduler`] ticks
+//! every compiled schedule's cron expression itself (via `croner`, against the host's injected
+//! clock) and fires it through [`adam_channel::schedule::ScheduleDispatcher`]
+//! (`channel/schedule.ts`, `internal/nitro/routes/schedule-task.ts`'s `dispatchScheduleTask`).
+//! The HTTP route stays wire-compatible for platforms that would rather drive scheduling
+//! themselves (a Kubernetes CronJob, Vercel Cron pointed at this deploy): the path segment is the
+//! secret exactly as in eve, minted fresh at boot.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use adam_channel::http::{ChannelRequest, ChannelResponse, json_error};
+use adam_channel::schedule::{ScheduleDispatchInput, ScheduleDispatcher};
+use adam_compiler::manifest::CompiledAgentManifest;
+use adam_definitions::Export;
+use adam_definitions::schedule::ScheduleBody;
+use adam_runtime::resolve_helpers::{
+    create_resolved_module_source_ref, load_resolved_module_export,
+};
+use adam_runtime::schedules::{
+    ScheduleRegistration, create_schedule_registrations, resolve_schedules,
+};
+use adam_runtime::types::ResolvedScheduleDefinition;
+use chrono::{DateTime, Utc};
+use croner::Cron;
+use http::StatusCode;
+
+use crate::BoxError;
+use crate::state::AppState;
+
+/// Header Vercel's cron infra sets to the exact cron expression that fired
+/// (`x-vercel-cron-schedule`); when a caller supplies it, only matching registrations dispatch.
+pub const CRON_SCHEDULE_HEADER: &str = "x-vercel-cron-schedule";
+
+/// Resolves the [`ScheduleDispatchInput`] for one registration: `run` schedules load their
+/// module export, markdown schedules use the resolved markdown body directly.
+pub fn load_dispatch_input(
+    state: &AppState,
+    registration: &ScheduleRegistration,
+    schedule: &ResolvedScheduleDefinition,
+) -> Result<ScheduleDispatchInput, BoxError> {
+    if !schedule.has_run {
+        return Ok(ScheduleDispatchInput {
+            schedule_id: registration.schedule_id.clone(),
+            run: None,
+            markdown: schedule.markdown.clone(),
+        });
+    }
+    let source =
+        create_resolved_module_source_ref(&schedule.source_id, &schedule.logical_path, None);
+    let export = load_resolved_module_export(&state.module_map, None, &source, "schedule")?;
+    let Export::Schedule(definition) = export else {
+        return Err(format!(
+            "Expected the schedule export from \"{}\" to match the public eve shape.",
+            schedule.logical_path
+        )
+        .into());
+    };
+    if !matches!(definition.body, ScheduleBody::Run(_)) {
+        return Err(format!(
+            "Schedule \"{}\" is registered with a run handler but resolved to markdown.",
+            registration.schedule_id
+        )
+        .into());
+    }
+    Ok(ScheduleDispatchInput::from_definition(
+        registration.schedule_id.clone(),
+        &definition,
+    ))
+}
+
+/// Every registration paired with its resolved definition, built once per manifest load.
+pub fn load_registrations(
+    manifest: &CompiledAgentManifest,
+) -> Result<Vec<(ScheduleRegistration, ResolvedScheduleDefinition)>, BoxError> {
+    let schedules = resolve_schedules(manifest);
+    let registrations = create_schedule_registrations(&schedules)?;
+    Ok(registrations
+        .into_iter()
+        .filter_map(|registration| {
+            schedules
+                .iter()
+                .find(|s| s.source_id == registration.source_id)
+                .cloned()
+                .map(|schedule| (registration, schedule))
+        })
+        .collect())
+}
+
+/// Dispatches every registration whose cron expression matches `cron_filter` (or every
+/// registration when `None`), fire-and-forget style like `dispatchScheduleTask`.
+pub async fn dispatch_due(
+    state: &Arc<AppState>,
+    cron_filter: Option<&str>,
+) -> Result<Vec<(String, Vec<String>)>, BoxError> {
+    let dispatcher =
+        ScheduleDispatcher::new(state.config.runtime.clone(), (*state.all_channels).clone());
+    let registrations = load_registrations(&state.manifest)?;
+    let mut fired = Vec::new();
+    for (registration, schedule) in &registrations {
+        if let Some(filter) = cron_filter
+            && filter != registration.cron
+        {
+            continue;
+        }
+        let input = load_dispatch_input(state, registration, schedule)?;
+        let result = dispatcher.trigger(input).await?;
+        for task in result.wait_until_tasks {
+            state.wait_until_tracker.spawn(task);
+        }
+        fired.push((
+            registration.schedule_id.clone(),
+            result.sessions.into_iter().map(|s| s.id).collect(),
+        ));
+    }
+    Ok(fired)
+}
+
+/// `POST /eve/v1/cron/:token`: the path segment is the whole authentication check, exactly as in
+/// eve's `createEveCronHandlerRoute`.
+pub async fn cron_route(
+    state: Arc<AppState>,
+    token: String,
+    request: &ChannelRequest,
+) -> ChannelResponse {
+    if token != state.cron_token {
+        return json_error(StatusCode::NOT_FOUND, "Not found.");
+    }
+    let cron_filter = request.header(CRON_SCHEDULE_HEADER).map(str::to_string);
+    match dispatch_due(&state, cron_filter.as_deref()).await {
+        Ok(fired) => ChannelResponse::ok_json(&serde_json::json!({
+            "ok": true,
+            "fired": fired.into_iter().map(|(schedule_id, session_ids)| {
+                serde_json::json!({ "scheduleId": schedule_id, "sessionIds": session_ids })
+            }).collect::<Vec<_>>(),
+        })),
+        Err(error) => {
+            tracing::error!(%error, "cron dispatch failed");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Cron dispatch failed.")
+        }
+    }
+}
+
+/// Ticks every compiled schedule's cron expression against the host's injected clock and fires
+/// it through the runtime. One task per registration; stopping the returned handle's sender
+/// cancels every tick loop.
+pub struct CronScheduler {
+    stop: tokio::sync::watch::Sender<bool>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl CronScheduler {
+    /// Starts one tick loop per compiled schedule. Errors resolving the schedule set are
+    /// returned immediately; a schedule whose cron expression fails to parse is skipped with a
+    /// logged warning rather than aborting every other schedule.
+    pub fn start(state: Arc<AppState>) -> Result<Self, BoxError> {
+        let (stop, _) = tokio::sync::watch::channel(false);
+        let registrations = load_registrations(&state.manifest)?;
+        let mut tasks = Vec::new();
+        for (registration, _schedule) in registrations {
+            let cron = match Cron::new(&registration.cron).parse() {
+                Ok(cron) => cron,
+                Err(error) => {
+                    tracing::warn!(schedule = %registration.schedule_id, %error, "invalid cron expression, skipping");
+                    continue;
+                }
+            };
+            let state = state.clone();
+            let mut stop_rx = stop.subscribe();
+            let clock = state.config.clock.clone();
+            let cron_expression = registration.cron.clone();
+            let schedule_id = registration.schedule_id.clone();
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    let now = clock.now();
+                    let Ok(Some(next)) = next_occurrence(&cron, now) else {
+                        break;
+                    };
+                    let delay = (next - now).to_std().unwrap_or(Duration::ZERO);
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                    if let Err(error) = dispatch_due(&state, Some(cron_expression.as_str())).await {
+                        tracing::error!(schedule = %schedule_id, %error, "scheduled dispatch failed");
+                    }
+                }
+            }));
+        }
+        Ok(Self { stop, tasks })
+    }
+
+    /// Stops every tick loop without waiting for in-flight dispatches.
+    pub fn stop(&self) {
+        let _ = self.stop.send(true);
+    }
+
+    pub async fn shutdown(self) {
+        self.stop();
+        for task in self.tasks {
+            let _ = task.await;
+        }
+    }
+}
+
+fn next_occurrence(cron: &Cron, after: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, BoxError> {
+    Ok(cron.find_next_occurrence(&after, false).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_cron_expressions() {
+        let cron = Cron::new("0 9 * * 1").parse().expect("valid cron");
+        let now = DateTime::parse_from_rfc3339("2026-09-20T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next = next_occurrence(&cron, now).unwrap().unwrap();
+        assert!(next > now);
+    }
+}
