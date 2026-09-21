@@ -672,6 +672,14 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                         hooks.push(compile_hook_entry(&module.source, &module_options()?)?);
                         state.evaluation.require_runtime_entry(&candidate.source_id);
                     }
+                    ProjectedModuleKind::Instrumentation => {
+                        // Instrumentation providers are not (yet) modeled as a first-class
+                        // compiled resource — `adam::serve` reads them back from the compiled
+                        // binding whose logical_path starts with `instrumentation/`
+                        // (`finalize_bindings()` derives that binding from the selected
+                        // candidate below), matching the Config/Extension no-op arms above.
+                        state.evaluation.require_runtime_entry(&candidate.source_id);
+                    }
                     ProjectedModuleKind::Instructions => {
                         match compile_module_instructions(&module.source, &source_options)? {
                             CompiledInstructionsEntry::Instructions(definition) => {

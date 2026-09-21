@@ -23,6 +23,7 @@ use adam_definitions::connection::{ConnectionDefinition, McpClientConnectionDefi
 use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::hook::{HookDefinition, HookEventKey};
 use adam_definitions::instructions::InstructionsDefinition;
+use adam_definitions::instrumentation::InstrumentationExport;
 use adam_definitions::memory::{MemoryDefinition, MemoryProvider, MemoryScopeDefinition};
 use adam_definitions::schedule::ScheduleDefinition;
 use adam_definitions::skill::SkillDefinition;
@@ -45,6 +46,19 @@ fn tool_names(manifest: &adam_compiler::CompiledAgentManifest) -> Vec<&str> {
 
 fn config(definition: AgentDefinition) -> Export {
     Export::Agent(Arc::new(definition))
+}
+
+/// Minimal `InstrumentationExport` impl so tests can build `Export::Instrumentation` without
+/// depending on `adam-instrumentation` (which owns the real `InstrumentationProviderDefinition`).
+struct StubInstrumentationProvider(&'static str);
+
+impl InstrumentationExport for StubInstrumentationProvider {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 #[test]
@@ -479,6 +493,10 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
             Export::DynamicConnections(Arc::new(stub_dynamic(&[DynamicEvent::TurnStarted]))),
         ),
         module("hooks/audit.ts", Export::Hook(Arc::new(hook))),
+        module(
+            "instrumentation/otel.ts",
+            Export::Instrumentation(Arc::new(StubInstrumentationProvider("otel"))),
+        ),
     ]);
     let compiled = compile(&test, vec![&source_registry], &manifest()).unwrap();
     let dynamic_connections = json(&compiled.dynamic_connections);
@@ -498,6 +516,11 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
     assert_eq!(usage("connections/accounts.ts"), (true, true));
     assert_eq!(usage("connections/linear.ts"), (true, true));
     assert_eq!(usage("hooks/audit.ts"), (true, true));
+    // Unlike a hook (which is loaded at compile time to extract its event names into
+    // `CompiledHookDefinition`), an instrumentation provider contributes no compile-time-derived
+    // data — `adam::serve` reads its `default` export straight from the runtime module map — so
+    // only `runtime_entry` is required, not `compile`.
+    assert_eq!(usage("instrumentation/otel.ts"), (false, true));
     assert_eq!(usage("instructions/dynamic.ts"), (true, true));
     assert_eq!(usage("instructions/static.ts"), (true, false));
     assert_eq!(usage("schedules/handler.ts"), (true, true));

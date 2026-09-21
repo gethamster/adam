@@ -14,10 +14,12 @@ use crate::extensions::{
 use crate::filesystem::{AgentRootEntryKind, classify_agent_root_entry, normalize_logical_path};
 use crate::grammar::{
     DISCOVER_CHANNELS_DIRECTORY_INVALID, DISCOVER_EXTENSIONS_DIRECTORY_INVALID,
-    DISCOVER_HOOKS_DIRECTORY_INVALID, DISCOVER_TOOLS_DIRECTORY_INVALID,
-    create_channel_name_diagnostic, create_extension_name_diagnostic, create_hook_name_diagnostic,
-    create_tool_name_diagnostic, create_unsupported_root_directory_diagnostics,
-    discover_flat_module_source, discover_instructions_source, read_sorted_directory_entries,
+    DISCOVER_HOOKS_DIRECTORY_INVALID, DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID,
+    DISCOVER_TOOLS_DIRECTORY_INVALID, create_channel_name_diagnostic,
+    create_extension_name_diagnostic, create_hook_name_diagnostic,
+    create_instrumentation_name_diagnostic, create_tool_name_diagnostic,
+    create_unsupported_root_directory_diagnostics, discover_flat_module_source,
+    discover_instructions_source, read_sorted_directory_entries,
 };
 use crate::lib_sources::discover_lib_sources;
 use crate::manifest::{
@@ -241,6 +243,28 @@ pub fn discover_agent_with(
     let hooks_result = discover_named_source_directory(cx, hooks_input)?;
     diagnostics.extend(hooks_result.diagnostics);
 
+    // `instrumentation/<n>.*`: flat, one provider per file (`internal/instrumentation-layout.ts`'s
+    // `collectInstrumentationProviderModules`, which does not descend into subdirectories).
+    // Extensions reject the whole directory above; still walk it here so a malformed provider
+    // filename is diagnosed the same way it would be for the agent role.
+    let validate_instrumentation = |segment: &str, source_path: &str| {
+        create_instrumentation_name_diagnostic(segment, source_path)
+    };
+    let mut instrumentation_input = DiscoverNamedSourceDirectoryInput::<()>::modules(
+        "instrumentation",
+        DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID,
+        format!(
+            "Expected \"{}\" to be a directory of authored instrumentation providers.",
+            path::join2(&agent_root, "instrumentation")
+        ),
+        false,
+        &root_entries,
+        &agent_root,
+    );
+    instrumentation_input.validate_segment = Some(&validate_instrumentation);
+    let instrumentation_result = discover_named_source_directory(cx, instrumentation_input)?;
+    diagnostics.extend(instrumentation_result.diagnostics);
+
     let extensions_result = discover_extension_mount_files(cx, &agent_root, &root_entries)?;
     diagnostics.extend(extensions_result.diagnostics);
 
@@ -305,6 +329,11 @@ pub fn discover_agent_with(
         },
         resolved_extensions,
         hooks: modules_of(hooks_result.sources),
+        instrumentation: if is_extension {
+            vec![]
+        } else {
+            modules_of(instrumentation_result.sources)
+        },
         memories: if is_extension {
             vec![]
         } else {

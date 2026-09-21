@@ -36,6 +36,8 @@ pub const DISCOVER_DEPRECATED_SYSTEM_SLOT: &str = "discover/deprecated-system-sl
 pub const DISCOVER_SLOT_COLLISION: &str = "discover/slot-collision";
 pub const DISCOVER_TOOLS_DIRECTORY_INVALID: &str = "discover/tools-directory-invalid";
 pub const DISCOVER_HOOKS_DIRECTORY_INVALID: &str = "discover/hooks-directory-invalid";
+pub const DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID: &str =
+    "discover/instrumentation-directory-invalid";
 pub const DISCOVER_CHANNELS_DIRECTORY_INVALID: &str = "discover/channels-directory-invalid";
 pub const DISCOVER_EXTENSIONS_DIRECTORY_INVALID: &str = "discover/extensions-directory-invalid";
 pub const DISCOVER_TOOL_NAME_INVALID: &str = "discover/tool-name-invalid";
@@ -44,6 +46,7 @@ pub const DISCOVER_SANDBOX_DIRECTORY_INVALID: &str = "discover/sandbox-directory
 pub const DISCOVER_INSTRUCTIONS_DIRECTORY_INVALID: &str = "discover/instructions-directory-invalid";
 pub const DISCOVER_CHANNEL_NAME_INVALID: &str = "discover/channel-name-invalid";
 pub const DISCOVER_HOOK_NAME_INVALID: &str = "discover/hook-name-invalid";
+pub const DISCOVER_INSTRUMENTATION_NAME_INVALID: &str = "discover/instrumentation-name-invalid";
 pub const DISCOVER_EXTENSION_NAME_INVALID: &str = "discover/extension-name-invalid";
 /// Shared diagnostic emitted when discovery ignores one unsupported directory.
 pub const DISCOVER_UNSUPPORTED_DIRECTORY: &str = "discover/unsupported-directory";
@@ -61,6 +64,10 @@ pub static CHANNEL_SLUG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Hook filename / directory segment charset.
 pub static HOOK_SLUG_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$").expect("valid regex"));
+/// Instrumentation provider filename charset (`internal/instrumentation-layout.ts`'s
+/// `instrumentation/<slot>.<ext>`, one provider per file, flat directory only).
+pub static INSTRUMENTATION_SLUG_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$").expect("valid regex"));
 /// Extension mount filename charset.
 pub static EXTENSION_SLUG_PATTERN: LazyLock<Regex> =
@@ -390,6 +397,24 @@ pub fn create_hook_name_diagnostic(segment: &str, source_path: &str) -> Option<D
         DISCOVER_HOOK_NAME_INVALID,
         format!(
             "Hook path segment \"{segment}\" is not a legal hook name. Expected ASCII letters, digits, underscores, and dashes only, starting with a letter, up to 64 characters."
+        ),
+        source_path,
+    ))
+}
+
+/// Returns a diagnostic when an instrumentation provider filename violates
+/// [`INSTRUMENTATION_SLUG_PATTERN`].
+pub fn create_instrumentation_name_diagnostic(
+    segment: &str,
+    source_path: &str,
+) -> Option<DiscoverDiagnostic> {
+    if INSTRUMENTATION_SLUG_PATTERN.is_match(segment) {
+        return None;
+    }
+    Some(create_discover_error_diagnostic(
+        DISCOVER_INSTRUMENTATION_NAME_INVALID,
+        format!(
+            "Instrumentation path segment \"{segment}\" is not a legal instrumentation provider name. Expected ASCII letters, digits, underscores, and dashes only, starting with a letter, up to 64 characters."
         ),
         source_path,
     ))

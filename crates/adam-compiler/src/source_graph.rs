@@ -1002,6 +1002,7 @@ pub fn validate_programmatic_logical_path(input: &str) -> CompileResult<String> 
             "connections",
             "hooks",
             "instructions",
+            "instrumentation",
             "memory",
             "schedules",
             "skills",

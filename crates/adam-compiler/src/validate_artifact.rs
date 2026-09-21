@@ -541,6 +541,16 @@ fn collect_referenced_module_sources(
     for mount in &node.extension_mounts {
         add(&mount.mount_source_id, &mount.mount_logical_path)?;
     }
+    // Instrumentation providers are not modeled as their own `CompiledAgentResources` list (see
+    // `ProjectedModuleKind::Instrumentation` in `normalize_manifest.rs`): a selected candidate
+    // only ever contributes a runtime-entry binding. `adam::serve::instrumentation_exports` reads
+    // those bindings back by logical-path prefix, so treat every `instrumentation/` binding as
+    // referenced here the same way, rather than failing this as an orphaned binding.
+    for (source_id, binding) in &node.bindings {
+        if binding.logical_path.starts_with("instrumentation/") {
+            add(source_id, &binding.logical_path)?;
+        }
+    }
     Ok(sources)
 }
 

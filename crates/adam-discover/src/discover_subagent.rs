@@ -284,6 +284,7 @@ fn discover_local_subagent_package(
             .collect(),
         resolved_extensions: resolved_extensions.mounts,
         hooks: modules_of(hooks_result.sources),
+        instrumentation: vec![],
         memories: memory_result.memories,
         lib: lib_result.lib,
         package_name: None,

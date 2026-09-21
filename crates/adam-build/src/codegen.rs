@@ -112,6 +112,16 @@ impl Generator<'_> {
         )
     }
 
+    /// Like [`Self::add_module`], but for `lib/**` helper modules: inserts the `#[path]` `mod`
+    /// declaration only, with no `LinkedModule`/`__adam_default` requirement (see the call site's
+    /// comment for why).
+    fn add_lib_module(&mut self, node_prefix: &[String], root: &str, logical_path: &str) {
+        let segments = module_segments(node_prefix, logical_path);
+        let (ident, dirs) = segments.split_last().expect("segments");
+        let absolute = join(root, logical_path);
+        self.tree.insert(dirs, (ident.clone(), absolute));
+    }
+
     fn embed_dir(&mut self, root: &str) -> Result<String, String> {
         let mut files = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(root)];
@@ -164,9 +174,21 @@ impl Generator<'_> {
             .iter()
             .chain(&manifest.channels)
             .chain(&manifest.hooks)
-            .chain(&manifest.lib)
+            .chain(&manifest.instrumentation)
         {
             modules.push(self.add_module(node_prefix, &root, &module.logical_path));
+        }
+        // `lib/**` modules are plain, non-default-exporting helper code (eve: a `lib/*.ts` file
+        // with no `export default`, imported directly by other slot modules via a normal ESM
+        // import) — unlike every other slot, nothing in the compiler ever reads an entry from
+        // `manifest.lib` (confirmed: the only other reference,
+        // `normalize_subagent::assert_remote_agent_definition_has_no_local_package_entries`, only
+        // checks presence). Routing them through `add_module` would wrongly force every lib
+        // helper to define a `pub fn __adam_default() -> adam::Export` it has no reason to have,
+        // so they get a `#[path]` `mod` declaration only (`add_lib_module`), with no
+        // `LinkedModule`/`Export` entry.
+        for module in &manifest.lib {
+            self.add_lib_module(node_prefix, &root, &module.logical_path);
         }
         for connection in &manifest.connections {
             modules.push(self.add_module(node_prefix, &root, &connection.module.logical_path));

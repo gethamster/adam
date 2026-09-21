@@ -24,6 +24,7 @@ pub enum ProjectedModuleKind {
     Connection,
     Extension,
     Hook,
+    Instrumentation,
     Instructions,
     Memory,
     Sandbox,
@@ -336,6 +337,9 @@ fn project_manifest(input: ProjectManifestInput<'_>) -> CompileResult<()> {
     for source in &manifest.hooks {
         push_module(out, source, None)?;
     }
+    for source in &manifest.instrumentation {
+        push_module(out, source, None)?;
+    }
     for source in &manifest.memories {
         push_module(out, &source.module, None)?;
     }
@@ -498,6 +502,7 @@ fn project_module_candidate(
         "channels" => ProjectedModuleKind::Channel,
         "extensions" => ProjectedModuleKind::Extension,
         "hooks" => ProjectedModuleKind::Hook,
+        "instrumentation" => ProjectedModuleKind::Instrumentation,
         "instructions" => ProjectedModuleKind::Instructions,
         "memory" => ProjectedModuleKind::Memory,
         "sandbox" => ProjectedModuleKind::Sandbox,

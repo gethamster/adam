@@ -313,8 +313,12 @@ pub async fn open_store(app_root: &str) -> Result<SharedStore, BoxError> {
 
 /// Collects the values the compiled `instrumentation/<n>.*` slots exported.
 ///
-/// The compiled manifest does not (yet) model instrumentation slots as first-class resources, so
-/// the slots are read straight off the linked module map: every binding whose logical path sits
+/// `adam-discover`/`adam-compiler` discover and compile `instrumentation/` the same way they do
+/// `hooks/`, but the compiled manifest does not model instrumentation as its own first-class
+/// resource list (there is no `manifest.instrumentation` the way there is `manifest.hooks`) — a
+/// selected candidate only ever contributes a runtime-entry binding (see
+/// `ProjectedModuleKind::Instrumentation` in `adam-compiler`'s `normalize_manifest.rs`). So the
+/// slots are read straight off the linked module map here: every binding whose logical path sits
 /// under `instrumentation/` contributes its `default` export, in binding order.
 pub fn instrumentation_exports(artifacts: &PreparedArtifacts) -> Vec<adam_definitions::Export> {
     let Some(node) = artifacts

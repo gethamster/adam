@@ -42,6 +42,10 @@ pub struct ConnectionSourceRef {
 /// Hook source reference preserved by the discovery manifest.
 pub type HookSourceRef = ModuleSourceRef;
 
+/// Instrumentation provider source reference preserved by the discovery manifest
+/// (`instrumentation/<n>.*` → one provider module per file, flat directory only).
+pub type InstrumentationSourceRef = ModuleSourceRef;
+
 /// A source that is either a lowered markdown document or an authored module.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -229,6 +233,10 @@ pub struct AgentSourceManifest {
     pub extensions: Vec<ExtensionSourceRef>,
     pub resolved_extensions: Vec<ResolvedExtensionMount>,
     pub hooks: Vec<ModuleSourceRef>,
+    /// Authored instrumentation provider modules discovered under `instrumentation/`
+    /// (`internal/instrumentation-layout.ts`'s `modulePathsBySlot`; adam models these as
+    /// first-class discovered/compiled sources rather than eve's ad hoc fs rescan).
+    pub instrumentation: Vec<InstrumentationSourceRef>,
     pub memories: Vec<MemorySourceRef>,
     pub instructions: Vec<InstructionsSourceRef>,
     pub lib: Vec<LibSourceRef>,
@@ -257,6 +265,7 @@ pub struct CreateAgentSourceManifestInput {
     pub extensions: Vec<ExtensionSourceRef>,
     pub resolved_extensions: Vec<ResolvedExtensionMount>,
     pub hooks: Vec<ModuleSourceRef>,
+    pub instrumentation: Vec<InstrumentationSourceRef>,
     pub memories: Vec<MemorySourceRef>,
     pub lib: Vec<LibSourceRef>,
     /// Optional package name read from the app root's package manifest; preferred over
@@ -287,6 +296,7 @@ pub fn create_agent_source_manifest(input: CreateAgentSourceManifestInput) -> Ag
         extensions: input.extensions,
         resolved_extensions: input.resolved_extensions,
         hooks: input.hooks,
+        instrumentation: input.instrumentation,
         memories: input.memories,
         instructions: input.instructions,
         lib: input.lib,
@@ -480,6 +490,7 @@ mod tests {
                 "extensions",
                 "resolvedExtensions",
                 "hooks",
+                "instrumentation",
                 "memories",
                 "instructions",
                 "lib",

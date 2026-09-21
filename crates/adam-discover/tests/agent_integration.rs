@@ -536,6 +536,58 @@ fn rejects_authored_hook_filenames_that_violate_the_hook_name_charset() {
 }
 
 #[test]
+fn discovers_flat_instrumentation_provider_modules_sorted_by_name() {
+    let project = project(MemoryAgentProjectInput::default().agent_files([
+        ("instrumentation/otel.ts", "export default {};\n"),
+        ("instrumentation/local.ts", "export default {};\n"),
+        ("instructions.md", "You are a precise assistant."),
+    ]));
+    let result = discover(&project);
+    assert_eq!(result.diagnostics, vec![]);
+    let paths: Vec<&str> = result
+        .manifest
+        .instrumentation
+        .iter()
+        .map(|entry| entry.logical_path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["instrumentation/local.ts", "instrumentation/otel.ts"]
+    );
+}
+
+#[test]
+fn instrumentation_provider_discovery_does_not_descend_into_subdirectories() {
+    // `internal/instrumentation-layout.ts`'s `collectInstrumentationProviderModules` only reads
+    // `readdirSync` non-recursively — a nested file is silently ignored, not an error.
+    let project = project(MemoryAgentProjectInput::default().agent_files([
+        ("instrumentation/otel.ts", "export default {};\n"),
+        ("instrumentation/nested/ignored.ts", "export default {};\n"),
+        ("instructions.md", "You are a precise assistant."),
+    ]));
+    let result = discover(&project);
+    assert_eq!(result.diagnostics, vec![]);
+    let paths: Vec<&str> = result
+        .manifest
+        .instrumentation
+        .iter()
+        .map(|entry| entry.logical_path.as_str())
+        .collect();
+    assert_eq!(paths, ["instrumentation/otel.ts"]);
+}
+
+#[test]
+fn rejects_authored_instrumentation_filenames_that_violate_the_instrumentation_name_charset() {
+    let project = project(MemoryAgentProjectInput::default().agent_files([
+        ("instrumentation/123_invalid.ts", "export default {};\n"),
+        ("instructions.md", "You are a precise assistant."),
+    ]));
+    let result = discover(&project);
+    assert!(codes(&result.diagnostics).contains(&DISCOVER_INSTRUMENTATION_NAME_INVALID));
+    assert!(result.manifest.instrumentation.is_empty());
+}
+
+#[test]
 fn discovers_extension_mounts_as_flat_module_sources_keyed_by_the_mount_namespace() {
     let mut app_files = crm_package_files();
     app_files.push((
