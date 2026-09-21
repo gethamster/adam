@@ -498,7 +498,6 @@ pub async fn build_deployment(
     let store = open_store(&app_root).await?;
     let registry = WorkflowRegistry::new();
     install_session_registrations(&registry);
-    install_workflow_tool_registrations(&source).await?;
     let engine = Engine::new(
         store,
         registry,
@@ -523,6 +522,10 @@ pub async fn build_deployment(
     crate::self_modification::install_dev_capability(&app_root, options.development);
     let subagent_routing =
         crate::subagents::install_subagents(engine.clone(), source.clone(), public_url.as_deref());
+    // Only now load the compiled bundle: its adapter registry is a snapshot of the framework
+    // adapters registered so far, and the subagent adapter `install_subagents` registers must be
+    // in it for a parent to start a local child.
+    install_workflow_tool_registrations(&source).await?;
     let oauth = crate::connections::open_oauth_store(&app_root).await?;
     let connection_routing =
         crate::connections::connection_framework_routing(engine.clone(), oauth.pending.clone());

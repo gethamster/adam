@@ -963,9 +963,20 @@ impl SubagentChildRuntime {
                             source,
                             ..
                         } => {
+                            // The bundle's registry is a snapshot taken when the bundle was
+                            // cached; a bundle loaded before the tier booted lacks the adapter,
+                            // so fall back to the process-wide registration `install`
+                            // performed.
                             let adapter = match subagent_adapter_from_registry(
                                 &bundle_for_start.adapter_registry,
-                            ) {
+                            )
+                            .or_else(|| {
+                                adam_runtime::compiled_agent_cache::framework_adapters()
+                                    .into_iter()
+                                    .find(|adapter| {
+                                        adapter.kind == crate::adapter_state::SUBAGENT_ADAPTER_KIND
+                                    })
+                            }) {
                                 Some(adapter) => adapter,
                                 None => {
                                     return crate::handle_dispatch::DispatchOutcome::Error {
