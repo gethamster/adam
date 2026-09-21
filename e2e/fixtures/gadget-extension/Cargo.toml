@@ -1,0 +1,23 @@
+[package]
+name = "gadget-extension"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Required so this crate's build script can publish `cargo:root=`/`cargo:crate=` for consuming
+# agents to resolve `extensions/<ns>.rs` mounts (see `adam-build`'s doc comment).
+links = "gadget-extension"
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dependencies]
+adam.workspace = true
+adam-macros.workspace = true
+anyhow.workspace = true
+regex.workspace = true
+schemars.workspace = true
+serde.workspace = true
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"

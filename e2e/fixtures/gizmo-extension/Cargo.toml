@@ -1,0 +1,28 @@
+[package]
+name = "gizmo-extension"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Required so this crate's build script can publish `cargo:root=`/`cargo:crate=` for consuming
+# agents to resolve `extensions/<ns>.rs` mounts (see `adam-build`'s doc comment).
+links = "gizmo-extension"
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dependencies]
+adam.workspace = true
+adam-macros.workspace = true
+anyhow.workspace = true
+schemars.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"
+# Rust analog of eve's `package.json` `eve.extension.externalDependencies: ["zod"]`: `schemars` is
+# gizmo-extension's own real dependency (used for every tool's input/output JSON schema, exactly
+# how eve's tools use `zod`), and `gizmo_layout` reads its resolved name/version back out of
+# `Cargo.lock` — see `extension/tools/gizmo_layout.rs`.
+externalDependencies = ["schemars"]
