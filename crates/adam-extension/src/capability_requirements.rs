@@ -9,22 +9,25 @@
 //! is a Tier-1, discovery-only producer (it must not depend on `adam-runtime`/`-session`/`-host`,
 //! and `build_extension.rs` never runs `cargo build` on the extension), so it cannot execute
 //! authored Rust. As a pragmatic, documented substitute — the same kind of substitute the state
-//! capability below uses — this scans each module's raw source text for a literal `dynamic!(<kind>
-//! ...)` invocation (`adam-macros`' `expand_dynamic`, which any `tools/`/`skills/`/`instructions/`
-//! file can call in place of a static definition). This is a heuristic: it will miss an
-//! indirection (a module that re-exports someone else's `dynamic!` call) and can false-positive on
-//! a `dynamic!` call appearing only in a comment or string literal; both are acceptable given the
-//! producer-only, best-effort nature of this signal (a stale/overly broad `requires` entry only
-//! ever makes a distribution look for a *newer* capability contract than it needs, which fails
-//! loudly at mount time rather than silently under-declaring).
+//! capability below uses — this parses each module with `syn` and walks the AST (see
+//! [`crate::ast_scan`]) for a `dynamic!(<kind> ...)` invocation (`adam-macros`' `expand_dynamic`,
+//! which any `tools/`/`skills/`/`instructions/` file can call in place of a static definition).
+//! Unlike a raw text scan, a `dynamic!` call that appears only inside a comment or a string
+//! literal no longer false-positives, and calls nested inside functions or submodules are still
+//! found. What is still a heuristic, and shared with eve's own limits, is name resolution: an
+//! indirection (a module that re-exports someone else's `dynamic!` call, or invokes it under an
+//! aliased macro name) is not followed — see [`crate::ast_scan`] for why. A stale/overly broad
+//! `requires` entry only ever makes a distribution look for a *newer* capability contract than it
+//! needs, which fails loudly at mount time rather than silently under-declaring.
 //!
-//! The "state" capability is not detected at all: eve's `extensionUsesState` does an AST scan for
-//! durable-state API usage, but adam has no extension-facing durable-state API yet (grepped
-//! `crates/adam-context` for anything resembling one — only session/task/channel/memory state
-//! exist, none of it an authored-extension-facing "state" primitive). `state` therefore always
-//! resolves to "not required" for now. This is a documented, honest gap, not a silent stub: once
-//! `adam-runtime` grows an extension state primitive, this module gets one more text-scan arm
-//! exactly like the dynamic-kind ones above.
+//! The "state" capability mirrors eve's `extensionUsesState`: adam's extension-facing durable-state
+//! primitive is `adam_context::context_key!` (`crates/adam-context/src/key.rs`, documented as
+//! "adam's equivalent of eve's `defineState`" in `docs/concepts/state.md`) — the doc comment that
+//! used to live here claiming adam had no such primitive was stale. Detection walks every `.rs`
+//! file under the manifest's (and every subagent's) `agent_root` — not just the modules the
+//! manifest declares as tools/skills/instructions, since a state key can be declared from any
+//! authored module and imported elsewhere, matching eve's whole-tree scan — looking via
+//! [`crate::ast_scan`] for a `context_key!(...)` invocation.
 //!
 //! "config" is detected by checking whether `adam-extension.schema.json` exists next to the
 //! extension crate's `Cargo.toml` — the exact file `adam-build`'s `extension_with()` already reads
@@ -40,6 +43,8 @@ use adam_discover::path;
 use adam_discover::project_source::{ProjectSource, ProjectSourceEntryKind};
 use indexmap::IndexMap;
 
+use crate::ast_scan::source_calls_macro;
+
 fn collect_manifests(manifest: &AgentSourceManifest) -> Vec<&AgentSourceManifest> {
     let mut all = vec![manifest];
     for subagent in &manifest.subagents {
@@ -48,20 +53,52 @@ fn collect_manifests(manifest: &AgentSourceManifest) -> Vec<&AgentSourceManifest
     all
 }
 
-/// Whether a module's source text contains a literal `dynamic!(<kind> ...)` invocation. See the
-/// module doc comment for why this is a text scan rather than a compiled-module inspection.
+/// Whether a module's source contains a `dynamic!(<kind> ...)` invocation. See the module doc
+/// comment for why this is an AST scan rather than a compiled-module inspection.
 fn module_is_dynamic(source: &dyn ProjectSource, module_path: &str, kind: &str) -> bool {
     let Ok(text) = source.read_text_file(module_path) else {
         return false;
     };
-    let condensed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    condensed.contains(&format!("dynamic!({kind}"))
-        || condensed.contains(&format!("adam::dynamic!({kind}"))
+    source_calls_macro(&text, "dynamic", Some(kind))
 }
 
 fn config_schema_present(source: &dyn ProjectSource, crate_root: &str) -> bool {
     source.stat(&path::join2(crate_root, "adam-extension.schema.json"))
         == ProjectSourceEntryKind::File
+}
+
+/// Whether any `.rs` file under any of `agent_roots` calls `adam_context::context_key!`. See the
+/// module doc comment: this is adam's parity implementation of eve's `extensionUsesState`.
+fn extension_uses_state(source: &dyn ProjectSource, agent_roots: &BTreeSet<&str>) -> bool {
+    for root in agent_roots {
+        if collect_rust_files(source, root)
+            .iter()
+            .any(|file_path| match source.read_text_file(file_path) {
+                Ok(text) => source_calls_macro(&text, "context_key", None),
+                Err(_) => false,
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Recursively collects every `.rs` file under `directory`, without any intrinsic ordering.
+fn collect_rust_files(source: &dyn ProjectSource, directory: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    let Ok(entries) = source.read_directory(directory) else {
+        return files;
+    };
+    for entry in entries {
+        let entry_path = path::join2(directory, &entry.name);
+        if entry.is_directory() {
+            files.extend(collect_rust_files(source, &entry_path));
+        } else if entry.is_file() && entry_path.ends_with(".rs") {
+            files.push(entry_path);
+        }
+    }
+    files
 }
 
 /// Derives only the extension-facing contracts one authored tree needs
@@ -139,7 +176,11 @@ pub fn derive_extension_capability_requirements(
     if config_schema_present(source, crate_root) {
         required.insert("config");
     }
-    // "state" intentionally omitted — see module doc comment.
+
+    let agent_roots: BTreeSet<&str> = manifests.iter().map(|m| m.agent_root.as_str()).collect();
+    if extension_uses_state(source, &agent_roots) {
+        required.insert("state");
+    }
 
     let versions = extension_capability_versions();
     required
@@ -192,7 +233,8 @@ mod tests {
     fn requires_dynamic_tool_when_a_tool_module_calls_dynamic() {
         let source = MemoryProjectSource::from_files([(
             "/ext/tools/search.rs".to_string(),
-            "adam::dynamic!(tools { \"session.started\": |_, _| async { todo!() } })".to_string(),
+            "adam::dynamic!(tools { \"session.started\": |_, _| async { todo!() } });"
+                .to_string(),
         )]);
         let mut manifest = empty_manifest("/ext");
         manifest.tools = vec![Module::new("tools/search", "tools/search.rs")];
@@ -220,5 +262,83 @@ mod tests {
         let manifest = empty_manifest("/ext/extension");
         let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
         assert!(requires.contains_key("config"));
+    }
+
+    #[test]
+    fn requires_state_when_a_declared_module_calls_context_key() {
+        let source = MemoryProjectSource::from_files([(
+            "/ext/tools/spend.rs".to_string(),
+            [
+                "adam_context::context_key!(pub static BUDGET: Budget = \"ext.budget\");",
+                "pub fn spend() {}",
+            ]
+            .join("\n"),
+        )]);
+        let mut manifest = empty_manifest("/ext");
+        manifest.tools = vec![Module::new("tools/spend", "tools/spend.rs")];
+        let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
+        assert!(requires.contains_key("state"));
+    }
+
+    #[test]
+    fn requires_state_when_an_undeclared_module_under_agent_root_calls_context_key() {
+        // eve's `extensionUsesState` scans the whole authored tree, not just the modules the
+        // manifest declares as tools/skills/instructions — a state key can be declared in a
+        // shared `lib/` module and only imported elsewhere. Mirror that here: `lib/budget.rs`
+        // is not referenced by any `ModuleSourceRef` on the manifest at all.
+        let source = MemoryProjectSource::from_files([(
+            "/ext/lib/budget.rs".to_string(),
+            "adam_context::context_key!(pub static BUDGET: Budget = \"ext.budget\");".to_string(),
+        )]);
+        let manifest = empty_manifest("/ext");
+        let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
+        assert!(requires.contains_key("state"));
+    }
+
+    #[test]
+    fn requires_state_when_a_subagents_tree_calls_context_key() {
+        let source = MemoryProjectSource::from_files([(
+            "/ext/subagents/helper/lib/state.rs".to_string(),
+            "adam_context::context_key!(pub static COUNT: u32 = \"helper.count\");".to_string(),
+        )]);
+        let mut manifest = empty_manifest("/ext");
+        manifest.subagents = vec![adam_discover::manifest::create_local_subagent_source_ref(
+            adam_discover::manifest::CreateLocalSubagentSourceRefInput {
+                entry_path: "/ext/subagents/helper".to_string(),
+                logical_path: "subagents/helper".to_string(),
+                manifest: empty_manifest("/ext/subagents/helper"),
+                root_path: "/ext/subagents/helper".to_string(),
+                source_id: None,
+                subagent_id: "helper".to_string(),
+            },
+        )];
+        let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
+        assert!(requires.contains_key("state"));
+    }
+
+    #[test]
+    fn ignores_context_key_appearing_only_in_a_comment_or_string() {
+        let source = MemoryProjectSource::from_files([(
+            "/ext/lib/budget.rs".to_string(),
+            [
+                "// adam_context::context_key!(pub static BUDGET: Budget = \"ext.budget\");",
+                "pub const NOTE: &str = \"context_key!(pub static X: u8 = \\\"n\\\")\";",
+            ]
+            .join("\n"),
+        )]);
+        let manifest = empty_manifest("/ext");
+        let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
+        assert!(!requires.contains_key("state"));
+    }
+
+    #[test]
+    fn returns_false_for_a_tree_without_state() {
+        let source = MemoryProjectSource::from_files([(
+            "/ext/extension.rs".to_string(),
+            "pub fn build() {}".to_string(),
+        )]);
+        let manifest = empty_manifest("/ext");
+        let requires = derive_extension_capability_requirements(&source, "/ext", &manifest);
+        assert!(!requires.contains_key("state"));
     }
 }

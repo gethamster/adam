@@ -8,11 +8,13 @@
 //! `_manifest.json`, resolving mounts) is already implemented in `adam-discover` — see this
 //! crate's module doc comments for exactly which pieces are reused rather than re-implemented.
 //!
-//! Library entry points only — no CLI. A future `adam-cli` wraps [`init_extension`] and
-//! [`build_extension()`] in `clap` subcommands.
+//! Library entry points only — no CLI of its own. `adam-cli` already wraps [`init_extension`] and
+//! [`build_extension()`] in `clap` subcommands: `adam extension init`/`adam extension build`
+//! (`crates/adam-cli/src/extension_cmd.rs`).
 
 #![forbid(unsafe_code)]
 
+pub mod ast_scan;
 pub mod build_extension;
 pub mod capability_requirements;
 pub mod config_access;
