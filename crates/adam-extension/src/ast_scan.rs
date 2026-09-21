@@ -125,7 +125,11 @@ mod tests {
 
     #[test]
     fn unparsable_source_scans_as_not_found() {
-        assert!(!source_calls_macro("not { valid rust (", "dynamic", Some("tools")));
+        assert!(!source_calls_macro(
+            "not { valid rust (",
+            "dynamic",
+            Some("tools")
+        ));
     }
 
     #[test]

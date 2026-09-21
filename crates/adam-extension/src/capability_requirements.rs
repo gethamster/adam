@@ -71,13 +71,12 @@ fn config_schema_present(source: &dyn ProjectSource, crate_root: &str) -> bool {
 /// module doc comment: this is adam's parity implementation of eve's `extensionUsesState`.
 fn extension_uses_state(source: &dyn ProjectSource, agent_roots: &BTreeSet<&str>) -> bool {
     for root in agent_roots {
-        if collect_rust_files(source, root)
-            .iter()
-            .any(|file_path| match source.read_text_file(file_path) {
+        if collect_rust_files(source, root).iter().any(|file_path| {
+            match source.read_text_file(file_path) {
                 Ok(text) => source_calls_macro(&text, "context_key", None),
                 Err(_) => false,
-            })
-        {
+            }
+        }) {
             return true;
         }
     }
@@ -233,8 +232,7 @@ mod tests {
     fn requires_dynamic_tool_when_a_tool_module_calls_dynamic() {
         let source = MemoryProjectSource::from_files([(
             "/ext/tools/search.rs".to_string(),
-            "adam::dynamic!(tools { \"session.started\": |_, _| async { todo!() } });"
-                .to_string(),
+            "adam::dynamic!(tools { \"session.started\": |_, _| async { todo!() } });".to_string(),
         )]);
         let mut manifest = empty_manifest("/ext");
         manifest.tools = vec![Module::new("tools/search", "tools/search.rs")];

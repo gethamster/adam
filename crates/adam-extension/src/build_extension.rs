@@ -139,7 +139,16 @@ pub fn build_extension_with(
             }),
     };
 
-    std::fs::create_dir_all(&dist_root)?;
+    // Mirror the discoverable module tree (`extension.rs`, `instructions.md`, `tools/*.rs`, ...)
+    // from `source` into `dist`: unlike eve, there is no transpile/bundle step to produce a
+    // distinct built artifact, so "building" a Rust extension distribution means relocating its
+    // already-final source next to the compatibility manifest. This is required, not cosmetic —
+    // `adam_discover::extensions::locate_extension_mount` walks `dist` with the same
+    // `discover_agent_with` used here, expecting to find real module files there when a consuming
+    // agent resolves its own `extensions/<ns>.rs` mount; a `dist` holding only the two manifest
+    // files below cannot satisfy that walk.
+    copy_source_tree(&source_root, &dist_root)?;
+
     atomic_write(
         &dist_root.join(EXTENSION_COMPATIBILITY_MANIFEST_FILENAME),
         serialize_extension_compatibility_manifest(&manifest).as_bytes(),
@@ -154,6 +163,42 @@ pub fn build_extension_with(
         dist_root,
         requires,
     })
+}
+
+/// Recursively mirrors `source_root` into `dist_root` (files only; empty directories are not
+/// created since discovery never needs one). Overwrites any file already at the destination path,
+/// so re-running `build_extension` refreshes a stale `dist` in place.
+fn copy_source_tree(source_root: &Path, dist_root: &Path) -> std::io::Result<()> {
+    if !source_root.is_dir() {
+        return Ok(());
+    }
+    // `source` and `dist` may be configured to the same directory (a package with no separate
+    // authored source root — see e.g. `e2e/fixtures/js-only-extension`'s Cargo.toml). Detect that
+    // case up front: `std::fs::copy` truncates its destination before reading the source, so
+    // copying a file onto itself silently zeroes it.
+    let source_canonical = source_root.canonicalize();
+    let dist_canonical = dist_root.canonicalize();
+    if let (Ok(source_canonical), Ok(dist_canonical)) = (&source_canonical, &dist_canonical)
+        && source_canonical == dist_canonical
+    {
+        return Ok(());
+    }
+
+    for entry in std::fs::read_dir(source_root)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let dest = dist_root.join(entry.file_name());
+        if file_type.is_dir() {
+            std::fs::create_dir_all(&dest)?;
+            copy_source_tree(&entry.path(), &dest)?;
+        } else if file_type.is_file() {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// Write-new-then-rename-into-place: simple atomicity (a partial write never corrupts prior good
@@ -203,6 +248,82 @@ mod tests {
         let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
         assert!(manifest_text.contains("\"kind\": \"eve-extension\""));
         assert!(outcome.dist_root.join("discovery-manifest.json").exists());
+    }
+
+    #[test]
+    fn mirrors_the_discoverable_source_tree_into_dist() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"acme-crm\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlinks = \"acme_crm\"\n\n[package.metadata.adam.extension]\nsource = \"extension\"\ndist = \"dist/extension\"\n",
+        );
+        write(
+            &root.join("extension/extension.rs"),
+            "adam::extension!();\n",
+        );
+        write(
+            &root.join("extension/instructions.md"),
+            "Instructions token.\n",
+        );
+        write(
+            &root.join("extension/tools/search.rs"),
+            "adam::tool!(fn search() {})\n",
+        );
+
+        let outcome = build_extension(root).unwrap();
+
+        // A consumer's own discovery walk (`locate_extension_mount`) reads real module files from
+        // `dist`, not just the two manifest files, so `build_extension` must have copied them.
+        assert_eq!(
+            std::fs::read_to_string(outcome.dist_root.join("extension.rs")).unwrap(),
+            "adam::extension!();\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outcome.dist_root.join("instructions.md")).unwrap(),
+            "Instructions token.\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outcome.dist_root.join("tools/search.rs")).unwrap(),
+            "adam::tool!(fn search() {})\n"
+        );
+        // The manifests still land alongside the mirrored source.
+        assert!(outcome.dist_root.join("_manifest.json").exists());
+        assert!(outcome.dist_root.join("discovery-manifest.json").exists());
+    }
+
+    /// A package with no separate authored source root points `source` and `dist` at the same
+    /// directory (e.g. `e2e/fixtures/js-only-extension`'s Cargo.toml). `std::fs::copy` truncates
+    /// its destination before reading the source, so a naive mirror step copying a file onto
+    /// itself would silently zero it out; `copy_source_tree` must detect and skip that case.
+    #[test]
+    fn tolerates_source_and_dist_being_the_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"acme-crm\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlinks = \"acme_crm\"\n\n[package.metadata.adam.extension]\nsource = \"dist/extension\"\ndist = \"dist/extension\"\n",
+        );
+        write(
+            &root.join("dist/extension/extension.rs"),
+            "adam::extension!();\n",
+        );
+        write(
+            &root.join("dist/extension/tools/search.rs"),
+            "adam::tool!(fn search() {})\n",
+        );
+
+        let outcome = build_extension(root).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(outcome.dist_root.join("extension.rs")).unwrap(),
+            "adam::extension!();\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outcome.dist_root.join("tools/search.rs")).unwrap(),
+            "adam::tool!(fn search() {})\n"
+        );
+        assert!(outcome.dist_root.join("_manifest.json").exists());
     }
 
     #[test]

@@ -1,0 +1,28 @@
+[package]
+name = "js-only-extension-src"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Required so this crate's build script can publish `cargo:root=`/`cargo:crate=` for consuming
+# agents to resolve `extensions/<ns>.rs` mounts (see `adam-build`'s doc comment).
+links = "js_only_extension_src"
+
+# Producer-side extension crate (port of eve's `e2e/fixtures/js-only-extension`): authors the
+# `extension/` source tree here, then `adam extension build` (`crates/adam-extension`) reads it
+# and writes `dist/extension/{_manifest.json,discovery-manifest.json}` plus a mirrored copy of the
+# source modules themselves — that mirrored `dist/extension/` tree is copied byte-for-byte into
+# the sibling `e2e/fixtures/js-only-extension/` crate as the actual, distribution-only fixture.
+# This crate's own `dist/` (gitignored below) is scratch output, not the shipped artifact.
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"
+
+[dependencies]
+adam.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow = "1"
+
+[build-dependencies]
+adam-build.workspace = true

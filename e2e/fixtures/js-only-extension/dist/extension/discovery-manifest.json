@@ -1,0 +1,41 @@
+{
+  "agentId": "extension",
+  "agentRoot": "/Users/andrew/code/adam/.claude/worktrees/magical-pike-8e607e/e2e/fixtures/js-only-extension/dist/extension",
+  "appRoot": "/Users/andrew/code/adam/.claude/worktrees/magical-pike-8e607e/e2e/fixtures/js-only-extension",
+  "channels": [],
+  "connections": [],
+  "diagnosticsSummary": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "extensions": [],
+  "resolvedExtensions": [],
+  "hooks": [],
+  "memories": [],
+  "instructions": [
+    {
+      "definition": {
+        "content": "The JavaScript extension instruction token is `javascript-instructions-ok-9P4R`.\n",
+        "role": "system"
+      },
+      "sourceKind": "markdown",
+      "logicalPath": "instructions.md",
+      "sourceId": "instructions.md"
+    }
+  ],
+  "lib": [],
+  "kind": "eve-agent-discovery-manifest",
+  "sandbox": null,
+  "sandboxWorkspaces": [],
+  "schedules": [],
+  "skills": [],
+  "tools": [
+    {
+      "sourceKind": "module",
+      "logicalPath": "tools/js_ping.rs",
+      "sourceId": "tools/js_ping.rs"
+    }
+  ],
+  "version": 15,
+  "subagents": []
+}
