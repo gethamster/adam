@@ -213,6 +213,33 @@ pub struct SubagentCallMatchOptions {
     pub count: Option<CountMatcher>,
 }
 
+impl SubagentCallMatchOptions {
+    pub fn call_id(mut self, matcher: impl Into<ValueMatcher>) -> Self {
+        self.call_id = Some(matcher.into());
+        self
+    }
+    pub fn child_session_id(mut self, matcher: impl Into<ValueMatcher>) -> Self {
+        self.child_session_id = Some(matcher.into());
+        self
+    }
+    pub fn remote_url(mut self, matcher: impl Into<ValueMatcher>) -> Self {
+        self.remote_url = Some(matcher.into());
+        self
+    }
+    pub fn output(mut self, matcher: impl Into<ValueMatcher>) -> Self {
+        self.output = Some(matcher.into());
+        self
+    }
+    pub fn status(mut self, status: SubagentStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+    pub fn count(mut self, count: impl Into<CountMatcher>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+}
+
 /// Constraints accepted by `require_input_request` (`EveEvalInputRequestMatchOptions`).
 #[derive(Clone, Debug, Default)]
 pub struct InputRequestMatchOptions {

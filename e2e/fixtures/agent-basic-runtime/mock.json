@@ -16,6 +16,10 @@
     { "text": "marigold" },
     { "text": "marigold" }
   ],
+  "rt-recursive-client-result": [
+    { "toolCalls": [{ "name": "call_child", "input": {} }] },
+    { "text": "call_child returned client-recursion-ok." }
+  ],
   "rt-session-prewarm": [{ "text": "Welcome, Alice!" }],
   "rt-stale-client-cursor": [{ "text": "ok" }, { "text": "ok" }, { "text": "ok" }]
 }

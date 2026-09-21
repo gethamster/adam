@@ -11,6 +11,7 @@ use std::sync::Arc;
 use adam_protocol::{ChannelDeliveryMetadata, RunSessionLimits, SessionAuthContext};
 
 use crate::BoxFuture;
+use crate::channel_address::namespace_continuation_token;
 use crate::http::ChannelResponse;
 use crate::runtime::{RunHandle, RunInput};
 use crate::{BoxError, RunInputMessage};
@@ -157,6 +158,16 @@ impl RouteSessionInput {
         channel_name: Option<String>,
         request_id: Option<String>,
     ) -> RunInput {
+        // `continuation_token` arrives channel-local (an eve-channel `operationId` hash, a
+        // proactive channel's own address, …); the dispatcher prepends the channel name here so
+        // it lands in the durable store under the exact same physical token `resolveSession`'s
+        // pre-check (`namespace_continuation_token` in `channel_address.rs`) looks up.
+        let continuation_token = match (&channel_name, self.continuation_token) {
+            (Some(channel_name), Some(token)) => {
+                Some(namespace_continuation_token(channel_name, &token))
+            }
+            (_, token) => token,
+        };
         RunInput {
             adapter,
             task_id: self.task_id,
@@ -171,7 +182,7 @@ impl RouteSessionInput {
             title: self.title,
             callback: self.callback,
             activity_observer: self.activity_observer,
-            continuation_token: self.continuation_token,
+            continuation_token,
             continuation_conflict_command: self.continuation_conflict_command,
             initiator_auth: self.initiator_auth,
             input: self.input,

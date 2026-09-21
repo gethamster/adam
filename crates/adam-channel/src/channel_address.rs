@@ -76,12 +76,22 @@ pub struct ChannelAddressInput {
     pub turn_policy: Option<TurnPolicy>,
 }
 
+/// Namespaces a channel-local continuation token to the channel it belongs to
+/// (`${channelName}:${continuationToken}` in eve), so a token minted on one channel (an
+/// eve-channel `operationId` hash, a Slack thread id, …) can never collide with the same literal
+/// token minted on another. Both sides of a continuation address — the dispatcher that stamps it
+/// onto a new session and `resolveSession`'s pre-check for an existing owner — must apply this
+/// same namespacing to agree on one physical hook token.
+pub fn namespace_continuation_token(channel_name: &str, continuation_token: &str) -> String {
+    format!("{channel_name}:{continuation_token}")
+}
+
 /// Creates one channel address backed by the runtime's continuation dispatch primitive.
 pub fn create_channel_address(
     input: &ChannelAddressInput,
     continuation_token: &str,
 ) -> Result<ChannelAddress, BoxError> {
-    let namespaced_token = format!("{}:{continuation_token}", input.channel_name);
+    let namespaced_token = namespace_continuation_token(&input.channel_name, continuation_token);
     if is_reserved_session_command_token(&namespaced_token) {
         return Err(format!(
             "Channel address \"{namespaced_token}\" uses eve's reserved session namespace."

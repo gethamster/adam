@@ -28,6 +28,8 @@ impl Default for ConformanceOptions {
         Self {
             renamed_id_keys: [
                 "id",
+                // Derived from the parent turn's start-operation id, which is fresh per run.
+                "agentId",
                 "callId",
                 "childSessionId",
                 "continuationToken",
@@ -53,6 +55,8 @@ impl Default for ConformanceOptions {
                 // Server-assigned per-run delivery identity, like `at`: it is allocated fresh
                 // on every run and is an array, so it is erased rather than renamed.
                 "deliveryIds",
+                // Embeds the child run's id in a URL path, so it is erased rather than renamed.
+                "childStreamPath",
             ]
             .into_iter()
             .map(String::from)

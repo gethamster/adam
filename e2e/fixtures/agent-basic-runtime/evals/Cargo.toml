@@ -9,6 +9,7 @@ adam.workspace = true
 adam-client.workspace = true
 adam-evals.workspace = true
 adam-protocol.workspace = true
+bytes.workspace = true
 regex.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

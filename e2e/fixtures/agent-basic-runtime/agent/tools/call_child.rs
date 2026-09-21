@@ -3,15 +3,12 @@
 //! running server and returns its structured result. Mirrors eve's `defineDynamic({ events: {
 //! "step.started": ... } })` gate exactly.
 //!
-//! TODO(adam-definitions): `ToolContext` (crates/adam-definitions/src/tool.rs) exposes no way for
-//! a running tool to discover the base URL/port of the server it is currently executing inside,
-//! so this cannot reliably recurse into *this* session's own address the way eve's tool does via
-//! `VERCEL_URL`/`WORKFLOW_LOCAL_BASE_URL` (both Vercel-deployment-specific env vars with no adam
-//! analog wired by the dev server or by `adam-evals`' spawned target). Best effort: read an
-//! `ADAM_LOCAL_BASE_URL` env var (not set by the eval harness today), falling back to the adam
-//! dev-server default port. `runtime/recursive-client-result` is `t.skip`'d for this reason; every
-//! other eval never triggers this tool (nothing else sends a `"Call call_child "`-prefixed
-//! message), so the stubbed base URL never actually runs there.
+//! Discovers the base URL of the server it is executing inside via the `ADAM_LOCAL_BASE_URL` env
+//! var, adam's analog of eve's Vercel-deployment `VERCEL_URL`/`WORKFLOW_LOCAL_BASE_URL` env vars:
+//! `crates/adam-host/src/serve.rs` sets it once the listener is bound (falling back to the
+//! loopback address for a wildcard bind), and `crates/adam-evals/src/spawn.rs` sets it on the
+//! spawned eval target's environment before starting it, since the spawner already knows the
+//! bound host/port at that point. `runtime/recursive-client-result` exercises this end to end.
 use std::sync::Arc;
 
 use adam::serde_json::json;

@@ -62,7 +62,9 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
     };
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr().unwrap_or(bind_addr);
     tracing::info!(%bind_addr, "adam-host listening");
+    set_local_base_url_env(local_addr);
     let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
     let serve_future = async {
         if let Err(error) = axum::serve(listener, make_service)
@@ -74,4 +76,38 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
     };
     drain_after(state, cron, worker, sweeper, serve_future).await;
     Ok(())
+}
+
+/// Env var a running tool reads to discover the base URL of the server it is executing inside
+/// (`adam-evals/src/spawn.rs`'s `ADAM_LOCAL_BASE_URL_ENV`; eve's tools read the Vercel-deployment
+/// `VERCEL_URL`/`WORKFLOW_LOCAL_BASE_URL` env vars for the same purpose). Left untouched when
+/// already set — a spawner (like `adam-evals`) that already knows the bound address before
+/// starting this process takes precedence.
+const LOCAL_BASE_URL_ENV: &str = "ADAM_LOCAL_BASE_URL";
+
+fn set_local_base_url_env(local_addr: SocketAddr) {
+    if std::env::var_os(LOCAL_BASE_URL_ENV).is_some() {
+        return;
+    }
+    // A wildcard bind address (`0.0.0.0`/`::`) is not itself reachable; a tool recursing into
+    // this same server needs the loopback address instead.
+    let host = if local_addr.ip().is_unspecified() {
+        if local_addr.is_ipv6() {
+            "::1".to_string()
+        } else {
+            "127.0.0.1".to_string()
+        }
+    } else {
+        local_addr.ip().to_string()
+    };
+    let url = if local_addr.is_ipv6() {
+        format!("http://[{host}]:{}", local_addr.port())
+    } else {
+        format!("http://{host}:{}", local_addr.port())
+    };
+    // Safety: this runs once, synchronously, before the server starts accepting connections and
+    // before any other thread in this process could be reading the environment concurrently.
+    unsafe {
+        std::env::set_var(LOCAL_BASE_URL_ENV, url);
+    }
 }

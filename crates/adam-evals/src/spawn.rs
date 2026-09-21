@@ -19,6 +19,12 @@ use tokio::process::{Child, Command};
 pub const ADAM_EVALUATION_ENV_FLAG: &str = "ADAM_EVALUATION";
 /// The per-run identifier an adam server stamps onto its runs (eve: `EVE_EVALUATION_RUN_ID_ENV`).
 pub const ADAM_EVALUATION_RUN_ID_ENV: &str = "ADAM_EVALUATION_RUN_ID";
+
+/// Env var the spawned target reads to discover the base URL of the server it is running
+/// inside (eve's tools read Vercel-deployment env vars — `VERCEL_URL`/`WORKFLOW_LOCAL_BASE_URL`
+/// — for the same purpose; adam has no deployment platform to source that from, so the spawner
+/// sets it directly since it already knows the bound host/port before starting the child).
+pub const ADAM_LOCAL_BASE_URL_ENV: &str = "ADAM_LOCAL_BASE_URL";
 /// Set to `1` to stream the spawned server's stdout/stderr through the eval runner.
 pub const INHERIT_OUTPUT_ENV: &str = "ADAM_EVALS_INHERIT_OUTPUT";
 
@@ -147,6 +153,7 @@ pub async fn spawn_target(options: SpawnTargetOptions) -> Result<SpawnedTarget, 
         .current_dir(&options.app_root)
         .env(ADAM_EVALUATION_ENV_FLAG, "1")
         .env(ADAM_EVALUATION_RUN_ID_ENV, new_run_id())
+        .env(ADAM_LOCAL_BASE_URL_ENV, &url)
         .kill_on_drop(true);
     for (key, value) in &options.env {
         command.env(key, value);
