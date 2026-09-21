@@ -122,20 +122,41 @@ outcome handling in `session_workflow_tool_run.rs`, but it does not compile-to-f
 background run + ready handshake, parent notification → `subagent.completed` with `backgroundTask`, task
 control/HITL proxy steps, and the corresponding eve tests all remain to port.
 
-## Untouched dynamic-resolver boot gaps (separate investigation, uncommitted)
+## Dynamic-resolver boot gaps — FIXED on a branch, NOT YET MERGED (do this first)
 
-A peer session (branch `claude/sleepy-chandrasekhar-fa93eb`, still at `a65ab01`, nothing committed — pure
-investigation) was chasing three related boot-wiring gaps, reproduced live against a running `serve --dev`:
+A peer session (worktree `sleepy-chandrasekhar-fa93eb`) chased down and fixed all three gaps below. Their work is
+**complete, tested green, and pushed** as `claude/sleepy-chandrasekhar-fa93eb` (commit `ce96520`) at
+https://github.com/gethamster/adam — but it is **not merged into `main`**, because it branched from an old base
+(`a65ab01`, before the subagent-dispatch work landed) and now has real, structural conflicts with `main` in
+`crates/adam-session/src/{session/turn.rs, session/turn_step.rs, session_workflow_tool_run.rs,
+tools/workflow/workflow.rs}` — notably `workflow.rs`, where both sides independently added large, unrelated new
+functions at the same place in the file (the subagent-dispatch merge's `run_background_owner`/`BackgroundOwner` vs.
+this branch's `resume_hook_step`), which git can't auto-resolve and a mechanical "take one side" resolution would
+either lose the subagent-dispatch background-task work or lose this fix. **I attempted the merge, saw the scope of
+the conflicts, and deliberately aborted it (`git merge --abort`) rather than risk corrupting the now-working,
+tested `main` with too little budget left to fix a bad resolution.** This is the single highest-value thing to do
+next: `git merge claude/sleepy-chandrasekhar-fa93eb` on top of current `main`, resolve the four files by hand
+(reading both sides' intent, not by blindly taking one side), then run the peer's own verification below.
 
-1. `crates/adam-session/src/session/event_sink.rs` swallows every `extensions.observe` error as a `tracing::warn`,
-   so a failing dynamic-model resolution on `session.started`/`turn.started` never surfaces — leading suspect for
-   why `adam::dynamic!(model {…})` always ends in `step.failed: MODEL_SELECTION_FAILED`.
+Their report, in full: root causes were (1) `with_context_scope` wiping virtual context, so the connection
+registry (now a `ConnectionProvider`) and sign-in callback results (now a durable `ctx.set`) were lost; (2) the
+event sink swallowing lifecycle errors, hiding the durable-instance rejection of the mock model; (3)
+`connection_search`'s durable execute closure having the wrong arity; (4) `rmcp` doubling the `Bearer` prefix; (5)
+the tool macro's error mapper erasing `ToolError::Authorization`; (6) `CALLBACK_BASE_URL_KEY` never being set.
+Verified by them: `agent-workflow-tools` evals `connection-search.authorization` + `step-auth.{implicit,explicit,
+rejected}` un-skipped and passing live, `agent-dynamic-model-session` 2/2 passing, `cargo test` for
+adam-session/-runtime/-harness/-connections/-tools/adam, clippy `-D warnings` on those crates plus the two
+fixtures. Their note for whoever runs fixture evals by hand: pass `ADAM_DB=<fresh file>` like `xtask` does, or the
+fixture's accumulated `.adam/adam.db` causes "database is locked" timeouts.
+
+For reference, the original three gaps this closes:
+1. `crates/adam-session/src/session/event_sink.rs` swallowed every `extensions.observe` error as a `tracing::warn`,
+   hiding why `adam::dynamic!(model {…})` always ended in `step.failed: MODEL_SELECTION_FAILED`.
 2. `connection_search` is exported as a **dynamic tools** resolver (`crates/adam-tools/src/framework.rs`,
-   `"tools/connection_search" => Export::DynamicTools`), not a static tool, so its visibility depends on the
-   dynamic-tool lifecycle seeing connections in the per-session registry at the event it fires on. Still being
-   traced when the session ran out of budget.
-3. `WorkflowBodyContext::get_token`/`require_auth` are still stubs that always error (eve's nested `"use step"`
-   inside `"use workflow"` has no adam equivalent yet).
+   `"tools/connection_search" => Export::DynamicTools`), so its visibility depended on the dynamic-tool lifecycle
+   seeing connections in the per-session registry at the event it fires on.
+3. `WorkflowBodyContext::get_token`/`require_auth` were stubs that always errored (eve's nested `"use step"` inside
+   `"use workflow"`).
 
 Also still owed from the facade-integration slice (nobody confirmed finishing these):
 - **The session send route doesn't return a delivery id** — `adam-client` fails a second `send()` in the same
