@@ -1,6 +1,154 @@
 # adam
 
-A Rust reimplementation of [eve](https://github.com/vercel/eve), the filesystem-first framework for durable AI agents.
-Full feature parity, no TypeScript, one static binary, SQLite/Postgres durability, wire-compatible with `/eve/v1`.
+`adam` is a Rust reimplementation of Vercel's [eve](https://github.com/vercel/eve) agent framework, targeting full
+feature parity: the same durable session model, the same `/eve/v1` wire protocol, the same channels, connections,
+sandboxing, evals, and tracing — as a single self-hosted binary instead of a Node/TypeScript service.
 
-Layout: `crates/*` (one crate per component), `xtask/` (repo tooling), `fixtures/` (goldens), `e2e/` (conformance agents).
+- **No TypeScript or JavaScript in the source tree.** Everything is Rust, one crate per eve component (see the
+  [crate map](#crate-map) below). The one JS-shaped artifact is `adam-web`'s `wasm-bindgen` glue, which is a build
+  output of compiling Rust to WASM, not carried-over TypeScript.
+- **Wire-compatible with eve clients.** Routes stay at `/eve/v1/*`, headers stay `x-eve-*`, context keys stay
+  `eve.*`, hook tokens stay `eve:inbox:v1:...`, and manifest `kind` strings are unchanged, so eve's recorded
+  fixtures, its client SDKs, and any existing eve-speaking integration keep working against an adam server.
+- **Self-hosted, single binary.** `adam build` / `adam start` produce one compiled binary that serves the agent;
+  there is no separate build service, no Vercel-specific deploy path required (Docker and systemd are the built-in
+  `adam link`/`adam deploy` targets), and durable session/workflow state lives in SQLite (default) or Postgres
+  instead of a hosted "World".
+- **Own durable workflow engine (`adam-workflow`)**, replay-based like eve's `@workflow/*` "World", backing
+  sessions, workflow-tool runs, subagent execution, and the other ~59 step bodies eve implements over its hosted
+  workflow platform.
+
+See [`docs/PLAN.md`](docs/PLAN.md) for the full design (global decisions, crate-by-crate eve source mapping) and
+[`docs/PARITY.md`](docs/PARITY.md) for a feature-by-feature parity checklist against eve, including open gaps.
+
+## Quick start
+
+```bash
+# Create a new agent (or add one to the current directory)
+adam init my-agent
+cd my-agent
+
+# Run the dev server: file watcher, hot rebuild, terminal UI
+adam dev
+
+# Or run without the interactive UI
+adam dev --no-ui
+
+# Build a release binary
+adam build --release
+
+# Build and serve it in the foreground
+adam start --release
+
+# Invoke the agent from a script, no terminal UI
+adam invoke "hello"
+
+# Run its evals
+adam eval
+
+# Inspect local traces / logs
+adam traces
+adam logs
+```
+
+Other `adam` subcommands: `set` (change the root agent's model/reasoning), `channels` (manage user-authored
+channels), `extension` (package a reusable extension), `add` / `registry` (install from the adam registry),
+`integration` (set up a connection/channel integration), `link` / `deploy` (wire up and deploy to Docker or
+systemd), `acp` (serve the agent over Agent Client Protocol v1 on stdio), `telemetry` (enable/disable CLI
+telemetry), `info` (print resolved app info).
+
+The compiled agent binary itself (built by `adam build`) is a separate program from the `adam` CLI, with its own
+subcommands: `serve` (run the HTTP host), `adam-worker` (background worker), `adam-invoke` (headless invocation),
+`adam-compile` (freeze the compiled manifest), `adam-info`.
+
+## Crate map
+
+One crate per eve component (`crates/*`); descriptions below are each crate's own `Cargo.toml` description.
+
+**Foundations & authoring**
+- `adam-protocol` — wire vocabulary of the `/eve/v1` protocol: stream events (v25), commands, actions, routes, NDJSON framing.
+- `adam-definitions` — authored definition types: agents, tools, channels, skills, schedules, connections, memory, sandboxes, extensions, the linked manifest.
+- `adam-discover` — filesystem discovery for adam agents: scans an authored agent directory into the versioned discovery manifest.
+- `adam-compiler` — composes discovered and framework sources into the versioned compiled agent manifest.
+- `adam-macros` — authoring macros (`#[tool]`, `agent!`, `channel!`, `skill!`, `dynamic!`, `main!`, …) that expand to `__adam_default() -> adam::Export`.
+- `adam-build` — build-script support: runs discovery over `agent/`, links slot modules, embeds markdown/skill/workspace resources.
+- `adam-catalog` — canonical identity registry for adam integrations (channels, connections, extensions, instrumentation, memory).
+- `adam-conformance-tests` — schema-drift gates for adam's manifest and protocol schemas.
+
+**Runtime core**
+- `adam-workflow` — durable, replay-based workflow engine: journaled steps, hooks, sleeps and per-run streams over a pluggable store (memory, SQLite, Postgres).
+- `adam-context` — keyed durable and virtual execution context: typed context keys, ambient scope, serialization at step boundaries.
+- `adam-tasks` — executor-neutral task kernel: status transitions, task ids, inbox tokens, workflow tool run registry, delivery policy.
+- `adam-session` — the durable session tier: session entry workflow, inbox, input admission/steering, turn loop and turn step, timeouts, workflow-tool runs.
+- `adam-harness` — the one-model-step harness: tool set assembly, streaming model calls with inline tool execution, approvals/HITL parks, session limits, compaction, recovery.
+- `adam-runtime` — resolves the compiled manifest into the runtime-owned agent graph: tool/hook/subagent/sandbox/channel registries, prompt composition, model resolution.
+- `adam-model` — streaming language-model client: Anthropic Messages, OpenAI Chat/Responses, OpenAI-compatible gateways, mock models, pricing, the auto model router.
+- `adam-tools` — framework tools with eve's schemas: bash, read_file, write_file, glob, grep, todo, web_fetch, web_search, load_skill, ask_question, sleep, agent, agent_router, connection_search, task_cancel, workflow.
+- `adam-subagents` — subagent dispatch, HITL proxy and child-session runtime.
+- `adam-memory` — memory providers, `MemoryDocumentBackend` (in-memory/lazy/fs/sqlite/object_store), memory lifecycle dispatchers.
+
+**Host & channels**
+- `adam-host` — the axum HTTP host: `/eve/v1` routes, channel route plan, workspace mounts, cron scheduler, dev routes, health/info.
+- `adam-axum` — embeds an adam agent's router inside an existing axum/tower application.
+- `adam-channel` — channel runtime surface: route handlers, adapters with durable state, sessions, cross-channel delivery, the `Runtime` ingress trait.
+- `adam-channel-auth` — route-level HTTP auth: Basic, HMAC/ECDSA JWTs, OIDC + JWKS, Vercel OIDC, IP allow lists.
+- `adam-channel-eve` — the canonical eve HTTP channel: session create/send/cancel/compact/clear/reset/stream routes.
+- `adam-channel-slack`, `adam-channel-discord`, `adam-channel-github`, `adam-channel-teams`, `adam-channel-telegram`,
+  `adam-channel-linear`, `adam-channel-twilio`, `adam-channel-chat`, `adam-channel-linq`, `adam-channel-photon`,
+  `adam-channel-mcp` — one channel adapter each, ported from `public/channels/*`.
+- `adam-chat-adapter`, `adam-chat-adapter-linq`, `adam-chat-adapter-imessage` — the `ChatAdapter` trait family backing the chat-sdk-style channels.
+
+**Connections, OAuth, sandboxing**
+- `adam-connections` — MCP client and OpenAPI connection clients, per-session connection registry, scoped authorization with interactive OAuth park/resume.
+- `adam-oauth` — OAuth broker: stable callback redirect, PKCE, RFC 9728/8414/7591 discovery + DCR, encrypted SQLite token vault, single-flight refresh.
+- `adam-sandbox` — sandbox lifecycle orchestration: backend registry, live-handle cache, workspace/skills seeding, template prewarm.
+- `adam-sandbox-docker`, `adam-sandbox-microvm`, `adam-sandbox-shell`, `adam-sandbox-process`, `adam-sandbox-egress` — concrete sandbox backends (docker → microvm → shell chain, `process` for dev) and the shared TLS egress proxy.
+
+**Tooling & ops**
+- `adam-cli` — the `adam` command line: every eve CLI command, including the `dev` supervisor.
+- `adam-tui` — the `adam dev` terminal UI: transcript, line editor, slash commands, pickers, HITL panels, trace viewer, setup wizard.
+- `adam-client` — Rust client SDK for eve's `/eve/v1` HTTP surface (NDJSON parsing, reconnect/resume, message reducer), with a `wasm` feature.
+- `adam-web` — Leptos CSR chat UI compiled to WASM.
+- `adam-evals` — the eve eval framework in Rust: assertions, scores, LLM-as-judge, console/JUnit/Braintrust/Datadog reporters, deterministic mock model.
+- `adam-tracing` — OpenTelemetry integration: content-filtering/agent-trace span processors, local trace store with retention.
+- `adam-instrumentation` / `adam-instrumentation-runtime` — the instrumentation event bus and its process-level runtime wiring.
+- `adam-setup` — interactive/headless setup wizard: boxes, flows, integration codegen, scaffold, deploy targets, `link`.
+- `adam-self-modification` — the agent editing its own source: sandboxed git workspace, cargo validation, GitHub draft-PR publisher.
+- `adam-source-change` — AST-guided edits of an agent's `agent.rs` for `adam set --model` and the TUI model picker.
+- `adam-registry` — shadcn-style registry client (`adam add`, `adam registry`).
+- `adam-extension` — producer-side extension packaging (`adam extension init|build`).
+- `adam-acp` / `adam-acp-buzz` — Agent Client Protocol v1 stdio bridge, and the Buzz-specific ACP proxy.
+- `adam` — the facade crate: authoring types, macros, framework tools, model helpers, and the binary entry point every adam agent crate depends on.
+
+## Gates
+
+Run these before trusting a change (see `HANDOFF.md` for current status of each):
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+cargo run -p xtask -- check-deps      # import-direction guard
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo run -p xtask -- e2e             # builds every e2e/fixtures/* agent and runs its evals
+cargo run -p xtask -- soak --minutes 5
+cargo run -p xtask -- ci              # all of the above in CI order (.github/workflows/ci.yml mirrors it)
+```
+
+For a single crate during development, prefer the scoped forms (`cargo check -p <crate>`, `cargo test -p <crate>`,
+`cargo clippy -p <crate> --all-targets -- -D warnings`) — the full workspace build is large (65+ crates).
+
+Porting tests: eve's own tests are ported 1:1 as Rust tests alongside each feature rather than re-derived, so a
+failing adam test should point at a concrete eve behavior that broke.
+
+## Documentation
+
+- [`docs/`](docs) — the public docs shipped to agent authors (project structure, getting started, tools, channels,
+  connections, skills, memory, evals, protocols, guides, patterns, reference).
+- [`docs/PLAN.md`](docs/PLAN.md) — the design plan: eve architecture notes, the crate map with eve source mappings,
+  and the 14 global decisions that resolve cross-cutting questions (build.rs-based authoring, the durable workflow
+  engine, sandbox backend chain, OAuth broker, wire-name preservation, import-direction guards, …).
+- [`docs/PARITY.md`](docs/PARITY.md) — feature-by-feature parity checklist against eve: what's ported, what's
+  partial (with the exact gap), what's missing, and what's in progress.
+- [`HANDOFF.md`](HANDOFF.md) — current session-to-session status: what's done, what's fixed, what's still broken.
