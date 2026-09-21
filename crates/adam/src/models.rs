@@ -162,11 +162,20 @@ pub mod mock {
     #[derive(Clone, Debug, Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct ScriptedReply {
-        /// Restricts this reply to sessions whose first authored user message contains this
-        /// text. A fixture binary serves several evals at once, so one model instance must be
-        /// able to answer differently per eval: a session whose opening message matches at
-        /// least one reply runs exactly the replies it matched, and a session that matches none
-        /// runs the replies that carry no matcher at all.
+        /// Restricts this reply to sessions that have authored at least one user message
+        /// containing this text (any turn, not only the opening one — eve's programmatic
+        /// `mockModel({ respond })` branches on request content the same way, checking whatever
+        /// of the last user message, tool results or history it needs). A fixture binary serves
+        /// several evals at once, so one model instance must be able to answer differently per
+        /// eval: a session that has authored a message matching at least one reply's marker
+        /// runs exactly the replies whose markers it has (so far) satisfied, growing that set
+        /// turn by turn as later messages unlock more markers; a session that matches no marker
+        /// at all runs the replies that carry no matcher, exactly as an unmarked catalog always
+        /// has (kept for fixtures with one eval per model, where a plain ordered queue is
+        /// enough). Matching on the full history rather than only the opening message means a
+        /// session's marker-selected script is immune to *other* sessions sharing this model:
+        /// an unrelated or skipped eval never advances or shifts it, because nothing about this
+        /// session's own selection depends on any other session's calls.
         #[serde(default)]
         pub when_user_message_includes: Option<String>,
         #[serde(default)]
@@ -340,24 +349,42 @@ pub mod mock {
     /// sessions the process has served, and a replayed durable step re-derives the same answer.
     /// `user_messages - 1 + tool_results` counts exactly the model calls this session has made
     /// before this one — one per user turn, plus one per tool result fed back in.
+    ///
+    /// Selection (which slice of the catalog this session's index counts into) is likewise a
+    /// pure function of the request's own history: it never consults any other session, so one
+    /// eval's session can never contaminate another's, whether they run concurrently (a fixture
+    /// binary evaluates several evals at once, see `crates/adam-evals/src/runner/run_evals.rs`'s
+    /// bounded concurrency) or one of them never calls the model at all (a skipped eval, or one
+    /// that never starts a session). See [`ScriptedReply::when_user_message_includes`] for how
+    /// the slice is chosen.
     pub fn scripted_model(name: &str, replies: Vec<ScriptedReply>) -> MockModel {
         let replies = Arc::new(replies);
         let model_name = name.to_string();
         MockModel::respond(move |request| {
             append_mock_capture(&model_name, &request);
-            // A session's script is the replies whose matcher the session's opening message
-            // satisfies, in catalog order. A session that matches at least one matcher runs
-            // *only* those replies, so an eval with its own scripted branch is not offset by
-            // the catalog's unmatched entries; a session that matches none runs the unmatched
-            // replies, exactly as a catalog with no matchers always has.
-            let opening = request.user_messages.first().cloned().unwrap_or_default();
+            // A session's script is the replies whose marker at least one of the session's own
+            // authored user messages (any turn so far, not only the opening one) satisfies, in
+            // catalog order. This set can only grow turn over turn as new messages unlock new
+            // markers, and a marker's catalog position is stable, so a later call always finds
+            // its already-matched markers at the same prefix of `matched` it found on earlier
+            // calls; the freshly authored message's own marker, when there is one, lands last.
+            // A session that matches at least one marker runs *only* those replies, so an eval
+            // with its own scripted branch is never offset by another eval's entries sharing
+            // this model; a session that matches none runs the unmarked replies, exactly as a
+            // catalog with no markers at all always has (the plain positional queue, kept for
+            // fixtures that serve one eval per model instance).
             let matched: Vec<&ScriptedReply> = replies
                 .iter()
                 .filter(|reply| {
                     reply
                         .when_user_message_includes
                         .as_ref()
-                        .is_some_and(|marker| opening.contains(marker.as_str()))
+                        .is_some_and(|marker| {
+                            request
+                                .user_messages
+                                .iter()
+                                .any(|message| message.contains(marker.as_str()))
+                        })
                 })
                 .collect();
             let selected: Vec<&ScriptedReply> = if matched.is_empty() {
@@ -427,6 +454,216 @@ pub mod mock {
         for (name, replies) in catalog {
             let model = scripted_model(&name, replies);
             adam_model::resolve::register_mock_model(name, model);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use adam_model::model::{LanguageModel, collect_stream};
+        use adam_model::types::ModelRequest;
+        use adam_protocol::ModelMessage;
+
+        fn reply(text: &str) -> ScriptedReply {
+            ScriptedReply {
+                text: Some(text.to_string()),
+                ..Default::default()
+            }
+        }
+
+        fn marked(marker: &str, text: &str) -> ScriptedReply {
+            ScriptedReply {
+                when_user_message_includes: Some(marker.to_string()),
+                text: Some(text.to_string()),
+                ..Default::default()
+            }
+        }
+
+        async fn text_of(model: &MockModel, messages: Vec<ModelMessage>) -> String {
+            let request = ModelRequest::new(messages);
+            collect_stream(model.stream(request).await.unwrap())
+                .await
+                .unwrap()
+                .text()
+        }
+
+        /// A session whose script never calls the model (skipped, or settled before ever
+        /// reaching the model) must not shift the reply another, unrelated session receives:
+        /// selection and indexing are both pure functions of the calling session's own
+        /// history, so an absent caller simply never evaluates the request that would have
+        /// consumed a slot — there is no shared cursor to advance or skip.
+        #[tokio::test]
+        async fn a_skipped_eval_never_shifts_another_evals_replies() {
+            let with_skip = scripted_model(
+                "m",
+                vec![
+                    marked("alpha", "ALPHA-FIRST"),
+                    marked("alpha", "ALPHA-SECOND"),
+                    marked("never-called", "SHOULD-NEVER-BE-SEEN"),
+                    marked("beta", "BETA-FIRST"),
+                ],
+            );
+            let without_skip = scripted_model(
+                "m",
+                vec![
+                    marked("alpha", "ALPHA-FIRST"),
+                    marked("alpha", "ALPHA-SECOND"),
+                    marked("beta", "BETA-FIRST"),
+                ],
+            );
+
+            // beta's session never mentions "never-called" (that eval's session simply never
+            // exists in this run), so its first call must be identical whether or not the
+            // catalog also carries a script for an eval that never calls the model.
+            let beta_with = text_of(&with_skip, vec![ModelMessage::user_text("beta go")]).await;
+            let beta_without =
+                text_of(&without_skip, vec![ModelMessage::user_text("beta go")]).await;
+            assert_eq!(beta_with, "BETA-FIRST");
+            assert_eq!(beta_with, beta_without);
+
+            // alpha's two-turn session is unaffected too.
+            let alpha_first = text_of(&with_skip, vec![ModelMessage::user_text("alpha go")]).await;
+            assert_eq!(alpha_first, "ALPHA-FIRST");
+            let alpha_second = text_of(
+                &with_skip,
+                vec![
+                    ModelMessage::user_text("alpha go"),
+                    ModelMessage::assistant_text("ALPHA-FIRST"),
+                    ModelMessage::user_text("alpha again"),
+                ],
+            )
+            .await;
+            assert_eq!(alpha_second, "ALPHA-SECOND");
+        }
+
+        /// Two sessions sharing one model instance, distinguished only by their own markers,
+        /// each read their own script regardless of concurrent order — modelling the bounded
+        /// eval-runner concurrency (`crates/adam-evals/src/runner/run_evals.rs`) that serves
+        /// several evals against the same catalog entry at once.
+        #[tokio::test]
+        async fn two_concurrent_sessions_with_different_markers_stay_isolated() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("session-one", "ONE-FIRST"),
+                    marked("session-one", "ONE-SECOND"),
+                    marked("session-two", "TWO-FIRST"),
+                ],
+            );
+
+            // Interleave the two sessions' calls to simulate concurrent scheduling: session
+            // two's only call happens *between* session one's two calls.
+            let one_first =
+                text_of(&model, vec![ModelMessage::user_text("session-one start")]).await;
+            let two_first =
+                text_of(&model, vec![ModelMessage::user_text("session-two start")]).await;
+            let one_second = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("session-one start"),
+                    ModelMessage::assistant_text("ONE-FIRST"),
+                    ModelMessage::user_text("session-one continue"),
+                ],
+            )
+            .await;
+
+            assert_eq!(one_first, "ONE-FIRST");
+            assert_eq!(two_first, "TWO-FIRST");
+            assert_eq!(one_second, "ONE-SECOND");
+        }
+
+        /// A parent session and a child (subagent) session are separate catalog entries keyed
+        /// by their own model name (`register_scripted_mock_models` registers one `MockModel`
+        /// per top-level catalog key), so a child's opening message can never be read as the
+        /// parent's, or vice versa, even when both carry markers that happen to overlap in
+        /// spirit (e.g. both scripts describe "the same task").
+        #[tokio::test]
+        async fn parent_and_child_sessions_read_their_own_catalog_entry() {
+            let parent = scripted_model(
+                "parent-agent",
+                vec![
+                    marked("delegate the task", "PARENT-DELEGATED"),
+                    marked("delegate the task", "PARENT-DONE"),
+                ],
+            );
+            let child = scripted_model(
+                "child-agent",
+                vec![marked("delegate the task", "CHILD-ACK")],
+            );
+
+            let parent_first = text_of(
+                &parent,
+                vec![ModelMessage::user_text("delegate the task to the child")],
+            )
+            .await;
+            let child_first = text_of(
+                &child,
+                vec![ModelMessage::user_text("delegate the task to the child")],
+            )
+            .await;
+            let parent_second = text_of(
+                &parent,
+                vec![
+                    ModelMessage::user_text("delegate the task to the child"),
+                    ModelMessage::assistant_text("PARENT-DELEGATED"),
+                    ModelMessage::user_text("the child replied CHILD-ACK"),
+                ],
+            )
+            .await;
+
+            assert_eq!(parent_first, "PARENT-DELEGATED");
+            assert_eq!(child_first, "CHILD-ACK");
+            assert_eq!(parent_second, "PARENT-DONE");
+        }
+
+        /// A marker matches as soon as *any* authored message (not only the opening one)
+        /// contains it, so a mid-conversation redirection (eve's fixtures frequently instruct
+        /// "Reply with exactly X") is addressed correctly without needing to be the session's
+        /// first message.
+        #[tokio::test]
+        async fn a_marker_matches_a_later_message_not_only_the_opening_one() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("wait for cancellation", "WAIT-TOOL-ACK"),
+                    marked("CANCELLATION-FOLLOW-UP-OK", "CANCELLATION-FOLLOW-UP-OK"),
+                ],
+            );
+            let first = text_of(
+                &model,
+                vec![ModelMessage::user_text("Please wait for cancellation.")],
+            )
+            .await;
+            let second = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("Please wait for cancellation."),
+                    ModelMessage::assistant_text("WAIT-TOOL-ACK"),
+                    ModelMessage::user_text("Reply with exactly CANCELLATION-FOLLOW-UP-OK."),
+                ],
+            )
+            .await;
+            assert_eq!(first, "WAIT-TOOL-ACK");
+            assert_eq!(second, "CANCELLATION-FOLLOW-UP-OK");
+        }
+
+        /// Backward compatibility: a catalog with no markers at all still behaves as a single
+        /// plain, ordered, positional queue for the one session using it.
+        #[tokio::test]
+        async fn an_unmarked_catalog_is_still_a_plain_positional_queue() {
+            let model = scripted_model("m", vec![reply("FIRST"), reply("SECOND"), reply("THIRD")]);
+            let first = text_of(&model, vec![ModelMessage::user_text("go")]).await;
+            let second = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("go"),
+                    ModelMessage::assistant_text("FIRST"),
+                    ModelMessage::user_text("again"),
+                ],
+            )
+            .await;
+            assert_eq!(first, "FIRST");
+            assert_eq!(second, "SECOND");
         }
     }
 }

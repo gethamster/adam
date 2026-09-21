@@ -67,10 +67,15 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 3. **fixture-tasks / extensions / dist-extensions / agent-channels / agent-openapi-swagger evals were never run end
    to end** (crates compile). Run `cargo run -p <fixture>-evals` with a fresh `ADAM_DB` per fixture and fix.
    `agent-workflow-tools`' six re-skipped evals have bodies drafted but unverified (see their skip text).
-4. **Mock model limitations** block several evals eve runs against a programmatic `mockModel({respond})`:
-   `agent-evaluate/*`, `agent-memory/file-provider`, `agent-agent-tool-controls/workflow-agent-metadata`,
-   `agent-basic-runtime/recursive-client-result` (per-eval mock queue cross-contamination in `crates/adam/src/models.rs`).
-   Consider an authored programmatic-mock seam.
+4. **Mock model**: the scripted catalog now matches `whenUserMessageIncludes` markers against any user message in
+   the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
+   open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
+   tool results than others), `unified-http-session-operations` and `reset-channel-session` (pre-existing,
+   non-mock assertions), `agent-basic-runtime/recursive-client-result` (now blocked by
+   `dynamic_tool_lifecycle: Dynamic tool "call_child" callback "execute" does not have a durable descriptor` —
+   an adam-runtime dynamic-tool gap), and the evals eve runs against a programmatic `mockModel({respond})`
+   (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
+   programmatic-mock seam.
 5. **TUI**: `terminal_renderer.rs`'s paint loop has no setup-panel/picker rendering and no key dispatch to
    `TuiPrompter::answer_*`, so `/login /add /deploy /model` park in a real terminal; `run_wizard` is not invoked on
    `--onboard`. `crates/adam-cli/src/setup_tui_bridge.rs` uses a narrow `unsafe` lifetime extension for the prompter

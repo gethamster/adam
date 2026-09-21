@@ -57,15 +57,20 @@ async fn select_model(
             ..ModelSelection::from(adam::models::mock("agent-basic-runtime-child"))
         });
     }
+    // Route on the *whole* authored history, not only the latest message: once a session's
+    // opening message has picked a per-eval script, every later step must keep routing to that
+    // same model, even when that step's own last message is a tool result (no user text at
+    // all) or a follow-up that doesn't repeat the opening message's distinguishing words (see
+    // `route`'s doc comment).
+    let history = ctx
+        .messages
+        .iter()
+        .filter_map(user_text)
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(ModelSelection {
         model_context_window_tokens: Some(200_000),
-        ..ModelSelection::from(adam::models::mock(route(
-            ctx.messages
-                .last()
-                .and_then(user_text)
-                .unwrap_or_default()
-                .as_str(),
-        )))
+        ..ModelSelection::from(adam::models::mock(route(&history)))
     })
 }
 
@@ -76,7 +81,16 @@ async fn select_model(
 /// a run is not guaranteed, so a per-eval model name (each with its own small ordered script)
 /// keeps every eval deterministic regardless of run order — mirroring eve's *content-based*
 /// branching, just moved from the mock responder into this selector.
-fn route(latest_user_text: &str) -> &'static str {
+///
+/// `text` is every authored user message in the session so far, joined by newlines — not just
+/// the latest one. A single step's last message can be a tool result (`call_child`'s follow-up
+/// model call, after the tool ran) or a later turn that doesn't repeat the opening message's own
+/// wording (`multi-turn-session`'s "What is my favorite word?"); routing on the *last* message
+/// alone would fall through to the default script mid-eval and answer with "Mock reply." instead
+/// of that eval's own script — matching the intermittent "wrong default reply" failures this was
+/// fixed for (see `crates/adam/src/models.rs`'s scripted-mock isolation notes).
+fn route(text: &str) -> &'static str {
+    let latest_user_text = text;
     if latest_user_text.contains("smoke ping") {
         "rt-text-reply"
     } else if latest_user_text.contains("id smoke") {

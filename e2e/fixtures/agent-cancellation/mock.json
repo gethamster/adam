@@ -1,45 +1,50 @@
 {
   "agent-cancellation": [
-    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
-    { "text": "CHANNEL-CANCEL-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "wait for cancellation",
+      "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
 
-    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
-    { "text": "CANCELLATION-FOLLOW-UP-OK" },
-    { "text": "CANCELLATION-LATE-NOOP-OK" },
+    { "whenUserMessageIncludes": "CHANNEL-CANCEL-FOLLOW-UP-OK", "text": "CHANNEL-CANCEL-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "CANCELLATION-FOLLOW-UP-OK", "text": "CANCELLATION-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "CANCELLATION-LATE-NOOP-OK", "text": "CANCELLATION-LATE-NOOP-OK" },
 
-    { "text": "CLEAR-INITIAL-OK" },
-    { "text": "CLEAR-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "CLEAR-INITIAL-OK", "text": "CLEAR-INITIAL-OK" },
+    { "whenUserMessageIncludes": "CLEAR-FOLLOW-UP-OK", "text": "CLEAR-FOLLOW-UP-OK" },
 
-    { "text": "COMPACT-INITIAL-OK" },
-    { "text": "COMPACT-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "COMPACT-INITIAL-OK", "text": "COMPACT-INITIAL-OK" },
+    { "whenUserMessageIncludes": "COMPACT-FOLLOW-UP-OK", "text": "COMPACT-FOLLOW-UP-OK" },
 
-    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
-    { "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-first" } }] },
-    { "text": "request=bob-first;actor=bob" },
-    {
+    { "whenUserMessageIncludes": "marker \"bob-first\"",
+      "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-first" } }] },
+    { "whenUserMessageIncludes": "marker \"bob-first\"", "text": "request=bob-first;actor=bob" },
+    { "whenUserMessageIncludes": "marker \"carol-first\"",
       "toolCalls": [
         { "name": "record-request", "input": { "marker": "carol-first" } },
         { "name": "record-request", "input": { "marker": "carol-second" } }
       ]
     },
-    { "text": "request=carol-first;actor=carol\nrequest=carol-second;actor=carol" },
-    { "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-second" } }] },
-    { "text": "request=bob-second;actor=bob" },
-    { "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-first" } }] },
-    { "text": "request=guest-first;actor=anonymous" },
-    { "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-second" } }] },
-    { "text": "request=guest-second;actor=anonymous" },
+    { "whenUserMessageIncludes": "marker \"carol-first\"", "text": "request=carol-first;actor=carol\nrequest=carol-second;actor=carol" },
+    { "whenUserMessageIncludes": "marker \"bob-second\"",
+      "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-second" } }] },
+    { "whenUserMessageIncludes": "marker \"bob-second\"", "text": "request=bob-second;actor=bob" },
+    { "whenUserMessageIncludes": "marker \"guest-first\"",
+      "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-first" } }] },
+    { "whenUserMessageIncludes": "marker \"guest-first\"", "text": "request=guest-first;actor=anonymous" },
+    { "whenUserMessageIncludes": "marker \"guest-second\"",
+      "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-second" } }] },
+    { "whenUserMessageIncludes": "marker \"guest-second\"", "text": "request=guest-second;actor=anonymous" },
 
-    { "text": "RESET-INITIAL-OK" },
-    { "text": "RESET-REPLACEMENT-OK" },
+    { "whenUserMessageIncludes": "RESET-INITIAL-OK", "text": "RESET-INITIAL-OK" },
+    { "whenUserMessageIncludes": "RESET-REPLACEMENT-OK", "text": "RESET-REPLACEMENT-OK" },
 
-    { "toolCalls": [{ "name": "complete-work", "input": {} }] },
-    { "text": "CHANNEL-STEERING-REPLACEMENT-OK" },
+    { "whenUserMessageIncludes": "complete work before answering",
+      "toolCalls": [{ "name": "complete-work", "input": {} }] },
+    { "whenUserMessageIncludes": "CHANNEL-STEERING-REPLACEMENT-OK", "text": "CHANNEL-STEERING-REPLACEMENT-OK" },
 
-    { "text": "HTTP-SESSION-INITIAL-OK" },
-    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
-    { "text": "HTTP-SESSION-FOLLOW-UP-OK" },
-    { "text": "HTTP-SESSION-REPLACEMENT-OK" },
+    { "whenUserMessageIncludes": "HTTP-SESSION-INITIAL-OK", "text": "HTTP-SESSION-INITIAL-OK" },
+    { "whenUserMessageIncludes": "HTTP-SESSION-INITIAL-OK",
+      "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "whenUserMessageIncludes": "HTTP-SESSION-FOLLOW-UP-OK", "text": "HTTP-SESSION-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "HTTP-SESSION-REPLACEMENT-OK", "text": "HTTP-SESSION-REPLACEMENT-OK" },
 
     { "whenUserMessageIncludes": "Return the sleeper result.",
       "toolCalls": [{ "id": "cancel-sleeper", "name": "workflow",

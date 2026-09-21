@@ -11,10 +11,14 @@
   "rt-image-attachment": [{ "text": "cat" }],
   "rt-inspection-cancellation": [{ "text": "Hi Alice." }],
   "rt-multi-turn-session": [
-    { "text": "Got it, I'll remember marigold." },
-    { "text": "Hi Bob, welcome!" },
-    { "text": "marigold" },
-    { "text": "marigold" }
+    { "whenUserMessageIncludes": "My favorite word is marigold",
+      "text": "Got it, I'll remember marigold." },
+    { "whenUserMessageIncludes": "Bob opened a separate chat",
+      "text": "Hi Bob, welcome!" },
+    { "whenUserMessageIncludes": "What is my favorite word?",
+      "text": "marigold" },
+    { "whenUserMessageIncludes": "checking the saved conversation",
+      "text": "marigold" }
   ],
   "rt-recursive-client-result": [
     { "toolCalls": [{ "name": "call_child", "input": {} }] },
