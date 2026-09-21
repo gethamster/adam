@@ -16,9 +16,10 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 /// A sandbox session's real, on-disk root directory, opened through `cap-std` so every
-/// file-surface operation ([`crate::InternalSandboxSession::read_file`] and friends) is
-/// contained to it, plus the real path of that root for the interpreter's own working-directory
-/// tracking.
+/// file-surface operation
+/// ([`InternalSandboxSession::read_file`](adam_definitions::sandbox::InternalSandboxSession::read_file)
+/// and friends) is contained to it, plus the real path of that root for the interpreter's own
+/// working-directory tracking.
 pub struct Jail {
     pub dir: Dir,
     pub root_path: PathBuf,

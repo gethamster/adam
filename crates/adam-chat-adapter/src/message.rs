@@ -83,8 +83,8 @@ pub enum AttachmentType {
 }
 
 /// One inbound attachment (`chat`'s `Attachment`). `url` is absent for providers that only
-/// deliver attachment bytes out of band; [`crate::message::messageToUserContent`]-equivalent
-/// code (`messageToUserContent` in `adam-channel-chat`) skips attachments without one.
+/// deliver attachment bytes out of band; `messageToUserContent`-equivalent code
+/// (`messageToUserContent` in `adam-channel-chat`) skips attachments without one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {

@@ -458,7 +458,7 @@ impl std::fmt::Debug for ToolDefinition {
     }
 }
 
-/// Marker discriminator for [`disable_tool`].
+/// Marker discriminator for `disable_tool`.
 pub const DISABLED_TOOL_SENTINEL_KIND: &str = "eve:disabled-tool";
 /// Marker discriminator for `disable_route`.
 pub const DISABLED_ROUTE_SENTINEL_KIND: &str = "eve:disabled-channel";

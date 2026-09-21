@@ -5,11 +5,11 @@
 //! | adam module | eve file |
 //! | --- | --- |
 //! | [`types`] | `evals/types.ts` |
-//! | [`r#match`] | `evals/match.ts` |
-//! | [`define_eval`] / [`define_eval_config`] | `evals/define-eval.ts`, `define-eval-config.ts` |
+//! | `match` | `evals/match.ts` |
+//! | [`define_eval`](mod@define_eval) / [`define_eval_config`](mod@define_eval_config) | `evals/define-eval.ts`, `define-eval-config.ts` |
 //! | [`abort`], [`control_flow`], [`diagnostics`] | `evals/abort.ts`, `control-flow.ts`, `diagnostics.ts` |
 //! | [`session`], [`session_manager`], [`session_cleanup`], [`session_content`] | the matching `evals/session*.ts` |
-//! | [`context`], [`judge`], [`target`], [`mock_model`] | `evals/context.ts`, `judge.ts`, `target.ts`, `mock-model.ts` |
+//! | [`context`], [`judge`], [`target`], [`mock_model`](mod@mock_model) | `evals/context.ts`, `judge.ts`, `target.ts`, `mock-model.ts` |
 //! | [`assertions`] | `evals/assertions/{collector,run,scoped}.ts` |
 //! | [`expect`] | `evals/expect/{index,levenshtein}.ts` |
 //! | [`loaders`] | `evals/loaders/{json,yaml}.ts` |

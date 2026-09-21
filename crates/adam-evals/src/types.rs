@@ -577,7 +577,7 @@ impl EvalAbort {
     }
 }
 
-/// Full eval input passed to [`crate::define_eval`] (`EveEvalInput`).
+/// Full eval input passed to [`crate::define_eval()`] (`EveEvalInput`).
 ///
 /// Each eval file is one or more cases: an imperative `test(t)` function that drives the agent
 /// and asserts on what it produced. Eval identity is derived from the file path, so authors do
@@ -623,7 +623,7 @@ impl EvalInput {
     }
 }
 
-/// The value returned by [`crate::define_eval`]: an [`EvalInput`] that has been validated and
+/// The value returned by [`crate::define_eval()`]: an [`EvalInput`] that has been validated and
 /// branded. Discovery stamps the path-derived id onto it to produce a full [`Eval`].
 #[derive(Clone, Debug)]
 pub struct EvalDefinition {
@@ -735,7 +735,7 @@ impl fmt::Debug for EvalConfigInput {
     }
 }
 
-/// Validated eval run configuration returned by [`crate::define_eval_config`].
+/// Validated eval run configuration returned by [`crate::define_eval_config()`].
 #[derive(Clone, Debug, Default)]
 pub struct EvalConfig {
     pub input: EvalConfigInput,

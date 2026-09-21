@@ -83,7 +83,7 @@ pub struct Client {
 
 impl Client {
     /// Native production constructor: `reqwest` + a real tokio-backed clock. See
-    /// [`Client::new_wasm`] for the wasm32 (`gloo-net`/`gloo-timers`) equivalent, or
+    /// `Client::new_wasm` for the wasm32 (`gloo-net`/`gloo-timers`) equivalent, or
     /// [`Client::with_transport`] to plug in any other [`HttpTransport`]/[`Sleeper`] pair.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(options: ClientOptions) -> Self {

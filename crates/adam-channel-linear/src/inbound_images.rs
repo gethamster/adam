@@ -60,7 +60,7 @@ pub struct LinearInboundImagesOptions {
     /// Test-only seam: rewrites the scheme+authority of an already-validated, trusted upload URL
     /// to this base before issuing the request (path and query are preserved). Lets tests route
     /// real HTTP requests to a `wiremock` server while the security-relevant origin check in
-    /// [`parse_linear_upload_url`] still runs against the real `https://uploads.linear.app`
+    /// `parse_linear_upload_url` still runs against the real `https://uploads.linear.app`
     /// origin — production callers leave this `None`.
     pub base_url_override: Option<String>,
 }

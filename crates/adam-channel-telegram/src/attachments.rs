@@ -151,7 +151,7 @@ pub fn create_telegram_fetch_file(
 
 /// Builds a `telegram-file:` URL (file id in the path, optional `filename` and `mediaType` query
 /// params) that defers the download to the channel's `fetch_file`.
-/// [`parse_telegram_file_url`] parses it back.
+/// `parse_telegram_file_url` parses it back.
 pub fn create_telegram_file_url(
     file_id: &str,
     filename: Option<&str>,

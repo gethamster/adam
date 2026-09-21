@@ -1,0 +1,140 @@
+name: CI
+
+# Static gates (plan decision 14): fmt, clippy -D warnings, the workspace test suite, `cargo deny
+# check`, `cargo xtask check-deps` (the crate dependency DAG / import-direction rules), the
+# `cargo doc` intra-doc-link gate, and `cargo xtask e2e` (sqlite-backed) all run in one job so a
+# failure anywhere shows up as one red check. `adam-workflow`'s Postgres-backed tests need a
+# running Postgres and are unsafe to run concurrently with anything else that touches the same
+# database (see crates/adam-workflow/tests/engine.rs), so they get their own job with a service
+# container. The nightly real-model eval job is a placeholder until `cargo xtask conformance`
+# grows real-model support (today it only runs the `mock` model); it no-ops without credentials.
+#
+# Run the same gates locally with `cargo xtask ci` (xtask/src/main.rs).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Nightly real-model eval run, ~03:00 UTC.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: fmt, clippy, test, deny, check-deps, doc, e2e (sqlite)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+      - name: cargo deny check
+        run: cargo deny check
+
+      - name: xtask check-deps
+        run: cargo run -p xtask -- check-deps
+
+      - name: cargo doc (intra-doc links, -D warnings)
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      - name: xtask e2e (sqlite)
+        run: cargo run -p xtask -- e2e
+
+  postgres:
+    name: adam-workflow tests (postgres)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: adam
+          POSTGRES_PASSWORD: adam
+          POSTGRES_DB: adam_workflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U adam"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test -p adam-workflow (postgres)
+        # --test-threads=1: postgres_fixture() truncates its scratch tables per test function
+        # (crates/adam-workflow/tests/engine.rs), which is unsafe across concurrently-running
+        # test functions sharing the one service-container database.
+        run: cargo test -p adam-workflow -- --test-threads=1
+        env:
+          ADAM_TEST_POSTGRES_URL: postgres://adam:adam@localhost:5432/adam_workflow_test
+
+  nightly-real-model-evals:
+    name: nightly real-model evals (anthropic, openai)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check for model credentials
+        id: creds
+        run: |
+          if [ -n "${{ secrets.ANTHROPIC_API_KEY }}" ] || [ -n "${{ secrets.OPENAI_API_KEY }}" ]; then
+            echo "have_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "have_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: No model credentials configured
+        if: steps.creds.outputs.have_credentials != 'true'
+        run: echo "ANTHROPIC_API_KEY / OPENAI_API_KEY not set on this repo; skipping the real-model eval run."
+
+      # Placeholder: `cargo xtask conformance` only runs the `mock` model today (see
+      # xtask/src/main.rs's `conformance`). Once it grows real-model support, replace this step
+      # with the real invocation, e.g.:
+      #   cargo run -p xtask -- conformance --model anthropic --model openai
+      - name: Real-model conformance run (placeholder)
+        if: steps.creds.outputs.have_credentials == 'true'
+        run: |
+          echo "Model credentials are configured, but 'cargo xtask conformance' does not yet support a real model (mock only)."
+          echo "This job is a placeholder for that eval run; see xtask/src/main.rs's conformance() and this workflow's comment above."
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

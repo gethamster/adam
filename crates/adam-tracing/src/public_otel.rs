@@ -3,7 +3,7 @@
 //!
 //! eve's `agentRuns()` wraps Vercel's managed "Agent Runs" tracing backend, enabled by default in
 //! preview/production deployments on Vercel. adam's deploy target is a self-hosted binary (see the
-//! plan), so there is no managed backend to wrap; [`otlp()`] is the closest equivalent authored
+//! plan), so there is no managed backend to wrap; [`crate::exporters::otlp_preset`] is the closest equivalent authored
 //! surface (any OTLP-compatible collector, including a self-hosted one) and is this crate's
 //! replacement for `agentRuns()`.
 

@@ -7,6 +7,7 @@
 //! facade installs on a session.
 
 pub mod compaction;
+pub mod connection_tool_lifecycle;
 pub mod dynamic_connection_lifecycle;
 pub mod dynamic_instruction_lifecycle;
 pub mod dynamic_model_lifecycle;
@@ -24,6 +25,7 @@ pub mod session_lifecycles;
 pub(crate) mod test_support;
 
 pub use compaction::*;
+pub use connection_tool_lifecycle::*;
 pub use dynamic_connection_lifecycle::*;
 pub use dynamic_instruction_lifecycle::*;
 pub use dynamic_model_lifecycle::*;

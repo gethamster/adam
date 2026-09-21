@@ -15,7 +15,7 @@ use super::in_memory::{InMemoryBackend, in_memory};
 use super::lazy::{LazyBackend, lazy_backend};
 use crate::file::backend::{MemoryBackendError, MemoryBackendResult, MemoryDocumentBackend};
 
-/// `ADAM_DEV`/`EVE_DEV` flag recognized by [`is_adam_dev_environment`] (`internal/application/dev-environment.ts`).
+/// `ADAM_DEV`/`EVE_DEV` flag recognized by [`DefaultFileMemoryBackendProbes::is_adam_dev_environment`] (`internal/application/dev-environment.ts`).
 pub const ADAM_DEV_ENV_FLAG: &str = "ADAM_DEV";
 const EVE_DEV_ENV_FLAG: &str = "EVE_DEV";
 /// Data directory used by the filesystem fallback outside `adam dev`, when no explicit directory

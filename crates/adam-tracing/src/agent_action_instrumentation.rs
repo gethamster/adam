@@ -101,7 +101,7 @@ fn action_context(state: &AgentActionTraceState) -> AgentActionContext {
     }
 }
 
-/// Which action state kind a caller passed [`start_span`] (`AgentActionTraceState`, or its
+/// Which action state kind a caller passed `start_span` (`AgentActionTraceState`, or its
 /// invocation extension).
 pub enum ActionLikeState<'a> {
     Action(&'a AgentActionTraceState),

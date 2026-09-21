@@ -22,7 +22,7 @@
 //! - **No spawned interpreter binary.** eve's adapter always spawns a subprocess of the shared
 //!   `eve` CLI (`resolveBundledEveBin()`), for both local and deployed targets, because eve's own
 //!   `eve acp` command already knows how to either boot a local dev server or dial a URL
-//!   ([`cli/acp/command.ts`] in the eve source). adam has no such interpreter: an adam binary is
+//!   (`cli/acp/command.ts` in the eve source). adam has no such interpreter: an adam binary is
 //!   one specific compiled agent, and the CLI that knows how to boot a local dev server is
 //!   `adam-cli`, not this crate (`adam-acp-buzz` may only depend on `adam-acp`/`adam-client`/
 //!   `adam-protocol` per the workspace's dependency-direction rules — the same reason `adam-host`

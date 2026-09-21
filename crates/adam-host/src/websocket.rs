@@ -217,7 +217,8 @@ async fn report_hook_error(
     }
 }
 
-/// Runs a channel's `ws()` handler for one upgrade request: resolves the [`WebSocketRouteHooks`]
+/// Runs a channel's `ws()` handler for one upgrade request: resolves the
+/// [`WebSocketRouteHooks`](adam_channel::routes::WebSocketRouteHooks)
 /// (rejecting when the handler's own `upgrade` hook declines), then performs the axum upgrade and
 /// drives the connection.
 pub async fn handle_websocket_upgrade(

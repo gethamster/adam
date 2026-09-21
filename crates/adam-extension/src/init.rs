@@ -114,7 +114,7 @@ pub struct InitOutcome {
 }
 
 /// Scaffolds a new extension crate at `target_dir` (created if missing; must otherwise be empty
-/// save for the harmless entries in [`ALLOWED_CREATE_IN_PLACE_ENTRIES`]).
+/// save for the harmless entries in `ALLOWED_CREATE_IN_PLACE_ENTRIES`).
 pub fn init_extension(target_dir: &Path, options: InitOptions) -> Result<InitOutcome, InitError> {
     assert_can_scaffold_in_place(target_dir)?;
     std::fs::create_dir_all(target_dir)?;

@@ -4,7 +4,8 @@ use bytes::{Bytes, BytesMut};
 
 /// Incremental NDJSON decoder: feed bytes, receive parsed values line by line.
 ///
-/// Blank lines (heartbeats) are skipped. A trailing unterminated line is returned by [`finish`].
+/// Blank lines (heartbeats) are skipped. A trailing unterminated line is returned by
+/// [`NdjsonDecoder::finish`].
 #[derive(Debug, Default)]
 pub struct NdjsonDecoder {
     buffer: BytesMut,

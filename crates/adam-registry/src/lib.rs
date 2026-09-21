@@ -1,8 +1,8 @@
 //! shadcn-style registry client for adam agent crates: install, search, list and view registry
 //! items (port of eve's `cli/commands/registry*.ts`).
 //!
-//! Library entry points only — no CLI/TUI. A future `adam-cli` wraps [`add_item`], [`search`],
-//! [`list`], [`show`] and [`add_registry_mappings`] in `clap` subcommands.
+//! Library entry points only — no CLI/TUI. A future `adam-cli` wraps [`add_item`], [`search()`],
+//! [`list()`], [`show()`] and [`add_registry_mappings`] in `clap` subcommands.
 
 #![forbid(unsafe_code)]
 

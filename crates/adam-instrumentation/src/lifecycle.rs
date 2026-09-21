@@ -809,7 +809,7 @@ pub enum InstrumentationEvent {
 }
 
 /// Every wire `type` tag [`InstrumentationEvent`] can carry. Kept as its own enum so a
-/// [`ProviderDefinition`]'s handler map can be keyed without matching on a payload.
+/// [`InstrumentationProviderDefinition`]'s handler map can be keyed without matching on a payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InstrumentationEventKind {
@@ -914,7 +914,7 @@ impl InstrumentationEventKind {
     }
 
     /// Every event kind, in publication-neutral order. Used to build the derived
-    /// [`crate::provider::ProviderEvents`] map.
+    /// [`InstrumentationProviderDefinition::events`] map.
     pub const ALL: [InstrumentationEventKind; 30] = {
         use InstrumentationEventKind::*;
         [

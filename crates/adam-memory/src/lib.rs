@@ -1,7 +1,7 @@
 //! `adam-memory`: eve's `public/memory/*` and the resolver/provider-driven slice of
 //! `context/memory-lifecycle.ts` / `context/memory-event-lifecycle.ts`.
 //!
-//! - [`file`]: the bounded memory file provider (`fileMemory()`), its storage seam
+//! - [`mod@file`]: the bounded memory file provider (`fileMemory()`), its storage seam
 //!   ([`file::MemoryDocumentBackend`]) and backends (in-memory, lazy, fs, sqlite, object_store),
 //!   and format v1 parse/format.
 //! - [`resolved`]: [`resolved::ResolvedMemoryDefinition`], the compiled-source-resolved

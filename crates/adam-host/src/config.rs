@@ -40,7 +40,7 @@ impl HostMode {
     }
 }
 
-/// Everything [`crate::build_router`] / [`crate::serve`] need to stand up one deployment.
+/// Everything [`crate::build_router`] / [`crate::serve()`] need to stand up one deployment.
 ///
 /// Carries the *resolved* runtime (compiled manifest + linked constructors, reached through
 /// `adam-runtime`'s [`RuntimeCompiledArtifactsSource`] so dev-mode disk reloads and bundled

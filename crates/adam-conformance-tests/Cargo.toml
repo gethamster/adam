@@ -1,0 +1,18 @@
+[package]
+name = "adam-conformance-tests"
+description = "Schema-drift gates for adam's manifest and protocol schemas (plan decision 14): key-set inventories for the compiled and discovery manifests, and the protocol event union, so an accidental field rename or removal fails a test instead of drifting silently."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+adam-protocol.workspace = true

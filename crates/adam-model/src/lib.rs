@@ -5,7 +5,7 @@
 //! the AI SDK v3 stream parts the harness consumes, provider clients for Anthropic Messages, OpenAI
 //! Chat Completions, OpenAI Responses and any OpenAI-compatible gateway, deterministic
 //! [`mock::MockModel`] and [`bootstrap::BootstrapModel`] implementations, token pricing, the
-//! structured [`evaluate`] helper and the `auto()` model router.
+//! structured [`evaluate()`] helper and the `auto()` model router.
 //!
 //! This crate performs network I/O and reads process configuration; it never runs inside a
 //! durable workflow body, so the workflow-body method restrictions do not apply here.

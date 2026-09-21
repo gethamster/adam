@@ -22,7 +22,7 @@
 //! `/workspace` root, this backend roots a real, `cap_std`-opened scratch directory per session
 //! (the same `.adam/sandbox/<backend>/{sessions,templates}/<key>` layout
 //! `adam-sandbox-process` uses) and jails every path the interpreter or a hand-rolled coreutil
-//! touches to stay inside it — see [`jail`] and [`coreutils::support`] for exactly how. The
+//! touches to stay inside it — see [`jail`] and `coreutils::support` for exactly how. The
 //! logical `/workspace` mapping the plan calls for is honored at the
 //! [`adam_definitions::sandbox::InternalSandboxSession::resolve_path`] layer (the file-read/
 //! write/list/delete/stat surface every backend shares — identical to `adam-sandbox-process`'s

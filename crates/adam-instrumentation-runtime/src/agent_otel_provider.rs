@@ -7,7 +7,7 @@
 //!
 //! eve's provider carries a `projectEvent` hook that the bus calls before dispatch. adam's
 //! dispatcher has no such per-provider hook, so the identical projection runs at the top of each
-//! handler instead (see [`AgentOtelState::project_event`]); this provider is the only consumer of
+//! handler instead (see `AgentOtelState::project_event`); this provider is the only consumer of
 //! that hook in eve, so the observable result is the same.
 
 use std::collections::HashMap;

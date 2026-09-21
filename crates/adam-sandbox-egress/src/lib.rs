@@ -18,7 +18,7 @@
 //! - [`policy`]: evaluates `adam_definitions::sandbox::NetworkPolicy` (allow/deny, default deny)
 //!   against a request's host and produces the headers a matching rule injects.
 //! - [`proxy`]: the actual CONNECT + plain-HTTP forward proxy server.
-//! - [`env`]: the `HTTP_PROXY`/`HTTPS_PROXY`/`SSL_CERT_FILE`/`NODE_EXTRA_CA_CERTS` env and CA
+//! - [`env`](mod@env): the `HTTP_PROXY`/`HTTPS_PROXY`/`SSL_CERT_FILE`/`NODE_EXTRA_CA_CERTS` env and CA
 //!   bundle a backend installs into a sandbox to route it through the proxy.
 
 // Concrete network/crypto backend crate: talks to real sockets, a real CA-signing keypair, and a

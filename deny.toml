@@ -2,16 +2,120 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    # rsa: "Marvin Attack" timing side-channel (RUSTSEC-2023-0071). No safe upgrade exists for
+    # either 0.9.10 or 0.10.0-rc.18 (upstream tracking: RustCrypto/RSA#626/#680/#702). It reaches
+    # us transitively, never as a direct adam dependency:
+    #   - russh (adam-setup's SSH deploy driver) -> ssh-key -> rsa 0.10.0-rc.18, for host-key
+    #     verification math, not a network-observable signing/decryption oracle.
+    #   - octocrab (adam-self-modification's draft-PR publisher) and openidconnect (adam-oauth) ->
+    #     jsonwebtoken -> rsa 0.9.10, for verifying JWTs we receive (GitHub App / OIDC provider
+    #     signatures), not signing with a private key adam controls -- the timing attack targets
+    #     the private-key holder, which here is GitHub/the OIDC provider, not us.
+    { id = "RUSTSEC-2023-0071", reason = "no safe upgrade available; reached only as a JWT/host-key *verifier* (russh, jsonwebtoken via octocrab/openidconnect), never as the private-key holder the timing attack targets" },
+
+    # rustls-pemfile is unmaintained (RUSTSEC-2025-0134); upstream's own advisory says to move to
+    # rustls-pki-types' PemObject trait directly. Reached via adam-sandbox-egress (TLS-terminating
+    # egress proxy) and via object_store (adam-memory's S3/GCS backend). No known vulnerability,
+    # just an archived repository; re-pointing both call sites at rustls-pki-types is real work
+    # (a crate behavior change) out of scope for this static-gates pass.
+    { id = "RUSTSEC-2025-0134", reason = "unmaintained, not vulnerable; migrating adam-sandbox-egress and object_store's PEM parsing off it is a follow-up, not a gate fix" },
+
+    # bincode 1.3.3 is unmaintained (RUSTSEC-2025-0141) following the maintainers stepping away;
+    # upstream states 1.3.3 itself is considered feature-complete and needs no further updates.
+    # Reached only via syntect -> adam-tui (syntax-highlighting cache serialization), not used to
+    # deserialize data from an untrusted network peer.
+    { id = "RUSTSEC-2025-0141", reason = "unmaintained, not vulnerable; upstream considers 1.3.3 complete; reached only via syntect's local syntax-highlight cache in adam-tui" },
+
+    # paste 1.0.15 is unmaintained/archived (RUSTSEC-2024-0436), no vulnerability. Reached only
+    # transitively through leptos/ratatui proc-macro internals (adam-web, adam-tui); not a direct
+    # adam dependency and has no upstream-recommended forced migration path for its consumers.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained, not vulnerable; transitive proc-macro dependency of leptos (adam-web) and ratatui (adam-tui), not a direct adam dependency" },
+
+    # proc-macro-error2 2.0.1 is unmaintained (RUSTSEC-2026-0173), the fork of the original
+    # proc-macro-error (RUSTSEC-2024-0370), which is no longer anywhere in this workspace's
+    # dependency graph -- only the fork resolves, so only its advisory needs an ignore entry here.
+    # No vulnerability. Reached only through leptos's own macro crates (adam-web) and
+    # rstml/syn_derive (also leptos's hot-reload machinery); upgrading is upstream leptos's call,
+    # not ours.
+    { id = "RUSTSEC-2026-0173", reason = "unmaintained, not vulnerable; transitive proc-macro dependency of leptos's macro/hot-reload crates in adam-web" },
+
+    # quick-xml 0.37.5's O(N^2) duplicate-attribute check (RUSTSEC-2026-0194) and unbounded
+    # NsReader namespace-declaration allocation (RUSTSEC-2026-0195) both require parsing
+    # attacker-controlled XML through BytesStart::attributes()/NsReader. This version is reached
+    # only via object_store 0.11 (adam-memory's S3/GCS backend, parsing XML *responses from the
+    # configured cloud storage endpoint*, not attacker-supplied documents) -- object_store pins
+    # `quick-xml = "0.37.0"` and only a major object_store upgrade (0.11 -> 0.14, a real API
+    # migration) moves it past 0.37.x. adam-evals' own direct quick-xml dependency is bumped to
+    # 0.42 (fixed) in this pass and only ever calls `quick_xml::escape::escape`, never the
+    # affected attribute/namespace parsing path, so it was never exposed.
+    { id = "RUSTSEC-2026-0194", reason = "no upgrade without bumping object_store 0.11->0.14 (API migration, out of scope); only reachable parsing object_store's own cloud-provider XML responses, not attacker-supplied documents; adam-evals' direct quick-xml use (bumped to 0.42) never calls the affected API" },
+    { id = "RUSTSEC-2026-0195", reason = "same object_store 0.11 transitive pin as RUSTSEC-2026-0194; see that entry" },
+]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0", "OpenSSL", "Unicode-DFS-2016", "BSL-1.0"]
 
+# Per-crate exceptions: licenses that are fine for the specific crate that uses them but that we
+# don't want to blanket-allow for every dependency.
+[[licenses.exceptions]]
+# terminfo (pulled in by brush-core/brush-builtins, adam-sandbox-shell's pure-Rust bash
+# interpreter, decision 10) is WTFPL-licensed. WTFPL is FSF- and OSI-adjacent "do what you want"
+# public-domain-style license; it's compatible with everything else here, just not a license we
+# want to allow for arbitrary future dependencies without a second look.
+allow = ["WTFPL"]
+crate = "terminfo"
+
+[[licenses.exceptions]]
+# webpki-roots/webpki-root-certs (Mozilla's bundled CA root store, pulled in by adam-sandbox-egress
+# and adam-client's rustls/hyper-rustls TLS stack) ship under CDLA-Permissive-2.0 as of their 1.x
+# releases (they were MPL-2.0 through 0.26.x, which is already in the general allow list). It's a
+# permissive data license appropriate for a bundled data file (the root cert list), not code.
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-root-certs"
+
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-roots"
+
+[licenses.private]
+# Every adam-* crate and every e2e/examples/docs fixture crate is `publish = false` (or has no
+# `license` field set precisely because it will never ship to crates.io); don't fail the license
+# check over workspace-internal crates that are never published.
+ignore = true
+
 [bans]
+# Duplicate versions are expected in a workspace this size (many independent crates pulling their
+# own transitive graphs); warn so drift is visible without failing the build. Import-direction
+# duplicate *policy* violations are what `cargo xtask check-deps` enforces (see decision 14); this
+# is only about redundant copies of the same external crate bloating the build.
 multiple-versions = "warn"
-wildcards = "deny"
-# Import-direction rules are checked by `cargo xtask check-deps`; this is the belt to that suspender.
-deny = []
+# `wildcards = "deny"` would fire on every one of the ~65 in-workspace `path`-dependency edges
+# (adam-x.workspace = true entries resolve to a `*` version requirement, since a path dependency
+# has no independently-versioned release to pin against). cargo-deny's `allow-wildcard-paths`
+# escape hatch only exempts crates that are themselves marked `publish = false`, which none of the
+# workspace's ~65 non-off-limits crates currently are (adding it to every Cargo.toml is a
+# repo-wide edit outside this pass's scope, and several of the crates that would need it --
+# adam-cli, adam-tui, adam-setup, adam-channel-slack, adam-web, adam-sandbox-microvm -- are owned
+# by other agents working in this tree right now). Left at cargo-deny's own default ("allow") so
+# the check reflects a real signal instead of ~65 permanent false positives; a genuine wildcard
+# dependency on an *external* (non-adam-*, non-path) crate would need a separate check -- none
+# were observed in this pass.
+wildcards = "allow"
+deny = [
+    # Import-direction rules are checked by `cargo xtask check-deps`; this is the belt to that
+    # suspender.
+]
+skip = [
+    # adam-connections depends on both the workspace's shared `reqwest` 0.12 (rustls, used for the
+    # connection registry's own HTTP calls) and, aliased as `reqwest-mcp`, `reqwest` 0.13 (required
+    # transitively by `rmcp`'s `reqwest`-backed MCP transport feature, which pins the newer major).
+    # Unifying them would mean either downgrading rmcp's transport off reqwest 0.13 or forcing the
+    # rest of the workspace onto 0.13 ahead of its own migration; both are out of scope here. Skip
+    # both versions so this known, intentional split doesn't show up as duplicate-version noise.
+    { crate = "reqwest@0.12", reason = "adam-connections' own HTTP client (rustls); kept at the workspace-wide reqwest version" },
+    { crate = "reqwest@0.13", reason = "pulled in as `reqwest-mcp` by rmcp's reqwest-backed MCP transport feature in adam-connections; a newer major than the rest of the workspace by design" },
+]
 
 [sources]
 unknown-registry = "deny"

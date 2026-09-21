@@ -14,7 +14,7 @@ pub enum ButtonStyle {
     Danger,
 }
 
-/// One clickable button, normally inside an [`Actions`] group.
+/// One clickable button, normally inside a [`CardChild::Actions`] group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Button {

@@ -51,10 +51,10 @@ pub const BIND_ENV: &str = "ADAM_BIND";
 pub const PUBLIC_URL_ENV: &str = "ADAM_PUBLIC_URL";
 /// Dev-generation label folded into `dev:<generation>` deployment ids.
 pub const GENERATION_ENV: &str = "ADAM_GENERATION";
-/// Scripted mock-model catalog (see [`crate::models::mock`]).
+/// Scripted mock-model catalog (see [`crate::models::mock()`]).
 pub const MOCK_SCRIPT_ENV: &str = "ADAM_MOCK_SCRIPT";
 /// Appends one JSON line per scripted mock-model request to this path, when set (see
-/// [`crate::models::mock`]). A test seam only: lets an e2e test spawning a real server process
+/// [`crate::models::mock()`]). A test seam only: lets an e2e test spawning a real server process
 /// assert on what the model actually saw (e.g. a recalled memory message) without a debug
 /// endpoint.
 pub const MOCK_CAPTURE_ENV: &str = "ADAM_MOCK_CAPTURE";

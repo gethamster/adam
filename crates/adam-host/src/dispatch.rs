@@ -14,12 +14,14 @@ use std::sync::Arc;
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::channel_address::ChannelAddressInput;
 use adam_channel::channel_operations::create_channel_operations;
+use adam_channel::delivery_metadata::ChannelDeliverySource;
 use adam_channel::http::{ChannelResponse, json_error};
 use adam_channel::http_adapter::http_adapter;
 use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::route_context::TypeMap;
 use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator, RouteSessionInput};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
+use adam_channel::session::{SessionHandleMetadata, create_attach_session_fn};
 use adam_definitions::channel::ChannelRouteMethod;
 use axum::Router;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Request};
@@ -308,13 +310,29 @@ fn build_route_handler_args(
     request_ip: Option<String>,
 ) -> RouteHandlerArgs {
     let adapter: ChannelAdapter = channel.adapter.clone().unwrap_or_else(http_adapter);
+    // The channel's own delivery identity (`createChannelDeliveryMetadata`'s source half): every
+    // route on this channel mints a fresh delivery id from it per send, which is what
+    // `SessionSendCommandResult::Accepted::delivery_id` — and therefore the `deliveryId` the eve
+    // channel's send route and `adam-client` require — actually carries. A bare
+    // `SessionHandleMetadata::default()` (no channel kind/name) silently mints none.
+    let delivery_source = ChannelDeliverySource {
+        accepted_deployment_id: None,
+        channel_kind: adapter.kind.clone(),
+        channel_name: channel.name.clone(),
+        request_id: None,
+        request_trace_context: None,
+    };
     let ops = create_channel_operations(ChannelAddressInput {
         adapter: adapter.clone(),
         channel_name: channel.name.clone(),
-        metadata: None,
+        metadata: Some(delivery_source.clone()),
         runtime: state.config.runtime.clone(),
         turn_policy: channel.turn_policy,
     });
+    let attach_session = create_attach_session_fn(
+        state.config.runtime.clone(),
+        SessionHandleMetadata::from_source(Some(&delivery_source), channel.turn_policy),
+    );
 
     let mut extensions = TypeMap::default();
     extensions.insert(state.config.framework_route_handlers.clone());
@@ -346,7 +364,7 @@ fn build_route_handler_args(
     RouteHandlerArgs {
         from: ops.from,
         resolve_session: ops.resolve_session,
-        attach_session: state.attach_session.clone(),
+        attach_session,
         to: state.cross_channel_to.clone(),
         params,
         wait_until,

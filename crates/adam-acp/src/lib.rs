@@ -2,7 +2,7 @@
 //!
 //! ACP is JSON-RPC 2.0 framed as newline-delimited JSON on stdin/stdout. eve's `acp/server.ts`
 //! wires a small set of agent-side methods (`initialize`, `session/new`, `session/prompt`,
-//! `session/close`, `session/cancel`) to [`EveAcpAdapter`](adapter::EveAcpAdapter), which
+//! `session/close`, `session/cancel`) to [`EveAcpAdapter`], which
 //! translates them onto the public `adam-client` session API and projects the NDJSON event
 //! stream back as `session/update` notifications (and `session/request_permission` /
 //! `elicitation/create` requests for eve's own human-in-the-loop input).

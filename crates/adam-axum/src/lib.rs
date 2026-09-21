@@ -19,7 +19,7 @@
 //!
 //! | eve source | adam module |
 //! |---|---|
-//! | `public/next/index.ts`, `public/next/server.ts` (spawn/discover + Next.js rewrites) | [`router`] (no subprocess: same binary) |
+//! | `public/next/index.ts`, `public/next/server.ts` (spawn/discover + Next.js rewrites) | [`router()`] (no subprocess: same binary) |
 //! | `public/nuxt/module.ts`, `public/nuxt/routing.ts`, `public/nuxt/dev-server.ts` (Vite dev proxy) | [`nest_at`] |
 //! | `public/sveltekit/index.ts`, `public/sveltekit/routing.ts`, `public/sveltekit/dev-server.ts` | [`nest_at`] |
 //! | `public/vercel/index.ts` (sibling Vercel service + edge route composition) | out of scope: adam has no Vercel deploy target (plan: "self-hosted... No Vercel dependency") |

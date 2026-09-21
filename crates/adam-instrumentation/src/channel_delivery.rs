@@ -5,7 +5,7 @@
 //! this crate must not depend on (see the crate's module docs). This module ports the same
 //! shaping over the [`adam_context::keys`] types the task calls out
 //! ([`InstrumentationChannelDeliveryRef`], [`ActiveChannelDelivery`],
-//! [`ChannelInstrumentationProjection`]) plus a minimal, channel-agnostic
+//! [`ChannelInstrumentationProjection`](adam_context::keys::ChannelInstrumentationProjection)) plus a minimal, channel-agnostic
 //! [`ChannelDeliveryPayload`] standing in for eve's `DeliverPayload`. A future channel-tier crate
 //! adapts its own adapter payload into [`ChannelDeliveryPayload`] and calls these functions.
 

@@ -21,7 +21,7 @@
 //! | `internal/nitro/host/cron-handler-route.ts`, `host/schedule-task-routes.ts`, `routes/schedule-task.ts` | [`cron`] |
 //! | `internal/nitro/routes/dev-runtime-artifacts.ts`, `routes/dev-schedule-dispatch.ts` | [`dev_routes`] |
 //! | `internal/nitro/host/drained-nitro-dev-server.ts` (drain) | [`drain`] |
-//! | `internal/nitro/host/{start-production-server,start-development-server}.ts` | [`serve`], [`build_router`] |
+//! | `internal/nitro/host/{start-production-server,start-development-server}.ts` | [`serve()`], [`build_router`] |
 //! | WebSocket peers (`eve-channel`'s `ws()` routes, `channel/routes.ts` `WebSocketPeer`) | [`websocket`] |
 //!
 //! The eve channel's own routes (`/eve/v1/session`, `/stream`, ...) and its leased NDJSON

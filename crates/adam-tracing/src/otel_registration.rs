@@ -192,6 +192,15 @@ impl SpanProcessor for PrivateSpanFilteringProcessor {
     }
 
     fn on_end(&self, span: SpanData) {
+        // A sampler probe is not work: it exists only so `samples_trace` can ask the installed
+        // sampler about one trace id, and no destination should ever see it.
+        if span
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str() == SAMPLER_PROBE_ATTRIBUTE)
+        {
+            return;
+        }
         let identity = span_identity(&span);
         let mut state = self.state.lock().expect("not poisoned");
         if state.ended_spans.contains(&identity) {
@@ -268,6 +277,20 @@ impl RegisteredOtelPipeline {
         self.provider.shutdown()
     }
 
+    /// A tracer from this process's own provider (`trace.getTracer("eve.agent", version)`).
+    ///
+    /// The global tracer provider hands back a `BoxedTracer`; the agent span instrumentation in
+    /// this crate needs the concrete [`opentelemetry_sdk::trace::SdkTracer`] (its span builder
+    /// takes an explicit span id), so the registered pipeline exposes its own.
+    pub fn tracer(&self, name: &'static str, version: &str) -> opentelemetry_sdk::trace::SdkTracer {
+        opentelemetry::trace::TracerProvider::tracer_with_scope(
+            &self.provider,
+            opentelemetry::InstrumentationScope::builder(name)
+                .with_version(version.to_string())
+                .build(),
+        )
+    }
+
     /// Whether the installed sampler would record a trace with this id (`samplesTrace`).
     pub fn samples_trace(
         &self,
@@ -277,6 +300,12 @@ impl RegisteredOtelPipeline {
         sampler_admits_trace(&self.provider, &self.id_generator, trace_id, operation)
     }
 }
+
+/// Marks the throwaway span `sampler_admits_trace` opens to ask the installed sampler about a
+/// trace id. The probe never represents real work, so the outermost processor drops it instead of
+/// forwarding it to a destination (eve calls the sampler's `shouldSample` directly; the Rust SDK
+/// keeps the sampler private to the provider, so a probe span is the only way to ask).
+pub const SAMPLER_PROBE_ATTRIBUTE: &str = "eve.internal.sampler_probe";
 
 fn sampler_admits_trace(
     provider: &SdkTracerProvider,
@@ -297,6 +326,10 @@ fn sampler_admits_trace(
         tracer
             .span_builder(name.to_string())
             .with_kind(SpanKind::Internal)
+            .with_attributes(vec![opentelemetry::KeyValue::new(
+                SAMPLER_PROBE_ATTRIBUTE,
+                true,
+            )])
             .start(&tracer)
     });
     probe.span_context().is_sampled()

@@ -156,7 +156,7 @@ pub trait HttpTransport: Send + Sync {
 }
 
 /// Production transport backed by `reqwest`. Native only — wasm32 has no `reqwest` dependency at
-/// all (see the crate's `wasm` feature); use [`GlooTransport`] there instead.
+/// all (see the crate's `wasm` feature); use `GlooTransport` there instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ReqwestTransport {
     client: reqwest::Client,

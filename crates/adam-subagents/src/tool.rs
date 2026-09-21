@@ -86,7 +86,7 @@ pub struct BuildSubagentRunInput<'a> {
     pub source: &'a SubagentInputSource,
     /// Owning task when this child starts from a background workflow tool.
     pub task_id: Option<String>,
-    /// The adapter registry entry for [`SUBAGENT_ADAPTER_KIND`], so the child run carries live
+    /// The adapter registry entry for [`crate::adapter_state::SUBAGENT_ADAPTER_KIND`], so the child run carries live
     /// behavior instead of a bare discriminator.
     pub adapter: ChannelAdapter,
 }

@@ -57,7 +57,7 @@ struct SharedState {
 }
 
 /// A running egress proxy. Dropping this stops accepting new connections (the accept loop holds
-/// only a `Weak` reference to [`SharedState`]... actually holds the listener directly and exits
+/// only a `Weak` reference to `SharedState`... actually holds the listener directly and exits
 /// when told to via [`EgressProxy::shutdown`]).
 pub struct EgressProxy {
     local_addr: SocketAddr,

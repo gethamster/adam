@@ -47,7 +47,7 @@ pub type AcpEventStream =
     std::pin::Pin<Box<dyn futures::Stream<Item = Result<StreamEvent, BoxError>> + Send>>;
 
 /// One fixed session on the underlying eve client (`AdapterClientSession`). Implemented for real
-/// traffic by [`RealAdapterClientSession`]; test doubles implement it directly, mirroring eve's
+/// traffic by `RealAdapterClientSession`; test doubles implement it directly, mirroring eve's
 /// `FakeClientSession` test seam.
 pub trait AdapterClientSession: Send + Sync {
     fn send(&self, message: UserContent) -> BoxFuture<'_, Result<AcpEventStream, BoxError>>;

@@ -29,6 +29,9 @@ pub const EVE_CONNECTION_CALLBACK_ROUTE_PATTERN: &str =
 pub const EVE_CALLBACK_ROUTE_PATTERN: &str = "/eve/v1/callback/:token";
 pub const EVE_TASK_INPUT_ROUTE_PATTERN: &str = "/eve/v1/task-input/:token";
 pub const EVE_ACTIVITY_ROUTE_PATTERN: &str = "/eve/v1/activity/:token";
+/// The OAuth broker's stable redirect (decision 11): identity providers require a pre-registered
+/// URL, which the per-attempt hook route cannot satisfy, so this one path bridges to it.
+pub const EVE_OAUTH_CALLBACK_ROUTE_PATH: &str = "/eve/v1/oauth/callback";
 
 /// The set JavaScript's `encodeURIComponent` percent-encodes: everything except
 /// `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.

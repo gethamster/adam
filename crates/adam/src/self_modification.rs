@@ -6,7 +6,7 @@
 //! under `adam dev`: when it is, `edit_file`/`publish` operate directly on the authored tree
 //! instead of proposing through a sandboxed git workspace + PR. `--dev`/`serve --dev` is the
 //! only local-dev surface adam has today (the watcher-based `adam dev` supervisor is a later
-//! crate — see the plan's roadmap), so [`NoopSourceWatcherGuard`] has nothing to suspend yet and
+//! crate — see the plan's roadmap), so `NoopSourceWatcherGuard` has nothing to suspend yet and
 //! is a no-op; wiring a real watcher here later is additive.
 
 use std::path::PathBuf;

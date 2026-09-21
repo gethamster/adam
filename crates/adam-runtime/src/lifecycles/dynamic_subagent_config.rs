@@ -2,7 +2,7 @@
 //! (`runtime/subagents/dynamic-agent-config.ts`, `runtime/subagents/dynamic-remote-agent-config.ts`).
 //!
 //! eve validates an untyped object here (`expectString`, `expectOnlyKnownKeys`, ...). In adam the
-//! resolver returns a typed [`DynamicSubagentResult`], so only the checks that a type cannot
+//! resolver returns a typed [`DynamicSubagentResult`](adam_definitions::subagent::DynamicSubagentResult), so only the checks that a type cannot
 //! express survive: a required description, fields that may not be chosen at runtime, and the
 //! "model must be static" rule.
 

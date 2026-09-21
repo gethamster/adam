@@ -8,7 +8,7 @@
 //! package, what evidence the reconstruction here is built from.
 //!
 //! **No HITL / approval reply-keyword parsing**: checked exhaustively against eve's twilio
-//! source — see [`twilio_channel`]'s module doc for the full non-finding.
+//! source — see [`mod@twilio_channel`]'s module doc for the full non-finding.
 
 // `TWILIO_AUTH_TOKEN`/`TWILIO_ACCOUNT_SID` fallback reads happen in this channel's own
 // config-resolution code (verify::resolve_twilio_credential), never inside a durable workflow

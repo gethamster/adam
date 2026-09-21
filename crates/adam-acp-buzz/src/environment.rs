@@ -49,7 +49,7 @@ pub fn assert_safe_buzz_author_gate(environment: &HashMap<String, String>) -> Re
     ))
 }
 
-/// Strips [`CONNECTOR_ONLY_KEYS`] out of `environment`, returning a fresh map: the environment the
+/// Strips `CONNECTOR_ONLY_KEYS` out of `environment`, returning a fresh map: the environment the
 /// spawned/target-facing adam agent may see, matching eve's `eveChildEnvironment`.
 pub fn adam_child_environment(environment: &HashMap<String, String>) -> HashMap<String, String> {
     let mut child = environment.clone();

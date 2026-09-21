@@ -1,6 +1,6 @@
 //! `adam-channel-linear`: the Linear channel (eve `public/channels/linear/*`).
 //!
-//! [`linear_channel`] builds a `define_channel` instance serving Linear's Agent Session webhook
+//! [`linear_channel()`] builds a `define_channel` instance serving Linear's Agent Session webhook
 //! route: HMAC-SHA256 signature verification, a GraphQL client for Linear's Agent Session /
 //! Agent Activity API, issue/comment agent-session creation, the trusted-upload image proxy, and
 //! Linear-native HITL (elicitation + `select` signals).
@@ -14,7 +14,7 @@
 //! Every module here ports exactly one eve `public/channels/linear/*.ts` file (see each module's
 //! doc comment for the mapping), plus two adam-only additions required by
 //! `clippy.toml`'s `disallowed-methods` policy: [`clock`], the wall-clock seam standing in for
-//! eve's direct `Date.now()` calls in `verify.ts`, and [`env`], the process-environment seam
+//! eve's direct `Date.now()` calls in `verify.ts`, and [`mod@env`], the process-environment seam
 //! standing in for eve's direct `process.env.*` reads in `auth.ts`.
 
 // `LinearAgentActivityContent`/`LinearInboundEvent` are `T | Response`-shaped unions ported

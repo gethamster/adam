@@ -29,7 +29,7 @@ pub fn into_tower_service(router: Router) -> BoxedAdamService {
 
 /// A thin, `Clone`-able newtype around [`axum::Router`] that implements [`tower::Service`]
 /// directly (`Router` already implements it once every route's state has been supplied, which
-/// [`crate::router`] guarantees — this wrapper exists so a caller can name a concrete adam type
+/// [`crate::router()`] guarantees — this wrapper exists so a caller can name a concrete adam type
 /// instead of reaching into `axum::Router`'s own `Service` impl, and as the extension point for
 /// future adam-side middleware without changing the embedder-facing API).
 #[derive(Clone)]

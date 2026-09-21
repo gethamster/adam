@@ -10,7 +10,7 @@
 //! adam has no dynamically loaded module graph to synthesize a compiled source into, so the
 //! equivalent [`ResolvedDynamicToolResolver`] is built directly here from the runtime's resolved
 //! memory definitions and appended to the agent's authored dynamic tool resolvers
-//! ([`SessionLifecycles::new`]). The qualification itself (`${slot}__${key}`, collision/slug
+//! ([`SessionLifecycles::new`](crate::lifecycles::session_lifecycles::SessionLifecycles::new)). The qualification itself (`${slot}__${key}`, collision/slug
 //! validation) is handled by the existing dynamic-tool dispatch path via `extension_namespace`,
 //! exactly as it is for any other namespaced dynamic tool resolver.
 

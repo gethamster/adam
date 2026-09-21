@@ -35,8 +35,8 @@ pub struct FsBackend {
 
 impl FsBackend {
     /// Opens (creating if needed) a filesystem backend rooted at `root`. Directory creation is a
-    /// one-time, synchronous startup cost so this constructor can be used from [`lazy_backend`]'s
-    /// synchronous resolver (`super::lazy`).
+    /// one-time, synchronous startup cost so this constructor can be used from
+    /// [`lazy_backend`](super::lazy::lazy_backend)'s synchronous resolver (`super::lazy`).
     pub fn new(root: impl Into<PathBuf>) -> MemoryBackendResult<Self> {
         let root = root.into();
         std::fs::create_dir_all(&root).map_err(MemoryBackendError::other)?;

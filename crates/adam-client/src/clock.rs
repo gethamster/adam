@@ -25,7 +25,7 @@ pub trait Sleeper: Send + Sync {
 }
 
 /// Real wall-clock sleeper backed by the tokio runtime. Native only — wasm32 has no tokio time
-/// driver (no reactor); use [`GlooSleeper`] there instead.
+/// driver (no reactor); use `GlooSleeper` there instead.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioSleeper;

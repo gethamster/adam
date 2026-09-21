@@ -1,6 +1,6 @@
 //! Byte-bounded telemetry text (`tracing/telemetry-budget.ts`).
 //!
-//! Ported here rather than left to `adam-tracing` because [`principal_summary`] needs
+//! Ported here rather than left to `adam-tracing` because [`crate::principal_summary`] needs
 //! [`bounded_principal_id`] directly, and `adam-instrumentation` must not depend on
 //! `adam-tracing` (the dependency runs the other way: `adam-tracing` depends on this crate). See
 //! the crate's module docs.

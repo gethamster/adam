@@ -18,7 +18,7 @@
 //! | `tracing/agent-invocation-terminal.ts` | [`agent_invocation_terminal`] |
 //! | `tracing/agent-invocation-coordinator.ts` | [`agent_invocation_coordinator`] |
 //! | `tracing/agent-otel-provider.ts` | [`agent_otel_provider`] |
-//! | `tracing/install-instrumentation-runtime.ts` | [`install_instrumentation_runtime`] |
+//! | `tracing/install-instrumentation-runtime.ts` | [`install_instrumentation_runtime()`] |
 //! | `tracing/local-instrumentation-runtime.ts` | [`local_instrumentation_runtime`] |
 //!
 //! [`harness_instrumentation`] and [`session_sink`] are the two adapters eve does not need: eve's

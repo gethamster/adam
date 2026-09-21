@@ -157,7 +157,8 @@ fn render_skill_markdown(skill: &NamedSkillDefinition) -> String {
     )
 }
 
-/// The [`SkillHandle`] handed out by [`crate::ensure::InstalledSandboxAccess::skill_handle`].
+/// The [`SkillHandle`] handed out by `InstalledSandboxAccess`'s
+/// [`SandboxAccess::skill_handle`](adam_context::SandboxAccess::skill_handle) implementation.
 pub struct SandboxSkillHandle {
     pub name: String,
     pub get_session: SkillSessionGetter,

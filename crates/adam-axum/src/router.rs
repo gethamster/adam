@@ -16,7 +16,7 @@ pub type BoxError = adam_host::BoxError;
 /// [`crate::into_tower_service`] inside a larger axum/tower application.
 ///
 /// This does not start a listener or the workflow worker/cron scheduler — those stay owned by
-/// the embedding app (or by [`adam_host::serve`] for a standalone deployment). Call it once at
+/// the embedding app (or by [`adam_host::serve()`] for a standalone deployment). Call it once at
 /// startup; the returned [`Router`] is `Clone` and cheap to share.
 pub async fn router(config: HostConfig) -> Result<Router, BoxError> {
     adam_host::build_router(config).await
@@ -24,7 +24,7 @@ pub async fn router(config: HostConfig) -> Result<Router, BoxError> {
 
 /// Like [`router`], but also returns the shared [`AppState`] for callers that need it directly
 /// (for example to drive [`adam_host::drain::drain_after`] themselves instead of using
-/// [`adam_host::serve`]).
+/// [`adam_host::serve()`]).
 pub async fn build(config: HostConfig) -> Result<(Arc<AppState>, Router), BoxError> {
     adam_host::build(config).await
 }
