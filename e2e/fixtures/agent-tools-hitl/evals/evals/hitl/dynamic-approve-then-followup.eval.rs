@@ -7,7 +7,7 @@ use adam_evals::{
 const DYNAMIC_GUARDED_ECHO_TOKEN: &str = "dynamic-guarded-echo-ok-L8R6";
 const TOOL_NAME: &str = "dynamic_guarded_echo";
 
-/// Regression coverage for https://github.com/vercel/eve/issues/533.
+/// Regression coverage for <https://github.com/vercel/eve/issues/533>.
 ///
 /// An always-gated dynamic tool parks, the user approves, the tool executes, and then the
 /// session must keep working.

@@ -1,5 +1,6 @@
 ---
 source: examples/weather-agent/tests/compile.rs
+assertion_line: 25
 expression: normalized
 ---
 {
@@ -369,6 +370,16 @@ expression: normalized
         "logicalPath": "channels/eve.rs",
         "method": "POST",
         "urlPath": "/eve/v1/activity/:token",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "GET",
+        "urlPath": "/eve/v1/oauth/callback",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
         "adapterKind": "http"

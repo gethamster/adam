@@ -8,7 +8,7 @@ use adam_evals::{
 const GUARDED_SLOW_ECHO_TOKEN: &str = "guarded-slow-echo-ok-V7K2";
 const TOOL_NAME: &str = "guarded-slow-echo";
 
-/// Regression coverage for https://github.com/vercel/eve/issues/460.
+/// Regression coverage for <https://github.com/vercel/eve/issues/460>.
 ///
 /// A `once()`-gated tool with a slow async `execute` is called twice in one user turn. The
 /// first call is human-approved, and the second auto-approves via the session's `once()` grant.

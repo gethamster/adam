@@ -281,7 +281,7 @@ pub mod update_schedule_tool {
 }
 
 /// `agent/tools/delete_schedule.rs`: destructive, so it always requires approval
-/// (`approval = "always"`, the same built-in policy [`Approval::always`] returns).
+/// (`approval = "always"`, the same built-in policy `Approval::always` returns).
 pub mod delete_schedule_tool {
     use super::*;
 

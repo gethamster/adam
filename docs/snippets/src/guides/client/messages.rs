@@ -140,7 +140,7 @@ async fn respond_answers_a_pending_input_request() {
     assert_eq!(request_id, "req_1");
 
     // `session.respond([...])` would reply on the same durable session ID:
-    let _responses = vec![InputResponse {
+    let _responses = [InputResponse {
         request_id,
         option_id: Some("approve".to_string()),
         text: None,

@@ -4,6 +4,8 @@
 //! Copied verbatim from `e2e/fixtures/hello/evals/src/main.rs`, substituting only the two
 //! `hello`/`hello-agent` names.
 
+// The eval runner is a process entry point: reading ADAM_* env vars here is the injected seam.
+#![allow(clippy::disallowed_methods)]
 mod golden;
 
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));

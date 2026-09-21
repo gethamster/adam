@@ -6,7 +6,7 @@ use adam_evals::{
 
 const GUARDED_ECHO_OPENAI_TOKEN: &str = "guarded-echo-openai-ok-R2D7";
 
-/// Regression coverage for https://github.com/vercel/eve/issues/236.
+/// Regression coverage for <https://github.com/vercel/eve/issues/236>.
 ///
 /// An `always()`-gated executable tool on the OpenAI Responses provider: a text approval must
 /// execute the tool and the transcript must replay on a follow-up turn.

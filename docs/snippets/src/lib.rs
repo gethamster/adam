@@ -17,6 +17,16 @@
 //!   `examples/weather-agent` crates, which are the actual compile gate for that shape.
 //! - Shell sessions, TOML/JSON configuration, and cron expressions are not Rust and are left as
 //!   plain fenced blocks (` ```bash `, ` ```toml `, ` ```json `) in the docs themselves.
+
+// Snippets deliberately show the idioms the docs teach: reading env-driven configuration
+// (`std::env::var`), building request structs field by field after `Default::default()`, and
+// returning the framework's large error enums from examples. Those are documentation choices,
+// not runtime seams, so the workspace's disallowed-methods/style lints are relaxed here only.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::field_reassign_with_default,
+    clippy::result_large_err
+)]
 #![allow(dead_code, unused_variables, unused_imports, unused_mut)]
 
 pub mod channels;

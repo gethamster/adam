@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+url.workspace = true
 adam.workspace = true
 adam-client.workspace = true
 adam-evals.workspace = true

@@ -14,5 +14,6 @@ Options:
   -H, --header <HEADER>  Request header for a URL target, in "Name: value" form (repeatable)
   -h, --help             Print help
 
-Without a URL, adam supervises a local development server. You can also pass a bare URL, for example: adam acp https://example.com
+Without a URL, adam supervises a local development server. You can also pass a bare URL, for
+example: adam acp https://example.com
 ACP does not grant the agent access to the client's workspace or terminal.

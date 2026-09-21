@@ -3,6 +3,8 @@
 //! Copied from the canonical template at `e2e/fixtures/hello/evals/src/main.rs` /
 //! `e2e/fixtures/agent-tools/evals/src/main.rs`, substituting only the fixture names.
 
+// The eval runner is a process entry point: reading ADAM_* env vars here is the injected seam.
+#![allow(clippy::disallowed_methods)]
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
 const FORWARDED_ENV: &[&str] = &[

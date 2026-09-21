@@ -20,7 +20,7 @@ pub struct Output {
 /// strictly one call at a time. Never issue a second call before the previous call's result has
 /// arrived.
 ///
-/// HITL fixture for https://github.com/vercel/eve/issues/460. It is gated by `once()` and
+/// HITL fixture for <https://github.com/vercel/eve/issues/460>. It is gated by `once()` and
 /// deliberately slow. The issue's repro singles out a non-trivial async `execute` as the
 /// trigger. The approved call's result must survive the wait before history is rebuilt and
 /// replayed.

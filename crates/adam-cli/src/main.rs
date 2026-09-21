@@ -22,6 +22,7 @@ use bridge::{
 #[derive(Parser)]
 #[command(
     name = "adam",
+    term_width = 100,
     version,
     about = "Build and run an adam agent application."
 )]

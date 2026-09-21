@@ -490,10 +490,10 @@ fn model_process_env(matrix: &matrix::Matrix, model: &str) -> Vec<(String, Strin
         e2e_config::ADAM_E2E_MODEL.to_string(),
         resolve_model_id(matrix, model),
     )];
-    if let Ok(world) = std::env::var(e2e_config::ADAM_E2E_WORKFLOW_WORLD) {
-        if !world.trim().is_empty() {
-            env.push((e2e_config::ADAM_E2E_WORKFLOW_WORLD.to_string(), world));
-        }
+    if let Ok(world) = std::env::var(e2e_config::ADAM_E2E_WORKFLOW_WORLD)
+        && !world.trim().is_empty()
+    {
+        env.push((e2e_config::ADAM_E2E_WORKFLOW_WORLD.to_string(), world));
     }
     env
 }
@@ -503,6 +503,7 @@ fn model_process_env(matrix: &matrix::Matrix, model: &str) -> Vec<(String, Strin
 /// callers must print `stderr` on failure themselves; a bare cargo/build error (missing
 /// Cargo.toml, a compile error) only ever appears there, never in the `--json` summary on
 /// stdout.
+#[allow(clippy::too_many_arguments)]
 fn run_fixture_evals(
     cargo: &str,
     evals_package: &str,

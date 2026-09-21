@@ -12,6 +12,8 @@
 //! only the `hello`/`hello-agent` names (see `e2e/fixtures/agent-tools/evals/src/main.rs` for the
 //! same substitution pattern this file follows).
 
+// The eval runner is a process entry point: reading ADAM_* env vars here is the injected seam.
+#![allow(clippy::disallowed_methods)]
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a

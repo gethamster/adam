@@ -1,5 +1,6 @@
 ---
 source: crates/adam-discover/tests/agent_integration.rs
+assertion_line: 1273
 expression: text
 ---
 {
@@ -15,6 +16,7 @@ expression: text
   "extensions": [],
   "resolvedExtensions": [],
   "hooks": [],
+  "instrumentation": [],
   "memories": [],
   "instructions": [
     {

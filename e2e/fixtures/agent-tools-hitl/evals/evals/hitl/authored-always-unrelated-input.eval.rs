@@ -8,7 +8,7 @@ use adam_evals::{
 const MARKER: &str = "authored-always-unrelated-input-P7M2";
 const TOOL_NAME: &str = "gate";
 
-/// Regression reproduction for https://github.com/vercel/eve/issues/533.
+/// Regression reproduction for <https://github.com/vercel/eve/issues/533>.
 #[adam::eval(
     description: "HITL repro (#533): unrelated input does not replay an unresolved authored tool call."
 )]

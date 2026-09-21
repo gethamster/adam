@@ -15,7 +15,7 @@ const FOLLOW_UP_QUESTIONS: [&str; 5] = [
     "What will happen after I approve the request?",
 ];
 
-/// Regression coverage for https://github.com/vercel/eve/issues/2217.
+/// Regression coverage for <https://github.com/vercel/eve/issues/2217>.
 #[adam::eval(description: "One pending approval stays singular across many follow-up questions.")]
 async fn pending_approval_followup_dedup(t: EvalContext) -> Result<(), EvalAbort> {
     let parked = t

@@ -8,7 +8,11 @@ use std::process::Command;
 
 fn help_for(args: &[&str]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_adam"));
-    command.args(args).arg("--help");
+    command
+        .args(args)
+        .arg("--help")
+        .env_remove("COLUMNS")
+        .env_remove("LINES");
     let output = command.output().expect("adam --help runs");
     assert!(
         output.status.success(),

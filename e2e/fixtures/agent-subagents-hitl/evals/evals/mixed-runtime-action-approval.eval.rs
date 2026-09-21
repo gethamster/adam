@@ -6,7 +6,7 @@ use adam_evals::types::{ActionStatus, SubagentStatus};
 
 const COLLISION_MARKER: &str = "MIXED-PARK-COMPLETE-7K2M";
 
-/// Regression coverage for https://github.com/vercel/eve/issues/1201.
+/// Regression coverage for <https://github.com/vercel/eve/issues/1201>.
 ///
 /// One model step requests an approval-gated tool and a subagent together. The background task
 /// may return its receipt first, but the root turn must retain the approval and re-park instead

@@ -4,6 +4,8 @@
 //!
 //! `cargo run -p agent-compaction-regressions-evals -- [--list] [--json] [eval-id ...]`
 
+// The eval runner is a process entry point: reading ADAM_* env vars here is the injected seam.
+#![allow(clippy::disallowed_methods)]
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a

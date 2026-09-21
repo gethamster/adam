@@ -8,6 +8,7 @@ publish = false
 [package.metadata.adam]
 
 [dependencies]
+tokio.workspace = true
 adam.workspace = true
 e2e-config.workspace = true
 anyhow = "1"

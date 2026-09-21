@@ -88,7 +88,7 @@ impl MemoryProvider for NotesMemoryProvider {
                 .turn
                 .input
                 .iter()
-                .filter_map(|message| message_text(message))
+                .filter_map(message_text)
                 .collect::<Vec<_>>()
                 .join(" ");
             let rows = notes.search(&context.operation.scope.key, &query, 5);

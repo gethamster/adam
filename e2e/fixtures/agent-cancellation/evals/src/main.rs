@@ -11,6 +11,8 @@
 //! copies verbatim, substituting only the two `agent-cancellation`/`agent-cancellation-agent`
 //! names (see `e2e/fixtures/hello/evals/src/main.rs` for the original).
 
+// The eval runner is a process entry point: reading ADAM_* env vars here is the injected seam.
+#![allow(clippy::disallowed_methods)]
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
 mod helpers;

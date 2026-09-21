@@ -532,7 +532,7 @@ fn dev_writes_the_eve_span_tree_to_the_local_store() {
         free_port(),
         &db,
         "traces",
-        &[("ADAM_STORE".into(), "memory".to_string())],
+        &[("ADAM_STORE", "memory".to_string())],
     );
 
     let created = post_json(&server, "/eve/v1/session", r#"{"message":"hi"}"#);

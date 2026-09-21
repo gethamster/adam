@@ -154,7 +154,7 @@ quote = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # cli
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 
 # templating (adam-extension scaffolding, adam-setup codegen)
 minijinja = "2"
