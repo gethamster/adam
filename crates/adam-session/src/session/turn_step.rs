@@ -200,9 +200,9 @@ pub async fn run_session_step(
                     &bundle.compiled_artifacts_source,
                 ),
             abort: input.abort.clone(),
-            connection_registry: Some(Arc::new(crate::connection_provider::RuntimeConnectionRegistry(
-                connection_registry.clone(),
-            ))),
+            connection_registry: Some(Arc::new(
+                crate::connection_provider::RuntimeConnectionRegistry(connection_registry.clone()),
+            )),
             prepared_tool_lowering: crate::node_step::default_prepared_tool_lowering(),
             memory_instrumentation: None,
         },

@@ -610,23 +610,22 @@ fn read_trace_spans(
             let Ok(text) = std::fs::read_to_string(file.path()) else {
                 continue;
             };
-            for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-                    continue;
-                };
-                let Some(name) = value.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let attributes = value
-                    .get("attributes")
-                    .and_then(|v| v.as_object())
-                    .cloned()
-                    .unwrap_or_default();
-                if attributes.get("agent.run.id").and_then(|v| v.as_str()) == Some(session_id) {
-                    owned = true;
-                }
-                trace_spans.push((name.to_string(), attributes));
+            // One segment file holds one pretty-printed span.
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(name) = value.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let attributes = value
+                .get("attributes")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if attributes.get("agent.run.id").and_then(|v| v.as_str()) == Some(session_id) {
+                owned = true;
             }
+            trace_spans.push((name.to_string(), attributes));
         }
         if owned {
             spans.extend(trace_spans);
