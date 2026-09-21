@@ -94,7 +94,13 @@ impl McpConnectionClient {
         let mut custom_headers = std::collections::HashMap::new();
         for (name, value) in &headers {
             if name.eq_ignore_ascii_case("authorization") {
-                config = config.auth_header(value.clone());
+                // rmcp's reqwest transport applies `bearer_auth(..)`, which prepends
+                // `Bearer ` itself; `resolve_headers` already produced the full header value.
+                let token = value
+                    .strip_prefix("Bearer ")
+                    .or_else(|| value.strip_prefix("bearer "))
+                    .unwrap_or(value);
+                config = config.auth_header(token.to_string());
                 continue;
             }
             let (Ok(name), Ok(value)) = (

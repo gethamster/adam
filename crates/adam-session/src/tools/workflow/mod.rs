@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod messages;
 pub mod owner_inbox;
 pub mod start;
+pub mod step_auth;
 pub mod types;
 
 pub use messages::*;

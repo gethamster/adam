@@ -392,10 +392,14 @@ pub async fn execute_discovered_connection_tool(
 }
 
 /// The durable execute callback type for connection search.
+/// `(closure, input, ctx) -> outcome`: the same shape as the harness's `DurableExecuteCallback`,
+/// which is what the replayed tool downcasts the registered callback to. A narrower closure type
+/// registers fine but can never be looked up again ("cannot replay its execute callback").
 pub type ConnectionSearchExecuteCallback = Arc<
     dyn Fn(
             JsonObject,
             JsonValue,
+            Arc<dyn ToolContext>,
         ) -> adam_definitions::BoxFuture<'static, Result<ToolOutcome, ToolError>>
         + Send
         + Sync,
@@ -429,7 +433,7 @@ fn connection_search_tool(connection_names: &[String]) -> ToolDefinition {
         }),
     );
     definition.output_schema = Some(connection_search_output_schema());
-    let execute: ConnectionSearchExecuteCallback = Arc::new(|_closure, input| {
+    let execute: ConnectionSearchExecuteCallback = Arc::new(|_closure, input, _ctx| {
         Box::pin(async move {
             let input: ConnectionSearchInput = parse_input(input)?;
             execute_connection_search(&input).await

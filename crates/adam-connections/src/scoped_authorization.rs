@@ -132,6 +132,12 @@ pub async fn resolve_scoped_token(
     if let Some(cached) = cached {
         return Ok(cached);
     }
+    tracing::debug!(
+        scope = %input.scope,
+        cache_scope = %cache_scope,
+        principal = %key,
+        "no cached bearer for scope; asking the authorization strategy"
+    );
 
     let result = input.authorization.get_token(request).await?;
     {
@@ -182,8 +188,19 @@ pub async fn complete_scoped_authorization(
     let result = consume_authorization_result(&input.scope, input.instance_id.as_deref())
         .map_err(|error| ConnectionAuthError::Other(error.to_string()))?;
     let Some(result) = result else {
+        tracing::debug!(
+            scope = %input.scope,
+            instance_id = ?input.instance_id,
+            "no pending authorization callback result to complete"
+        );
         return Ok(false);
     };
+    tracing::debug!(
+        scope = %input.scope,
+        instance_id = ?input.instance_id,
+        attempt_id = ?result.attempt_id,
+        "completing authorization from its callback result"
+    );
 
     let principal = match result.principal.clone() {
         Some(principal) => principal,

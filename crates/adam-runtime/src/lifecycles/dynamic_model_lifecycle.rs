@@ -411,6 +411,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persists_registered_mock_instances_at_durable_scopes() {
+        // `adam::models::mock(name)` is pure identity over the process-global mock registry, so
+        // a `session.started` resolver may select it durably (the fixture agents do exactly
+        // this in place of eve's `EVE_MOCK_AUTHORED_MODELS` interception).
+        let ctx = test_context();
+        let (scope, dynamic_model) = model_scope(&[DynamicEvent::SessionStarted], |_, _| {
+            Ok(ModelSelection {
+                model: StaticModel::Instance(ModelInstance {
+                    provider: adam_model::mock::MOCK_DEFAULT_PROVIDER.into(),
+                    model_id: "scripted".into(),
+                    base_url: None,
+                    api_key_env: None,
+                    api: None,
+                    provider_options: None,
+                }),
+                reasoning: None,
+                model_context_window_tokens: Some(200_000),
+                model_options: None,
+            })
+        });
+        dispatch(&ctx, &scope, &dynamic_model, &session_started(), None)
+            .await
+            .expect("a registered mock instance persists at session scope");
+        let stored = ctx
+            .lock()
+            .get(&SESSION_DYNAMIC_MODEL_REFERENCE_KEY)
+            .cloned()
+            .flatten()
+            .expect("session selection recorded");
+        assert_eq!(stored.model.id, "eve-mock/scripted");
+        assert!(matches!(
+            stored.model.routing,
+            adam_definitions::agent::ModelRouting::External { ref provider } if provider == "eve-mock"
+        ));
+    }
+
+    #[tokio::test]
     async fn rejects_live_provider_instances_at_durable_scopes() {
         let ctx = test_context();
         let (scope, dynamic_model) = model_scope(&[DynamicEvent::SessionStarted], |_, _| {

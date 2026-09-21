@@ -1,6 +1,7 @@
+/// The fake provider hands out an expired token, the fixture service rejects it, and the body's
+/// `ctx.require_auth` parks the run for sign-in; the retried body then succeeds with the minted
+/// token (`agent/tools/authorize_service.rs`).
 #[adam::eval(description: "A rejected token triggers sign-in through ctx.requireAuth, then the step succeeds.")]
 async fn step_auth_explicit(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "Every #[adam::workflow_tool]/#[adam::workflow_tool(background)] call fails at runtime: crates/adam-session/src/tools/registry.rs's register_workflow_tools (which populates the durable-dispatch table execute_workflow_body reads by workflow_id) is never called from the host boot path -- grepped crates/adam, crates/adam-runtime and crates/adam-host for its only callers and found none outside its own definition file and its own unit test. Reproduced live against `serve --dev`: sending a directive that calls deploy_service returns an action.result error 'Tool \"deploy_service\" is not registered as a workflow in this deployment (workflow//agent-workflow-tools-agent/tools/deploy_service//execute). The tool was renamed or removed after this run started.' This blocks every workflow tool this eval exercises. On top of that, ctx.get_token/ctx.require_auth inside a #[adam::workflow_tool] body always error too (see the TODO on agent/tools/authorize_service.rs): WorkflowBodyContext stubs both ToolContext methods for durable workflow-tool bodies.",
-    ))
+    crate::shared::run_step_auth(&t, "EXPLICIT").await
 }

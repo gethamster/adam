@@ -17,12 +17,16 @@ use std::sync::{Arc, OnceLock};
 use adam_connections::ConnectionRegistry;
 use adam_connections::registry::DynamicScope;
 use adam_connections::resolved::ResolvedConnection;
-use adam_context::ContextContainer;
+use adam_context::keys::SESSION_ID_KEY;
+use adam_context::provider::{FrameworkContextProvider, ProviderResult};
+use adam_context::{ContextContainer, ContextReaderExt, SharedContext};
 use adam_definitions::{BoxError, BoxFuture};
+use adam_harness::types::{HarnessSession, StepResult};
 use adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle;
 use adam_runtime::lifecycles::dynamic_connection_lifecycle::{
     DynamicConnectionRegistry, DynamicConnectionScope,
 };
+use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_runtime::types::ResolvedConnectionDefinition;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -106,6 +110,48 @@ impl DynamicConnectionRegistry for RuntimeConnectionRegistry {
                 .replace_dynamic_connections(to_dynamic_scope(scope), converted)
                 .await
                 .map_err(BoxError::from)
+        })
+    }
+}
+
+/// The framework connection provider (`context/providers/connection.ts`'s `connectionProvider`).
+///
+/// `with_context_scope` clears every virtual value before it builds its providers, so the
+/// registry access and the tool-authorization factory have to be installed *by a provider*
+/// inside the scope; anything set on the context before the step starts is wiped. Like eve, the
+/// provider is a no-op for an agent with neither authored nor dynamic connections.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConnectionProvider;
+
+impl FrameworkContextProvider<HarnessSession, StepResult> for ConnectionProvider {
+    fn key_name(&self) -> &str {
+        adam_tools::connections::CONNECTION_REGISTRY_KEY.name()
+    }
+
+    fn create<'a>(
+        &'a self,
+        ctx: &'a SharedContext,
+        _session: &'a HarnessSession,
+    ) -> BoxFuture<'a, Result<Option<ProviderResult<HarnessSession>>, BoxError>> {
+        Box::pin(async move {
+            let mut guard = ctx.lock();
+            let Some(bundle) = guard.get(&BUNDLE_KEY).cloned() else {
+                return Ok(None);
+            };
+            let Some(session_id) = guard.get(&SESSION_ID_KEY).cloned() else {
+                return Ok(None);
+            };
+            // `ctx.get_token` / `ctx.require_auth` with an inline provider need the factory even
+            // on an agent without connections (`execution/tool-auth.ts` installs it for every
+            // step); only the registry itself is conditional, as in eve.
+            adam_connections::install_tool_authorization_factory(&mut guard);
+            let agent = bundle.resolved_agent();
+            if agent.connections.is_empty() && agent.dynamic_connection_resolvers.is_empty() {
+                return Ok(None);
+            }
+            let registry = connection_registry_for_session(&bundle, &session_id);
+            install_connection_context(&mut guard, &registry);
+            Ok(Some(ProviderResult::created()))
         })
     }
 }

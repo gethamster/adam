@@ -56,10 +56,14 @@ crates that must touch them carry a justified crate-level `#![allow(clippy::disa
    Also owed from this slice: **the session send route must return the delivery id** (`adam-client` fails a second
    `send` with "Message route did not return a delivery id"), and **`register_workflow_tools` is never called at boot**
    (every `#[adam::workflow_tool]` call fails "not registered as a workflow in this deployment").
-2. **Dynamic-resolver boot gaps** (a separate session was started for these): dynamic connection resolvers never reach
-   the runtime (`connection_search` missing from the tool list); `adam::dynamic!(model {…})` always ends in
-   `step.failed: MODEL_SELECTION_FAILED`; `WorkflowBodyContext::get_token`/`require_auth` are stubs (route them through
-   the tool-authorization factory).
+2. **Dynamic-resolver boot gaps** — fixed on branch `claude/sleepy-chandrasekhar-fa93eb`: the step context scope
+   wiped the (virtual) connection registry before the first model call, so `connection_search` never resolved
+   (`ConnectionProvider` in adam-session now installs it inside the scope, eve's `connectionProvider`); the event
+   sink swallowed lifecycle errors, hiding the real `dynamic!(model {…})` failure (now propagated, and the
+   `eve-mock` instance is accepted at durable scopes); `CALLBACK_BASE_URL_KEY` was never set (installed from
+   `serve` via `workflow_callback_url::install_deployment_origin`); `WorkflowBodyContext::get_token`/`require_auth`
+   run eve's step.ts sign-in loop (`tools/workflow/step_auth.rs`) with the owner proxying `authorization-request`.
+   Proof: `agent-workflow-tools` evals `connection-search.authorization` + `step-auth.*` and `agent-dynamic-model-session`.
 3. **adam-setup** — last pass in progress: Slack `chooseConnector` port into `prepare_slack_setup` and exercising the
    `select_app`/`await_choice` interactive race branches with the ~16 interactive eve scenarios; then fmt/clippy/tests.
 4. **adam-tui** — 27 scenario snapshots were being regenerated (`tests/snapshots/*.snap`); `run_loop.rs`,

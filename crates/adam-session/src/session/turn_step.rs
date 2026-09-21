@@ -364,9 +364,19 @@ pub async fn run_session_step(
         };
         guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
         // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
-        // `ctx.require_auth` reach the connections tier through these two context installs, every
-        // step, exactly like the sandbox and model-resolver seams above.
-        crate::connection_provider::install_connection_context(&mut guard, &connection_registry);
+        // `ctx.require_auth` reach the connections tier through `ConnectionProvider`, which runs
+        // inside the step's context scope: that scope clears every virtual value first, so an
+        // install here would be gone before the first model call.
+        // The origin interactive sign-in callbacks are minted against (`CallbackBaseUrlKey` from
+        // `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)` in eve's turn step).
+        // Without it every `start_authorization` fails closed with "no authorization callback
+        // URL could be minted".
+        if let Some(base_url) = crate::workflow_callback_url::callback_base_url() {
+            guard.set(
+                &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
+                base_url,
+            );
+        }
     }
 
     let model_resolver = model_resolver_from_context(&*ctx.lock())?;
@@ -448,7 +458,11 @@ pub async fn run_session_step(
                         adam_runtime::lifecycles::run_step::run_harness_step(
                             ctx.clone(),
                             session,
-                            &[&crate::sandbox_provider::SandboxProvider],
+                            // eve's `frameworkProviders` order: session, connection, sandbox.
+                            &[
+                                &crate::connection_provider::ConnectionProvider,
+                                &crate::sandbox_provider::SandboxProvider,
+                            ],
                             move |session| {
                                 Box::pin(async move {
                                     harness_for_step
@@ -580,7 +594,13 @@ impl SessionEventSinkExtensions for LifecycleEventSinkExtensions {
                 .observe(ctx, &event.body, messages)
                 .await
                 .map_err(SessionError::from_box)?;
-            self.inner.observe(ctx, event, messages).await
+            // Host observers (instrumentation, the activity collector) are best-effort:
+            // eve's `observeSessionActivity` is fire-and-forget, so their failures never fail
+            // the turn the way a lifecycle dispatch failure above does.
+            if let Err(error) = self.inner.observe(ctx, event, messages).await {
+                tracing::warn!(%error, "session event observer failed");
+            }
+            Ok(())
         })
     }
 }

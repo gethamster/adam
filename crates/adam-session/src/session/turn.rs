@@ -250,7 +250,7 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         message: &WorkflowToolRunMessage,
     ) -> SessionResult<Option<RuntimeActionResult>> {
-        handle_workflow_tool_run_message(cursor, self.children.as_ref(), message).await
+        handle_workflow_tool_run_message(&self.ctx, cursor, self.children.as_ref(), message).await
     }
 
     async fn finish_cancelled_turn(

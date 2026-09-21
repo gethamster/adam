@@ -88,3 +88,25 @@ pub async fn send_owner_message(
     .await?;
     Ok(())
 }
+
+/// Resumes one hook by token from inside a run, as a journaled step (`resumeHookStep`). A hook
+/// that is already gone is not an error: the reply it carried has no reader left.
+pub async fn resume_hook_step(
+    ctx: &WorkflowCtx,
+    token: &str,
+    payload: JsonValue,
+) -> Result<(), WorkflowError> {
+    let input = serde_json::json!({ "token": token, "payload": payload });
+    ctx.step("resumeHook", input, |step, input| async move {
+        let token = input
+            .get("token")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let payload = input.get("payload").cloned().unwrap_or(JsonValue::Null);
+        let _ = step.engine().resume_hook(&token, payload).await;
+        Ok(JsonValue::Null)
+    })
+    .await?;
+    Ok(())
+}

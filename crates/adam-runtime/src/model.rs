@@ -215,7 +215,15 @@ pub async fn resolve_runtime_model_selection(
             })
         }
         StaticModel::Instance(instance) => {
-            if durability == SelectionDurability::Durable {
+            // eve rejects live provider objects at durable scopes because they cannot be
+            // journaled. adam's deterministic mock is the exception: `adam::models::mock(name)`
+            // is pure identity (`eve-mock/<name>`) whose responder lives in the process-global
+            // mock registry, so the reference round-trips through the durable context and
+            // resolves again through `resolve_instance`. It is what eve's
+            // `EVE_MOCK_AUTHORED_MODELS` interception hands a durable resolver in practice.
+            if durability == SelectionDurability::Durable
+                && instance.provider != adam_model::mock::MOCK_DEFAULT_PROVIDER
+            {
                 return Err("Dynamic model selection returned a provider object, but durable model selections must be serializable. Return a model id string, or use a \"step.started\" model resolver.".into());
             }
             let formatted_id = format_gateway_id(&instance.provider, &instance.model_id);

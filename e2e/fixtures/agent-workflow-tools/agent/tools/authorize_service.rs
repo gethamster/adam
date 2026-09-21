@@ -7,15 +7,11 @@ pub struct Input {
 
 /// Exercise requester authorization inside a durable step (`agent/tools/authorize_service.ts`).
 ///
-/// TODO(adam-session): `ctx.get_token`/`ctx.require_auth` inside a `#[adam::workflow_tool]` body
-/// always error ("... resolve credentials in a step helper instead") — see
-/// `crates/adam-session/src/tools/workflow/body.rs`'s `WorkflowBodyContext`, which stubs both
-/// `ToolContext` methods for durable workflow-tool bodies. eve's body nests a nested `"use
-/// step"` function (`authorizeService`) inside the `"use workflow"` body; adam's workflow tool is
-/// one durable unit with no separate step-scoped `ToolContext`, so there is no adam primitive
-/// that makes requester auth resolve from inside a workflow tool body yet. This tool is still
-/// authored against the real `WorkflowToolContext`/`ToolContext` trait surface (it compiles and
-/// documents the intended shape); the `step-auth.*` evals are `t.skip`-ed for this exact gap.
+/// eve nests a `"use step"` helper (`authorizeService`) inside the `"use workflow"` body; adam's
+/// workflow tool is one durable unit, so `ctx.get_token` / `ctx.require_auth` resolve through
+/// `crates/adam-session/src/tools/workflow/step_auth.rs` instead: the run reports the sign-in
+/// challenge to its owning session's stream, waits for the callback on a hook it owns, and
+/// (for `require_auth`) re-runs this body once the requester signed in.
 #[adam::workflow_tool]
 pub async fn authorize_service(
     input: Input,

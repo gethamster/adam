@@ -19,6 +19,8 @@ use tokio::process::{Child, Command};
 pub const ADAM_EVALUATION_ENV_FLAG: &str = "ADAM_EVALUATION";
 /// The per-run identifier an adam server stamps onto its runs (eve: `EVE_EVALUATION_RUN_ID_ENV`).
 pub const ADAM_EVALUATION_RUN_ID_ENV: &str = "ADAM_EVALUATION_RUN_ID";
+/// Set to `1` to stream the spawned server's stdout/stderr through the eval runner.
+pub const INHERIT_OUTPUT_ENV: &str = "ADAM_EVALS_INHERIT_OUTPUT";
 
 /// How to produce and start the local target binary.
 #[derive(Clone, Debug)]
@@ -43,7 +45,9 @@ pub struct SpawnTargetOptions {
     pub env: Vec<(String, String)>,
     /// How long to wait for the target to report healthy.
     pub health_timeout: Duration,
-    /// Whether to inherit the child's stdout/stderr. Defaults to false (captured and dropped).
+    /// Whether to inherit the child's stdout/stderr. Defaults to false (captured and dropped)
+    /// unless `ADAM_EVALS_INHERIT_OUTPUT=1` is set, which streams the server's logs through so a
+    /// failing eval can be diagnosed from its `RUST_LOG` output.
     pub inherit_output: bool,
 }
 
@@ -59,7 +63,7 @@ impl SpawnTargetOptions {
             port: 0,
             env: Vec::new(),
             health_timeout: Duration::from_secs(60),
-            inherit_output: false,
+            inherit_output: std::env::var(INHERIT_OUTPUT_ENV).is_ok_and(|value| value == "1"),
         }
     }
 

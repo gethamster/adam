@@ -41,6 +41,9 @@ pub async fn start_workflow_task(
 ) -> SessionResult<Option<ToolResultActionResult>> {
     let session = cursor.session_state().session().clone();
     let hook_token = ctx.random_id("wtr");
+    // eve hands the run the turn's `auth` / `initiatorAuth` / `parentSession` read off the
+    // durable context: a body's `ctx.get_token` resolves the requester principal from them.
+    let serialized = cursor.serialized_context();
     let run_input = WorkflowToolRunInput {
         call_id: input.task.call_id.clone(),
         execute_input: input.task.execute_input.clone(),
@@ -48,9 +51,12 @@ pub async fn start_workflow_task(
         input: input.task.input.clone(),
         owner: input.owner.clone(),
         session: WorkflowToolRunSession {
-            auth: SessionAuth::default(),
+            auth: SessionAuth {
+                current: durable_value(serialized, adam_context::keys::AUTH_KEY.name()),
+                initiator: durable_value(serialized, adam_context::keys::INITIATOR_AUTH_KEY.name()),
+            },
             id: session.session_id.clone(),
-            parent: None,
+            parent: durable_value(serialized, adam_context::keys::PARENT_SESSION_KEY.name()),
             turn: SessionTurn {
                 id: input.event.turn_id.clone(),
                 sequence: input.event.sequence,
@@ -116,4 +122,15 @@ pub async fn start_workflow_task(
         })
         .await?;
     Ok(None)
+}
+
+/// One durable key's value out of a serialized context, when it is present and well-formed.
+fn durable_value<T: serde::de::DeserializeOwned>(
+    serialized: &adam_protocol::JsonObject,
+    name: &str,
+) -> Option<T> {
+    serialized
+        .get(name)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
 }

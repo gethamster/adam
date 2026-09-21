@@ -44,6 +44,29 @@ pub fn normalize_public_route_prefix(value: Option<&str>) -> Option<String> {
     })
 }
 
+/// The deployment origin `serve` installs at boot: the configured public URL, else the loopback
+/// origin of the bound address. eve reads `getWorkflowMetadata().url` here; adam's run metadata
+/// carries no URL, so the host publishes it once per process instead.
+static DEPLOYMENT_ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Publishes the origin framework-owned callback URLs are minted against. Later calls are
+/// ignored (one deployment per process).
+pub fn install_deployment_origin(origin: impl Into<String>) {
+    let _ = DEPLOYMENT_ORIGIN.set(origin.into());
+}
+
+/// The callback base URL for this deployment (`resolveWorkflowCallbackBaseUrl`), or `None`
+/// outside a served deployment when no public URL is configured either.
+pub fn callback_base_url() -> Option<String> {
+    let origin = DEPLOYMENT_ORIGIN.get().cloned().or_else(|| {
+        std::env::var(PUBLIC_URL_ENV)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })?;
+    Some(resolve_workflow_callback_base_url(&origin))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

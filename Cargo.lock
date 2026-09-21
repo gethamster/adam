@@ -31,6 +31,7 @@ dependencies = [
  "adam-tasks",
  "adam-tools",
  "adam-workflow",
+ "anyhow",
  "futures",
  "futures-core",
  "hex",
@@ -1796,6 +1797,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2316,8 +2318,12 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-client",
  "adam-evals",
+ "adam-protocol",
+ "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

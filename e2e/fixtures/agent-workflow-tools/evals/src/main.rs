@@ -16,13 +16,17 @@
 //!
 //! `cargo run -p agent-workflow-tools-evals -- [--list] [--json] [eval-id ...]`
 
-// `golden.rs` (the common brief's conformance-golden helper) and `shared.rs` (a port of eve's
-// `evals/agent-probe.shared.ts`) are not wired in here: every eval in this fixture is `t.skip`-ed
-// (see each `evals/evals/*.eval.rs` file's reason string), so nothing ever drives a turn far
-// enough to record a golden or to call the shared probe helpers. Their source is kept out of the
-// build rather than left as dead code; see this fixture's final report for the exact reasons.
+// `shared.rs` ports eve's `evals/agent-probe.shared.ts` (the sign-in probe drivers). `golden.rs`
+// (the common brief's conformance-golden helper) is not wired in: the evals still `t.skip`-ed here
+// never drive a turn far enough to record a golden.
+
+// The eval driver reads its world/model selection from the environment once at process start;
+// the workspace-wide `disallowed_methods` list targets durable workflow bodies, not this binary.
+#![allow(clippy::disallowed_methods)]
 
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
+
+mod shared;
 
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process

@@ -10,6 +10,10 @@
 //! This file is the canonical template every other `e2e/fixtures/<name>/evals/src/main.rs`
 //! copies verbatim, substituting only the two `agent-dynamic-model-session`/`agent-dynamic-model-session-agent` names (see e2e/fixtures/hello/evals/src/main.rs for the original).
 
+// The eval driver reads its world/model selection from the environment once at process start;
+// the workspace-wide `disallowed_methods` list targets durable workflow bodies, not this binary.
+#![allow(clippy::disallowed_methods)]
+
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
 mod helpers;

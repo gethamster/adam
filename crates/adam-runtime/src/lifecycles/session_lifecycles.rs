@@ -26,7 +26,6 @@ use crate::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
 use crate::compiled_agent_cache::CompiledRuntimeAgentBundle;
 use crate::graph::ROOT_RUNTIME_AGENT_NODE_ID;
 use crate::lifecycles::compaction::create_on_compaction_fn;
-use crate::lifecycles::connection_tool_lifecycle::create_connection_search_dynamic_tool_resolver;
 use crate::lifecycles::dynamic_connection_lifecycle::{
     BoundDynamicConnections, DynamicConnectionRegistry, bind_dynamic_connections,
 };
@@ -120,9 +119,10 @@ impl SessionLifecycles {
                 .iter()
                 .map(create_memory_tool_dynamic_resolver),
         );
-        // Whatever `connection_search` discovers is a runtime fact, not an authored one, so this
-        // resolver is appended unconditionally rather than once per authored slot.
-        dynamic_tool_resolvers.push(create_connection_search_dynamic_tool_resolver());
+        // The framework `tools/connection_search` slot is itself a `step.started` dynamic tool
+        // resolver that re-exposes whatever `connection_search` discovered (eve's
+        // `resolveConnectionSearchDynamicTools`); it arrives through the manifest's dynamic
+        // tools like any other, so nothing is appended here.
         SessionLifecycles {
             turn_agent: input.turn_agent,
             catalog: input.catalog,

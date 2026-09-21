@@ -15,16 +15,20 @@ use adam_tasks::workflow_tool_runs::{
     find_blocking_workflow_tool_run, is_inbox_tool_result_from_recorded_workflow_tool_run,
 };
 
+use adam_workflow::WorkflowCtx;
+
 use crate::child_session_runtime::ChildSessionRuntime;
 use crate::error::SessionResult;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::tools::workflow::owner_inbox::{
     workflow_tool_run_outcome_to_tool_result, workflow_tool_run_request_to_input_request_payload,
 };
+use crate::tools::workflow::workflow::resume_hook_step;
 
 /// Applies one message from a workflow tool run, returning the runtime action result the turn
 /// should accept when the run settled.
 pub async fn handle_workflow_tool_run_message(
+    ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunMessage,
@@ -55,7 +59,7 @@ pub async fn handle_workflow_tool_run_message(
             handle_workflow_tool_run_outcome(cursor, outcome).await
         }
         WorkflowToolRunMessage::Request(request) => {
-            handle_workflow_tool_run_request(cursor, children, request).await?;
+            handle_workflow_tool_run_request(ctx, cursor, children, request).await?;
             Ok(None)
         }
     }
@@ -87,14 +91,34 @@ async fn handle_workflow_tool_run_outcome(
 }
 
 async fn handle_workflow_tool_run_request(
+    ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<()> {
     match &message.request {
-        WorkflowToolRequest::Agent(_) | WorkflowToolRequest::Authorization { .. } => {
-            // Agent invocations and authorization events from a workflow body belong to the
-            // subagent tier: it owns the handle store the invocation is recorded in.
+        WorkflowToolRequest::Agent(_) => {
+            // Agent invocations from a workflow body belong to the subagent tier: it owns the
+            // handle store the invocation is recorded in.
+            Ok(())
+        }
+        WorkflowToolRequest::Authorization { event } => {
+            // `deliverWorkflowAuthorization`: the run's own sign-in events are re-emitted on the
+            // session stream, then acknowledged so the body can go on waiting for the callback.
+            // Agent events reuse their invocation reply channel; that is not an acknowledgement.
+            let transition = children
+                .proxy_subagent_authorization_event(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    event,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+            if event.child_session_id == message.from.run_id {
+                resume_hook_step(ctx, &message.reply_to, adam_protocol::JsonValue::Null)
+                    .await
+                    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+            }
             Ok(())
         }
         WorkflowToolRequest::Ask { .. }

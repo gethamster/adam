@@ -126,7 +126,10 @@ pub fn take_authorization_callbacks(
             },
         })
         .collect();
-    ctx.set_virtual_context(&PENDING_AUTHORIZATION_RESULT_KEY, results);
+    // Durable, as in eve's turn step (`ctx.set(PendingAuthorizationResultKey, ..)`): the step
+    // scope clears every virtual value before the harness runs, and the tool that parked for
+    // this callback consumes the result from inside that scope.
+    ctx.set(&PENDING_AUTHORIZATION_RESULT_KEY, results);
     let next = DurableSession {
         state: clear_pending_authorization(session.state.as_ref(), Some(&attempt_ids)),
         ..session.clone()

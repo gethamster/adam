@@ -25,6 +25,9 @@ use adam_workflow::WorkflowCtx;
 use futures::StreamExt;
 
 use crate::tools::registry::read_registered_workflow;
+use crate::tools::workflow::step_auth::{
+    SharedWorkflowBodyAuthorization, WorkflowBodyAuthorization,
+};
 use crate::tools::workflow::types::WorkflowToolRunInput;
 use crate::workflow_errors::normalize_serializable_error;
 
@@ -66,6 +69,15 @@ pub async fn execute_workflow_body(
             report_count: 0,
         };
     };
+    let authorization: SharedWorkflowBodyAuthorization = Arc::new(WorkflowBodyAuthorization::new(
+        ctx.clone(),
+        from.clone(),
+        input.owner.inbox.clone(),
+        abort.clone(),
+        &input.session,
+        &input.tool_name,
+        crate::workflow_callback_url::callback_base_url(),
+    ));
     let tool_ctx: Arc<dyn WorkflowToolContext> = Arc::new(WorkflowBodyContext {
         ctx: ctx.clone(),
         abort: abort.clone(),
@@ -80,13 +92,29 @@ pub async fn execute_workflow_body(
         },
         tool_name: input.tool_name.clone(),
         call_id: input.call_id.clone(),
+        authorization: authorization.clone(),
     });
     let body_input = input
         .execute_input
         .clone()
         .unwrap_or_else(|| JsonValue::Object(input.input.clone()));
     let mut report_count = 0;
-    let outcome = match execute(body_input, tool_ctx).await {
+    // `executeAuthorizedStep`: a body that ends in `ctx.require_auth` is re-run once the
+    // requester signed in, exactly as eve re-invokes the `"use step"` that raised it.
+    let executed = loop {
+        let attempt = execute(body_input.clone(), tool_ctx.clone()).await;
+        match attempt {
+            Err(ToolError::Authorization(error)) if !abort.is_cancelled() => {
+                match authorization.resolve_body_error(error).await {
+                    Ok(()) => continue,
+                    Err(error) => break Err(ToolError::Authorization(error)),
+                }
+            }
+            other => break other,
+        }
+    };
+    authorization.settle(executed.is_ok()).await;
+    let outcome = match executed {
         Ok(ToolOutcome::Value(output)) => WorkflowToolRunOutcome::Completed { output },
         Ok(ToolOutcome::Stream(mut stream)) => {
             let mut last: Option<JsonValue> = None;
@@ -161,6 +189,9 @@ struct WorkflowBodyContext {
     session: SessionInfo,
     tool_name: String,
     call_id: String,
+    /// Requester authorization (`ctx.get_token` / `ctx.require_auth`), resolved through the
+    /// owning session's stream rather than a live turn context.
+    authorization: SharedWorkflowBodyAuthorization,
 }
 
 impl WorkflowBodyContext {
@@ -199,25 +230,17 @@ impl ToolContext for WorkflowBodyContext {
     }
     fn get_token(
         &self,
-        _provider: ToolAuthProvider,
-        _options: Option<ToolAuthOptions>,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
     ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
-        Box::pin(async move {
-            Err(ConnectionAuthError::Other(
-                self.unavailable("getToken()", "resolve credentials in a step helper instead")
-                    .to_string(),
-            ))
-        })
+        Box::pin(async move { self.authorization.get_token(provider, options).await })
     }
     fn require_auth(
         &self,
-        _provider: ToolAuthProvider,
-        _options: Option<ToolAuthOptions>,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
     ) -> ToolError {
-        ToolError::Other(self.unavailable(
-            "requireAuth()",
-            "request authorization in a step helper instead",
-        ))
+        ToolError::Authorization(self.authorization.require_auth(provider, options))
     }
 }
 

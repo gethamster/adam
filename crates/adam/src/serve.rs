@@ -535,6 +535,13 @@ pub async fn build_deployment(
     };
 
     let bind_addr = resolve_bind_addr(options)?;
+    // The origin framework-owned callback URLs (interactive sign-in, workflow webhooks) are
+    // minted against: the configured public URL, else this process's own loopback origin.
+    adam_session::workflow_callback_url::install_deployment_origin(
+        public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr))),
+    );
     let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
     let mut host = HostConfig::new(
         source,
@@ -770,5 +777,17 @@ pub fn block_on<F: std::future::Future<Output = Result<(), BoxError>>>(future: F
             eprintln!("{error}");
             1
         }
+    }
+}
+
+/// The address a process can reach its own bound listener on: an unspecified bind address
+/// (`0.0.0.0` / `::`) is reachable on the loopback interface of the same family.
+fn loopback_origin(bind_addr: std::net::SocketAddr) -> String {
+    match bind_addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
+            format!("127.0.0.1:{}", bind_addr.port())
+        }
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => format!("[::1]:{}", bind_addr.port()),
+        _ => bind_addr.to_string(),
     }
 }

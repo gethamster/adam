@@ -23,8 +23,38 @@ pub fn parse_tool_input<T: serde::de::DeserializeOwned>(input: JsonValue) -> Res
 }
 
 /// Projects any error into a tool error.
-pub fn tool_error<E: Into<BoxError>>(error: E) -> ToolError {
-    ToolError::Other(error.into())
+pub fn tool_error<E: Into<BoxError> + 'static>(error: E) -> ToolError {
+    // An authored body typically returns `anyhow::Error`, and `ctx.require_auth(..)?` /
+    // `ctx.get_token(..).await?` travel through it. The typed error must survive the trip:
+    // `ToolError::Authorization` is what parks the turn for sign-in, and a stringified copy of
+    // it would fail the call instead. `anyhow::Error` boxes to its own opaque wrapper, so it is
+    // inspected before the generic conversion.
+    use adam_definitions::connection::ConnectionAuthError;
+    use std::any::{Any, TypeId};
+
+    if TypeId::of::<E>() == TypeId::of::<anyhow::Error>() {
+        let error: Box<dyn Any> = Box::new(error);
+        let error = *error
+            .downcast::<anyhow::Error>()
+            .expect("type id matched anyhow::Error");
+        let error = match error.downcast::<ToolError>() {
+            Ok(tool) => return tool,
+            Err(error) => error,
+        };
+        return match error.downcast::<ConnectionAuthError>() {
+            Ok(auth) => ToolError::Authorization(auth),
+            Err(error) => ToolError::Other(error.into()),
+        };
+    }
+    let boxed: BoxError = error.into();
+    let boxed = match boxed.downcast::<ToolError>() {
+        Ok(tool) => return *tool,
+        Err(boxed) => boxed,
+    };
+    match boxed.downcast::<ConnectionAuthError>() {
+        Ok(auth) => ToolError::Authorization(*auth),
+        Err(boxed) => ToolError::Other(boxed),
+    }
 }
 
 /// Wraps a serializable value as the tool outcome.

@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 adam-protocol.workspace = true
 adam-definitions.workspace = true
+anyhow.workspace = true
 adam-context.workspace = true
 adam-compiler.workspace = true
 adam-discover.workspace = true

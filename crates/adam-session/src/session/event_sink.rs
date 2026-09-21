@@ -101,12 +101,19 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 .write(encode_message_stream_event(&stamped))
                 .await
                 .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
-            if let Err(error) = extensions
+            // Lifecycle dispatch failures propagate exactly like eve's event sink (no catch
+            // around `dispatchDynamicModelEvent` and friends): a `session.started` model
+            // resolver that fails must surface as the turn's `MODEL_SELECTION_FAILED` with its
+            // own cause, not as a later "selection is required" from an empty context slot.
+            extensions
                 .observe(&ctx, &stamped, messages.as_deref())
                 .await
-            {
-                tracing::warn!(%error, "session event observer failed");
-            }
+                .map_err(|error| match error {
+                    crate::error::SessionError::Other(inner) => {
+                        adam_harness::HarnessError::from_box(inner)
+                    }
+                    other => adam_harness::HarnessError::message(other.to_string()),
+                })?;
             // Authored hook failures propagate (eve's `hook-lifecycle.ts`): the harness turns a
             // `turn.started` / `step.started` failure into the recoverable boundary-hook cascade
             // and any other failure into the turn's own error path.

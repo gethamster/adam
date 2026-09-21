@@ -6,7 +6,11 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+adam-client.workspace = true
 adam-evals.workspace = true
+adam-protocol.workspace = true
+serde_json.workspace = true
+url.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
