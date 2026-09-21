@@ -1,0 +1,60 @@
+{
+  "extensions": [
+    {
+      "toolCalls": [
+        { "name": "toolkit__toolkit_lookup", "input": { "account": "acme" } }
+      ]
+    },
+    { "text": "Reported." },
+
+    {
+      "toolCalls": [{ "name": "toolkit__toolkit_forecast", "input": {} }]
+    },
+    { "text": "Reported the token." },
+
+    {
+      "toolCalls": [
+        { "name": "load_skill", "input": { "skill": "toolkit__incident" } }
+      ]
+    },
+    { "text": "toolkit-incident-dynamic-ok-7T2X" },
+
+    { "text": "gizmo-instructions-ok-7K2M javascript-instructions-ok-9P4R" },
+
+    {
+      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }]
+    },
+    { "text": "Reported the payload." },
+
+    {
+      "toolCalls": [{ "name": "javascript__js_ping", "input": {} }]
+    },
+    { "text": "js-only-extension-dist-ok-4N7Q" },
+
+    {
+      "toolCalls": [{ "name": "local_ping", "input": {} }]
+    },
+    {
+      "toolCalls": [
+        { "name": "gizmo__gizmo_search", "input": { "query": "eve" } }
+      ]
+    },
+    { "text": "Reported both outputs." },
+
+    {
+      "toolCalls": [{ "name": "toolkit__toolkit_ping", "input": {} }]
+    },
+    { "text": "Reported." },
+
+    {
+      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }]
+    },
+    {
+      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }]
+    },
+    {
+      "toolCalls": [{ "name": "gizmo__gizmo_budget", "input": {} }]
+    },
+    { "text": "Reported each count." }
+  ]
+}

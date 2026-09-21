@@ -1,0 +1,22 @@
+{
+  "dist-extensions": [
+    {
+      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }]
+    },
+    { "text": "Reported the payload." },
+
+    {
+      "toolCalls": [
+        { "name": "gadget__gadget_echo", "input": { "message": "eve" } }
+      ]
+    },
+    { "text": "Reported the output." },
+
+    {
+      "toolCalls": [
+        { "name": "gizmo__gizmo_search", "input": { "query": "eve" } }
+      ]
+    },
+    { "text": "Reported the output." }
+  ]
+}

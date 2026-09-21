@@ -1,0 +1,10 @@
+{
+  "fixture-tasks-auth-snapshot-worker": [
+    { "toolCalls": [{ "name": "snapshot_whoami", "input": {} }] },
+    { "text": "AUTH-SNAPSHOT-WORKER-DONE" }
+  ],
+  "fixture-tasks-hang-worker": [
+    { "toolCalls": [{ "name": "hold", "input": { "durationMs": 45000 } }] },
+    { "text": "HANG-WORKER-COMPLETE" }
+  ]
+}
