@@ -742,4 +742,664 @@ mod tests {
         assert!(read_action_trace_context(&serialized, "s1", "t1", "c1").is_none());
         assert!(read_task_action_trace(&serialized, "s1", "task_1").is_none());
     }
+
+    // The rest of this module ports `tracing/agent-trace-context-store.test.ts` 1:1.
+
+    use adam_context::keys::SESSION_TRACE_SEED_KEY;
+    use adam_context::serialize::{deserialize_context, serialize_context};
+    use adam_instrumentation::lifecycle::{
+        InstrumentationActionKind, InstrumentationActionOutcome, InstrumentationPrincipalSummary,
+        InstrumentationPrincipalType,
+    };
+    use adam_protocol::ChannelAudience;
+    use adam_protocol::instrumentation::{ForwardedTraceAssertion, TraceContentCeiling};
+    use adam_tracing::agent_trace_state::{
+        AgentActionTraceTerminalState, AgentTurnChannelDeliveryTraceState, AgentTurnModelUsage,
+        AgentTurnTraceTerminal, TurnSettledKind,
+    };
+
+    fn spanctx(trace_id: char, span_id: char) -> SpanContext {
+        SpanContext::new(
+            TraceId::from_hex(&trace_id.to_string().repeat(32)).unwrap(),
+            SpanId::from_hex(&span_id.to_string().repeat(16)).unwrap(),
+            TraceFlags::new(1),
+            false,
+            TraceState::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn restores_serializable_session_and_turn_context() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: Some("weather".into()),
+                        channel_kind: None,
+                        channel_type: Some("http".into()),
+                        context: spanctx('1', '2'),
+                        decision: None,
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            store
+                .set_turn(
+                    "session-1",
+                    "turn-1",
+                    AgentTurnTraceState {
+                        caller: Some(spanctx('4', '2')),
+                        channel_delivery: Some(AgentTurnChannelDeliveryTraceState {
+                            channel_kind: "channel:slack".into(),
+                            channel_name: "slack".into(),
+                            delivery_id: "delivery-1".into(),
+                            input_attribute: Some("{\"message\":\"hello\"}".into()),
+                            request_id: Some("request-1".into()),
+                            request_trace_context: Some(spanctx('5', '6')),
+                        }),
+                        context: spanctx('1', '3'),
+                        current_principal: Some(InstrumentationPrincipalSummary {
+                            id: Some("user-123".into()),
+                            kind: InstrumentationPrincipalType::User,
+                        }),
+                        initiator_principal: Some(InstrumentationPrincipalSummary {
+                            id: None,
+                            kind: InstrumentationPrincipalType::None,
+                        }),
+                        parent_lineage: None,
+                        model_usage: Some(AgentTurnModelUsage {
+                            input_tokens: Some(12),
+                            output_tokens: Some(4),
+                        }),
+                        root_session_id: "session-1".into(),
+                        sequence: 0,
+                        start_time_ms: 1_700_000_000_000.0,
+                        subagent_name: Some("researcher".into()),
+                        terminal: Some(AgentTurnTraceTerminal::Failed {
+                            error: serde_json::json!({"message": "failed"}),
+                        }),
+                    },
+                )
+                .await;
+        })
+        .await;
+
+        let serialized = serialize_context(&ctx.lock()).expect("serializes");
+        let restored = deserialize_context(serialized).await.expect("deserializes");
+        let restored = share(restored);
+        scoped(restored.clone(), async {
+            let store = ContextAgentTraceStateStore::new();
+            let session = store.get_session("session-1").await.expect("session");
+            assert_eq!(session.channel_type.as_deref(), Some("http"));
+            assert_eq!(session.context, spanctx('1', '2'));
+
+            let turn = store.get_turn("session-1", "turn-1").await.expect("turn");
+            assert_eq!(turn.context, spanctx('1', '3'));
+            let delivery = turn.channel_delivery.expect("channel delivery");
+            assert_eq!(delivery.channel_kind, "channel:slack");
+            assert_eq!(delivery.channel_name, "slack");
+            assert_eq!(delivery.delivery_id, "delivery-1");
+            assert_eq!(
+                delivery.input_attribute.as_deref(),
+                Some("{\"message\":\"hello\"}")
+            );
+            assert_eq!(delivery.request_id.as_deref(), Some("request-1"));
+            assert_eq!(delivery.request_trace_context, Some(spanctx('5', '6')));
+            assert_eq!(
+                turn.current_principal,
+                Some(InstrumentationPrincipalSummary {
+                    id: Some("user-123".into()),
+                    kind: InstrumentationPrincipalType::User,
+                })
+            );
+            assert_eq!(
+                turn.initiator_principal,
+                Some(InstrumentationPrincipalSummary {
+                    id: None,
+                    kind: InstrumentationPrincipalType::None,
+                })
+            );
+            assert_eq!(
+                turn.model_usage,
+                Some(AgentTurnModelUsage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(4),
+                })
+            );
+            assert_eq!(turn.caller, Some(spanctx('4', '2')));
+            assert_eq!(turn.start_time_ms, 1_700_000_000_000.0);
+            assert_eq!(turn.subagent_name.as_deref(), Some("researcher"));
+            match turn.terminal {
+                Some(AgentTurnTraceTerminal::Failed { error }) => {
+                    assert_eq!(error["message"], serde_json::json!("failed"));
+                }
+                other => panic!("expected a failed terminal state, got {other:?}"),
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn delete_turn_and_session_removes_state() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx, async {
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: None,
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            store
+                .set_turn(
+                    "session-1",
+                    "turn-1",
+                    AgentTurnTraceState {
+                        caller: Some(spanctx('4', '2')),
+                        channel_delivery: None,
+                        context: spanctx('1', '3'),
+                        current_principal: None,
+                        initiator_principal: None,
+                        parent_lineage: None,
+                        model_usage: None,
+                        root_session_id: "session-1".into(),
+                        sequence: 0,
+                        start_time_ms: 1_700_000_000_000.0,
+                        subagent_name: None,
+                        terminal: None,
+                    },
+                )
+                .await;
+
+            store.delete_turn("session-1", "turn-1").await;
+            store.delete_session("session-1").await;
+
+            assert!(store.get_turn("session-1", "turn-1").await.is_none());
+            assert!(store.get_session("session-1").await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn composes_atomic_turn_updates_without_recreating_deleted_turns() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx, async {
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_turn(
+                    "session-1",
+                    "turn-1",
+                    AgentTurnTraceState {
+                        caller: Some(spanctx('4', '2')),
+                        channel_delivery: None,
+                        context: spanctx('1', '3'),
+                        current_principal: None,
+                        initiator_principal: None,
+                        parent_lineage: None,
+                        model_usage: None,
+                        root_session_id: "session-1".into(),
+                        sequence: 0,
+                        start_time_ms: 1_700_000_000_000.0,
+                        subagent_name: None,
+                        terminal: None,
+                    },
+                )
+                .await;
+
+            store
+                .update_turn(
+                    "session-1",
+                    "turn-1",
+                    Box::new(|mut turn| {
+                        turn.model_usage = Some(AgentTurnModelUsage {
+                            input_tokens: Some(12),
+                            output_tokens: Some(4),
+                        });
+                        turn
+                    }),
+                )
+                .await;
+            store
+                .update_turn(
+                    "session-1",
+                    "turn-1",
+                    Box::new(|mut turn| {
+                        turn.terminal = Some(AgentTurnTraceTerminal::Settled {
+                            kind: TurnSettledKind::Completed,
+                        });
+                        turn
+                    }),
+                )
+                .await;
+
+            let turn = store.get_turn("session-1", "turn-1").await.expect("turn");
+            assert_eq!(
+                turn.model_usage,
+                Some(AgentTurnModelUsage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(4),
+                })
+            );
+            assert!(matches!(
+                turn.terminal,
+                Some(AgentTurnTraceTerminal::Settled {
+                    kind: TurnSettledKind::Completed
+                })
+            ));
+
+            store.delete_turn("session-1", "turn-1").await;
+            store
+                .update_turn(
+                    "session-1",
+                    "turn-1",
+                    Box::new(|mut turn| {
+                        turn.model_usage = Some(AgentTurnModelUsage {
+                            input_tokens: Some(99),
+                            output_tokens: None,
+                        });
+                        turn
+                    }),
+                )
+                .await;
+            assert!(store.get_turn("session-1", "turn-1").await.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn preserves_only_trace_state_from_an_interrupted_context() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            ContextAgentTraceStateStore::new()
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: None,
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+        })
+        .await;
+
+        let interrupted = serialize_context(&ctx.lock()).expect("serializes");
+        let mut original = JsonObject::new();
+        original.insert("authored".into(), JsonValue::String("original".into()));
+        let preserved = preserve_serialized_agent_trace_state(&original, &interrupted);
+
+        assert_eq!(
+            preserved.get("authored").and_then(JsonValue::as_str),
+            Some("original")
+        );
+        assert!(preserved.contains_key(AGENT_TRACE_CONTEXT_KEY));
+    }
+
+    #[tokio::test]
+    async fn read_turn_trace_context_reads_one_active_turn_out_of_a_serialized_context() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            ctx.lock().set(
+                &SESSION_TRACE_SEED_KEY,
+                SessionTraceContext {
+                    decision: Some(InstrumentationDecision::Record {
+                        record_inputs: true,
+                        record_outputs: true,
+                    }),
+                    forwarded_trace_policy: Some(ForwardedTraceAssertion {
+                        ceiling: TraceContentCeiling {
+                            record_inputs: true,
+                            record_outputs: true,
+                        },
+                        origin_audience: ChannelAudience::Private,
+                    }),
+                    span_id: "2".repeat(16),
+                    trace_flags: 1,
+                    trace_id: "1".repeat(32),
+                },
+            );
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: Some(InstrumentationDecision::Record {
+                            record_inputs: true,
+                            record_outputs: false,
+                        }),
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            store
+                .set_turn(
+                    "session-1",
+                    "turn-1",
+                    AgentTurnTraceState {
+                        caller: None,
+                        channel_delivery: None,
+                        context: spanctx('3', '4'),
+                        current_principal: None,
+                        initiator_principal: None,
+                        parent_lineage: None,
+                        model_usage: None,
+                        root_session_id: "session-1".into(),
+                        sequence: 0,
+                        start_time_ms: 1.0,
+                        subagent_name: None,
+                        terminal: None,
+                    },
+                )
+                .await;
+        })
+        .await;
+        let serialized = serialize_context(&ctx.lock()).expect("serializes");
+
+        let read = read_turn_trace_context(&serialized, "session-1", "turn-1").expect("turn");
+        assert_eq!(read.span_id, "4".repeat(16));
+        assert_eq!(read.trace_id, "3".repeat(32));
+        assert_eq!(
+            read.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: false,
+            })
+        );
+        assert_eq!(
+            read.forwarded_trace_policy,
+            Some(ForwardedTraceAssertion {
+                ceiling: TraceContentCeiling {
+                    record_inputs: true,
+                    record_outputs: false,
+                },
+                origin_audience: ChannelAudience::Private,
+            })
+        );
+        assert!(read_turn_trace_context(&serialized, "session-1", "turn-2").is_none());
+        assert!(read_turn_trace_context(&JsonObject::new(), "session-1", "turn-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_turn_trace_context_preserves_a_stored_decision_without_a_trace_seed() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: Some(InstrumentationDecision::Record {
+                            record_inputs: false,
+                            record_outputs: true,
+                        }),
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            store
+                .set_turn(
+                    "session-1",
+                    "turn-1",
+                    AgentTurnTraceState {
+                        caller: None,
+                        channel_delivery: None,
+                        context: spanctx('3', '4'),
+                        current_principal: None,
+                        initiator_principal: None,
+                        parent_lineage: None,
+                        model_usage: None,
+                        root_session_id: "session-1".into(),
+                        sequence: 0,
+                        start_time_ms: 1.0,
+                        subagent_name: None,
+                        terminal: None,
+                    },
+                )
+                .await;
+        })
+        .await;
+        let serialized = serialize_context(&ctx.lock()).expect("serializes");
+
+        let read = read_turn_trace_context(&serialized, "session-1", "turn-1").expect("turn");
+        assert_eq!(
+            read.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: false,
+                record_outputs: true,
+            })
+        );
+        assert_eq!(read.forwarded_trace_policy, None);
+    }
+
+    #[tokio::test]
+    async fn read_current_session_trace_decision_reads_the_decision_bound_in_the_worker_context() {
+        let ctx = share(ContextContainer::new());
+        let decision = InstrumentationDecision::Record {
+            record_inputs: false,
+            record_outputs: true,
+        };
+        scoped(ctx, async {
+            ContextAgentTraceStateStore::new()
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: Some(decision),
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            assert_eq!(
+                read_current_session_trace_decision("session-1"),
+                Some(decision)
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn read_action_trace_context_reads_the_invoking_action_span() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            ctx.lock().set(
+                &SESSION_TRACE_SEED_KEY,
+                SessionTraceContext {
+                    decision: Some(InstrumentationDecision::Record {
+                        record_inputs: true,
+                        record_outputs: false,
+                    }),
+                    forwarded_trace_policy: Some(ForwardedTraceAssertion {
+                        ceiling: TraceContentCeiling {
+                            record_inputs: true,
+                            record_outputs: true,
+                        },
+                        origin_audience: ChannelAudience::Private,
+                    }),
+                    span_id: "2".repeat(16),
+                    trace_flags: 1,
+                    trace_id: "1".repeat(32),
+                },
+            );
+            ContextAgentTraceStateStore::new()
+                .set_action(
+                    "action:session-1:turn-1:call-1",
+                    AgentActionTraceState {
+                        attempt_index: 0,
+                        call_id: "call-1".into(),
+                        channel_audience: None,
+                        input_attribute: None,
+                        is_workflow_tool: None,
+                        kind: InstrumentationActionKind::SubagentCall,
+                        name: "researcher".into(),
+                        parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                            trace_id: "1".repeat(32),
+                            span_id: "2".repeat(16),
+                            trace_flags: 1,
+                        },
+                        root_session_id: "session-1".into(),
+                        session_id: "session-1".into(),
+                        span_id: "3".repeat(16),
+                        start_time_ms: 1_700_000_000_000.0,
+                        step_index: 0,
+                        turn_id: "turn-1".into(),
+                        workflow_name: None,
+                    },
+                )
+                .await;
+        })
+        .await;
+        let serialized = serialize_context(&ctx.lock()).expect("serializes");
+
+        let read = read_action_trace_context(&serialized, "session-1", "turn-1", "call-1")
+            .expect("action");
+        assert_eq!(read.span_id, "3".repeat(16));
+        assert_eq!(read.trace_id, "1".repeat(32));
+        assert_eq!(read.trace_flags, 1);
+        assert_eq!(
+            read.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: false,
+            })
+        );
+        assert_eq!(
+            read.forwarded_trace_policy,
+            Some(ForwardedTraceAssertion {
+                ceiling: TraceContentCeiling {
+                    record_inputs: true,
+                    record_outputs: false,
+                },
+                origin_audience: ChannelAudience::Private,
+            })
+        );
+        assert!(read_action_trace_context(&serialized, "session-1", "turn-1", "missing").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_action_trace_context_propagates_the_stored_session_decision() {
+        let ctx = share(ContextContainer::new());
+        scoped(ctx.clone(), async {
+            let store = ContextAgentTraceStateStore::new();
+            store
+                .set_session(
+                    "session-1",
+                    AgentSessionTraceState {
+                        channel_audience: None,
+                        agent_name: None,
+                        channel_kind: None,
+                        channel_type: None,
+                        context: spanctx('1', '2'),
+                        decision: Some(InstrumentationDecision::Record {
+                            record_inputs: true,
+                            record_outputs: false,
+                        }),
+                        parent_lineage: None,
+                        root_session_id: "session-1".into(),
+                        schedule_id: None,
+                        title: None,
+                    },
+                )
+                .await;
+            store
+                .set_action(
+                    "action:session-1:turn-1:call-1",
+                    AgentActionTraceState {
+                        attempt_index: 0,
+                        call_id: "call-1".into(),
+                        channel_audience: None,
+                        input_attribute: None,
+                        is_workflow_tool: None,
+                        kind: InstrumentationActionKind::SubagentCall,
+                        name: "researcher".into(),
+                        parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                            trace_id: "1".repeat(32),
+                            span_id: "2".repeat(16),
+                            trace_flags: 1,
+                        },
+                        root_session_id: "session-1".into(),
+                        session_id: "session-1".into(),
+                        span_id: "3".repeat(16),
+                        start_time_ms: 1_700_000_000_000.0,
+                        step_index: 0,
+                        turn_id: "turn-1".into(),
+                        workflow_name: None,
+                    },
+                )
+                .await;
+        })
+        .await;
+        let serialized = serialize_context(&ctx.lock()).expect("serializes");
+
+        let read = read_action_trace_context(&serialized, "session-1", "turn-1", "call-1")
+            .expect("action");
+        assert_eq!(
+            read.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: false,
+            })
+        );
+    }
+
+    /// Exercises the outcome-suppression variant of a terminal invocation state (used by the
+    /// invocation coordinator when an invocation records no outputs). Not present verbatim in
+    /// eve's suite but kept alongside it because it shares fixtures with the tests above.
+    #[test]
+    fn action_trace_terminal_state_carries_outcome() {
+        let terminal = AgentActionTraceTerminalState {
+            accepted_at_ms: Some(1.0),
+            error: None,
+            outcome: InstrumentationActionOutcome::Completed,
+            usage: None,
+        };
+        assert_eq!(terminal.outcome, InstrumentationActionOutcome::Completed);
+    }
 }

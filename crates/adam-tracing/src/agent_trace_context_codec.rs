@@ -547,6 +547,68 @@ mod tests {
         assert!(state.sessions.is_empty());
     }
 
+    /// Ported from eve's `it.each(...)("restores bounded principal summaries from $input", ...)`.
+    #[test]
+    fn restores_bounded_principal_summaries() {
+        use adam_instrumentation::lifecycle::INSTRUMENTATION_PRINCIPAL_TYPES;
+
+        for kind_str in INSTRUMENTATION_PRINCIPAL_TYPES {
+            let kind: InstrumentationPrincipalType =
+                serde_json::from_value(Value::String(kind_str.to_string())).unwrap();
+            let input = serde_json::json!({"type": kind_str, "id": "user-123"});
+            let expected = Some(InstrumentationPrincipalSummary {
+                id: (kind_str != "none").then(|| "user-123".to_string()),
+                kind,
+            });
+            assert_principal_round_trip(&input, expected);
+        }
+
+        // Unrecognized principal type: dropped entirely.
+        assert_principal_round_trip(
+            &serde_json::json!({"type": "unrecognized", "id": "user-123"}),
+            None,
+        );
+
+        // Out-of-bounds ids collapse to a bare `{type}` summary.
+        let long_id = "x".repeat(1025);
+        let long_emoji_id = "\u{1f600}".repeat(257);
+        for id in [
+            Value::Null,
+            Value::String(String::new()),
+            Value::String(long_id),
+            Value::String(long_emoji_id),
+        ] {
+            let input = serde_json::json!({"type": "user", "id": id});
+            assert_principal_round_trip(
+                &input,
+                Some(InstrumentationPrincipalSummary {
+                    id: None,
+                    kind: InstrumentationPrincipalType::User,
+                }),
+            );
+        }
+    }
+
+    fn assert_principal_round_trip(
+        input: &Value,
+        expected: Option<InstrumentationPrincipalSummary>,
+    ) {
+        let json = serde_json::json!({
+            "turns": {
+                "turn": {
+                    "context": {"spanId": "2".repeat(16), "traceFlags": 1, "traceId": "1".repeat(32)},
+                    "currentPrincipal": input,
+                    "initiatorPrincipal": input,
+                    "startTimeMs": 1,
+                },
+            },
+        });
+        let state = deserialize_agent_trace_context_state(&json);
+        let turn = state.turns.get("turn").expect("turn present");
+        assert_eq!(turn.current_principal, expected);
+        assert_eq!(turn.initiator_principal, expected);
+    }
+
     #[test]
     fn invocation_terminal_error_is_dropped_unless_record_outputs() {
         let action = AgentInvocationTraceState {
