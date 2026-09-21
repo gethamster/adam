@@ -69,6 +69,7 @@ pub async fn admit_session_inbox_payload(
                         input.cursor.serialized_context(),
                         input.cursor.session_state(),
                         &payload,
+                        None,
                     )
                     .await?;
                 input.cursor.apply(&transition).await?;

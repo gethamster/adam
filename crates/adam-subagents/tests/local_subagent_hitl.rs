@@ -503,7 +503,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
     let parent_state = parent_session_state();
     let parent_ctx = parent_context(&parent_run_id);
     let transition = children
-        .proxy_subagent_input_request(&parent_ctx, &parent_state, &payload)
+        .proxy_subagent_input_request(&parent_ctx, &parent_state, &payload, None)
         .await
         .expect("proxy the child's batch onto the parent stream");
     let parent_state = transition

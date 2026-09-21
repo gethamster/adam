@@ -17,7 +17,9 @@ use adam_harness::handles::query::{
     is_inbox_subagent_result_from_running_handle, read_agent_handles,
 };
 use adam_harness::handles::store::{AgentAddress, AgentHandle};
-use adam_harness::proxy_input_requests::{ProxyInputRequest, retire_proxy_input_requests};
+use adam_harness::proxy_input_requests::{
+    AnswerHookRoute, ProxyInputRequest, retire_proxy_input_requests,
+};
 use adam_harness::types::{HarnessSession, SessionStateMap};
 use adam_protocol::{
     CancelCommand, DeliverHookPayload, DeliverPayload, HookPayload, JsonObject, JsonValue,
@@ -127,8 +129,25 @@ impl SubagentChildRuntime {
         route_token: &str,
         child_response_url: Option<&str>,
         task_id: Option<&str>,
+        answer_hook: Option<&AnswerHookRoute>,
         responses: Vec<adam_protocol::InputResponse>,
     ) -> Result<(), String> {
+        // A workflow tool body's own `ctx.ask()` hook is resumed directly with the bare answer,
+        // not routed through a session inbox (`resumeWorkflowToolRunAnswers`).
+        if answer_hook.is_some() && child_response_url.is_none() && task_id.is_none() {
+            for response in &responses {
+                let answer = serde_json::json!({
+                    "optionId": response.option_id,
+                    "text": response.text,
+                });
+                self.engine()
+                    .resume_hook(route_token, answer)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
+
         // A remote task child answers through its parent-derived capability URL.
         if let Some(url) = child_response_url {
             let body = match task_id {
@@ -300,6 +319,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                             &bucket.child_continuation_token,
                             bucket.child_response_url.as_deref(),
                             bucket.task_id.as_deref(),
+                            bucket.answer_hook.as_ref(),
                             bucket.payload,
                         )
                         .await
@@ -554,12 +574,14 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         payload: &'a SubagentInputRequestHookPayload,
+        answer_hook: Option<&'a AnswerHookRoute>,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         Box::pin(async move {
             self.proxy_event(
                 serialized_context,
                 session_state,
                 HookPayload::SubagentInputRequest(payload.clone()),
+                answer_hook,
             )
             .await
         })
@@ -576,6 +598,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 serialized_context,
                 session_state,
                 HookPayload::SubagentAuthorizationEvent(payload.clone()),
+                None,
             )
             .await
         })
@@ -630,6 +653,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 serialized_context,
                 session_state,
                 HookPayload::SubagentAuthorizationEvent(delivery.hook_payload.clone()),
+                None,
             )
             .await
         })
@@ -863,6 +887,7 @@ impl SubagentChildRuntime {
         serialized_context: &JsonObject,
         session_state: &DurableSessionState,
         payload: HookPayload,
+        answer_hook: Option<&AnswerHookRoute>,
     ) -> SessionResult<SessionStateTransition> {
         let container = deserialize_context(serialized_context.clone())
             .await
@@ -874,7 +899,7 @@ impl SubagentChildRuntime {
             session_state,
             writable,
             &payload,
-            None,
+            answer_hook,
             None,
             true,
         )

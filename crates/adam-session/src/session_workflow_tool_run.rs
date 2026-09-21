@@ -500,11 +500,20 @@ async fn handle_workflow_tool_run_request(
         | WorkflowToolRequest::Input(_)
         | WorkflowToolRequest::InputBatch { .. } => {
             let payload = workflow_tool_run_request_to_input_request_payload(message)?;
+            // A bare `ctx.ask()` hook (no request coordinates) is answered by resuming its own
+            // reply hook directly rather than routing through a descendant session's inbox
+            // (`session-workflow-tool-run.ts`'s `answerHook` branch of `runProxySubagentEventStep`).
+            let answer_hook = message.request_coordinates.is_none().then(|| {
+                adam_harness::proxy_input_requests::AnswerHookRoute {
+                    run_id: message.from.run_id.clone(),
+                }
+            });
             let transition = children
                 .proxy_subagent_input_request(
                     cursor.serialized_context(),
                     cursor.session_state(),
                     &payload,
+                    answer_hook.as_ref(),
                 )
                 .await?;
             cursor.apply(&transition).await?;

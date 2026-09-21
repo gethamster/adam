@@ -1,18 +1,111 @@
+use adam_client::types::SendTurnOptions;
+use adam_evals::r#match::{EventMatch, InputRequestMatchOptions};
+use adam_evals::{EvalAssertions, InputResponse, ToolCallMatchOptions, ValueMatcher};
+
 /// `confirm_deploy` (`agent/tools/confirm_deploy.rs`, a `#[adam::workflow_tool(streaming)]` body)
-/// calls `ctx.ask` mid-stream, which hits the exact same reply-hook resolution gap
-/// `escalate-deploy.deadline.eval.rs` documents and reproduces for `escalate_deploy`'s own
-/// `ctx.ask`: answering the parked `input.requested` question through the standard top-level
-/// `EvalSession::respond` does not resolve the awaited hook (the session's one pending input
-/// request keeps the identical `request_id` before and after `respond()`), so the body never
-/// resumes past `yield Ok("awaiting approval")` and no `WORKFLOW-CONFIRM-RESULT` is ever produced.
-/// The gap lives in `crates/adam-session/src/tools/workflow/body.rs` (and its counterpart in
-/// `workflow.rs`), both of which this task is forbidden from editing (owned concurrently by
-/// another agent).
+/// reports progress, calls `ctx.ask` mid-stream, then settles the call once the human answers
+/// (eve's `confirm-deploy.hitl.eval.ts`).
 #[adam::eval(
     description: "A workflow tool reports progress around a human question, then settles the call in order."
 )]
 async fn confirm_deploy_hitl(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "ctx.ask()'s answer never reaches the parked workflow-tool hook through the standard top-level respond() route -- the same gap escalate-deploy.deadline.eval.rs reproduces and documents in detail for escalate_deploy's own ctx.ask (confirmed here too: the session's pending input request keeps the identical request_id before and after respond()). The reply-hook resolution for a workflow tool body's ctx.ask lives in crates/adam-session/src/tools/workflow/body.rs (and its counterpart in workflow.rs), both of which this task is forbidden from editing (owned concurrently by another agent). Unrelated to the now-fixed register_workflow_tools boot-registration gap this eval used to cite.",
-    ))
+    let parked = t.send_text("WORKFLOW-CONFIRM-START").await?;
+    let session = parked.session.clone();
+    session.require_input_request(InputRequestMatchOptions {
+        display: Some(ValueMatcher::from("confirmation")),
+        option_ids: Some(ValueMatcher::Array(vec![
+            ValueMatcher::from("approve"),
+            ValueMatcher::from("cancel"),
+        ])),
+        tool_name: Some("confirm_deploy".to_string()),
+        ..Default::default()
+    })?;
+    parked.event(
+        EventMatch::new("action.partial")
+            .count(adam_evals::r#match::CountMatcher::predicate(|count| count >= 1))
+            .data(ValueMatcher::object([(
+                "result",
+                ValueMatcher::object([
+                    ("toolName", ValueMatcher::from("confirm_deploy")),
+                    ("output", ValueMatcher::from("awaiting approval")),
+                ]),
+            )])),
+    );
+    parked.called_tool(
+        "confirm_deploy",
+        ToolCallMatchOptions::default()
+            .status(adam_evals::types::ActionStatus::Pending)
+            .count(1),
+    );
+
+    let request = session.require_input_request(InputRequestMatchOptions {
+        tool_name: Some("confirm_deploy".to_string()),
+        ..Default::default()
+    })?;
+    let mut approved = session
+        .respond(
+            vec![InputResponse {
+                option_id: Some("approve".to_string()),
+                request_id: request.request_id.clone(),
+                text: None,
+            }],
+            SendTurnOptions::default(),
+        )
+        .await?;
+    approved.expect_ok()?;
+    // `confirm_deploy` settles off the run its `ctx.ask()` hook resumed, which lands on the
+    // session as a further, separate delivery once the background worker drives that run
+    // forward; poll a few more turns until its `action.result` shows up.
+    for _ in 0..5 {
+        let has_result = approved
+            .events
+            .iter()
+            .any(|event| event.body.event_type() == "action.result");
+        if has_result {
+            break;
+        }
+        let index = session.client_state().stream_index;
+        approved = session.watch_turn(Some(index))?.result().await?;
+    }
+    approved.event(
+        EventMatch::new("action.result")
+            .count(1)
+            .data(ValueMatcher::object([(
+                "result",
+                ValueMatcher::object([
+                    ("kind", ValueMatcher::from("tool-result")),
+                    ("toolName", ValueMatcher::from("confirm_deploy")),
+                    (
+                        "output",
+                        ValueMatcher::object([(
+                            "approved",
+                            ValueMatcher::from(adam_protocol::JsonValue::Bool(true)),
+                        )]),
+                    ),
+                ]),
+            )])),
+    );
+    approved.events_satisfy(
+        "progress arrives before the final workflow result",
+        |events| {
+            let progress = events.iter().position(|event| {
+                matches!(
+                    &event.body,
+                    adam_protocol::message::StreamEventBody::ActionPartial(data)
+                        if data.result.output == adam_protocol::JsonValue::String("approval received".into())
+                )
+            });
+            let result = events.iter().position(|event| {
+                matches!(
+                    &event.body,
+                    adam_protocol::message::StreamEventBody::ActionResult(data)
+                        if matches!(&data.result, adam_protocol::RuntimeActionResult::ToolResult(result) if result.tool_name == "confirm_deploy")
+                )
+            });
+            matches!((progress, result), (Some(progress), Some(result)) if result > progress)
+        },
+    );
+    approved.message_includes("WORKFLOW-CONFIRM-RESULT");
+    t.no_failed_actions();
+    Ok(())
 }

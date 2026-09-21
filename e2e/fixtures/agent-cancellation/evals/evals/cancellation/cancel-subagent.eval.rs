@@ -21,10 +21,16 @@ const RECOVERY_RESULT: &str = "CANCELLED-SUBAGENT-RECOVERED";
 async fn cancel_subagent(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     if std::env::var_os("ADAM_E2E_RUN_PENDING").is_none() {
         return Err(t.skip(
-            "the workflow program runtime is now implemented (crates/adam-workflow-program) and this \
-             body exercises it, but the child-HITL proxy/resume path (adam-session child runtime + \
-             adam-subagents) leaves the parent parked on unanswered input requests after the answer \
-             is delivered, so the run does not settle. Set ADAM_E2E_RUN_PENDING=1 to run it anyway.",
+            "this eval does not exercise the child-HITL proxy/resume path (that gap is fixed: \
+             confirm-deploy.hitl and escalate-deploy.deadline in agent-workflow-tools are green, \
+             and the answerHook plumbing they needed lives in adam-session/adam-subagents). It \
+             reproduces live and completes (no hang) but fails on a distinct bug: after \
+             `parent.cancel()` cascades to the local sleeper subagent, the agent handle store still \
+             reports the handle as `availability=\"busy\"`/`taskStatus=\"working\"` instead of \
+             `(cancelled)`, so both the `[Agents]` listing check and the later recovery attempt \
+             (`ctx.agent` with the same agentId) fail with `AGENT_BUSY` instead of resuming. That is \
+             a cancellation/agent-handle-store bookkeeping gap, not the input-response routing this \
+             task fixed. Set ADAM_E2E_RUN_PENDING=1 to run it anyway.",
         ));
     }
     let session = t.session(Default::default()).await?;

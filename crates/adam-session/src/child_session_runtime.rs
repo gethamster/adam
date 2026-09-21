@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use adam_context::{ContextContainer, context_key};
 use adam_definitions::BoxFuture;
+use adam_harness::proxy_input_requests::AnswerHookRoute;
 use adam_harness::types::SettledTurn;
 use adam_protocol::{
     DeliverHookPayload, JsonObject, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
@@ -172,11 +173,18 @@ pub trait ChildSessionRuntime: Send + Sync {
     }
 
     /// Proxies a child's input request onto the parent stream (`subagents/event-proxy-step.ts`).
+    ///
+    /// `answer_hook` marks a workflow tool body's own `ctx.ask()` request: a bare durable hook
+    /// the run created for one answer, not a descendant session's inbox
+    /// (`session-workflow-tool-run.ts`: `message.requestCoordinates === undefined ? {answerHook:
+    /// {runId: message.from.runId}} : undefined`). Routing stamps it onto the recorded proxy
+    /// entries so the eventual answer resumes that hook directly instead of a session inbox.
     fn proxy_subagent_input_request<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,
         _session_state: &'a DurableSessionState,
         _payload: &'a SubagentInputRequestHookPayload,
+        _answer_hook: Option<&'a AnswerHookRoute>,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }

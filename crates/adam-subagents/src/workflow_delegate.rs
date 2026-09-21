@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use adam_definitions::BoxFuture;
 use adam_definitions::tool::{AgentInput, ToolError, ToolInputRequest, ToolInputResponse};
-use adam_protocol::{InternalAgentInput, JsonValue, RequestCoordinates, WorkflowToolRequest};
+use adam_protocol::{InternalAgentInput, JsonValue, WorkflowToolRequest};
 use adam_session::tools::workflow::agent_delegate::{
     WorkflowAgentDelegate, WorkflowDelegateCall, set_workflow_agent_delegate,
 };
@@ -58,6 +58,10 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
         Box::pin(async move {
             // The run's own reply hook carries the answer; the owner normalizes the question into
             // an `input.requested` batch on the parent stream and routes the response back here.
+            // No `requestCoordinates`: that field's absence is what marks this a bare `ctx.ask()`
+            // hook rather than a routed descendant session's own request (`ask.ts`'s `ask()`
+            // never sets it; `session-workflow-tool-run.ts` keys the `answerHook` branch off its
+            // absence).
             let replies = call.ctx.create_hook(adam_workflow::HookOptions::default());
             let message = serde_json::json!({
                 "kind": "request",
@@ -70,11 +74,6 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
                         options: request.options.clone(),
                         prompt: request.prompt.clone(),
                     },
-                },
-                "requestCoordinates": RequestCoordinates {
-                    sequence: call.from.sequence,
-                    step_index: call.from.step_index,
-                    turn_id: call.from.turn_id.clone(),
                 },
             });
             let result = async {

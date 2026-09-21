@@ -22,10 +22,19 @@ async fn generated_program_child_hitl(
 ) -> Result<(), adam_evals::EvalAbort> {
     if std::env::var_os("ADAM_E2E_RUN_PENDING").is_none() {
         return Err(t.skip(
-            "the workflow program runtime is now implemented (crates/adam-workflow-program) and this \
-             body exercises it, but the child-HITL proxy/resume path (adam-session child runtime + \
-             adam-subagents) leaves the parent parked on unanswered input requests after the answer \
-             is delivered, so the run does not settle. Set ADAM_E2E_RUN_PENDING=1 to run it anyway.",
+            "the child-HITL proxy/resume path itself is fixed (adam-session's answerHook plumbing \
+             and the invoke-agent reply-token double-wrap that blocked confirm-deploy.hitl/ \
+             escalate-deploy.deadline are both fixed and those two evals are green), but this eval \
+             still hangs: answering the parent's proxied `ask_question` resumes the *child session's* \
+             own inbox hook (SubagentChildRuntime::forward_child_delivery -> \
+             Runtime::send_to_continuation -> adam_workflow::Engine::resume_hook), and that call \
+             never returns when it runs nested inside the still-in-flight resume of the parent's \
+             own hook (reproduced live: adam_workflow::Engine::resume_hook_with_id's \
+             `self.store.get_hook_by_token(token)` call for the child's hook token hangs \
+             indefinitely, confirmed by adding temporary tracing around it). That is a reentrancy/ \
+             deadlock bug in adam-workflow's engine or SQLite store, not in adam-session or \
+             adam-subagents; out of this task's crate scope. Set ADAM_E2E_RUN_PENDING=1 to run it \
+             anyway (it will hang until its 120s timeout).",
         ));
     }
     let started = t
@@ -55,7 +64,7 @@ async fn generated_program_child_hitl(
         ..Default::default()
     })?;
 
-    let resumed = session
+    let mut resumed = session
         .respond(
             vec![InputResponse {
                 option_id: None,
@@ -66,6 +75,24 @@ async fn generated_program_child_hitl(
         )
         .await?;
     resumed.expect_ok()?;
+
+    // The program's `ctx.agent()` call settles off the child session the answer resumed, which
+    // lands on the parent as a further, separate delivery once the background worker drives that
+    // child run forward; poll a few more turns until the workflow tool's outcome shows up.
+    for _ in 0..5 {
+        if !session.pending_input_requests().is_empty() {
+            break;
+        }
+        let has_result = resumed
+            .events
+            .iter()
+            .any(|event| event.body.event_type() == "action.result");
+        if has_result {
+            break;
+        }
+        let index = session.client_state().stream_index;
+        resumed = session.watch_turn(Some(index))?.result().await?;
+    }
 
     t.succeeded();
     t.called_tool(

@@ -18,7 +18,7 @@ use adam_definitions::tool::{
 };
 use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{
-    JsonValue, RequestCoordinates, WorkflowToolRequest, WorkflowToolRunOutcome, WorkflowToolRunRef,
+    JsonValue, WorkflowToolRequest, WorkflowToolRunOutcome, WorkflowToolRunRef,
     WorkflowToolRunRequestMessage,
 };
 use adam_workflow::WorkflowCtx;
@@ -290,22 +290,19 @@ impl WorkflowToolContext for WorkflowBodyContext {
             {
                 return delegate.ask(self.delegate_call(), request).await;
             }
+            // No `requestCoordinates`: its absence marks this a bare `ctx.ask()` hook rather than
+            // a routed descendant session's own request (`ask.ts`'s `ask()` never sets it).
             let message = WorkflowToolRunRequestMessage {
                 from: self.from.clone(),
                 reply_to: self.reply_to.clone(),
                 request: WorkflowToolRequest::Ask { request },
-                request_coordinates: Some(RequestCoordinates {
-                    sequence: self.from.sequence,
-                    step_index: self.from.step_index,
-                    turn_id: self.from.turn_id.clone(),
-                }),
+                request_coordinates: None,
             };
             let payload = serde_json::json!({
                 "kind": "request",
                 "from": message.from,
                 "replyTo": message.reply_to,
                 "request": message.request,
-                "requestCoordinates": message.request_coordinates,
             });
             crate::tools::workflow::workflow::send_owner_message(
                 &self.ctx,

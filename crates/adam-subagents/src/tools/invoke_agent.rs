@@ -5,7 +5,7 @@
 //! hook for the answer. Child HITL and authorization events arrive on that same hook and are
 //! forwarded straight back to the owner, so a parked child never blocks the run's own protocol.
 
-use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
+use adam_protocol::inbox::session_command_hook_token;
 use adam_protocol::{
     HookPayload, InternalAgentInput, JsonObject, JsonValue, RuntimeActionResult,
     RuntimeActionResultHookPayload, SubagentResult, WorkflowToolAgentRequest, WorkflowToolRequest,
@@ -157,9 +157,15 @@ async fn run_invocation(
             AgentInvocationReply::Event(HookPayload::SubagentInputRequest(payload)) => {
                 // Current session inboxes use their physical token. A remote child's create-once
                 // operation hook is already a narrowed reply capability.
+                // The logical session-command token: `route_deliver_payload` stores this
+                // verbatim as the proxy route's `childContinuationToken`, which later reaches a
+                // bare child (no `childSessionInbox` on that route) through
+                // `resumeSessionInbox`'s own single `session_inbox_hook_token` wrap. Wrapping it
+                // here too double-wraps the token, so the eventual answer addresses a hook that
+                // was never registered and the child never resumes.
                 let reply_to = match &payload.child_session_inbox {
                     Some(inbox) if inbox.session_id == payload.child_session_id => {
-                        session_inbox_hook_token(&session_command_hook_token(&inbox.session_id))
+                        session_command_hook_token(&inbox.session_id)
                     }
                     _ => payload.child_continuation_token.clone(),
                 };

@@ -1,31 +1,69 @@
-/// `ctx.ask` inside a `#[adam::workflow_tool]` body (`agent/tools/escalate_deploy.rs`) parks the
-/// turn on a real `input.requested` question (`InputRequestKind::Question`, whose `request_id` is
-/// the workflow run's own reply-hook id, minted by
-/// `crates/adam-session/src/tools/workflow/owner_inbox.rs`'s `WorkflowToolRequest::Ask` handling).
-/// Answering that request through the standard top-level `EvalSession::respond` (the same
-/// `POST /respond` this workspace's tool-approval and plain-question evals use successfully
-/// everywhere else) does not resolve the parked `ctx.ask` future: reproduced live -- after
-/// `respond()` with `{ requestId, optionId: "approve" }` settles a new turn, the session's one
-/// pending input request still carries the exact same `request_id` it had before the response was
-/// sent (verified byte-for-byte, e.g. `hk_e0ea7d82a5fc5a970b354783c80d0e82` both times), so
-/// `escalate_deploy` is never actually re-entered with the answer and no `WORKFLOW-ESCALATE-RESULT`
-/// is ever produced.
-///
-/// `crates/adam-session/src/tools/workflow/workflow.rs`'s `BackgroundOwner::handle_command` has
-/// the only `TaskRunInboundPayload::Answer` match arm in the codebase, and its own comment says
-/// "Answers are routed by the parent straight to the run's reply hook ... nothing to do here" --
-/// but nothing in the non-forbidden session layer actually constructs and delivers that answer
-/// into the run's reply hook for a plain top-level input response; the `ctx.ask` implementation
-/// and its reply-hook resolution live in `crates/adam-session/src/tools/workflow/body.rs`, which
-/// this task is forbidden from editing (owned concurrently by another agent). This is a distinct
-/// gap from the register_workflow_tools boot-registration gap this eval used to cite (that one is
-/// fixed): `deploy_service`, `fanout_deploy`, `report_deploy` and other non-`ctx.ask` workflow
-/// tools all dispatch and resolve correctly now.
+use adam_client::types::SendTurnOptions;
+use adam_evals::r#match::InputRequestMatchOptions;
+use adam_evals::{EvalAssertions, InputResponse, ToolCallMatchOptions, ValueMatcher};
+
+/// `ctx.ask` inside a `#[adam::workflow_tool]` body (`agent/tools/escalate_deploy.rs`) races the
+/// question against a deadline; the human answers first, so the race resolves to their choice and
+/// the call settles with it (eve's `escalate-deploy.deadline.eval.ts`).
 #[adam::eval(
     description: "A workflow tool races ask against a deadline; the answer wins and settles the call."
 )]
 async fn escalate_deploy_deadline(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "ctx.ask()'s answer never reaches the parked workflow-tool hook through the standard top-level respond() route: reproduced live, the session's pending input request keeps the identical request_id before and after respond() is called (e.g. hk_e0ea7d82a5fc5a970b354783c80d0e82 both times), so escalate_deploy is never re-entered with the answer. The reply-hook resolution for a workflow tool body's ctx.ask lives in crates/adam-session/src/tools/workflow/body.rs (and its counterpart in workflow.rs), both of which this task is forbidden from editing (owned concurrently by another agent). Unrelated to the now-fixed register_workflow_tools boot-registration gap this eval used to cite.",
-    ))
+    let parked = t.send_text("WORKFLOW-ESCALATE-START").await?;
+    let session = parked.session.clone();
+    session.require_input_request(InputRequestMatchOptions {
+        display: Some(ValueMatcher::from("confirmation")),
+        option_ids: Some(ValueMatcher::Array(vec![
+            ValueMatcher::from("approve"),
+            ValueMatcher::from("cancel"),
+        ])),
+        tool_name: Some("escalate_deploy".to_string()),
+        ..Default::default()
+    })?;
+    parked.called_tool(
+        "escalate_deploy",
+        ToolCallMatchOptions::default()
+            .status(adam_evals::types::ActionStatus::Pending)
+            .count(1),
+    );
+
+    let request = session.require_input_request(InputRequestMatchOptions {
+        tool_name: Some("escalate_deploy".to_string()),
+        ..Default::default()
+    })?;
+    let mut answered = session
+        .respond(
+            vec![InputResponse {
+                option_id: Some("approve".to_string()),
+                request_id: request.request_id.clone(),
+                text: None,
+            }],
+            SendTurnOptions::default(),
+        )
+        .await?;
+    answered.expect_ok()?;
+    // The `escalate_deploy` run settles off the run its `ctx.ask()` hook resumed, which lands on
+    // the session as a further, separate delivery once the background worker drives that run
+    // forward; poll a few more turns until its outcome shows up.
+    for _ in 0..5 {
+        let has_result = answered
+            .events
+            .iter()
+            .any(|event| event.body.event_type() == "action.result");
+        if has_result {
+            break;
+        }
+        let index = session.client_state().stream_index;
+        answered = session.watch_turn(Some(index))?.result().await?;
+    }
+    answered.called_tool(
+        "escalate_deploy",
+        ToolCallMatchOptions::default().output(ValueMatcher::object([(
+            "decided",
+            ValueMatcher::from("approved"),
+        )])),
+    );
+    answered.message_includes("WORKFLOW-ESCALATE-RESULT");
+    t.no_failed_actions();
+    Ok(())
 }

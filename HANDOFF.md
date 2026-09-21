@@ -52,11 +52,13 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 
 ## Known gaps / next work (in priority order)
 
-1. **Child-HITL resume path**: answering a proxied child `ask_question` leaves the parent parked on unanswered input
-   requests (reproduced by `agent-cancellation/{cancel-subagent,generated-program-child-hitl}` — ported, skipped
-   behind `ADAM_E2E_RUN_PENDING=1`) and by `agent-workflow-tools/{escalate-deploy.deadline,confirm-deploy.hitl}`
-   (`ctx.ask()` answer never reaches the parked workflow-tool reply hook — `crates/adam-session/src/tools/workflow/
-   {body.rs,workflow.rs}`).
+1. **Child-HITL: two remaining bugs** (the `ctx.ask()` bare-hook routing itself is fixed — `escalate-deploy.deadline`
+   and `confirm-deploy.hitl` pass): (a) `agent-cancellation/generated-program-child-hitl` deadlocks inside
+   `adam_workflow::Engine::resume_hook_with_id` → `get_hook_by_token` when a child session's inbox hook is resumed
+   while the parent's own hook resume is still in flight (engine/SQLite-store reentrancy); (b)
+   `agent-cancellation/cancel-subagent`: after `parent.cancel()` cascades, the agent-handle store still reports
+   `busy`/`working` instead of cancelled, so recovery gets `AGENT_BUSY`. Both evals stay gated behind
+   `ADAM_E2E_RUN_PENDING=1` with these exact reasons.
 2. **eve's `execution/tasks/parent/*.test.ts` are not ported** (delegate, dispatch, hitl-proxy-steps,
    tool-execution.integration, cancel-notification.integration, child/notify) — needs a fake `WorkflowCtx`/engine
    harness in adam-session.
