@@ -1,0 +1,14 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"telemetry\", \"flush\"])"
+---
+Accepted for compatibility; has no effect locally
+
+Usage: adam telemetry flush [OPTIONS] <PAYLOAD>
+
+Arguments:
+  <PAYLOAD>  
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -h, --help       Print help

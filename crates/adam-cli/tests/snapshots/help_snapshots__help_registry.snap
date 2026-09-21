@@ -1,0 +1,18 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"registry\"])"
+---
+Configure and browse extension and agent registry catalogs
+
+Usage: adam registry [OPTIONS] <COMMAND>
+
+Commands:
+  add-mapping  Add registry namespace mappings to Cargo.toml
+  list         List items from all registries or one source
+  search       Search all registries or one source
+  show         Inspect one registry item
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -h, --help       Print help

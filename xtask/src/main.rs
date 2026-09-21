@@ -1,7 +1,17 @@
 //! Repo tooling: `cargo xtask <command>`.
 //!
 //! - `check-deps`: enforce the crate dependency DAG and import-direction rules from the plan.
-//! - `e2e`: build the `e2e/fixtures/*` agents and run their HTTP gates.
+//! - `e2e`: build the `e2e/fixtures/*` agents, run their HTTP gates, and run every fixture's
+//!   sibling `evals/` package against `e2e/matrix.toml`'s worlds/models (see `matrix.rs`).
+//! - `conformance`: run the whole matrix for every fixture's evals and print a
+//!   fixture × eval × world → pass/ignored/fail parity table.
+//! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
+//! - `ci`: run the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, locally and
+//!   in the same order (decision 14's "Static gates"), so a contributor can reproduce a CI
+//!   failure without pushing. The workflow's Postgres service job and the nightly real-model eval
+//!   job are not reproduced here (they need a running Postgres / live model credentials); the
+//!   Postgres step runs locally too when `ADAM_TEST_POSTGRES_URL` is already set in the
+//!   environment.
 
 // Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
 // workflow bodies, which this is not.
@@ -11,6 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{MetadataCommand, Package};
+
+mod matrix;
+
+mod soak;
 
 /// Crates that must never depend on tokio, the runtime, or the host (usable from build scripts and the CLI).
 const PURE_CRATES: &[&str] = &[
@@ -67,6 +81,18 @@ const NO_HOST_PREFIXES: &[&str] = &[
     "adam-instrumentation",
     "adam-setup",
     "adam-self-modification",
+];
+
+/// `adam-setup` is the wizard tier: a library entry point the CLI and the TUI wrap. It may use
+/// the contract, catalog, model, oauth, registry and extension crates below it, but must never
+/// reach up into the tier that drives it.
+const SETUP_FORBIDDEN: &[&str] = &[
+    "adam-session",
+    "adam-host",
+    "adam-harness",
+    "adam-runtime",
+    "adam-tui",
+    "adam-cli",
 ];
 
 /// `adam-sandbox` is the pure contract+orchestration crate for sandbox lifecycle; only these
@@ -185,6 +211,18 @@ const TUI_ALLOWED: &[&str] = &[
 ];
 const TUI_FORBIDDEN: &[&str] = &["adam-host", "adam-session", "adam-runtime", "adam-harness"];
 
+/// `adam-cli` is developer tooling: `adam build`/`start`/`dev` build and supervise the agent
+/// binary as an external process (`cargo build`, spawned workers, HTTP through `adam-client`
+/// against them -- the `dev` supervisor's reverse proxy talks to `/eve/v1/*` exactly like a
+/// remote caller would), never by embedding the runtime/session/host tier in-process.
+const CLI_FORBIDDEN: &[&str] = &[
+    "adam-host",
+    "adam-session",
+    "adam-runtime",
+    "adam-harness",
+    "adam-workflow",
+];
+
 /// `adam-axum` embeds an already-resolved adam router (built on `adam-host`) inside a larger
 /// axum/tower application (eve's next/nuxt/sveltekit/vercel adapters). Its production dependency
 /// surface stays this narrow; dev-dependencies used only to exercise `adam-host`'s own
@@ -195,6 +233,12 @@ const AXUM_ALLOWED: &[&str] = &["adam-host", "adam-channel", "adam-protocol"];
 /// ported): it drives `adam-acp`'s `run_acp_on_streams` and `adam-client` directly and must never
 /// reach into the host/runtime/session tier those crates already sit below.
 const ACP_BUZZ_ALLOWED: &[&str] = &["adam-acp", "adam-client", "adam-protocol"];
+
+/// `adam-web` is the Leptos CSR chat UI: it talks to `/eve/v1` purely as an HTTP client over
+/// `adam-client` (wire types via `adam-protocol`) and must never reach into the runtime/session/
+/// host tier it is ultimately served by — that coupling runs the other way, through `adam-host`'s
+/// own `static_bundle` helper depending on `adam-web`'s embedded `assets::Assets`, never back.
+const WEB_ALLOWED: &[&str] = &["adam-client", "adam-protocol"];
 
 /// `adam-self-modification` is the packaged extension the agent edits its own source through: a
 /// git workspace in a sandbox, agent-only proposals, `cargo check` validation and a GitHub
@@ -214,60 +258,491 @@ const SELF_MODIFICATION_ALLOWED: &[&str] = &[
     "adam-catalog",
     "adam-model",
 ];
-const SELF_MODIFICATION_FORBIDDEN: &[&str] = &[
-    "adam-session",
-    "adam-host",
-    "adam-harness",
-    "adam-runtime",
-];
+const SELF_MODIFICATION_FORBIDDEN: &[&str] =
+    &["adam-session", "adam-host", "adam-harness", "adam-runtime"];
 
 fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     match cmd.as_str() {
         "check-deps" => check_deps(),
         "e2e" => e2e(&std::env::args().skip(2).collect::<Vec<_>>()),
-        _ => bail!("usage: cargo xtask <check-deps|e2e>"),
+        "conformance" => conformance(&std::env::args().skip(2).collect::<Vec<_>>()),
+        "soak" => soak::run(soak::parse_args(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
+        "ci" => ci(),
+        _ => bail!("usage: cargo xtask <check-deps|e2e|conformance|soak|ci>"),
     }
 }
 
+/// Runs a subprocess and turns a non-zero exit into an error, printing a banner first so the
+/// step boundaries are visible in the log (mirrors each `- name:` step of `ci.yml`'s `ci` job).
+fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<()> {
+    println!("xtask ci: {label}");
+    let mut command = std::process::Command::new(cmd);
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let status = command
+        .status()
+        .with_context(|| format!("running `{label}`"))?;
+    if !status.success() {
+        bail!("`{label}` failed");
+    }
+    Ok(())
+}
+
+/// Runs the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, in the same order:
+/// fmt, clippy, the workspace test suite, `cargo deny check`, `cargo xtask check-deps`, the
+/// `cargo doc` lint gate, and `cargo xtask e2e` (sqlite). The workflow's separate Postgres
+/// service-container job (`cargo test -p adam-workflow` against a live Postgres) only runs here
+/// when `ADAM_TEST_POSTGRES_URL` is already set, since this command has no service container of
+/// its own to start one; the nightly real-model eval job needs live model credentials and is
+/// never reproduced locally.
+fn ci() -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+
+    run_ci_step(
+        "cargo fmt --all -- --check",
+        &cargo,
+        &["fmt", "--all", "--", "--check"],
+        &[],
+    )?;
+    run_ci_step(
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        &cargo,
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        &[],
+    )?;
+    run_ci_step(
+        "cargo test --workspace",
+        &cargo,
+        &["test", "--workspace"],
+        &[],
+    )?;
+    run_ci_step("cargo deny check", &cargo, &["deny", "check"], &[])?;
+
+    println!("xtask ci: cargo xtask check-deps");
+    check_deps()?;
+
+    run_ci_step(
+        "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",
+        &cargo,
+        &["doc", "--workspace", "--no-deps"],
+        &[("RUSTDOCFLAGS", "-D warnings")],
+    )?;
+
+    println!("xtask ci: cargo xtask e2e (sqlite)");
+    e2e(&[])?;
+
+    match std::env::var("ADAM_TEST_POSTGRES_URL") {
+        Ok(url) => run_ci_step(
+            "cargo test -p adam-workflow (postgres)",
+            &cargo,
+            // `--test-threads=1`: postgres_fixture() truncates its scratch tables per test
+            // function (see crates/adam-workflow/tests/engine.rs), which is unsafe across
+            // concurrently-running test functions.
+            &["test", "-p", "adam-workflow", "--", "--test-threads=1"],
+            &[("ADAM_TEST_POSTGRES_URL", &url)],
+        )?,
+        Err(_) => println!(
+            "xtask ci: skipping cargo test -p adam-workflow (postgres) -- ADAM_TEST_POSTGRES_URL is not set"
+        ),
+    }
+
+    println!("xtask ci: ok");
+    Ok(())
+}
+
+/// One `e2e/fixtures/<dir>` on disk, with the two packages xtask cares about: the agent crate
+/// itself (integration tests over real HTTP) and its optional sibling `evals/` package.
+struct FixtureLayout {
+    /// The directory name under `e2e/fixtures/` (also the fixture's golden-directory name).
+    dir: String,
+    /// The agent crate's package name (e.g. `hello-agent`).
+    agent_package: String,
+    /// The sibling `evals/` package's name, when `e2e/fixtures/<dir>/evals/Cargo.toml` exists.
+    evals_package: Option<String>,
+}
+
+/// Discovers every `e2e/fixtures/<dir>` workspace member and pairs it with its sibling
+/// `evals/` package, when one is linked into the workspace.
+fn discover_fixtures(meta: &cargo_metadata::Metadata) -> Result<Vec<FixtureLayout>> {
+    let workspace: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
+    let mut by_manifest: BTreeMap<String, &Package> = BTreeMap::new();
+    for package in meta.packages.iter().filter(|p| workspace.contains(&p.id)) {
+        by_manifest.insert(package.manifest_path.as_str().replace('\\', "/"), package);
+    }
+
+    let mut fixtures: BTreeMap<String, FixtureLayout> = BTreeMap::new();
+    for (manifest, package) in &by_manifest {
+        // `e2e/fixtures/<dir>/Cargo.toml` — the agent crate itself. The sibling evals package's
+        // manifest is `e2e/fixtures/<dir>/evals/Cargo.toml`, one path segment deeper, so this
+        // match excludes it by requiring nothing between `<dir>` and `Cargo.toml`.
+        let Some(after) = manifest.split("/e2e/fixtures/").nth(1) else {
+            continue;
+        };
+        let Some(dir) = after.strip_suffix("/Cargo.toml") else {
+            continue;
+        };
+        if dir.contains('/') {
+            continue;
+        }
+        fixtures.insert(
+            dir.to_string(),
+            FixtureLayout {
+                dir: dir.to_string(),
+                agent_package: package.name.to_string(),
+                evals_package: None,
+            },
+        );
+    }
+    for (manifest, package) in &by_manifest {
+        let Some(after) = manifest.split("/e2e/fixtures/").nth(1) else {
+            continue;
+        };
+        let Some(dir) = after.strip_suffix("/evals/Cargo.toml") else {
+            continue;
+        };
+        if let Some(fixture) = fixtures.get_mut(dir) {
+            fixture.evals_package = Some(package.name.to_string());
+        }
+    }
+    Ok(fixtures.into_values().collect())
+}
+
+/// Parses `--world <name>` / `--model <name>` (repeatable) out of the raw extra args, returning
+/// the requested names plus whatever args were not consumed (forwarded verbatim to cargo).
+fn parse_matrix_flags(extra: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut worlds = Vec::new();
+    let mut models = Vec::new();
+    let mut rest = Vec::new();
+    let mut iter = extra.iter().cloned();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--world" => {
+                if let Some(value) = iter.next() {
+                    worlds.push(value);
+                }
+            }
+            "--model" => {
+                if let Some(value) = iter.next() {
+                    models.push(value);
+                }
+            }
+            other => rest.push(other.to_string()),
+        }
+    }
+    (worlds, models, rest)
+}
+
+/// Environment set on the *evals* process for one world; it forwards `ADAM_DB` (sqlite scratch
+/// path) or `ADAM_POSTGRES_URL` (read from the world's gate variable) onto the spawned agent —
+/// see `FORWARDED_ENV` in every fixture's `evals/src/main.rs`.
+fn world_process_env(
+    world: &matrix::WorldEntry,
+    scratch_dir: &std::path::Path,
+    fixture: &str,
+) -> Vec<(String, String)> {
+    match &world.env {
+        Some(var) => {
+            let url = std::env::var(var).unwrap_or_default();
+            vec![("ADAM_POSTGRES_URL".to_string(), url)]
+        }
+        None => {
+            let db = scratch_dir.join(format!("{fixture}-{}.db", world.name));
+            vec![("ADAM_DB".to_string(), db.to_string_lossy().into_owned())]
+        }
+    }
+}
+
+/// Runs one fixture's evals package once, for one world, returning its `--json` summary.
+fn run_fixture_evals(
+    cargo: &str,
+    evals_package: &str,
+    world: &matrix::WorldEntry,
+    scratch_dir: &std::path::Path,
+    fixture_dir: &str,
+    extra: &[String],
+) -> Result<(std::process::ExitStatus, String)> {
+    let mut command = std::process::Command::new(cargo);
+    command
+        .arg("run")
+        .arg("--quiet")
+        .arg("-p")
+        .arg(evals_package)
+        .arg("--")
+        .arg("--json")
+        .args(extra);
+    for (key, value) in world_process_env(world, scratch_dir, fixture_dir) {
+        command.env(key, value);
+    }
+    let output = command
+        .output()
+        .with_context(|| format!("running {evals_package} evals (world {})", world.name))?;
+    Ok((
+        output.status,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
+}
+
 /// Builds and exercises the end-to-end fixture agents (`e2e/fixtures/*`): each one is an ordinary
-/// workspace member whose integration tests spawn its own `serve` binary over real HTTP.
+/// workspace member whose integration tests spawn its own `serve` binary over real HTTP. Each
+/// fixture's sibling `evals/` package (when linked) additionally runs through `adam_evals::run`
+/// against every `--world` (default: every world `e2e/matrix.toml` reports available) crossed
+/// with every `--model` (default: the matrix's default model, `mock` — the only one any fixture
+/// is currently authored against; any other requested model is reported and skipped).
 fn e2e(extra: &[String]) -> Result<()> {
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
-    let workspace: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
-    let mut fixtures: Vec<&str> = meta
-        .packages
-        .iter()
-        .filter(|package| workspace.contains(&package.id))
-        .filter(|package| {
-            package
-                .manifest_path
-                .as_str()
-                .replace('\\', "/")
-                .contains("/e2e/fixtures/")
-        })
-        .map(|package| package.name.as_str())
-        .collect();
-    fixtures.sort_unstable();
+    let mut fixtures = discover_fixtures(&meta)?;
+    fixtures.sort_by(|a, b| a.dir.cmp(&b.dir));
     if fixtures.is_empty() {
         bail!("no e2e fixture packages found under e2e/fixtures/*");
     }
+
+    let matrix = matrix::Matrix::load(&meta.workspace_root.clone().into_std_path_buf())?;
+    let (requested_worlds, requested_models, rest) = parse_matrix_flags(extra);
+    let worlds = resolve_worlds(&matrix, &requested_worlds)?;
+    let models = if requested_models.is_empty() {
+        vec![matrix.default_model().to_string()]
+    } else {
+        requested_models
+    };
+
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    for fixture in fixtures {
-        println!("xtask e2e: cargo test -p {fixture}");
+    let scratch_dir = std::env::temp_dir().join("adam-xtask-e2e");
+    std::fs::create_dir_all(&scratch_dir).ok();
+
+    for fixture in &fixtures {
+        println!("xtask e2e: cargo test -p {}", fixture.agent_package);
         let status = std::process::Command::new(&cargo)
             .arg("test")
             .arg("-p")
-            .arg(fixture)
-            .args(extra)
+            .arg(&fixture.agent_package)
+            .args(&rest)
             .status()
-            .with_context(|| format!("running the {fixture} e2e tests"))?;
+            .with_context(|| format!("running the {} e2e tests", fixture.agent_package))?;
         if !status.success() {
-            bail!("e2e fixture `{fixture}` failed");
+            bail!("e2e fixture `{}` failed", fixture.agent_package);
+        }
+
+        let Some(evals_package) = &fixture.evals_package else {
+            continue;
+        };
+        for model in &models {
+            if model != "mock" {
+                println!(
+                    "xtask e2e: skipping {evals_package} for model `{model}` (fixtures are authored against the mock model only; use --model mock)"
+                );
+                continue;
+            }
+            for world in &worlds {
+                println!(
+                    "xtask e2e: cargo run -p {evals_package} -- --json  (world={}, model={model})",
+                    world.name
+                );
+                let (status, stdout) = run_fixture_evals(
+                    &cargo,
+                    evals_package,
+                    world,
+                    &scratch_dir,
+                    &fixture.dir,
+                    &rest,
+                )?;
+                print_json_summary(&stdout);
+                if !status.success() {
+                    bail!(
+                        "e2e evals `{evals_package}` failed (world={}, model={model})",
+                        world.name
+                    );
+                }
+            }
         }
     }
     println!("xtask e2e: ok");
     Ok(())
+}
+
+/// Resolves `--world` names against the matrix, defaulting to every world reported available
+/// right now (`matrix::Matrix::available_worlds`).
+fn resolve_worlds<'a>(
+    matrix: &'a matrix::Matrix,
+    requested: &[String],
+) -> Result<Vec<&'a matrix::WorldEntry>> {
+    if requested.is_empty() {
+        return Ok(matrix.available_worlds());
+    }
+    requested
+        .iter()
+        .map(|name| {
+            let world = matrix
+                .world(name)
+                .with_context(|| format!("unknown world `{name}` (see e2e/matrix.toml)"))?;
+            if !matrix::world_is_available(world) {
+                bail!(
+                    "world `{name}` is not available: its gate variable {:?} is unset",
+                    world.env
+                );
+            }
+            Ok(world)
+        })
+        .collect()
+}
+
+/// Prints the `passed/failed/scored/skipped` line out of one evals `--json` summary, tolerating
+/// non-JSON output (a crash before the summary was printed).
+fn print_json_summary(stdout: &str) {
+    let Some(line) = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with('{'))
+    else {
+        print!("{stdout}");
+        return;
+    };
+    match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(value) => println!(
+            "  passed={} failed={} scored={} skipped={}",
+            value["passed"], value["failed"], value["scored"], value["skipped"]
+        ),
+        Err(_) => print!("{stdout}"),
+    }
+}
+
+/// Runs every fixture's evals across the whole available matrix and prints a
+/// fixture × eval × world → pass/ignored/fail parity table (the plan's Phase 5 conformance
+/// gate). Unlike `e2e`, a failing eval is recorded in the table rather than stopping the run, so
+/// one broken fixture doesn't hide the rest of the checklist; the command still exits non-zero
+/// if any cell is `fail`.
+fn conformance(extra: &[String]) -> Result<()> {
+    let meta = MetadataCommand::new().exec().context("cargo metadata")?;
+    let mut fixtures = discover_fixtures(&meta)?;
+    fixtures.sort_by(|a, b| a.dir.cmp(&b.dir));
+
+    let matrix = matrix::Matrix::load(&meta.workspace_root.clone().into_std_path_buf())?;
+    let (requested_worlds, requested_models, rest) = parse_matrix_flags(extra);
+    let worlds = resolve_worlds(&matrix, &requested_worlds)?;
+    let model = requested_models
+        .first()
+        .cloned()
+        .unwrap_or_else(|| matrix.default_model().to_string());
+    if model != "mock" {
+        bail!(
+            "xtask conformance only runs the `mock` model today (fixtures are authored against it); got `{model}`"
+        );
+    }
+
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let scratch_dir = std::env::temp_dir().join("adam-xtask-conformance");
+    std::fs::create_dir_all(&scratch_dir).ok();
+
+    // rows: (fixture, eval id, world) -> "pass" | "ignored" | "fail"
+    let mut rows: Vec<(String, String, String, String)> = Vec::new();
+    let mut any_failed = false;
+    let mut any_evals = false;
+
+    for fixture in &fixtures {
+        let Some(evals_package) = &fixture.evals_package else {
+            continue;
+        };
+        any_evals = true;
+        for world in &worlds {
+            let (status, stdout) = run_fixture_evals(
+                &cargo,
+                evals_package,
+                world,
+                &scratch_dir,
+                &fixture.dir,
+                &rest,
+            )?;
+            let line = stdout
+                .lines()
+                .find(|line| line.trim_start().starts_with('{'));
+            let Some(line) = line else {
+                rows.push((
+                    fixture.dir.clone(),
+                    "(crashed before reporting)".to_string(),
+                    world.name.clone(),
+                    "fail".to_string(),
+                ));
+                any_failed = true;
+                continue;
+            };
+            let summary: serde_json::Value = serde_json::from_str(line)
+                .with_context(|| format!("parsing {evals_package}'s --json summary"))?;
+            let results = summary["results"].as_array().cloned().unwrap_or_default();
+            for result in results {
+                let id = result["id"].as_str().unwrap_or("?").to_string();
+                let verdict = match result["verdict"].as_str().unwrap_or("") {
+                    "passed" | "scored" => "pass",
+                    "skipped" => "ignored",
+                    _ => "fail",
+                };
+                if verdict == "fail" {
+                    any_failed = true;
+                }
+                rows.push((
+                    fixture.dir.clone(),
+                    id,
+                    world.name.clone(),
+                    verdict.to_string(),
+                ));
+            }
+            if !status.success() && results_all_ignored(&summary) {
+                // An eval package whose evals are all `t.skip(..)` still exits 0; a non-zero
+                // status with no failing row means the runner itself errored (e.g. discovery).
+            } else if !status.success() {
+                any_failed = true;
+            }
+        }
+    }
+
+    if !any_evals {
+        bail!("no fixture under e2e/fixtures/* has a sibling evals/ package yet");
+    }
+
+    print_conformance_table(&rows);
+    if any_failed {
+        bail!("xtask conformance: at least one eval failed (see table above)");
+    }
+    println!("xtask conformance: ok");
+    Ok(())
+}
+
+fn results_all_ignored(summary: &serde_json::Value) -> bool {
+    summary["results"].as_array().is_some_and(|results| {
+        !results.is_empty()
+            && results
+                .iter()
+                .all(|r| r["verdict"].as_str() == Some("skipped"))
+    })
+}
+
+fn print_conformance_table(rows: &[(String, String, String, String)]) {
+    let fixture_w = rows.iter().map(|r| r.0.len()).max().unwrap_or(7).max(7);
+    let eval_w = rows.iter().map(|r| r.1.len()).max().unwrap_or(4).max(4);
+    let world_w = rows.iter().map(|r| r.2.len()).max().unwrap_or(5).max(5);
+    println!(
+        "{:<fixture_w$}  {:<eval_w$}  {:<world_w$}  verdict",
+        "fixture", "eval", "world"
+    );
+    for (fixture, eval, world, verdict) in rows {
+        println!("{fixture:<fixture_w$}  {eval:<eval_w$}  {world:<world_w$}  {verdict}");
+    }
+    let pass = rows.iter().filter(|r| r.3 == "pass").count();
+    let ignored = rows.iter().filter(|r| r.3 == "ignored").count();
+    let fail = rows.iter().filter(|r| r.3 == "fail").count();
+    println!(
+        "-- {pass} pass, {ignored} ignored, {fail} fail, {} total",
+        rows.len()
+    );
 }
 
 fn check_deps() -> Result<()> {
@@ -299,6 +774,15 @@ fn check_deps() -> Result<()> {
                 if d.starts_with("adam-") && !AXUM_ALLOWED.contains(d) {
                     errors.push(format!(
                         "adam-axum may only depend on {AXUM_ALLOWED:?} among adam crates, found {d}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-web" {
+            for d in &normal_deps {
+                if d.starts_with("adam-") && !WEB_ALLOWED.contains(d) {
+                    errors.push(format!(
+                        "adam-web may only depend on {WEB_ALLOWED:?} among adam crates, found {d}"
                     ));
                 }
             }
@@ -351,6 +835,15 @@ fn check_deps() -> Result<()> {
                 if deps.contains(f) {
                     errors.push(format!(
                         "{name} is a library entry point for a future adam-cli and must not depend on {f}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-setup" {
+            for f in SETUP_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "adam-setup is the wizard library the CLI and TUI wrap and must not depend on {f}"
                     ));
                 }
             }
@@ -422,6 +915,15 @@ fn check_deps() -> Result<()> {
                 if deps.contains(f) {
                     errors.push(format!(
                         "adam-tui is the presentation tier and must not depend on {f}"
+                    ));
+                }
+            }
+        }
+        if *name == "adam-cli" {
+            for f in CLI_FORBIDDEN {
+                if deps.contains(f) {
+                    errors.push(format!(
+                        "adam-cli supervises the agent binary as an external process and must not depend on {f}"
                     ));
                 }
             }

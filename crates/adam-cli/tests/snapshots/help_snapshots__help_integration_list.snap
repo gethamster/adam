@@ -1,0 +1,12 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"integration\", \"list\"])"
+---
+List built-in integrations
+
+Usage: adam integration list [OPTIONS]
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+      --json       
+  -h, --help       Print help

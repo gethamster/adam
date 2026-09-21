@@ -1,9 +1,9 @@
-//! `adam start` and `adam dev` (minimal): build the agent binary, freeze its compiled manifest,
-//! then run the binary's own `serve` entry point in the foreground.
+//! `adam start`: build the agent binary, freeze its compiled manifest, then run the binary's own
+//! `serve` entry point in the foreground.
 //!
-//! `adam dev`'s supervisor half — the reverse proxy, the file watcher, the rebuild transaction,
-//! the dev routes and the TUI — is a later tier. What is here is the part every one of those
-//! layers ultimately drives: one built binary serving one deployment.
+//! `adam dev` used to share this path (`--dev` passed straight through to `serve`); it now runs
+//! through [`crate::dev`]'s supervisor instead (public proxy, file watcher, rebuild transaction),
+//! which drives [`crate::dev::worker::Worker`] rather than this one-shot foreground handoff.
 
 use std::path::Path;
 
@@ -12,7 +12,6 @@ use crate::ui::{Theme, Tone, render_tagged_line};
 
 pub struct StartOptions {
     pub root: String,
-    pub development: bool,
     pub release: bool,
     pub port: Option<String>,
     pub bind: Option<String>,
@@ -29,9 +28,6 @@ pub fn run(options: StartOptions) -> anyhow::Result<i32> {
         adam_compile(&executable, app_root)?;
     }
     let mut args: Vec<String> = Vec::new();
-    if options.development {
-        args.push("--dev".into());
-    }
     if let Some(port) = &options.port {
         args.push("--port".into());
         args.push(port.clone());
@@ -40,12 +36,11 @@ pub fn run(options: StartOptions) -> anyhow::Result<i32> {
         args.push("--bind".into());
         args.push(bind.clone());
     }
-    let label = if options.development { "dev" } else { "start" };
     eprintln!(
         "{}",
         render_tagged_line(
             &theme,
-            label,
+            "start",
             Tone::Muted,
             &format!("serving {}", executable.display())
         )

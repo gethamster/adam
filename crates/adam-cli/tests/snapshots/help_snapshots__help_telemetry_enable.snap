@@ -1,0 +1,11 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"telemetry\", \"enable\"])"
+---
+Enable telemetry collection
+
+Usage: adam telemetry enable [OPTIONS]
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -h, --help       Print help

@@ -1,0 +1,17 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"registry\", \"search\"])"
+---
+Search all registries or one source
+
+Usage: adam registry search [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>  
+
+Options:
+      --cwd <CWD>            Project directory (defaults to the current directory)
+  -r, --registry <REGISTRY>  
+      --limit <LIMIT>        [default: 10]
+      --json                 
+  -h, --help                 Print help

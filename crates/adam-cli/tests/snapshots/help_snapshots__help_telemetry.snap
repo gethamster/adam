@@ -1,0 +1,18 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"telemetry\"])"
+---
+Enable or disable CLI telemetry collection
+
+Usage: adam telemetry [OPTIONS] <COMMAND>
+
+Commands:
+  status   Show whether telemetry collection is enabled
+  enable   Enable telemetry collection
+  disable  Disable telemetry collection
+  flush    Accepted for compatibility; has no effect locally
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -h, --help       Print help

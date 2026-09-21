@@ -1,17 +1,23 @@
 //! The `adam` command line (`cli/run.ts`).
 //!
-//! The CLI reads process configuration and spawns cargo; it never runs inside a workflow body.
+//! The CLI reads process configuration, spawns cargo, and supervises worker processes; the
+//! `dev` supervisor is the only long-running async piece and gets its own tokio runtime
+//! ([`block_on`]). Everything else runs synchronously, like eve's commander actions do.
+//!
+//! This binary is a thin clap surface over the `adam_cli` library crate (`src/lib.rs`), split out
+//! so `tests/dev_supervisor.rs` can drive the `dev` supervisor's internals directly.
 #![allow(clippy::disallowed_methods)]
 
-mod build;
-mod info;
-mod init;
-mod project;
-mod set;
-mod start;
-mod ui;
-
+use adam_cli::{
+    acp, bridge, build, channels, dev, eval, extension_cmd, info, init, integration, invoke, logs,
+    project, registry_cmd, set, start, telemetry, traces,
+};
 use clap::{Parser, Subcommand};
+
+use bridge::{
+    DeployOptions, DeployTargetKind, IntegrationSetupOptions, LinkOptions,
+    PlainTerminalSetupBridge, PlainTerminalTuiBridge, SetupAnswers, SetupBridge, TuiBridge,
+};
 
 #[derive(Parser)]
 #[command(
@@ -25,6 +31,20 @@ struct Cli {
     cwd: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+fn parse_header(raw: &str) -> Result<(String, String), String> {
+    let (name, value) = raw
+        .split_once(':')
+        .ok_or_else(|| format!("expected \"Name: value\", got {raw:?}"))?;
+    Ok((name.trim().to_string(), value.trim().to_string()))
+}
+
+fn parse_answer(raw: &str) -> Result<(String, String), String> {
+    let (key, value) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("expected key=value, got {raw:?}"))?;
+    Ok((key.to_string(), value.to_string()))
 }
 
 #[derive(Subcommand)]
@@ -48,11 +68,133 @@ enum Command {
         #[arg(short = 'y', long)]
         yes: bool,
     },
+    /// Start the adam development server, or connect to an existing URL.
+    #[command(
+        after_help = "You can also pass a bare URL, for example: adam dev https://example.com"
+    )]
+    Dev {
+        /// Connect to an existing server URL
+        url: Option<String>,
+        /// Host interface to bind
+        #[arg(long)]
+        host: Option<String>,
+        /// Port to listen on (defaults to $PORT, then 2000)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Connect to an existing server URL
+        #[arg(short = 'u', long = "url", value_name = "URL")]
+        url_flag: Option<String>,
+        /// Request header for a URL target, in "Name: value" form (repeatable)
+        #[arg(short = 'H', long = "header", value_parser = parse_header)]
+        header: Vec<(String, String)>,
+        /// Start the server without an interactive UI
+        #[arg(long = "no-ui")]
+        no_ui: bool,
+        /// Title shown in the terminal UI (defaults to the app folder name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Pre-fill the prompt input
+        #[arg(long)]
+        input: Option<String>,
+    },
     /// Build the current adam application.
     Build {
         /// Build with the release profile
         #[arg(long)]
         release: bool,
+    },
+    /// Deploy the agent to the linked target (links first if needed).
+    Deploy {
+        /// Run without interactive prompts
+        #[arg(long)]
+        non_interactive: bool,
+        /// Confirm a non-interactive deployment
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Link this directory to a deploy target (docker or systemd).
+    Link {
+        /// Deploy target: docker or systemd
+        #[arg(long)]
+        target: Option<String>,
+        /// Run without interactive prompts
+        #[arg(long)]
+        non_interactive: bool,
+    },
+    /// Run evals against an adam agent.
+    Eval {
+        /// Eval ids (or directory prefixes) to run (all discovered evals when omitted)
+        eval_ids: Vec<String>,
+        /// Remote agent URL (skip local host startup)
+        #[arg(long)]
+        url: Option<String>,
+        /// Run only evals carrying a tag
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Skip evals carrying a tag
+        #[arg(long = "exclude-tag")]
+        exclude_tags: Vec<String>,
+        /// Fail the exit code when any score falls below its threshold
+        #[arg(long)]
+        strict: bool,
+        /// Print discovered evals without running them
+        #[arg(long)]
+        list: bool,
+        /// Per-eval timeout in milliseconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Max concurrent eval executions
+        #[arg(long = "max-concurrency")]
+        max_concurrency: Option<usize>,
+        /// Output results as JSON
+        #[arg(long)]
+        json: bool,
+        /// Write JUnit XML results to a file
+        #[arg(long)]
+        junit: Option<String>,
+        /// Skip eval-defined reporters (e.g. Braintrust)
+        #[arg(long = "skip-report")]
+        skip_report: bool,
+        /// Stream per-eval logs and workflow run IDs to stdout
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Serve an adam agent through stable ACP v1 over stdio.
+    #[command(
+        after_help = "Without a URL, adam supervises a local development server. You can also pass a bare URL, for example: adam acp https://example.com\nACP does not grant the agent access to the client's workspace or terminal."
+    )]
+    Acp {
+        /// Connect to an existing server URL
+        url: Option<String>,
+        /// Request header for a URL target, in "Name: value" form (repeatable)
+        #[arg(short = 'H', long = "header", value_parser = parse_header)]
+        header: Vec<(String, String)>,
+    },
+    /// Inspect local `adam dev` diagnostic logs (.adam/logs).
+    Logs {
+        /// Log id (the most recent when omitted)
+        logid: Option<String>,
+        /// Prepend the log's environment dump
+        #[arg(long)]
+        dump: bool,
+        /// Interleave session events from the local workflow store
+        #[arg(long)]
+        events: bool,
+        #[command(subcommand)]
+        action: Option<LogsAction>,
+    },
+    /// Show a local `adam dev` trace (the most recent when trace is omitted).
+    Traces {
+        /// Trace id
+        trace: Option<String>,
+        /// Expand every span with all attributes and events
+        #[arg(long)]
+        verbose: bool,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<TracesAction>,
     },
     /// Print resolved application information.
     Info {
@@ -62,6 +204,15 @@ enum Command {
         /// Skip `cargo build` and use the existing binary and artifacts
         #[arg(long)]
         no_build: bool,
+    },
+    /// Change root agent model settings.
+    Set {
+        /// Set the agent model (provider/model-id)
+        #[arg(long)]
+        model: Option<String>,
+        /// Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
+        #[arg(long)]
+        reasoning: Option<String>,
     },
     /// Build the agent and serve it in the foreground.
     Start {
@@ -78,27 +229,161 @@ enum Command {
         #[arg(long)]
         no_build: bool,
     },
-    /// Build the agent and serve it as a development server.
-    Dev {
-        /// Port to listen on
-        #[arg(long)]
-        port: Option<String>,
-        /// Bind address (host:port); overrides --port
-        #[arg(long)]
-        bind: Option<String>,
-        /// Skip freezing the compiled manifest and run the built binary as-is
-        #[arg(long)]
-        no_build: bool,
+    /// Manage user-authored channels in the current project.
+    Channels {
+        #[command(subcommand)]
+        action: ChannelsAction,
     },
-    /// Change root agent model settings.
-    Set {
-        /// Set the agent model (provider/model-id)
-        #[arg(long)]
-        model: Option<String>,
-        /// Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
-        #[arg(long)]
-        reasoning: Option<String>,
+    /// Create and build reusable adam extension packages.
+    Extension {
+        #[command(subcommand)]
+        action: ExtensionAction,
     },
+    /// Install a registry item; relative paths use the official adam registry.
+    #[command(after_help = "Search the registry:\n  $ adam registry search <query>")]
+    Add {
+        item: Option<String>,
+        /// Overwrite existing files.
+        #[arg(short = 'o', long)]
+        overwrite: bool,
+    },
+    /// Configure and browse extension and agent registry catalogs.
+    Registry {
+        #[command(subcommand)]
+        action: RegistryAction,
+    },
+    /// Set up an adam integration.
+    Integration {
+        #[command(subcommand)]
+        action: IntegrationAction,
+    },
+    /// Invoke an adam agent without a terminal UI.
+    Invoke {
+        /// Prompt, follow-up message, or answer to a pending input
+        prompt: Option<String>,
+        /// Invoke an existing server URL
+        #[arg(short = 'u', long)]
+        url: Option<String>,
+        /// Request header for a URL target, in "Name: value" form (repeatable)
+        #[arg(short = 'H', long = "header", value_parser = parse_header)]
+        header: Vec<(String, String)>,
+    },
+    /// Enable or disable CLI telemetry collection.
+    Telemetry {
+        #[command(subcommand)]
+        action: TelemetryAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum LogsAction {
+    /// List diagnostic logs, most recent first.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TracesAction {
+    /// List local traces, most recent first.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelsAction {
+    /// List user-authored channels in the current project.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExtensionAction {
+    /// Create a new adam extension package.
+    Init {
+        target: Option<String>,
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Build the current package as an adam extension.
+    Build,
+}
+
+#[derive(Subcommand)]
+enum RegistryAction {
+    /// Add registry namespace mappings to Cargo.toml.
+    AddMapping { registries: Vec<String> },
+    /// List items from all registries or one source.
+    List {
+        #[arg(short = 'r', long)]
+        registry: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search all registries or one source.
+    Search {
+        query: String,
+        #[arg(short = 'r', long)]
+        registry: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect one registry item.
+    Show {
+        item: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IntegrationAction {
+    /// Run a built-in integration setup flow.
+    Setup {
+        kind: String,
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Overwrite files created by setup.
+        #[arg(long)]
+        force: bool,
+        /// Run without interactive prompts.
+        #[arg(long)]
+        non_interactive: bool,
+        /// Answer a setup question; requires --non-interactive.
+        #[arg(long = "answer", value_parser = parse_answer)]
+        answer: Vec<(String, String)>,
+    },
+    /// List built-in integrations.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TelemetryAction {
+    /// Show whether telemetry collection is enabled.
+    Status,
+    /// Enable telemetry collection.
+    Enable,
+    /// Disable telemetry collection.
+    Disable,
+    /// Accepted for compatibility; has no effect locally.
+    Flush { payload: String },
+}
+
+fn block_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
+    future: F,
+) -> anyhow::Result<i32> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(future)
 }
 
 fn main() {
@@ -108,10 +393,29 @@ fn main() {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| ".".into())
     });
+    let setup_bridge: Box<dyn SetupBridge> = Box::new(PlainTerminalSetupBridge::default());
+    let tui_bridge: Box<dyn TuiBridge> = Box::new(PlainTerminalTuiBridge::default());
+
     let outcome = match cli.command {
         None => {
-            eprintln!("usage: adam <init|build|start|dev|info|set> (run `adam --help`)");
-            Ok(2)
+            // Bare `adam`: `dev` inside a resolvable project, `init` otherwise (`runCli`).
+            if project::resolve_project(&root).is_ok() {
+                block_on(dev::run(
+                    &root,
+                    dev::DevOptions::default(),
+                    setup_bridge.as_ref(),
+                    tui_bridge.as_ref(),
+                ))
+            } else {
+                init::run(init::InitOptions {
+                    root: root.clone(),
+                    target: None,
+                    model: None,
+                    reasoning: None,
+                    name: None,
+                    adam_path: None,
+                })
+            }
         }
         Some(Command::Init {
             target,
@@ -133,7 +437,121 @@ fn main() {
                 adam_path,
             })
         }
+        Some(Command::Dev {
+            url,
+            host,
+            port,
+            url_flag,
+            header,
+            no_ui,
+            name,
+            input,
+        }) => block_on(dev::run(
+            &root,
+            dev::DevOptions {
+                url: url.or(url_flag),
+                host,
+                port,
+                headers: header,
+                no_ui,
+                name,
+                input,
+            },
+            setup_bridge.as_ref(),
+            tui_bridge.as_ref(),
+        )),
         Some(Command::Build { release }) => build::run(&root, release),
+        Some(Command::Deploy {
+            non_interactive,
+            yes,
+        }) => setup_bridge.deploy(
+            std::path::Path::new(&root),
+            &DeployOptions {
+                non_interactive,
+                yes,
+            },
+        ),
+        Some(Command::Link {
+            target,
+            non_interactive,
+        }) => {
+            let target = match target {
+                Some(raw) => match DeployTargetKind::parse(&raw) {
+                    Some(kind) => Some(kind),
+                    None => {
+                        eprintln!("unknown --target {raw:?}; expected docker or systemd.");
+                        finish(Ok(1))
+                    }
+                },
+                None => None,
+            };
+            setup_bridge.link(
+                std::path::Path::new(&root),
+                &LinkOptions {
+                    target,
+                    non_interactive,
+                },
+            )
+        }
+        Some(Command::Eval {
+            eval_ids,
+            url,
+            tags,
+            exclude_tags,
+            strict,
+            list,
+            timeout,
+            max_concurrency,
+            json,
+            junit,
+            skip_report,
+            verbose,
+        }) => eval::run(
+            &root,
+            eval::EvalOptions {
+                eval_ids,
+                url,
+                tags,
+                exclude_tags,
+                strict,
+                list,
+                timeout_ms: timeout,
+                max_concurrency,
+                json,
+                junit,
+                skip_report,
+                verbose,
+            },
+        ),
+        Some(Command::Acp { url, header }) => block_on(acp::run(
+            &root,
+            acp::AcpOptions {
+                url,
+                headers: header,
+            },
+        )),
+        Some(Command::Logs {
+            logid,
+            dump,
+            events,
+            action,
+        }) => match action {
+            Some(LogsAction::Ls { json }) => logs::ls(&root, json),
+            None => logs::show(&root, logid, dump, events),
+        },
+        Some(Command::Traces {
+            trace,
+            verbose,
+            json,
+            action,
+        }) => block_on(async move {
+            match action {
+                Some(TracesAction::Ls { json }) => traces::ls(&root, json).await,
+                None => traces::show(&root, trace, verbose, json).await,
+            }
+        }),
+        Some(Command::Info { json, no_build }) => info::run(&root, json, no_build),
+        Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
         Some(Command::Start {
             release,
             port,
@@ -141,27 +559,83 @@ fn main() {
             no_build,
         }) => start::run(start::StartOptions {
             root: root.clone(),
-            development: false,
             release,
             port,
             bind,
             no_build,
         }),
-        Some(Command::Dev {
-            port,
-            bind,
-            no_build,
-        }) => start::run(start::StartOptions {
-            root: root.clone(),
-            development: true,
-            release: false,
-            port,
-            bind,
-            no_build,
+        Some(Command::Channels {
+            action: ChannelsAction::List { json },
+        }) => channels::run(&root, json),
+        Some(Command::Extension { action }) => match action {
+            ExtensionAction::Init { target, yes } => extension_cmd::init(&root, target, yes),
+            ExtensionAction::Build => extension_cmd::build(&root),
+        },
+        Some(Command::Add { item, overwrite }) => {
+            block_on(registry_cmd::add(&root, item, overwrite))
+        }
+        Some(Command::Registry { action }) => block_on(async move {
+            match action {
+                RegistryAction::AddMapping { registries } => {
+                    registry_cmd::registry_add_mapping(&root, registries).await
+                }
+                RegistryAction::List { registry, json } => {
+                    registry_cmd::registry_list(&root, registry, json).await
+                }
+                RegistryAction::Search {
+                    query,
+                    registry,
+                    limit,
+                    json,
+                } => registry_cmd::registry_search(&root, query, registry, limit, json).await,
+                RegistryAction::Show { item, json } => {
+                    registry_cmd::registry_show(&root, item, json).await
+                }
+            }
         }),
-        Some(Command::Info { json, no_build }) => info::run(&root, json, no_build),
-        Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
+        Some(Command::Integration { action }) => match action {
+            IntegrationAction::Setup {
+                kind,
+                yes,
+                force,
+                non_interactive,
+                answer,
+            } => integration::setup(
+                &root,
+                &kind,
+                IntegrationSetupOptions {
+                    yes,
+                    force,
+                    non_interactive,
+                    answers: SetupAnswers(answer),
+                },
+                setup_bridge.as_ref(),
+            ),
+            IntegrationAction::List { json } => integration::list(json),
+        },
+        Some(Command::Invoke {
+            prompt,
+            url,
+            header,
+        }) => block_on(invoke::run(
+            &root,
+            prompt,
+            invoke::InvokeOptions {
+                url,
+                headers: header,
+            },
+        )),
+        Some(Command::Telemetry { action }) => match action {
+            TelemetryAction::Status => telemetry::status(),
+            TelemetryAction::Enable => telemetry::enable(),
+            TelemetryAction::Disable => telemetry::disable(),
+            TelemetryAction::Flush { payload } => telemetry::flush(&payload),
+        },
     };
+    finish(outcome)
+}
+
+fn finish(outcome: anyhow::Result<i32>) -> ! {
     match outcome {
         Ok(code) => std::process::exit(code),
         Err(error) => {

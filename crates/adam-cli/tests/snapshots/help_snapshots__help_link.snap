@@ -1,0 +1,13 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"link\"])"
+---
+Link this directory to a deploy target (docker or systemd)
+
+Usage: adam link [OPTIONS]
+
+Options:
+      --cwd <CWD>        Project directory (defaults to the current directory)
+      --target <TARGET>  Deploy target: docker or systemd
+      --non-interactive  Run without interactive prompts
+  -h, --help             Print help

@@ -1,0 +1,13 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"set\"])"
+---
+Change root agent model settings
+
+Usage: adam set [OPTIONS]
+
+Options:
+      --cwd <CWD>              Project directory (defaults to the current directory)
+      --model <MODEL>          Set the agent model (provider/model-id)
+      --reasoning <REASONING>  Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
+  -h, --help                   Print help

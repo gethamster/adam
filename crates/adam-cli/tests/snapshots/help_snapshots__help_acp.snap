@@ -1,0 +1,18 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"acp\"])"
+---
+Serve an adam agent through stable ACP v1 over stdio
+
+Usage: adam acp [OPTIONS] [URL]
+
+Arguments:
+  [URL]  Connect to an existing server URL
+
+Options:
+      --cwd <CWD>        Project directory (defaults to the current directory)
+  -H, --header <HEADER>  Request header for a URL target, in "Name: value" form (repeatable)
+  -h, --help             Print help
+
+Without a URL, adam supervises a local development server. You can also pass a bare URL, for example: adam acp https://example.com
+ACP does not grant the agent access to the client's workspace or terminal.

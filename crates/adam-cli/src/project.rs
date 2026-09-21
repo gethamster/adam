@@ -33,15 +33,35 @@ pub fn package_name(app_root: &Path) -> anyhow::Result<String> {
 /// Builds the agent crate and returns the executable path.
 pub fn cargo_build(app_root: &Path, release: bool, quiet: bool) -> anyhow::Result<PathBuf> {
     let name = package_name(app_root)?;
+    let profile = if release { "release" } else { "dev" };
+    cargo_build_package(app_root, &name, profile, quiet)
+}
+
+/// Builds `package` out of the workspace/crate rooted at `app_root` under `profile`
+/// (`"dev"`, `"release"`, or a named custom profile such as `"adam-dev"`), returning the
+/// executable path cargo reports for it. Shared by `adam build`/`start`/`info` (plain dev/release)
+/// and the `adam dev` supervisor's candidate-worker builds (`--profile adam-dev`).
+pub fn cargo_build_package(
+    app_root: &Path,
+    package: &str,
+    profile: &str,
+    quiet: bool,
+) -> anyhow::Result<PathBuf> {
     let mut command = Command::new(cargo());
     command
         .current_dir(app_root)
         .arg("build")
         .arg("--package")
-        .arg(&name)
+        .arg(package)
         .arg("--message-format=json-render-diagnostics");
-    if release {
-        command.arg("--release");
+    match profile {
+        "dev" => {}
+        "release" => {
+            command.arg("--release");
+        }
+        other => {
+            command.arg("--profile").arg(other);
+        }
     }
     if quiet {
         command.arg("--quiet");
@@ -68,7 +88,7 @@ pub fn cargo_build(app_root: &Path, release: bool, quiet: bool) -> anyhow::Resul
             executable = Some(PathBuf::from(path));
         }
     }
-    executable.ok_or_else(|| anyhow!("cargo did not report an executable for package `{name}`"))
+    executable.ok_or_else(|| anyhow!("cargo did not report an executable for package `{package}`"))
 }
 
 /// Runs `<exe> adam-compile <app_root>` and returns the compiled manifest path it printed.
@@ -95,9 +115,10 @@ fn cargo() -> String {
 }
 
 /// Runs `<exe> serve` with the given extra arguments, inheriting stdio, and returns its exit
-/// code. This is the minimal `adam start` / `adam dev` path: build, freeze the manifest, then
-/// hand the process over to the agent binary's own runtime entry point. The full `adam dev`
-/// supervisor (proxy, watcher, rebuild transaction, TUI) arrives with its own tier.
+/// code. This is the `adam start` path (and `adam dev`'s minimal predecessor): build, freeze the
+/// manifest, then hand the process over to the agent binary's own runtime entry point. `adam dev`
+/// itself now runs through [`crate::dev`]'s supervisor (proxy, watcher, rebuild transaction),
+/// which drives [`crate::dev::worker::Worker`] instead of this one-shot foreground handoff.
 pub fn exec_serve(executable: &Path, app_root: &Path, args: &[String]) -> anyhow::Result<i32> {
     let status = Command::new(executable)
         .arg("serve")

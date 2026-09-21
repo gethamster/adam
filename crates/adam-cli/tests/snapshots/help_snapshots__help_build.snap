@@ -1,0 +1,12 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"build\"])"
+---
+Build the current adam application
+
+Usage: adam build [OPTIONS]
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+      --release    Build with the release profile
+  -h, --help       Print help

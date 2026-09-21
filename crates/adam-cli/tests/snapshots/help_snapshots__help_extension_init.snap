@@ -1,0 +1,15 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"extension\", \"init\"])"
+---
+Create a new adam extension package
+
+Usage: adam extension init [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -y, --yes        
+  -h, --help       Print help

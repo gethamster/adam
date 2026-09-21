@@ -7,3 +7,11 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 cargo_metadata = "0.19"
+adam-workflow.workspace = true
+tokio.workspace = true
+futures.workspace = true
+chrono.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

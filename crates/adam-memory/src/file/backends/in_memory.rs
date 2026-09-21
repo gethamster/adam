@@ -1,6 +1,8 @@
 //! Process-local document backend for development and tests (`public/memory/file/backends/in-memory.ts`).
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
@@ -161,6 +163,66 @@ mod tests {
             })
             .await;
         assert!(stale.unwrap_err().is_conflict());
+    }
+
+    /// Two real concurrent writers (not a sequential simulation) both read the same version and
+    /// race to commit against it. Exactly one must win; the other must see a genuine optimistic
+    /// conflict, never a silent overwrite, a panic, or a deadlock on the backend's own lock.
+    #[tokio::test]
+    async fn concurrent_writers_from_the_same_version_yield_exactly_one_winner() {
+        let backend = Arc::new(in_memory());
+        let base = backend
+            .write(MemoryDocumentWriteInput {
+                content: "base".into(),
+                expected_version: None,
+                key: "a".into(),
+                signal: signal(),
+            })
+            .await
+            .unwrap();
+
+        let attempts = 8usize;
+        let mut tasks = Vec::with_capacity(attempts);
+        for i in 0..attempts {
+            let backend = Arc::clone(&backend);
+            let expected_version = base.version.clone();
+            tasks.push(tokio::spawn(async move {
+                backend
+                    .write(MemoryDocumentWriteInput {
+                        content: format!("writer-{i}"),
+                        expected_version: Some(expected_version),
+                        key: "a".into(),
+                        signal: signal(),
+                    })
+                    .await
+            }));
+        }
+
+        let mut wins = 0usize;
+        let mut conflicts = 0usize;
+        for task in tasks {
+            match task.await.expect("task did not panic") {
+                Ok(_) => wins += 1,
+                Err(error) => {
+                    assert!(error.is_conflict(), "unexpected error: {error}");
+                    conflicts += 1;
+                }
+            }
+        }
+        assert_eq!(wins, 1, "exactly one concurrent writer must win the race");
+        assert_eq!(conflicts, attempts - 1);
+
+        // The store holds exactly the winner's content -- never a merge, never the base.
+        let final_doc = backend
+            .read(MemoryDocumentReadInput {
+                key: "a".into(),
+                signal: signal(),
+            })
+            .await
+            .unwrap()
+            .expect("a document");
+        assert_ne!(final_doc.version, base.version);
+        assert!(final_doc.content.starts_with("writer-"));
     }
 
     #[tokio::test]

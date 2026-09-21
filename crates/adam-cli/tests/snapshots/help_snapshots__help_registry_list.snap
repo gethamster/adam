@@ -1,0 +1,13 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"registry\", \"list\"])"
+---
+List items from all registries or one source
+
+Usage: adam registry list [OPTIONS]
+
+Options:
+      --cwd <CWD>            Project directory (defaults to the current directory)
+  -r, --registry <REGISTRY>  
+      --json                 
+  -h, --help                 Print help

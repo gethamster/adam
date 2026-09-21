@@ -1,0 +1,11 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"telemetry\", \"status\"])"
+---
+Show whether telemetry collection is enabled
+
+Usage: adam telemetry status [OPTIONS]
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -h, --help       Print help

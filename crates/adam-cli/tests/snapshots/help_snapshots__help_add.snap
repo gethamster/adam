@@ -1,0 +1,18 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"add\"])"
+---
+Install a registry item; relative paths use the official adam registry
+
+Usage: adam add [OPTIONS] [ITEM]
+
+Arguments:
+  [ITEM]  
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+  -o, --overwrite  Overwrite existing files
+  -h, --help       Print help
+
+Search the registry:
+  $ adam registry search <query>
