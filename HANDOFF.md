@@ -94,15 +94,19 @@ them carry a justified crate-level `#![allow(clippy::disallowed_methods)]`.
    the fixture's own HTTP proof test on this machine and it still fails**:
    `local_subagent_call_reaches_the_parent_stream` panics with `no subagent.called event`; the captured stream shows
    the `helper` tool call resolving synchronously (`actions.requested` → `action.result` in the same step) instead
-   of going through the async subagent-coordination path. **Root cause confirmed:** `grep -n
-   "install_subagent_runtime" crates/adam/src/serve.rs` returns nothing — the facade never calls
-   `adam_subagents::runtime::install_subagent_runtime(...)` at boot, so no `ChildSessionRuntime` is ever installed
-   and the harness's default (synchronous, non-coordinating) tool path runs instead. The peer's own caveat matches
-   this exactly: *"my commit only adds the facade Cargo.toml dependency lines"* — they verified locally against
-   someone else's uncommitted `serve.rs` changes that were never actually committed anywhere. **This is now the
-   single highest-value next step**: add the `install_subagent_runtime` call (and the `dynamic_subagent_tools_fn` /
-   route-mounting the rest of that report already describes) to `crates/adam/src/serve.rs`, then re-run this exact
-   test — it should be very close.
+   of going through the async subagent-coordination path. **This is now fixed and confirmed on `main` (commit
+   `42f69a4`).** My first diagnosis (grepping for `install_subagent_runtime` directly in `serve.rs`) was wrong —
+   the call was already there indirectly via `crate::subagents::install_subagents(...)`
+   (`crates/adam/src/subagents.rs`). The real bug: `serve.rs` loaded and cached the compiled bundle (via
+   `install_workflow_tool_registrations`) *before* `install_subagents` registered the subagent framework adapter,
+   so the cached bundle's adapter-registry snapshot never included it, producing `SUBAGENT_START_FAILED: The
+   subagent adapter is not registered on this bundle.` on the second turn. Fixed by reordering (`serve.rs` loads
+   the bundle only after `install_subagents` runs) plus a fallback in `adam-subagents/src/runtime.rs` to the
+   process-wide adapter registration when a cached bundle predates the tier. **Verified on this machine:**
+   `cargo test -p subagent-agent --test http_session` → `local_subagent_call_reaches_the_parent_stream ... ok`.
+   Local subagent dispatch now works end to end over real HTTP. Known pre-existing issue, not from this fix:
+   `cargo fmt --all -- --check` currently fails on `crates/adam-catalog/src/lib.rs` — run `cargo fmt -p
+   adam-catalog` before the next full gate pass.
 
 All four are on `main` (commits after `a65ab01`, through the final merge commit `20fa15e`). A duplicate,
 independently-authored fix for item 2 (branch `claude/clever-brattain-1d34c8`) was found and deliberately **not**
