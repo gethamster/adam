@@ -1846,6 +1846,8 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-channel-auth",
+ "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "schemars 1.2.2",
@@ -5086,11 +5088,13 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-client",
  "anyhow",
  "schemars 1.2.2",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

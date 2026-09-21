@@ -1,0 +1,30 @@
+# A standalone package (its own empty `[workspace]`, deliberately *not* a member of the adam
+# workspace at the repo root even though it lives under `crates/adam-sandbox-microvm/`): it only
+# ever runs inside a Firecracker guest, cross-compiled for the guest's Linux target, and
+# `sandbox/microvm/build-rootfs.sh` is what actually builds and installs it. Keeping it out of the
+# host workspace means `cargo build`/`clippy`/`test` at the repo root never touch it, and its
+# Linux-only `tokio-vsock` dependency never reaches a host build.
+[workspace]
+
+[package]
+name = "adam-sandbox-microvm-guest"
+description = "Guest-resident agent for the adam-sandbox-microvm Firecracker backend: listens on a vsock port inside the VM and serves the run/read_file/write_file/remove_path/ping protocol (a hand-kept copy of ../src/guest_agent/{protocol,server}.rs's wire format — see this crate's module docs for why it isn't a shared dependency instead)."
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[[bin]]
+name = "adam-guest-agent"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "net", "time", "signal", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+# Real vsock (`AF_VSOCK`) only exists on Linux, which is the only platform this binary ever
+# actually runs on (inside the VM); see `main.rs`'s `ADAM_GUEST_AGENT_UNIX_SOCKET` fallback for how
+# the same protocol handler is exercised on a development machine that isn't Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio-vsock = "0.6"

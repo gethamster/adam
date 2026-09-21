@@ -1,0 +1,37 @@
+[package]
+name = "adam-sandbox-microvm"
+description = "Sandbox backend over Firecracker microVMs: driving the Unix-socket REST API (machine config, boot source, drives, network, vsock, snapshot create/load), a minimal guest-agent protocol over vsock for exec with streaming stdout/stderr/exit code and file transfer, tap-device network policy, and snapshot-backed template prewarm. Real Firecracker only runs on Linux+KVM; the REST client and guest-agent protocol are independently testable everywhere against in-process fakes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-sandbox.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-stream = "0.1"
+futures.workspace = true
+parking_lot.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+# Note: the *host* side of Firecracker's vsock device is itself a Unix domain socket (connecting
+# involves a small `CONNECT <port>\n` text handshake over it, see `vm::vsock`), so this crate
+# needs no vsock-specific dependency and is fully host-OS-agnostic; only the *guest*-resident
+# agent (`guest/`, a separate, non-workspace binary crate that only ever builds for the VM's
+# Linux target) opens a real `AF_VSOCK` listener.
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
