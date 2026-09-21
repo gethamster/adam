@@ -1,0 +1,11 @@
+{
+  "workflow-hitl": [
+    { "toolCalls": [{ "name": "approval_gate", "input": { "marker": "approved" } }] },
+    { "text": "WORKFLOW-HITL:approved" }
+  ],
+
+  "workflow-auth": [
+    { "toolCalls": [{ "name": "auth_gate", "input": { "marker": "authorized" } }] },
+    { "text": "WORKFLOW-AUTH:authorized" }
+  ]
+}

@@ -254,13 +254,14 @@ fn description_line(
     rail: &str,
     colors: &dyn PromptColors,
 ) -> String {
-    if is_cursor && !option.disabled {
-        if let Some(description) = &option.description {
-            return format!(
-                "\n{rail}  {}",
-                render_option_row_continuation(&colors.dim(description))
-            );
-        }
+    if is_cursor
+        && !option.disabled
+        && let Some(description) = &option.description
+    {
+        return format!(
+            "\n{rail}  {}",
+            render_option_row_continuation(&colors.dim(description))
+        );
     }
     String::new()
 }
@@ -1066,9 +1067,13 @@ mod tests {
         let selected = selected_text
             .split('\n')
             .find(|line| line.contains("Submit"));
+        // Character position, not byte offset: the selected row's pointer glyph ("\u{203a}") is
+        // multiple UTF-8 bytes wide but a single display column, same as the unselected row's
+        // one-byte space — `str::find` compares byte offsets and would see a difference neither
+        // a terminal nor eve's UTF-16-code-unit `indexOf` this test ports would.
         assert_eq!(
-            selected.and_then(|line| line.find('\u{2713}')),
-            unselected.and_then(|line| line.find('\u{2713}'))
+            selected.and_then(|line| line.chars().position(|c| c == '\u{2713}')),
+            unselected.and_then(|line| line.chars().position(|c| c == '\u{2713}'))
         );
     }
 

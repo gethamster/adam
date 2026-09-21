@@ -1,0 +1,47 @@
+{
+  "agent-tools-sandbox": [{ "text": "Mock reply." }],
+  "agent-tools-sandbox-shared-sandbox": [{ "text": "Mock reply." }],
+  "sb-bootstrap": [
+    { "toolCalls": [{ "name": "bash", "input": { "command": "cat /workspace/smoke-marker.txt" } }] },
+    { "text": "sandbox-bootstrap-ok-J3Q" }
+  ],
+  "sb-session-setup": [
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": { "command": "cat /workspace/session-marker.txt /workspace/seed-data.txt" }
+        }
+      ]
+    },
+    { "text": "sandbox-onsession-ok-X5T sandbox-workspace-seed-ok-Z9W" }
+  ],
+  "sb-hook-stop": [
+    { "text": "sandbox-stop-hook-ready-R7V" },
+    {
+      "toolCalls": [
+        { "name": "bash", "input": { "command": "cat /workspace/stopped-by-hook.txt" } }
+      ]
+    },
+    { "text": "sandbox-stop-hook-ready-R7V" }
+  ],
+  "sb-session-persistence": [
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "printf %s sandbox-persist-ok-D6L > /workspace/persist-note.txt"
+          }
+        }
+      ]
+    },
+    { "text": "done" },
+    {
+      "toolCalls": [
+        { "name": "bash", "input": { "command": "cat /workspace/persist-note.txt" } }
+      ]
+    },
+    { "text": "sandbox-persist-ok-D6L" }
+  ]
+}

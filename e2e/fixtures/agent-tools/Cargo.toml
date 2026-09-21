@@ -1,0 +1,27 @@
+[package]
+name = "agent-tools-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+adam-protocol.workspace = true
+anyhow = "1"
+base64.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

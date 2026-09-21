@@ -106,11 +106,15 @@ pub fn workspace_pattern_for_project(workspace_root: &Path, project_root: &Path)
 }
 
 /// True when a single `members`/`exclude` glob claims `relative_path`
-/// (eve `workspacePatternClaimsRelativePath`).
+/// (eve `workspacePatternClaimsRelativePath`, corrected: eve's own
+/// `normalized === "."` branch returns `true` unconditionally, so a `"."`
+/// members entry there claims every relative path, not just the root it
+/// names — adam requires the empty relative path too, so `"."` claims only
+/// the workspace root itself).
 pub fn workspace_pattern_claims_relative_path(pattern: &str, relative_path: &str) -> bool {
     let normalized = pattern.replace('\\', "/");
     let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-    if normalized == "." || normalized == relative_path {
+    if (normalized == "." && relative_path.is_empty()) || normalized == relative_path {
         return true;
     }
     workspace_pattern_to_regex(normalized).is_match(relative_path)

@@ -320,8 +320,9 @@ static DEFAULT_PREPARED_TOOL_LOWERING: std::sync::RwLock<
 > = std::sync::RwLock::new(None);
 
 /// Installs the process-wide lowering from a prepared delegation tool onto a live harness tool
-/// definition (the subagent tier's seam — see [`SessionLifecyclesInput::prepared_tool_lowering`]
-/// (`adam_runtime::lifecycles::session_lifecycles::SessionLifecyclesInput`)). Like the model
+/// definition (the subagent tier's seam — see
+/// [`SessionLifecyclesInput::prepared_tool_lowering`](adam_runtime::lifecycles::session_lifecycles::SessionLifecyclesInput::prepared_tool_lowering)).
+/// Like the model
 /// resolver, this cannot cross a durable boundary, so the host installs it once at boot and
 /// every turn step reads the process-wide default.
 pub fn install_default_prepared_tool_lowering(

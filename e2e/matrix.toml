@@ -1,0 +1,35 @@
+# Registry for adam's e2e / conformance matrices, ported from eve's `e2e/matrix.json`.
+#
+# `models` drives which model target each fixture's evals run against. Exactly one entry has
+# `default = true`: today that is `mock`, the deterministic scripted model every fixture's
+# `mock.json` + `#[adam::eval]` were authored against (eve's default was its first real-model
+# gateway entry; adam's is the mock model, because "every eval's expected path is deterministic"
+# is the Phase 5 requirement this matrix serves). The real-model entries are what eve's
+# `modelMatrix: "full"` fixtures would additionally run on in a nightly job; `xtask e2e` and
+# `xtask conformance` only run them when `--model` selects one explicitly, since they need live
+# provider credentials.
+#
+# `worlds` drives which `adam-workflow` `WorldStore` backend a fixture is spawned against.
+# `sqlite` is the default and always runs (`adam-workflow::SqliteStore` against a scratch file).
+# `postgres` is the twin from plan decision (Phase 1 `PostgresStore`); it only runs when the
+# named environment variable is set, mirroring eve's `@workflow/world-postgres` package gate.
+
+[[models]]
+name = "mock"
+default = true
+
+[[models]]
+name = "anthropic"
+id = "anthropic/claude-opus-5"
+
+[[models]]
+name = "openai"
+id = "openai/gpt-5.6-sol"
+
+[[worlds]]
+name = "sqlite"
+default = true
+
+[[worlds]]
+name = "postgres"
+env = "ADAM_TEST_POSTGRES_URL"

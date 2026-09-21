@@ -1,0 +1,18 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 425
+expression: screen.transcript_snapshot()
+---
+=== freeform panel open ===
+
+  What should I name the branch?
+
+   › 1. fix/login-redirect ↵
+     2. Type your own answer
+
+  Esc to dismiss
+
+
+=== final ===
+
+⠋ Thinking

@@ -168,6 +168,9 @@ fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<
         post(EVE_ACTIVITY_ROUTE_PATTERN, |request, args| {
             dispatch_framework_route(FrameworkRoute::Activity, request, args)
         }),
+        get(EVE_OAUTH_CALLBACK_ROUTE_PATH, |request, args| {
+            dispatch_framework_route(FrameworkRoute::OAuthCallback, request, args)
+        }),
         post(EVE_CALLBACK_ROUTE_PATTERN, |request, args| {
             dispatch_framework_route(FrameworkRoute::SessionCallback, request, args)
         }),

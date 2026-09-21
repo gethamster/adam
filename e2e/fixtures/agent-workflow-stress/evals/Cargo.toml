@@ -1,0 +1,15 @@
+[package]
+name = "agent-workflow-stress-evals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+adam.workspace = true
+adam-evals.workspace = true
+adam-protocol.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+adam-build.workspace = true

@@ -15,6 +15,7 @@ use minijinja::{Environment, context};
 
 use super::web_template::web_app_template_files;
 use crate::path_exists::path_exists;
+use crate::primitives::cargo::{CargoStrategy, PackageManagerStrategy};
 use crate::scaffold::create_in_place::blocking_create_in_place_entries;
 use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::update::module_files::SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS;
@@ -170,7 +171,7 @@ fn template_files(
     byok_provider: bool,
     root_only: bool,
 ) -> SetupResult<Vec<(String, String)>> {
-    Ok(vec![
+    let mut files = vec![
         (
             "agent/agent.rs".to_string(),
             render_agent_rs(env, ctx, byok_provider)?,
@@ -199,7 +200,14 @@ fn template_files(
                 },
             )?,
         ),
-    ])
+    ];
+    // The package manager's own project files (e.g. `rust-toolchain.toml`, pinning the
+    // toolchain a scaffolded deployment artifact was generated against — see `toolchain.rs`'s
+    // module doc). Cargo is adam's only strategy today, but this stays a lookup, not a direct
+    // `CargoStrategy` literal, so a project scaffolded under a future strategy still gets its
+    // manager-owned files the same way.
+    files.extend(CargoStrategy.scaffold_files());
+    Ok(files)
 }
 
 async fn assert_can_create_in_place(

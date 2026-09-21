@@ -27,9 +27,7 @@ use super::shared::environment::{
     DeployUnavailableReason, IntegrationSetupEnvironment, describe_integration_setup_environment,
     integration_setup_environment,
 };
-use super::shared::project::{
-    DefaultIntegrationDeployTargetDeps, resolve_integration_deploy_target,
-};
+use super::shared::prerequisite::require_command;
 use super::shared::ui::{BeginExternalAction, CreateSetupContextsInput, create_setup_contexts};
 use super::types::{BoxFuture, IntegrationSetupResult, ResolveDeployTarget};
 
@@ -126,20 +124,30 @@ pub async fn run_integration_setup(
     let asker = options
         .asker
         .unwrap_or_else(|| interactive_asker(Arc::clone(&options.prompter)));
+    // Reuses `deps.detect_deploy_resolution` — the same seam that built `environment` above —
+    // instead of an independent `adam.toml [deploy]` reader, so an injected test double (or a
+    // real deployed target's live-probed URL) is what `prepare`/`apply` see too, not just the
+    // environment banner. `Unresolved` becomes the same "link first" prerequisite eve's
+    // `resolveIntegrationVercelProject` throws for no linked project.
     let resolve_deploy_target = options.resolve_deploy_target.unwrap_or_else(|| {
         let project_root = project_root.clone();
         let signal = options.signal.clone();
+        let detect_deploy_resolution = Arc::clone(&deps.detect_deploy_resolution);
         Arc::new(move |integration: String| {
             let project_root = project_root.clone();
             let signal = signal.clone();
+            let detect_deploy_resolution = Arc::clone(&detect_deploy_resolution);
             Box::pin(async move {
-                resolve_integration_deploy_target(
-                    &project_root,
-                    &integration,
-                    &signal,
-                    &DefaultIntegrationDeployTargetDeps,
-                )
-                .await
+                match detect_deploy_resolution(project_root, signal).await? {
+                    DeployResolution::Unresolved => require_command(
+                        "deploy-target-link",
+                        format!(
+                            "{integration} setup requires a linked deploy target. Run `adam link`, then retry."
+                        ),
+                        "adam link",
+                    ),
+                    resolution => Ok(resolution),
+                }
             }) as BoxFuture<'static, SetupResult<DeployResolution>>
         })
     });
@@ -166,7 +174,8 @@ mod tests {
     #[tokio::test]
     async fn checks_the_deploy_target_before_running_the_integration() {
         let (plain, out) = PlainPrompter::scripted::<_, String>([]);
-        let options = RunIntegrationSetupOptions::new("/project".into(), Arc::new(plain));
+        let app_root = tempfile::tempdir().expect("tempdir").keep();
+        let options = RunIntegrationSetupOptions::new(app_root, Arc::new(plain));
         let deps = IntegrationSetupRunnerDeps {
             detect_deploy_resolution: Arc::new(|_root, _signal| {
                 Box::pin(async { Ok(DeployResolution::Unresolved) })
@@ -195,7 +204,8 @@ mod tests {
     #[tokio::test]
     async fn downgrades_a_detection_failure_instead_of_aborting() {
         let (plain, out) = PlainPrompter::scripted::<_, String>([]);
-        let options = RunIntegrationSetupOptions::new("/project".into(), Arc::new(plain));
+        let app_root = tempfile::tempdir().expect("tempdir").keep();
+        let options = RunIntegrationSetupOptions::new(app_root, Arc::new(plain));
         let deps = IntegrationSetupRunnerDeps {
             detect_deploy_resolution: Arc::new(|_root, _signal| {
                 Box::pin(async { Err(SetupError::message("boom")) })

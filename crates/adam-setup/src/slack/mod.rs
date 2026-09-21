@@ -33,8 +33,8 @@ pub use connect_lifecycle::{
     forget_local_slack_app, list_local_slack_apps, remember_local_slack_app,
 };
 pub use slackbot::{
-    CheckSlackInstallation, Delay, PatchSlackChannelAppId, ProvisionSlackbotOptions,
-    SelectAppFn, SlackAppSelection, SlackbotProvisionDeps, provision_slackbot, real_delay,
+    CheckSlackInstallation, Delay, PatchSlackChannelAppId, ProvisionSlackbotOptions, SelectAppFn,
+    SlackAppSelection, SlackbotProvisionDeps, provision_slackbot, real_delay,
     reconcile_slack_app_id,
 };
 

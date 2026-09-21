@@ -258,17 +258,20 @@ pub struct SelectComponentInput {
     pub initial: SelectState,
 }
 
-/// Renders the active component by dispatching to the renderer for its mode.
+/// Renders the active component by dispatching to the renderer for its mode. `message` and
+/// `placeholder` and `leading_rail` come from `input`, the picker's fixed configuration; `state`,
+/// `footer_note` and `error` vary per frame, so they stay separate parameters.
 fn render_select_component(
     component: &SelectComponent,
     colors: &dyn PromptColors,
-    message: &str,
-    placeholder: Option<&str>,
+    input: &RunSelectComponentInput,
     state: PromptState,
-    leading_rail: LeadingRail,
     footer_note: Option<&str>,
     error: Option<&str>,
 ) -> String {
+    let message = input.message.as_str();
+    let placeholder = input.placeholder.as_deref();
+    let leading_rail = input.leading_rail;
     if component.search {
         let selected_values = component.selected_values();
         return prompt_ui::render_searchable_select(SearchableSelectInput {
@@ -442,10 +445,8 @@ pub async fn run_select_component(
         frame.push_str(&render_select_component(
             &component,
             &*colors,
-            &input.message,
-            input.placeholder.as_deref(),
+            &input,
             state,
-            input.leading_rail,
             footer_note.as_deref(),
             error.as_deref(),
         ));
@@ -546,16 +547,7 @@ fn redraw_final(
     input: &RunSelectComponentInput,
     state: PromptState,
 ) {
-    let frame = render_select_component(
-        component,
-        colors,
-        &input.message,
-        input.placeholder.as_deref(),
-        state,
-        input.leading_rail,
-        None,
-        None,
-    );
+    let frame = render_select_component(component, colors, input, state, None, None);
     redraw(out, lines_drawn, &frame);
     out.write("\n");
 }

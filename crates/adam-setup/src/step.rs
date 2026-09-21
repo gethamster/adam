@@ -193,10 +193,13 @@ where
     fn apply_erased(&self, state: State, payload: BoxedAny) -> SetupResult<State>;
 }
 
+/// A zero-sized marker recording the type parameters [`Erased`] erases, without owning them.
+type ErasedMarker<State, Input, Payload> = PhantomData<fn() -> (State, Input, Payload)>;
+
 /// The erasure wrapper produced by [`erase`].
 pub struct Erased<B, State, Input, Payload> {
     inner: B,
-    marker: PhantomData<fn() -> (State, Input, Payload)>,
+    marker: ErasedMarker<State, Input, Payload>,
 }
 
 /// Erases a fully-typed box so a runner can compose it with others.

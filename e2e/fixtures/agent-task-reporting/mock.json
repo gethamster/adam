@@ -1,0 +1,8 @@
+{
+  "task-reporting": [
+    { "text": "Both agent-task-reporting evals are skipped before any send; this entry is unused." }
+  ],
+  "task-reporting-warehouse-worker": [
+    { "text": "Both agent-task-reporting evals are skipped before any send; this entry is unused." }
+  ]
+}

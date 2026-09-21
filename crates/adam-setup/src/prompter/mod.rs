@@ -193,6 +193,9 @@ pub struct MultiSelectOptions {
     pub initial_values: Vec<String>,
 }
 
+/// A free-text answer's validator: `Some(message)` refuses it, `None` accepts it.
+pub type ValidateFn = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Inline-edit behavior for one row in an otherwise ordinary single-select.
 #[derive(Clone)]
 pub struct EditableSelectOptions {
@@ -200,7 +203,7 @@ pub struct EditableSelectOptions {
     pub editable_value: String,
     pub editable_default: String,
     pub format_hint: std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>,
-    pub validate: Option<std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    pub validate: Option<ValidateFn>,
 }
 
 impl std::fmt::Debug for EditableSelectOptions {
@@ -226,7 +229,7 @@ pub struct TextOptions {
     pub message: String,
     pub placeholder: Option<String>,
     pub default_value: Option<String>,
-    pub validate: Option<std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    pub validate: Option<ValidateFn>,
     /// Context lines shown with the question (e.g. why it is being re-asked).
     pub notices: Vec<SelectNotice>,
 }
@@ -263,7 +266,7 @@ impl TextOptions {
 #[derive(Clone, Default)]
 pub struct PasswordOptions {
     pub message: String,
-    pub validate: Option<std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    pub validate: Option<ValidateFn>,
 }
 
 /// Static instructions the user dismisses before the flow moves on.

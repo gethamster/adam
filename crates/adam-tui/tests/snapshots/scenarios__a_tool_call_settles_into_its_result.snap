@@ -1,0 +1,64 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1246
+expression: screen.transcript_snapshot()
+---
+=== tool running ===
+
+│ list files
+
+  ▪ Run ls
+   input
+     {
+       "command": "ls"
+     }
+
+⠋ Running
+
+
+=== tool settled ===
+
+│ list files
+
+  ▪ Run ls
+   input
+     {
+       "command": "ls"
+     }
+  ▪ Ran ls
+   input
+     {
+       "command": "ls"
+     }
+   output
+     {
+       "exitCode": 0,
+       "stderr": "",
+       "stdout": "weather-codes.md\n"
+     }
+
+⠋ Thinking
+
+
+=== final ===
+
+│ list files
+
+  ▪ Run ls
+   input
+     {
+       "command": "ls"
+     }
+  ▪ Ran ls
+   input
+     {
+       "command": "ls"
+     }
+   output
+     {
+       "exitCode": 0,
+       "stderr": "",
+       "stdout": "weather-codes.md\n"
+     }
+
+⠋ Thinking

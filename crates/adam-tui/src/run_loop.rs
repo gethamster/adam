@@ -26,44 +26,45 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
     // A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a
     // prepared startup surface) keeps it; otherwise the runner opens the real one over the
     // screen it was given.
-    let renderer: Arc<dyn AgentTUIRenderer> = match options.renderer.clone() {
-        Some(renderer) => renderer,
-        None => {
-            let screen = options
-                .screen
-                .take()
-                .ok_or_else(|| TuiError::Other("no screen was supplied".to_string()))?;
-            let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
-                crate::terminal_renderer::TerminalRendererOptions {
-                    screen,
-                    theme: options.theme,
-                    display: options.display.clone(),
-                    ambient: options.ambient.clone(),
-                    render_markdown: true,
-                    capture_foreign_output: !options.target.is_remote(),
-                    available_prompt_commands: options.available_prompt_commands.clone(),
-                },
-            ));
-            // A scripted run feeds its keys in up front, so the prompt reader finds them
-            // already queued and the whole scenario replays without a live terminal.
-            if let Some(input) = options.input.clone() {
-                for event in input.remaining() {
-                    match event {
-                        crate::mock::InputEvent::Key(key) => terminal
-                            .push_key(crate::stream_format::terminal_key_from_event(key)),
-                        crate::mock::InputEvent::Paste(text) => terminal
-                            .push_key(crate::stream_format::terminal_key_from_paste(&text)),
-                        // Checkpoints and resizes are scenario-harness markers, not keys: the
-                        // scenario records the screen at each one itself.
-                        crate::mock::InputEvent::Checkpoint(..)
-                        | crate::mock::InputEvent::Resize(..)
-                        | crate::mock::InputEvent::OscReply(..) => {}
+    let renderer: Arc<dyn AgentTUIRenderer> =
+        match options.renderer.clone() {
+            Some(renderer) => renderer,
+            None => {
+                let screen = options
+                    .screen
+                    .take()
+                    .ok_or_else(|| TuiError::Other("no screen was supplied".to_string()))?;
+                let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
+                    crate::terminal_renderer::TerminalRendererOptions {
+                        screen,
+                        theme: options.theme,
+                        display: options.display.clone(),
+                        ambient: options.ambient.clone(),
+                        render_markdown: true,
+                        capture_foreign_output: !options.target.is_remote(),
+                        available_prompt_commands: options.available_prompt_commands.clone(),
+                    },
+                ));
+                // A scripted run feeds its keys in up front, so the prompt reader finds them
+                // already queued and the whole scenario replays without a live terminal.
+                if let Some(input) = options.input.clone() {
+                    for event in input.remaining() {
+                        match event {
+                            crate::mock::InputEvent::Key(key) => terminal
+                                .push_key(crate::stream_format::terminal_key_from_event(key)),
+                            crate::mock::InputEvent::Paste(text) => terminal
+                                .push_key(crate::stream_format::terminal_key_from_paste(&text)),
+                            // Checkpoints and resizes are scenario-harness markers, not keys: the
+                            // scenario records the screen at each one itself.
+                            crate::mock::InputEvent::Checkpoint(..)
+                            | crate::mock::InputEvent::Resize(..)
+                            | crate::mock::InputEvent::OscReply(..) => {}
+                        }
                     }
                 }
+                terminal
             }
-            terminal
-        }
-    };
+        };
     let turns: Arc<dyn TurnSource> = options
         .turns
         .clone()

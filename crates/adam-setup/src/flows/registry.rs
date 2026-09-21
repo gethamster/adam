@@ -14,7 +14,7 @@
 //! the session its facts, matching what eve's single `setup` field already
 //! carried.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -312,7 +312,7 @@ async fn install_one_item(
     input: &RegistryFlowInput<'_>,
     deps: &RegistryFlowDeps,
     install_root: &Path,
-    agent_cargo_toml_path: &PathBuf,
+    agent_cargo_toml_path: &Path,
     item: &SelectedItem,
 ) -> SetupResult<(Vec<String>, crate::registry_setup::RegistrySetupCompletion)> {
     let outcome = add_item(

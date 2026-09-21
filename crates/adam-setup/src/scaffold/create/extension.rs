@@ -17,6 +17,7 @@ use minijinja::{Environment, context};
 
 use super::project::{resolve_adam_rust_version, resolve_adam_version};
 use crate::path_exists::path_exists;
+use crate::primitives::cargo::{CargoStrategy, PackageManagerStrategy};
 use crate::scaffold::create_in_place::blocking_create_in_place_entries;
 use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::workspace_root::{
@@ -67,7 +68,7 @@ fn template_files(
             })
             .map_err(|error| SetupError::message(format!("render {name}: {error}")))
     };
-    Ok(vec![
+    let mut files = vec![
         (
             "extension/extension.rs".to_string(),
             render("extension.rs")?,
@@ -76,7 +77,9 @@ fn template_files(
         ("CLAUDE.md".to_string(), CLAUDE_MD_TEMPLATE.to_string()),
         (".gitignore".to_string(), GITIGNORE_TEMPLATE.to_string()),
         ("Cargo.toml".to_string(), render("Cargo.toml")?),
-    ])
+    ];
+    files.extend(CargoStrategy.scaffold_files());
+    Ok(files)
 }
 
 async fn assert_can_create_in_place(

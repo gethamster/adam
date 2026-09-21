@@ -108,6 +108,10 @@ pub struct SetupContexts {
     pub apply: SetupApplyContext,
 }
 
+/// Describes the detected environment for the picker (an integration's optional one-line
+/// annotation, e.g. "already configured").
+pub type DescribeEnvironmentFn = Arc<dyn Fn(&IntegrationSetupEnvironment) -> String + Send + Sync>;
+
 /// One registered, runnable integration setup (eve `SetupIntegration`).
 ///
 /// eve captures a private `Plan` type per integration behind a closure
@@ -120,7 +124,7 @@ pub struct SetupIntegration {
     pub kind: &'static str,
     pub label: &'static str,
     pub hint: Option<&'static str>,
-    describe_environment: Option<Arc<dyn Fn(&IntegrationSetupEnvironment) -> String + Send + Sync>>,
+    describe_environment: Option<DescribeEnvironmentFn>,
     run: Arc<
         dyn Fn(SetupContexts) -> BoxFuture<'static, SetupResult<IntegrationSetupResult>>
             + Send
@@ -164,7 +168,7 @@ pub fn define_setup_integration<Plan, Prepare, PrepareFut, Apply, ApplyFut>(
     kind: &'static str,
     label: &'static str,
     hint: Option<&'static str>,
-    describe_environment: Option<Arc<dyn Fn(&IntegrationSetupEnvironment) -> String + Send + Sync>>,
+    describe_environment: Option<DescribeEnvironmentFn>,
     prepare: Prepare,
     apply: Apply,
 ) -> SetupIntegration

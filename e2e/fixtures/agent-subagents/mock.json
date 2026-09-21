@@ -1,0 +1,39 @@
+{
+  "agent-subagents-root": [
+    {
+      "toolCalls": [
+        { "name": "conditional-marker", "input": { "message": "ping" } }
+      ]
+    },
+    { "text": "conditional-marker replied DYNAMIC_SUBAGENT_ENABLED." },
+    { "text": "I don't have an omitted-marker subagent available." }
+  ],
+  "agent-subagents-conditional-marker": [
+    { "text": "DYNAMIC_SUBAGENT_ENABLED" }
+  ],
+  "agent-subagents-echo-marker": [
+    { "text": "SUBAGENT_TOKEN=echo-marker-9F2X" }
+  ],
+  "agent-subagents-disabled-hidden": [
+    { "text": "DISABLED-SUBAGENT-OK" }
+  ],
+  "agent-subagents-limited-worker": [
+    { "toolCalls": [{ "name": "complete-step", "input": {} }] },
+    { "text": "CHILD_LIMIT_CONTINUED" }
+  ],
+  "agent-subagents-self-modification": [
+    { "text": "SELF_MODIFICATION_ACTION_REQUEST_ACCEPTED" }
+  ],
+  "agent-subagents-ticket-reproducer": [
+    { "text": "{}" }
+  ],
+  "agent-subagents-ticket-review": [
+    { "text": "{}" }
+  ],
+  "agent-subagents-ticket-triage": [
+    { "text": "{}" }
+  ],
+  "agent-subagents-tool-hidden": [
+    { "text": "TOOL-FALSE-SUBAGENT-OK" }
+  ]
+}

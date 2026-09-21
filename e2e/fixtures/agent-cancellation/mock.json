@@ -1,0 +1,44 @@
+{
+  "agent-cancellation": [
+    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "text": "CHANNEL-CANCEL-FOLLOW-UP-OK" },
+
+    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "text": "CANCELLATION-FOLLOW-UP-OK" },
+    { "text": "CANCELLATION-LATE-NOOP-OK" },
+
+    { "text": "CLEAR-INITIAL-OK" },
+    { "text": "CLEAR-FOLLOW-UP-OK" },
+
+    { "text": "COMPACT-INITIAL-OK" },
+    { "text": "COMPACT-FOLLOW-UP-OK" },
+
+    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-first" } }] },
+    { "text": "request=bob-first;actor=bob" },
+    {
+      "toolCalls": [
+        { "name": "record-request", "input": { "marker": "carol-first" } },
+        { "name": "record-request", "input": { "marker": "carol-second" } }
+      ]
+    },
+    { "text": "request=carol-first;actor=carol\nrequest=carol-second;actor=carol" },
+    { "toolCalls": [{ "name": "record-request", "input": { "marker": "bob-second" } }] },
+    { "text": "request=bob-second;actor=bob" },
+    { "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-first" } }] },
+    { "text": "request=guest-first;actor=anonymous" },
+    { "toolCalls": [{ "name": "record-request", "input": { "marker": "guest-second" } }] },
+    { "text": "request=guest-second;actor=anonymous" },
+
+    { "text": "RESET-INITIAL-OK" },
+    { "text": "RESET-REPLACEMENT-OK" },
+
+    { "toolCalls": [{ "name": "complete-work", "input": {} }] },
+    { "text": "CHANNEL-STEERING-REPLACEMENT-OK" },
+
+    { "text": "HTTP-SESSION-INITIAL-OK" },
+    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "text": "HTTP-SESSION-FOLLOW-UP-OK" },
+    { "text": "HTTP-SESSION-REPLACEMENT-OK" }
+  ]
+}

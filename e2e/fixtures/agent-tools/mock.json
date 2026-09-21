@@ -1,0 +1,405 @@
+{
+  "agent-tools": [
+    {
+      "toolCalls": [
+        {
+          "name": "streamed-action",
+          "input": {
+            "label": "mock-label"
+          }
+        }
+      ],
+      "text": "I will call streamed-action now."
+    },
+    {
+      "text": "Done."
+    },
+    {
+      "text": "Reply: anchored."
+    },
+    {
+      "text": "Resumed reply."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "override-target",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "The source value is dynamic."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "callback_identity",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "Callback identity checked."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "callback_identity",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "Callback identity checked."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "callback_identity",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "Callback identity checked."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "check_stability",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "Branch: first."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "check_stability",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "Branch: first."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "hello from smoke test"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Token returned."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "get_io_count",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "ioCallCount is 1."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "get_io_count",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "ioCallCount is still 1."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "alpha",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "alpha returned index 0."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "check_messages",
+          "input": {
+            "label": "turn1"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Recorded turn1 count."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "check_messages",
+          "input": {
+            "label": "turn2"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Recorded turn2 count."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "check_model_output",
+          "input": {
+            "value": "hello"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Result contains raw data."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "turn one"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Token from turn one."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "turn two"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Token from turn two."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "nested_query",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "nested_query returned data."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "nested_status",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "nested_status returned data."
+    },
+    {
+      "text": "No, there is no tool called dynamic-null."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "shared",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "shared returned turn source."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "session_only",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "session_only returned session source."
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "read-dynamic-dependency",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "authored-dynamic-import-loaded / dynamic-dependency-loaded"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-01"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-02"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-03"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-04"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-05"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-06"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-07"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-08"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-09"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-10"
+          }
+        }
+      ]
+    },
+    {
+      "text": "authored fanout complete"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "lookup-step-a",
+          "input": {
+            "topic": "demo"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "lookup-step-b",
+          "input": {
+            "stepKey": "K-9F2X"
+          }
+        }
+      ]
+    },
+    {
+      "text": "phoenix-rising-9F2X"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "streamed-action",
+          "input": {
+            "label": "streaming-e2e"
+          }
+        }
+      ]
+    },
+    {
+      "text": "streaming-e2e"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "structured-echo",
+          "input": {
+            "label": "smoke-test"
+          }
+        }
+      ]
+    },
+    {
+      "text": "smoke-test"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "always-throws",
+          "input": {
+            "reason": "smoke"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The tool failed."
+    },
+    {
+      "text": "yes"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "render-stripes",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "The stripes are red, blue, green."
+    },
+    {
+      "text": "The stripes are red, blue, green."
+    }
+  ]
+}

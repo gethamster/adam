@@ -1,0 +1,39 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 726
+expression: screen.transcript_snapshot()
+---
+=== child-owned call rendered once ===
+
+  ※ subagent(weather)
+
+│ what is the weather?
+  │  ▪ fetch_forecast  city="Wellington"
+  │   input
+  │     {
+  │       "city": "Wellington"
+  │     }
+  │   output
+  │     {
+  │       "summary": "Windy"
+  │     }
+
+⠋ Thinking
+
+
+=== final ===
+
+  ※ subagent(weather)
+
+│ what is the weather?
+  │  ▪ fetch_forecast  city="Wellington"
+  │   input
+  │     {
+  │       "city": "Wellington"
+  │     }
+  │   output
+  │     {
+  │       "summary": "Windy"
+  │     }
+
+⠋ Thinking

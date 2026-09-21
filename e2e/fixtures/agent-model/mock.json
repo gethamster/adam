@@ -1,0 +1,5 @@
+{
+  "agent-model-mini": [{ "text": "mini ping" }],
+  "agent-model-default": [{ "text": "selected again" }],
+  "agent-model-catalog": [{ "text": "catalog one" }, { "text": "catalog two" }]
+}

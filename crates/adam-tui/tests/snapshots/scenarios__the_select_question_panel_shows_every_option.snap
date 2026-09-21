@@ -1,0 +1,18 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 385
+expression: screen.transcript_snapshot()
+---
+=== question panel open ===
+
+  Which environment should I deploy to?
+
+   › 1. Production ↵
+     2. Preview
+
+  Esc to dismiss
+
+
+=== final ===
+
+⠋ Thinking

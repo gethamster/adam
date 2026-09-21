@@ -1,0 +1,13 @@
+{
+  "root-agent-tool-disabled": [
+    { "toolCalls": [{ "name": "invoke-self", "input": {} }] },
+    { "text": "INTERNAL-ROOT-COPY-OK" },
+    { "text": "INTERNAL-ROOT-COPY-OK" }
+  ],
+  "agent-tool-controls-operator": [
+    { "text": "AUTO-ROUTER-OPERATOR" }
+  ],
+  "agent-tool-controls-researcher": [
+    { "text": "AUTO-ROUTER-RESEARCHER" }
+  ]
+}

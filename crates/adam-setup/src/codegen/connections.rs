@@ -199,7 +199,7 @@ fn header_field_name(header: &str) -> String {
 pub fn render_connection(codegen: &ConnectionCodegen) -> Result<String, minijinja::Error> {
     let auth = render_auth(&codegen.auth, &codegen.slug);
     let mut env = Environment::new();
-    match codegen.protocol {
+    let mut rendered = match codegen.protocol {
         ConnectionProtocol::Mcp => {
             env.add_template("connection", MCP_TEMPLATE)?;
             let mcp_url = codegen
@@ -214,7 +214,7 @@ pub fn render_connection(codegen: &ConnectionCodegen) -> Result<String, minijinj
                 auth_preamble => auth.preamble,
                 auth_expression => auth.field_expression,
             };
-            env.get_template("connection")?.render(context)
+            env.get_template("connection")?.render(context)?
         }
         ConnectionProtocol::OpenApi => {
             env.add_template("connection", OPENAPI_TEMPLATE)?;
@@ -231,9 +231,15 @@ pub fn render_connection(codegen: &ConnectionCodegen) -> Result<String, minijinj
                 auth_preamble => auth.preamble,
                 auth_expression => auth.field_expression,
             };
-            env.get_template("connection")?.render(context)
+            env.get_template("connection")?.render(context)?
         }
+    };
+    // minijinja strips the template source's own trailing newline (Jinja2's
+    // `keep_trailing_newline=False` default); this is a real `.rs` file, so restore one.
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
     }
+    Ok(rendered)
 }
 
 #[cfg(test)]

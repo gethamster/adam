@@ -219,6 +219,7 @@ pub struct RemoteAgentStreamHeadersInput {
 
 /// Resolves outbound headers for proxying a remote subagent's stream
 /// (`__eveRemoteAgentStreamHeadersResolver`).
+#[derive(Clone)]
 pub struct RemoteAgentStreamHeadersResolver(
     pub  Arc<
         dyn Fn(

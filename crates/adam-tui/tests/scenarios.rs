@@ -27,9 +27,7 @@ use adam_tui::runner::{
 use adam_tui::stream_format::{TerminalKey, TextFraming};
 use adam_tui::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate};
 use adam_tui::target::{DevelopmentTargetBase, DevelopmentTuiTarget};
-use adam_tui::terminal_renderer::{
-    PromptKeyOutcome, TerminalRenderer, TerminalRendererOptions,
-};
+use adam_tui::terminal_renderer::{PromptKeyOutcome, TerminalRenderer, TerminalRendererOptions};
 use adam_tui::theme::{CreateThemeOptions, create_theme};
 use adam_tui::types::{TerminalPartDisplayMode, TuiDisplayOptions};
 
@@ -338,7 +336,10 @@ fn a_select_question_opens_the_panel_and_returns_its_choice() {
         .0
     });
 
-    assert_eq!(answer.and_then(|answer| answer.option_id).as_deref(), Some("preview"));
+    assert_eq!(
+        answer.and_then(|answer| answer.option_id).as_deref(),
+        Some("preview")
+    );
     screen.checkpoint("question answered");
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
@@ -533,7 +534,10 @@ fn a_connection_authorization_moves_through_its_states() {
 
     // The section is replaced in place, so the terminal state is the only one on screen.
     assert!(screen.contains("authorized"));
-    assert_eq!(screen.snapshot().matches("linear · authorization").count(), 1);
+    assert_eq!(
+        screen.snapshot().matches("linear · authorization").count(),
+        1
+    );
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 
@@ -592,7 +596,9 @@ fn a_parked_authorization_takes_over_the_status_line() {
 fn a_subagent_section_nests_its_children_and_settles_together() {
     let screen = scenario_screen();
     let renderer = renderer(screen.clone());
-    let subagents = renderer.subagents().expect("the terminal renderer has a subagent view");
+    let subagents = renderer
+        .subagents()
+        .expect("the terminal renderer has a subagent view");
 
     subagents.begin("call_1", "researcher");
     screen.checkpoint("subagent dispatched");
@@ -799,7 +805,10 @@ async fn a_queued_message_becomes_the_next_turn() {
     options.turns = Some(turns.clone());
     options.screen = Some(Box::new(scenario_screen()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
-    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    adam_tui::runner::Runner::new(options)
+        .run()
+        .await
+        .expect("run");
 
     assert_eq!(turns.prompts(), vec!["first", "actually, check the logs"]);
     assert_eq!(
@@ -847,7 +856,10 @@ async fn traces_reports_an_empty_spool() {
     renderer.push_key(TerminalKey::Enter);
     renderer.push_key(TerminalKey::CtrlD);
 
-    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    adam_tui::runner::Runner::new(options)
+        .run()
+        .await
+        .expect("run");
     screen.checkpoint("/traces with no spool");
     assert!(
         screen.contains(NO_TRACES_MESSAGE),
@@ -891,7 +903,10 @@ async fn traces_opens_the_most_recent_trace() {
     renderer.push_key(TerminalKey::Enter);
     renderer.push_key(TerminalKey::CtrlD);
 
-    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    adam_tui::runner::Runner::new(options)
+        .run()
+        .await
+        .expect("run");
     screen.checkpoint("/traces opens a trace");
     assert!(screen.contains(&"a".repeat(32)));
     assert!(screen.contains("1 spans"));
@@ -919,7 +934,10 @@ async fn model_on_a_bridgeless_target_reports_unavailable() {
     renderer.push_key(TerminalKey::Enter);
     renderer.push_key(TerminalKey::CtrlD);
 
-    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    adam_tui::runner::Runner::new(options)
+        .run()
+        .await
+        .expect("run");
     screen.checkpoint("/model with no bridge");
     assert!(screen.contains("/model"));
     insta::assert_snapshot!(screen.transcript_snapshot());
@@ -1058,7 +1076,10 @@ fn an_expensive_turn_renders_its_coda() {
     );
     screen.checkpoint("expensive turn");
     let text = screen.snapshot();
-    assert!(text.contains("394.4K"), "the coda shows the turn's flow:\n{text}");
+    assert!(
+        text.contains("394.4K"),
+        "the coda shows the turn's flow:\n{text}"
+    );
     assert!(text.contains("4.3K"));
     assert!(text.contains("Ready"));
     insta::assert_snapshot!(screen.transcript_snapshot());

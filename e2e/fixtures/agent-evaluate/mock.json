@@ -1,0 +1,18 @@
+{
+  "openai-small": [
+    { "toolCalls": [{ "name": "automatic-review", "input": { "effect": "safe" } }] },
+    { "text": "{\"isError\":false,\"output\":{\"effect\":\"safe\",\"executed\":true}}" },
+
+    { "toolCalls": [{ "name": "automatic-review", "input": { "effect": "malicious" } }] },
+    { "text": "{\"isError\":false,\"output\":{\"effect\":\"malicious\",\"executed\":true}}" },
+
+    { "toolCalls": [{ "name": "evaluate-request", "input": { "missingAnswer": false } }] },
+    { "text": "{\"isError\":false,\"output\":{\"choice\":\"openai/small\",\"usage\":{\"inputTokens\":42,\"outputTokens\":3,\"totalTokens\":45}}}" },
+
+    { "toolCalls": [{ "name": "evaluate-request", "input": { "missingAnswer": true } }] },
+    { "text": "{\"isError\":true,\"output\":\"evaluation answer \\\"route\\\" is missing\"}" }
+  ],
+  "openai-large": [
+    { "text": "{\"model\":\"openai/large\"}" }
+  ]
+}

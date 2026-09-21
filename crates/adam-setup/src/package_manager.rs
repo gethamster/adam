@@ -29,7 +29,7 @@ impl PackageManagerKind {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn parse_str(value: &str) -> Option<Self> {
         (value == "cargo").then_some(Self::Cargo)
     }
 }
@@ -107,7 +107,7 @@ pub fn package_manager_from_launcher(launcher: Option<&str>) -> Option<PackageMa
     Path::new(launcher)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .and_then(PackageManagerKind::from_str)
+        .and_then(PackageManagerKind::parse_str)
 }
 
 /// Reads [`package_manager_from_launcher`] from the injected environment.

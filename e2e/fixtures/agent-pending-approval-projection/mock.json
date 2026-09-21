@@ -1,0 +1,13 @@
+{
+  "agent-pending-approval-projection": [
+    {
+      "toolCalls": [
+        {
+          "name": "emit-revised-change-plan",
+          "input": { "targetUserId": "005CORRECTEDTARGET" }
+        }
+      ]
+    },
+    { "text": "Revised plan submitted." }
+  ]
+}

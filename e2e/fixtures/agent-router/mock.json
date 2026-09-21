@@ -1,0 +1,8 @@
+{
+  "agent-router": [
+    { "toolCalls": [{ "name": "agent", "input": { "message": "Return the root-copy marker." } }] },
+    { "toolCalls": [{ "name": "inspect-agents", "input": {} }] },
+    { "text": "AGENT-ROUTER-ROOT-COPY-OK" },
+    { "text": "AGENT-ROUTER-ROOT-COPY-OK" }
+  ]
+}

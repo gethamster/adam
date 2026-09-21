@@ -67,7 +67,7 @@ fn build_app_redirect_url(app_id: &str, team_id: &str) -> String {
 /// Parses the `apps.manifest.create` response body. Returns `None` when the
 /// call failed (`ok: false`) or the shape is not what Slack documents.
 pub fn parse_created_slack_app(body: &Value, created_at_ms: u64) -> Option<SlackAppRef> {
-    if body.get("ok")?.as_bool()? != true {
+    if !body.get("ok")?.as_bool()? {
         return None;
     }
     let app_id = non_empty_str(body, "app_id")?;
@@ -80,7 +80,7 @@ pub fn parse_created_slack_app(body: &Value, created_at_ms: u64) -> Option<Slack
 /// expected from `oauth.v2.access`, but tolerated the way eve tolerates a
 /// connector with no `slackTeam` yet) parses to an app ref with no workspace.
 pub fn parse_slack_app_details(body: &Value, created_at_ms: u64) -> Option<SlackAppDetails> {
-    if body.get("ok")?.as_bool()? != true {
+    if !body.get("ok")?.as_bool()? {
         return None;
     }
     let app_id = non_empty_str(body, "app_id")?;

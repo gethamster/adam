@@ -1,0 +1,13 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 343
+expression: screen.transcript_snapshot()
+---
+=== question answered ===
+
+⠋ Thinking
+
+
+=== final ===
+
+⠋ Thinking

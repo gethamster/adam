@@ -1,0 +1,39 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1006
+expression: screen.transcript_snapshot()
+---
+=== turn complete ===
+
+│ what changed in the last release?
+
+○ I should read the changelog.
+  ▪ Read CHANGELOG.md
+   input
+     {
+       "filePath": "CHANGELOG.md"
+     }
+   output
+     12 entries
+
+▲ Twelve entries since the last release.
+
+⠋ Generating
+
+
+=== final ===
+
+│ what changed in the last release?
+
+○ I should read the changelog.
+  ▪ Read CHANGELOG.md
+   input
+     {
+       "filePath": "CHANGELOG.md"
+     }
+   output
+     12 entries
+
+▲ Twelve entries since the last release.
+
+⠋ Generating

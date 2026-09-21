@@ -1,0 +1,16 @@
+{
+  "root": [
+    {
+      "toolCalls": [
+        { "name": "connection_search", "input": { "keywords": "greeting hello" } }
+      ]
+    },
+    { "text": "Found the greeting tool." },
+    {
+      "toolCalls": [
+        { "name": "helper__greet", "input": { "name": "Ada" } }
+      ]
+    },
+    { "text": "Done." }
+  ]
+}

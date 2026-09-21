@@ -274,6 +274,14 @@ impl Screen for MockScreen {
         Ok(())
     }
 
+    fn clear_all(&mut self) -> std::io::Result<()> {
+        let mut state = self.inner.lock();
+        let width = state.size.0;
+        state.scrollback = ScreenGrid::new(width);
+        state.live = ScreenGrid::new(width);
+        Ok(())
+    }
+
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.lock().flushes += 1;
         Ok(())

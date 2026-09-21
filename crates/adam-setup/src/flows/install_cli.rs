@@ -30,17 +30,19 @@ pub enum InstallCliResult {
     Cancelled,
 }
 
+/// Whether an `adam` binary resolves on this host.
+pub type ProbeCliFn = Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
+
+/// Runs the install, returning whether it exited cleanly plus its stderr.
+pub type InstallCliFn = Arc<
+    dyn Fn(PathBuf, bool) -> futures::future::BoxFuture<'static, (bool, Vec<String>)> + Send + Sync,
+>;
+
 /// Probes and installs, injected for tests (eve `InstallVercelCliDeps`).
 #[derive(Clone)]
 pub struct InstallCliDeps {
-    /// Whether an `adam` binary resolves on this host.
-    pub probe: Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>,
-    /// Runs the install, returning whether it exited cleanly plus its stderr.
-    pub install: Arc<
-        dyn Fn(PathBuf, bool) -> futures::future::BoxFuture<'static, (bool, Vec<String>)>
-            + Send
-            + Sync,
-    >,
+    pub probe: ProbeCliFn,
+    pub install: InstallCliFn,
 }
 
 impl std::fmt::Debug for InstallCliDeps {

@@ -1,0 +1,9 @@
+{
+  "agent-dynamic-model-session": [
+    { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "text": "session model after cancellation" },
+
+    { "text": "session model turn one" },
+    { "text": "session model turn two" }
+  ]
+}

@@ -1,0 +1,30 @@
+[package]
+name = "agent-workflow-tools-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+adam-connections.workspace = true
+adam-definitions.workspace = true
+adam-protocol.workspace = true
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
+anyhow = "1"
+async-stream = "0.3"
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
+[build-dependencies]
+adam-build.workspace = true

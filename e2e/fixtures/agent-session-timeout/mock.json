@@ -1,0 +1,6 @@
+{
+  "agent-session-timeout": [
+    { "text": "timeout-ack:SLOW-TURN" },
+    { "text": "timeout-ack:REPLACEMENT-TURN" }
+  ]
+}

@@ -49,6 +49,16 @@ pub struct SshTarget {
     pub port: u16,
 }
 
+/// A plausible hostname or IPv4 literal: letters, digits, dots and hyphens
+/// only, so a stray space or punctuation (e.g. a pasted sentence) refuses
+/// instead of being treated as a one-label host.
+fn looks_like_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
 /// Parses `user@host`, `user@host:port` or a bare `host`.
 pub fn parse_ssh_target(value: &str, default_port: u16) -> Option<SshTarget> {
     let value = value.trim();
@@ -67,7 +77,7 @@ pub fn parse_ssh_target(value: &str, default_port: u16) -> Option<SshTarget> {
         },
         _ => (rest.to_string(), default_port),
     };
-    (!host.is_empty()).then_some(SshTarget { user, host, port })
+    looks_like_host(&host).then_some(SshTarget { user, host, port })
 }
 
 /// Quotes one argument for a remote `sh -c` command line.
@@ -94,13 +104,7 @@ impl client::Handler for KnownHostsHandler {
         let public_key = match server_public_key {
             russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
             russh::keys::PublicKeyOrCertificate::Certificate(certificate) => {
-                match russh::keys::PublicKey::try_from(certificate.public_key().clone()) {
-                    Ok(key) => key,
-                    Err(_) => {
-                        self.unknown.store(true, Ordering::SeqCst);
-                        return Ok(false);
-                    }
-                }
+                russh::keys::PublicKey::from(certificate.public_key().clone())
             }
         };
         match russh::keys::check_known_hosts(&self.host, self.port, &public_key) {

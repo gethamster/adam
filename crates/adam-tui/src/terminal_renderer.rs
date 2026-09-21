@@ -484,6 +484,11 @@ struct RendererState {
     keys: std::collections::VecDeque<crate::stream_format::TerminalKey>,
     /// Answers pushed in for an open question panel, drained by `ask`.
     answer: Option<Option<AgentTUIInputQuestionResponse>>,
+    /// The waker for a task parked in `ask`, so `answer_question`/shutdown/interrupt can wake it
+    /// the instant they have something for it to see, rather than polling on an interval (eve's
+    /// `readInputQuestion` resolves a `Promise` the same way — only on a real event, never on a
+    /// timeout).
+    answer_waker: Option<std::task::Waker>,
 }
 
 /// What one streaming turn accumulates (eve's `RenderTurnState`).
@@ -591,6 +596,7 @@ impl TerminalRenderer {
             turn_clock: TurnClock::new(clock),
             keys: std::collections::VecDeque::new(),
             answer: None,
+            answer_waker: None,
         }));
         Self {
             subagents: Arc::new(RendererSubagents {
@@ -734,9 +740,19 @@ impl TerminalRenderer {
         state.answer = Some(answer);
         state.question_panel = None;
         state.paint();
+        if let Some(waker) = state.answer_waker.take() {
+            waker.wake();
+        }
     }
 
     /// Opens the bottom question panel and waits for an answer (eve's `#readInputQuestion`).
+    ///
+    /// eve resolves a `Promise` only on a real event — an answering key press, or the reader
+    /// being torn down — and otherwise waits indefinitely; there is no "nobody answered in time"
+    /// timeout. This parks the same way, on a stored [`std::task::Waker`] that `answer_question`,
+    /// `shutdown` and `request_interrupt` wake, rather than polling on an interval (which would
+    /// either race a slow driver under a real sleeper or, under a scenario's instantly-resolving
+    /// one, never yield at all).
     async fn ask(&self, question: AgentTUIInputQuestion) -> Option<AgentTUIInputQuestionResponse> {
         {
             let mut state = self.state.lock();
@@ -746,33 +762,23 @@ impl TerminalRenderer {
             state.input_active = false;
             state.paint();
         }
-        loop {
-            {
-                let mut state = self.state.lock();
-                if let Some(answer) = state.answer.take() {
-                    state.question_panel = None;
-                    state.paint();
-                    return answer;
-                }
-                if state.shut_down || state.exit_requested {
-                    state.question_panel = None;
-                    return None;
-                }
-            }
-            let sleeper = self.state.lock().ambient.sleeper.clone();
-            sleeper.sleep(std::time::Duration::from_millis(10)).await;
-            let settled = {
-                let state = self.state.lock();
-                state.answer.is_some() || state.shut_down || state.exit_requested
-            };
-            if !settled {
-                // No driver is going to answer: dismiss rather than hang the turn forever.
-                let mut state = self.state.lock();
+        std::future::poll_fn(|cx| {
+            let mut state = self.state.lock();
+            if let Some(answer) = state.answer.take() {
                 state.question_panel = None;
+                state.answer_waker = None;
                 state.paint();
-                return None;
+                return std::task::Poll::Ready(answer);
             }
-        }
+            if state.shut_down || state.exit_requested {
+                state.question_panel = None;
+                state.answer_waker = None;
+                return std::task::Poll::Ready(None);
+            }
+            state.answer_waker = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await
     }
 
     /// Arms the turn clock and echoes the submitted prompt (eve's `#startWorking`).
@@ -780,6 +786,11 @@ impl TerminalRenderer {
         let mut state = self.state.lock();
         state.input_active = false;
         state.streaming = true;
+        // Stream event ids are stable only within one streamed turn. A fresh pass — the next
+        // prompt, or the next `render_stream` continuing the same one after a result the
+        // previous pass didn't have yet — must not have its blocks suppressed by ids an earlier
+        // pass already committed (eve's `renderStream` clearing `#committedIds`).
+        state.committed_ids.clear();
         state.turn = Some(RenderTurnState::default());
         state.turn_clock.arm();
         state.activity_pulse_started_at_ms = state.ambient.now_ms();
@@ -1066,6 +1077,11 @@ impl RendererState {
         }
         self.transcript_blocks = blocks;
         self.last_committed = previous;
+        // A real terminal cannot un-print scrollback it already showed the user, so the whole
+        // screen is cleared and reprinted from the freshly filtered rows (eve's
+        // `#live.clearAll()` before the replay's flush) rather than appended on top of the
+        // stale, unfiltered ones.
+        let _ = self.screen.clear_all();
         let _ = self.screen.append(&self.committed_transcript_rows.clone());
         self.paint();
     }
@@ -1530,10 +1546,26 @@ impl RendererState {
     }
 
     /// The tool name behind a call id, from the block that carries it.
+    /// The tool block for `id`, live or already committed to scrollback (eve's
+    /// `#resolveNativeToolState` falling back from `turnState.tools` to `#blockById`, which,
+    /// unlike this renderer's own `blocks`, never prunes a settled entry). A later lifecycle
+    /// event — a result arriving in the next `render_stream` pass after its call already
+    /// committed — must still find the call it belongs to.
+    fn find_block(&self, id: &str) -> Option<&Block> {
+        if let Some(index) = self.block_index.get(id).copied()
+            && let Some(block) = self.blocks.get(index)
+        {
+            return Some(block);
+        }
+        self.transcript_blocks
+            .iter()
+            .rev()
+            .find(|block| block.id.as_deref() == Some(id))
+    }
+
     fn tool_name_of(&self, tool_call_id: &str) -> Option<String> {
         let id = format!("tool:{tool_call_id}");
-        let index = self.block_index.get(&id).copied()?;
-        self.blocks.get(index)?.tool_name.clone()
+        self.find_block(&id)?.tool_name.clone()
     }
 
     /// Feeds the file-content cache from the call and derives the presentation context a write
@@ -1558,9 +1590,9 @@ impl RendererState {
         let Some(write) = crate::tool_presentation::read_write_file_input(tool_name, input) else {
             return context.is_subagent.then_some(context);
         };
-        let previous =
-            self.file_contents
-                .observe_write(&write.path, &write.content, tool_call_id);
+        let previous = self
+            .file_contents
+            .observe_write(&write.path, &write.content, tool_call_id);
         if previous.is_some() {
             context.previous_content = previous;
         }
@@ -1601,16 +1633,16 @@ impl RendererState {
         self.parent_tool_block_ids
             .insert(tool_call_id.to_string(), id.clone());
 
-        let existing = self
-            .block_index
-            .get(&id)
-            .copied()
-            .and_then(|index| self.blocks.get(index));
+        let existing = self.find_block(&id);
         let input = input.or_else(|| existing.and_then(|block| block.tool_input.clone()));
         let output = output.or_else(|| existing.and_then(|block| block.tool_output.clone()));
 
-        let context =
-            self.tool_presentation_context(tool_call_id, tool_name, input.as_ref(), output.as_ref());
+        let context = self.tool_presentation_context(
+            tool_call_id,
+            tool_name,
+            input.as_ref(),
+            output.as_ref(),
+        );
         let presentation = if preparing {
             crate::tool_presentation::present_preparing_tool(tool_name, context.as_ref())
         } else {
@@ -1801,7 +1833,32 @@ impl SubagentView for RendererSubagents {
     }
 
     fn upsert_tool(&self, update: SubagentToolUpdate) {
-        self.upsert(Block {
+        if self.mode.is_hidden() {
+            return;
+        }
+        let mut state = self.state.lock();
+        // Subagents share the session's sandbox, so their reads and writes feed the same
+        // file-content cache and their write blocks diff the same way (eve's `upsertSubagentTool`
+        // via the shared `#toolPresentationContext`).
+        let input = Some(update.input.clone());
+        let preparing = matches!(update.status, SubagentToolStatus::Preparing);
+        let context = state.tool_presentation_context(
+            &update.child_call_id,
+            &update.tool_name,
+            input.as_ref(),
+            update.output.as_ref(),
+        );
+        let presentation = if preparing {
+            crate::tool_presentation::present_preparing_tool(&update.tool_name, context.as_ref())
+        } else {
+            crate::tool_presentation::present_tool(
+                &update.tool_name,
+                input.as_ref(),
+                context.as_ref(),
+            )
+        };
+        let status = subagent_tool_status(update.status);
+        let mut block = Block {
             kind: BlockKind::SubagentTool,
             id: Some(format!(
                 "subagent-tool:{}:{}",
@@ -1809,19 +1866,31 @@ impl SubagentView for RendererSubagents {
             )),
             depth: Some(1),
             subagent_call_id: Some(update.call_id.clone()),
-            tool_name: Some(update.tool_name.clone()),
+            title: Some(strip_terminal_controls(&presentation.title)),
+            subtitle: Some(strip_terminal_controls(&presentation.subtitle)),
+            status: Some(status),
+            live: Some(matches!(status, ToolStatus::Running | ToolStatus::Approval)),
+            expanded: Some(state.display.subagents == TerminalPartDisplayMode::Full),
             tool_input: Some(update.input.clone()),
-            tool_output: update.output.clone(),
-            detail: update.error_text.clone(),
-            status: Some(subagent_tool_status(update.status)),
-            live: Some(!matches!(
-                update.status,
-                SubagentToolStatus::Done
-                    | SubagentToolStatus::Failed
-                    | SubagentToolStatus::Rejected
-            )),
+            tool_name: Some(update.tool_name.clone()),
+            tool_group: presentation.group,
             ..Block::default()
-        });
+        };
+        if let Some(done_title) = &presentation.done_title {
+            block.done_title = Some(strip_terminal_controls(done_title));
+        }
+        if let Some(detail) = presentation.detail {
+            block.detail_lines = Some(detail);
+            block.keep_detail_when_done = Some(presentation.keep_detail_when_done);
+        }
+        if let Some(output) = update.output.clone() {
+            block.result = presentation.summarize_result.summarize(Some(&output));
+            block.tool_output = Some(output);
+        } else if let Some(error_text) = &update.error_text {
+            block.result = Some(strip_terminal_controls(error_text));
+        }
+        state.upsert_block(block);
+        state.paint();
     }
 
     fn remove_tool(&self, call_id: &str, child_call_id: &str) {
@@ -2260,6 +2329,9 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.shut_down = true;
         let _ = state.screen.set_live_region(&[]);
         let _ = state.screen.flush();
+        if let Some(waker) = state.answer_waker.take() {
+            waker.wake();
+        }
     }
 
     fn suspend_prompt_for_input(&self) {
@@ -2274,6 +2346,9 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.interrupted = true;
         state.exit_requested = true;
         state.paint();
+        if let Some(waker) = state.answer_waker.take() {
+            waker.wake();
+        }
     }
 
     fn exit_requested(&self) -> bool {

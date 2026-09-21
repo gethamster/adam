@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::SetupResult;
 use crate::ask::{Question, SelectOption};
 use crate::deploy::driver::{
     DEFAULT_AGENT_PORT, DeployDriver, DeployOutcome, DeployPreflight, DeployRequest, PreparedFiles,
@@ -18,7 +19,6 @@ use crate::deploy::driver::{
 };
 use crate::deploy::{DeployConfig, DeployTargetKind};
 use crate::deploy_failure::CaptureResult;
-use crate::{SetupError, SetupResult};
 
 const FLY_TOML_TEMPLATE: &str = include_str!("../../templates/deploy/fly.toml.jinja");
 
@@ -287,7 +287,6 @@ pub fn render_fly_toml_for(name: &str, app: &str, region: &str, port: u16) -> Se
             "min_machines": 1,
         }),
     )
-    .map_err(SetupError::from)
 }
 
 #[cfg(test)]

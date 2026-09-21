@@ -42,8 +42,7 @@ use serde_json::Value;
 
 use crate::SetupResult;
 use crate::cli::channel_setup_prompter::{
-    ChannelSetupAction, ChannelSetupAwaitChoice, ChannelSetupChoice, ChannelSetupChoiceOptions,
-    ChannelSetupLog,
+    ChannelSetupAction, ChannelSetupAwaitChoice, ChannelSetupChoiceOptions, ChannelSetupLog,
 };
 use crate::deploy::DeployResolution;
 use crate::env::Clock;
@@ -493,10 +492,7 @@ async fn run_existing_app(
         ),
         _choice = &mut choice_rx => {
             inner_aborter.abort();
-            match handle.await {
-                Ok(result) => Some(result),
-                Err(_) => None,
-            }
+            handle.await.ok()
         }
     };
     (prompt.close)();
@@ -628,6 +624,7 @@ pub async fn reconcile_slack_app_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::channel_setup_prompter::ChannelSetupChoice;
     use crate::env::FixedClock;
     use crate::prompter::PrompterLog;
     use adam_oauth::VaultKey;
@@ -1191,14 +1188,14 @@ mod tests {
         (await_choice, calls)
     }
 
+    /// Held-alive senders for [`await_choice_that_never_answers`]'s never-sent prompts.
+    type PendingChoiceSenders = Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Option<String>>>>>;
+
     /// An `await_choice` whose prompt is never answered: the returned senders must be kept
     /// alive by the caller (dropping one resolves its receiver to a `RecvError`, which would
     /// make the choice branch ready and defeat the point), so the attempt racing it is the only
     /// branch that can ever settle.
-    fn await_choice_that_never_answers() -> (
-        ChannelSetupAwaitChoice,
-        Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Option<String>>>>>,
-    ) {
+    fn await_choice_that_never_answers() -> (ChannelSetupAwaitChoice, PendingChoiceSenders) {
         let senders = Arc::new(Mutex::new(Vec::new()));
         let store = Arc::clone(&senders);
         let await_choice: ChannelSetupAwaitChoice = Box::new(move |_options| {
@@ -1250,8 +1247,8 @@ mod tests {
         )
         .await;
         let log = RecordingLog::default();
-        let seen: Arc<Mutex<Option<(Vec<SlackAppRef>, Option<SlackAppRef>)>>> =
-            Arc::new(Mutex::new(None));
+        type SeenSelectAppArgs = Arc<Mutex<Option<(Vec<SlackAppRef>, Option<SlackAppRef>)>>>;
+        let seen: SeenSelectAppArgs = Arc::new(Mutex::new(None));
         let seen_for_closure = Arc::clone(&seen);
         let select_app: SelectAppFn = Arc::new(move |apps, preferred| {
             *seen_for_closure

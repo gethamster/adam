@@ -2050,6 +2050,8 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-channel-auth",
+ "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "schemars 1.2.2",
@@ -2065,6 +2067,7 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-evals",
+ "adam-protocol",
  "regex",
  "tokio",
 ]

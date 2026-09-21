@@ -304,6 +304,10 @@ mod tests {
         tag!(strikethrough, "strike");
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test-only positional mirror of OptionRowInput's fields, used by dozens of assertions below; wrapping it in another struct would just move the noise"
+    )]
     fn row(
         label: &str,
         state: OptionRowState,
@@ -401,7 +405,14 @@ mod tests {
             None,
             None,
         ));
-        assert_eq!(selected.find('\u{b7}'), unselected.find('\u{b7}'));
+        // Character position, not byte offset: the selected row's pointer glyph ("\u{203a}") is
+        // multiple UTF-8 bytes wide but a single display column, same as the unselected row's
+        // one-byte space — `str::find` compares byte offsets and would see a difference neither
+        // a terminal nor eve's UTF-16-code-unit `indexOf` this test ports would.
+        assert_eq!(
+            selected.chars().position(|c| c == '\u{b7}'),
+            unselected.chars().position(|c| c == '\u{b7}')
+        );
     }
 
     #[test]

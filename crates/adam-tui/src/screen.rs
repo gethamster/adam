@@ -199,6 +199,14 @@ pub trait Screen {
     /// Replaces the pinned bottom region with `lines`. Passing an empty slice clears it.
     fn set_live_region(&mut self, lines: &[Line<'static>]) -> std::io::Result<()>;
 
+    /// Clears the whole visible transcript and, where supported, the terminal's own scrollback
+    /// (eve's `LiveRegion#clearAll`) — used to redraw the screen from scratch when a setting
+    /// that changes how already-committed rows render (`/loglevel`) needs its effect to reach
+    /// rows that already scrolled away. On a real terminal this cannot erase what the user has
+    /// already seen and scrolled past; it clears the active viewport and, on terminals that
+    /// support it, the emulator's own scrollback so a resize/scroll-up cannot reveal stale rows.
+    fn clear_all(&mut self) -> std::io::Result<()>;
+
     /// Pushes any buffered output to the terminal.
     fn flush(&mut self) -> std::io::Result<()>;
 
@@ -305,6 +313,16 @@ impl<W: Write> Screen for TerminalScreen<W> {
             painted += wrapped_rows(line, width);
         }
         self.live_rows = painted;
+        Ok(())
+    }
+
+    fn clear_all(&mut self) -> std::io::Result<()> {
+        if self.tty {
+            // Clear scrollback, clear the visible screen, then home the cursor (eve's
+            // `CLEAR_SCROLLBACK CLEAR_SCREEN CURSOR_HOME`).
+            write!(self.out, "\x1b[3J\x1b[2J\x1b[H")?;
+        }
+        self.live_rows = 0;
         Ok(())
     }
 

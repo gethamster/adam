@@ -1,0 +1,11 @@
+{
+  "agent-session-limits": [
+    { "toolCalls": [{ "name": "hold-open", "input": { "marker": "limit-race" } }] },
+    { "text": "approved" },
+    { "text": "approved" },
+
+    { "text": "first ping" },
+    { "text": "limit pong" },
+    { "text": "stop ping" }
+  ]
+}

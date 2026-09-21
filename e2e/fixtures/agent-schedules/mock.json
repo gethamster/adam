@@ -1,0 +1,23 @@
+{
+  "agent-schedules": [
+    { "toolCalls": [{ "name": "check-alerts", "input": {} }] },
+    { "text": "<eve-empty-delivery/>" },
+    {
+      "toolCalls": [
+        { "name": "record-heartbeat", "input": { "note": "cron-tick" } }
+      ]
+    },
+    { "text": "Heartbeat recorded." },
+    {
+      "toolCalls": [
+        { "name": "lookup-step-a", "input": { "topic": "demo" } }
+      ]
+    },
+    {
+      "toolCalls": [
+        { "name": "lookup-step-b", "input": { "step_key": "K-9F2X" } }
+      ]
+    },
+    { "text": "phoenix-rising-9F2X" }
+  ]
+}

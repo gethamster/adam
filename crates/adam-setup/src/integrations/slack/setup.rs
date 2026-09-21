@@ -160,9 +160,9 @@ pub async fn prepare_slack_setup(
             let expected_app_id = format!("slack/{slug}");
             match find_slack_app(vault, &slug, Some(&expected_app_id)).await? {
                 SlackAppLookup::NotFound => Some(SlackAppSelection::Create),
-                SlackAppLookup::Found { apps, preferred } => Some(
-                    choose_slack_app(&*context.asker, &apps, preferred.as_ref()).await?,
-                ),
+                SlackAppLookup::Found { apps, preferred } => {
+                    Some(choose_slack_app(&*context.asker, &apps, preferred.as_ref()).await?)
+                }
             }
         }
     };
@@ -232,10 +232,13 @@ pub async fn apply_managed_slack_setup(
     .await?;
 
     let select_app: Option<crate::slack::SelectAppFn> = app_choice.map(|choice| {
-        Arc::new(move |_apps: Vec<SlackAppRef>, _preferred: Option<SlackAppRef>| {
-            let choice = choice.clone();
-            Box::pin(async move { Ok(choice) }) as BoxFuture<'static, SetupResult<SlackAppSelection>>
-        }) as crate::slack::SelectAppFn
+        Arc::new(
+            move |_apps: Vec<SlackAppRef>, _preferred: Option<SlackAppRef>| {
+                let choice = choice.clone();
+                Box::pin(async move { Ok(choice) })
+                    as BoxFuture<'static, SetupResult<SlackAppSelection>>
+            },
+        ) as crate::slack::SelectAppFn
     });
 
     let result = crate::slack::provision_slackbot(
@@ -469,7 +472,10 @@ mod tests {
             "slack-credentials".to_string(),
             serde_json::json!("managed"),
         );
-        answers.insert("slack-app".to_string(), serde_json::json!("slack/acme-agent"));
+        answers.insert(
+            "slack-app".to_string(),
+            serde_json::json!("slack/acme-agent"),
+        );
         let contexts = contexts(answers);
         let vault = vault().await;
         crate::slack::connect_lifecycle::remember_local_slack_app(
@@ -536,12 +542,13 @@ mod tests {
         // asker: build it exactly as `apply_managed_slack_setup` does and call it directly with
         // arguments a real lookup would never actually return, to prove it ignores them.
         let choice = SlackAppSelection::Use(SlackAppRef::new("slack/from-prepare", 7));
-        let select_app: crate::slack::SelectAppFn =
-            Arc::new(move |_apps: Vec<SlackAppRef>, _preferred: Option<SlackAppRef>| {
+        let select_app: crate::slack::SelectAppFn = Arc::new(
+            move |_apps: Vec<SlackAppRef>, _preferred: Option<SlackAppRef>| {
                 let choice = choice.clone();
                 Box::pin(async move { Ok(choice) })
                     as BoxFuture<'static, SetupResult<SlackAppSelection>>
-            });
+            },
+        );
         let answered = select_app(Vec::new(), None).await.expect("replays");
         assert_eq!(
             answered,

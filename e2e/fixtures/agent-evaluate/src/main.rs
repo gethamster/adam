@@ -1,0 +1,3 @@
+mod routing;
+
+adam::main!();

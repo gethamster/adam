@@ -1,0 +1,21 @@
+{
+  "agent-basic-runtime": [{ "text": "Mock reply." }],
+  "agent-basic-runtime-child": [
+    { "toolCalls": [{ "name": "final_output", "input": { "answer": "client-recursion-ok" } }] }
+  ],
+  "agent-basic-runtime-disabled-tool": [{ "text": "DISABLED-ROOT-AGENT-TOOL-HIDDEN" }],
+  "rt-text-reply": [{ "text": "smoke ping" }],
+  "rt-stream-event-ids": [{ "text": "id smoke" }],
+  "rt-boundary-hook-failure": [{ "text": "Ready." }, { "text": "Ready." }],
+  "rt-first-chat": [{ "text": "Ready to chat, Alice." }],
+  "rt-image-attachment": [{ "text": "cat" }],
+  "rt-inspection-cancellation": [{ "text": "Hi Alice." }],
+  "rt-multi-turn-session": [
+    { "text": "Got it, I'll remember marigold." },
+    { "text": "Hi Bob, welcome!" },
+    { "text": "marigold" },
+    { "text": "marigold" }
+  ],
+  "rt-session-prewarm": [{ "text": "Welcome, Alice!" }],
+  "rt-stale-client-cursor": [{ "text": "ok" }, { "text": "ok" }, { "text": "ok" }]
+}

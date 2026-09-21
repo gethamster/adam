@@ -1,5 +1,6 @@
 //! Installs sandbox access under [`SANDBOX_KEY`] for one harness step, and persists the
-//! refreshed [`SandboxBackendSessionState`] back onto the harness session at the step boundary
+//! refreshed [`SandboxBackendSessionState`](adam_definitions::sandbox::SandboxBackendSessionState)
+//! back onto the harness session at the step boundary
 //! (`context/providers/sandbox.ts`).
 //!
 //! Mirrors [`adam_context::session_provider::SessionProvider`]: a zero-sized

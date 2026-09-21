@@ -1,0 +1,25 @@
+{
+  "agent-skills": [
+    { "text": "dynamic-instructions-ok-M3K8" }
+  ],
+  "agent-skills-prefix": [
+    { "toolCalls": [{ "name": "capture_prompt", "input": { "prefix": [] } }] },
+    { "text": "prompt-prefix-ok" }
+  ],
+  "agent-skills-echo-marker": [
+    { "toolCalls": [{ "name": "load_skill", "input": { "skill": "echo-marker" } }] },
+    { "text": "skill-echo-marker-ok-V8Y2" }
+  ],
+  "agent-skills-dynamic-skill": [
+    { "toolCalls": [{ "name": "load_skill", "input": { "skill": "dynamic-tenant-policy" } }] },
+    { "text": "dynamic-skill-ok-P4K9" }
+  ],
+  "agent-skills-dynamic-multi": [
+    { "toolCalls": [{ "name": "load_skill", "input": { "skill": "alpha" } }] },
+    { "text": "dynamic-multi-alpha-Q8V3" }
+  ],
+  "agent-skills-house-rules": [
+    { "toolCalls": [{ "name": "load_skill", "input": { "skill": "house-rules" } }] },
+    { "text": "house-rules-dynamic-ok-M5T8" }
+  ]
+}

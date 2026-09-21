@@ -380,6 +380,25 @@ pub fn install_session_registrations(registry: &WorkflowRegistry) {
     install_model_resolver();
 }
 
+/// Registers every authored `#[adam::workflow_tool]` body under its stable workflow id
+/// (`adam_session::register_workflow_tools`), across the whole compiled graph (root node plus
+/// every subagent node): a durable run resolves its body by workflow id, not by closure
+/// identity, so the host must register every one it might ever need to replay before any session
+/// runs. Without this, a step trying to execute one fails
+/// `Tool "<name>" is not registered as a workflow in this deployment`.
+pub async fn install_workflow_tool_registrations(
+    source: &RuntimeCompiledArtifactsSource,
+) -> Result<(), BoxError> {
+    let bundle =
+        adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(source, None).await?;
+    let definitions = std::iter::once(&bundle.graph.root)
+        .chain(bundle.graph.nodes_by_node_id.values())
+        .flat_map(|node| node.tool_registry.tools_by_name.values())
+        .filter_map(|registered| registered.definition.definition.as_ref());
+    adam_session::register_workflow_tools(definitions);
+    Ok(())
+}
+
 /// Installs the process-wide model resolver: direct provider keys and the AI gateway from the
 /// environment (`adam_model::DefaultModelResolver`), plus any scripted mock catalog.
 pub fn install_model_resolver() {
@@ -479,6 +498,7 @@ pub async fn build_deployment(
     let store = open_store(&app_root).await?;
     let registry = WorkflowRegistry::new();
     install_session_registrations(&registry);
+    install_workflow_tool_registrations(&source).await?;
     let engine = Engine::new(
         store,
         registry,

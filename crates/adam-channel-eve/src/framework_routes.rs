@@ -27,6 +27,8 @@ pub struct FrameworkRouteHandlers {
     pub task_input: Option<RouteHandler>,
     /// `* /.well-known/workflow/v1/webhook/:token`.
     pub workflow_webhook: Option<RouteHandler>,
+    /// `GET /eve/v1/oauth/callback`: the OAuth broker's stable redirect (decision 11).
+    pub oauth_callback: Option<RouteHandler>,
 }
 
 impl std::fmt::Debug for FrameworkRouteHandlers {
@@ -37,6 +39,7 @@ impl std::fmt::Debug for FrameworkRouteHandlers {
             .field("session_callback", &self.session_callback.is_some())
             .field("task_input", &self.task_input.is_some())
             .field("workflow_webhook", &self.workflow_webhook.is_some())
+            .field("oauth_callback", &self.oauth_callback.is_some())
             .finish()
     }
 }
@@ -49,6 +52,7 @@ pub enum FrameworkRoute {
     SessionCallback,
     TaskInput,
     WorkflowWebhook,
+    OAuthCallback,
 }
 
 impl FrameworkRoute {
@@ -59,6 +63,7 @@ impl FrameworkRoute {
             FrameworkRoute::SessionCallback => "Session callback",
             FrameworkRoute::TaskInput => "Task input",
             FrameworkRoute::WorkflowWebhook => "Workflow webhook",
+            FrameworkRoute::OAuthCallback => "OAuth callback",
         }
     }
     fn select(self, handlers: &FrameworkRouteHandlers) -> Option<RouteHandler> {
@@ -68,6 +73,7 @@ impl FrameworkRoute {
             FrameworkRoute::SessionCallback => handlers.session_callback.clone(),
             FrameworkRoute::TaskInput => handlers.task_input.clone(),
             FrameworkRoute::WorkflowWebhook => handlers.workflow_webhook.clone(),
+            FrameworkRoute::OAuthCallback => handlers.oauth_callback.clone(),
         }
     }
 }

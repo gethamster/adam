@@ -1,0 +1,19 @@
+[package]
+name = "agent-tools-evals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+adam.workspace = true
+adam-evals.workspace = true
+adam-session.workspace = true
+adam-protocol.workspace = true
+adam-client.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+adam-build.workspace = true
