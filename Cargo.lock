@@ -1997,6 +1997,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-openapi-swagger-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-connections",
+ "anyhow",
+ "e2e-config",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "agent-openapi-swagger-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "bytes",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "agent-pending-approval-projection-agent"
 version = "0.1.0"
 dependencies = [
@@ -4337,6 +4366,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "dist-extensions-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-protocol",
+ "anyhow",
+ "e2e-config",
+ "gadget-extension",
+ "gizmo-extension",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dist-extensions-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "adam-session",
+ "chrono",
+ "regex",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "docs-snippets"
 version = "0.1.0"
 dependencies = [
@@ -4656,6 +4718,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "extensions-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-protocol",
+ "anyhow",
+ "e2e-config",
+ "gizmo-extension",
+ "js-only-extension",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toolkit-extension",
+]
+
+[[package]]
+name = "extensions-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "adam-session",
+ "chrono",
+ "regex",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fancy-regex"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4768,6 +4864,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

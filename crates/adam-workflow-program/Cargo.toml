@@ -1,0 +1,25 @@
+[package]
+name = "adam-workflow-program"
+description = "eve's generated-program runtime (execution/dynamic-workflow/*, shared/workflow-sandbox.ts): a side-effect-free JavaScript sandbox that parks on host bridge calls, plus the signed continuation, the agent bridge schema and the durable program loop the provided `workflow` tool runs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hmac = "0.12"
+rand = "0.9"
+rquickjs = "0.14"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { workspace = true }

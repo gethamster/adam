@@ -1,9 +1,10 @@
 //! The generated-program workflow tool (`execution/dynamic-workflow/*`).
 //!
-//! eve compiles the model's `js` program and runs it in an isolate. adam carries no JS engine
-//! (plan decision: zero TypeScript, no embedded runtime), so the generated-program tool is
-//! registered but declines with a clear error; its schema, limits and durable identity stay
-//! intact so a deployment that enables it later keeps the same wire contract.
+//! eve runs the model's `js` program in an isolate (`@ai-sdk/code-mode`). adam runs it in
+//! `adam-workflow-program`'s QuickJS sandbox — a Rust dependency, so no JavaScript source ships
+//! here; only the model's program text, at runtime. The registered body carries the default
+//! budget; a per-agent `maxSubagents` reaches the run through the definition's execute input
+//! (`createWorkflowProgramExecuteInput`, wired in `crate::node_step`).
 
 use adam_tools::tools::workflow::{WORKFLOW_TOOL_WORKFLOW_ID, WorkflowToolOptions, workflow};
 

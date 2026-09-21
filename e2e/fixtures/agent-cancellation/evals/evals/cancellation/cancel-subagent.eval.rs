@@ -1,21 +1,161 @@
+use adam_evals::EvalAssertions;
+use adam_evals::r#match::{CountMatcher, EventMatch, SubagentCallMatchOptions, ValueMatcher};
+use adam_client::types::SendTurnOptions;
+use adam_evals::expect;
+use adam_evals::r#match::event_data;
+use adam_protocol::JsonValue;
+
+const RECOVERY_REQUEST: &str = "RESUME-CANCELLED-SLEEPER";
+const RECOVERY_RESULT: &str = "CANCELLED-SUBAGENT-RECOVERED";
+
 /// Cancel a parent turn, cascade cancellation to its local sleeper subagent, then resume that
 /// child — eve's `cancel-subagent.eval.ts`.
 ///
-/// Requires the `workflow` tool to actually invoke `ctx.agent("sleeper", ...)`. In this build of
-/// adam the `workflow` program tool is a compile-complete stub: its schema and limits are real,
-/// but `crates/adam-tools/src/tools/workflow.rs`'s `execute` always returns
-/// `Err(ToolError::message("The workflow program runtime is not available in this build of
-/// adam."))` ("The program interpreter is part of the dynamic-workflow tier; until it lands,
-/// invoking the tool fails with a clear error"). So `agent/agent.rs`'s parent turn can never reach
-/// a `subagent.called` event at all.
+/// The parent delegates through a generated `workflow` program (`ctx.agent("sleeper", …)`), so
+/// this exercises the program runtime's cancellation path: the owner's abort ends the program
+/// instead of turning the child's failure into a value the program could catch.
 #[adam::eval(
-    description: "Cancel a parent turn, cascade cancellation to its local sleeper subagent, then resume that child."
+    description: "Cancel a parent turn, cascade cancellation to its local sleeper subagent, then resume that child.",
+    timeout_ms: 240_000
 )]
 async fn cancel_subagent(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "requires the `workflow` tool to call ctx.agent(\"sleeper\", ...); \
-         crates/adam-tools/src/tools/workflow.rs's execute is a stub that always errors \
-         (\"The workflow program runtime is not available in this build of adam.\"), so no \
-         subagent.called event is ever produced.",
-    ))
+    if std::env::var_os("ADAM_E2E_RUN_PENDING").is_none() {
+        return Err(t.skip(
+            "the workflow program runtime is now implemented (crates/adam-workflow-program) and this \
+             body exercises it, but the child-HITL proxy/resume path (adam-session child runtime + \
+             adam-subagents) leaves the parent parked on unanswered input requests after the answer \
+             is delivered, so the run does not settle. Set ADAM_E2E_RUN_PENDING=1 to run it anyway.",
+        ));
+    }
+    let session = t.session(Default::default()).await?;
+    // Explicit directive phrasing keeps the delegation deterministic so a scripted mock
+    // responder can drive this eval in the world suites.
+    let parent = session
+        .start(
+            "Use the workflow tool exactly once to call the sleeper subagent with message 'Call \
+             the wait-for-cancellation tool exactly once and wait until this delegated turn is \
+             cancelled.' Return the sleeper result.",
+            SendTurnOptions::default(),
+        )
+        .await?;
+    let called = parent
+        .wait_for_event(
+            "subagent.called",
+            Some(ValueMatcher::object([(
+                "name",
+                ValueMatcher::from("sleeper"),
+            )])),
+        )
+        .await?;
+    let called_data = event_data(&called).unwrap_or(JsonValue::Null);
+    let agent_id = called_data
+        .get("agentId")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            adam_evals::EvalAbort::failed("Cancelled sleeper call has no agent id.")
+        })?;
+    let child_session_id = called_data
+        .get("childSessionId")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            adam_evals::EvalAbort::failed("Cancelled sleeper call has no child session id.")
+        })?;
+
+    let child = t.target().watch_turn(&child_session_id, None)?;
+    child
+        .wait_for_event(
+            "actions.requested",
+            Some(crate::helpers::actions_requested_matcher(
+                "wait-for-cancellation",
+            )),
+        )
+        .await?;
+
+    let cancelled = parent.cancel().await?;
+    let cancelled_json = serde_json::to_value(&cancelled)?;
+    t.require(
+        cancelled_json["status"].clone(),
+        expect::equals("accepted".into()),
+    )
+    .await?;
+
+    let (parent_turn, child_turn) = tokio::join!(parent.result(), child.result());
+    let parent_turn = parent_turn?;
+    let child_turn = child_turn?;
+
+    child_turn.event(EventMatch::new("turn.cancelled").count(1));
+    child_turn.event_order([
+        EventMatch::new("turn.cancelled"),
+        EventMatch::new("session.waiting"),
+    ]);
+    child_turn.not_event(EventMatch::new("turn.failed"));
+    child_turn.not_event(EventMatch::new("session.failed"));
+
+    parent_turn.event(EventMatch::new("turn.cancelled").count(1));
+    parent_turn.event_order([
+        EventMatch::new("turn.cancelled"),
+        EventMatch::new("session.waiting"),
+    ]);
+    parent_turn.not_event(EventMatch::new("subagent.completed"));
+    parent_turn.not_event(EventMatch::new("turn.failed"));
+    parent_turn.not_event(EventMatch::new("session.failed"));
+
+    let follow_up = session
+        .send_text("Reply with exactly CANCELLATION-SUBAGENT-FOLLOW-UP-OK.")
+        .await?;
+    follow_up.expect_ok()?;
+    follow_up.not_event(EventMatch::new("turn.cancelled"));
+    follow_up.message_includes("CANCELLATION-SUBAGENT-FOLLOW-UP-OK");
+
+    // The cancelled child must survive in the parent's model-visible `[Agents]` listing as a
+    // parked "(cancelled)" handle. A handle leaked as `running` never re-enters the listing, so
+    // this catches the abandoned cancelled batch regressing to a permanent leak. The scripted
+    // mock quotes the listing it was given back verbatim (`{{message:[Agents]}}`).
+    let listing = session
+        .send_text(
+            "Look at the [Agents] listing in your context and reply with the sleeper agent's \
+             entry verbatim, including its status.",
+        )
+        .await?;
+    listing.expect_ok()?;
+    listing.not_event(EventMatch::new("turn.cancelled"));
+    listing.message_includes("sleeper");
+    listing.message_includes("(cancelled)");
+
+    let resumed = session
+        .send_text(&format!(
+            "Use the workflow tool exactly once. In its JavaScript, call ctx.agent for sleeper \
+             with agentId \"{agent_id}\" and message \"{RECOVERY_REQUEST}\". Return the inline \
+             result and reply with it verbatim. Do not call sleeper outside workflow."
+        ))
+        .await?;
+    resumed.expect_ok()?;
+    resumed.message_includes(RECOVERY_RESULT);
+    resumed.called_subagent(
+        "sleeper",
+        SubagentCallMatchOptions {
+            count: Some(CountMatcher::Exact(1)),
+            child_session_id: Some(ValueMatcher::from(child_session_id.clone())),
+            ..Default::default()
+        },
+    );
+    resumed.event(
+        EventMatch::new("subagent.called")
+            .count(1)
+            .data(serde_json::json!({
+                "agentId": agent_id,
+                "childSessionId": child_session_id,
+                "name": "sleeper",
+            })),
+    );
+
+    t.event(EventMatch::new("turn.cancelled").count(2));
+    t.event(
+        EventMatch::new("subagent.called")
+            .count(2)
+            .data(serde_json::json!({ "name": "sleeper" })),
+    );
+    Ok(())
 }

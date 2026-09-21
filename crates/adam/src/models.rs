@@ -162,8 +162,21 @@ pub mod mock {
     #[derive(Clone, Debug, Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct ScriptedReply {
+        /// Restricts this reply to sessions whose first authored user message contains this
+        /// text. A fixture binary serves several evals at once, so one model instance must be
+        /// able to answer differently per eval: a session whose opening message matches at
+        /// least one reply runs exactly the replies it matched, and a session that matches none
+        /// runs the replies that carry no matcher at all.
+        #[serde(default)]
+        pub when_user_message_includes: Option<String>,
         #[serde(default)]
         pub text: Option<String>,
+        /// Replies with the JSON of the named tool's latest result instead of `text`
+        /// (eve's fixtures do this from a programmatic `mockModel({ respond })`). Falls back to
+        /// `text` when the prompt carries no such result yet; `"*"` matches the latest result
+        /// of any tool.
+        #[serde(default)]
+        pub echo_tool_result: Option<String>,
         #[serde(default)]
         pub tool_calls: Vec<ScriptedToolCall>,
         #[serde(default)]
@@ -178,6 +191,105 @@ pub mod mock {
         pub input: Option<adam_protocol::JsonValue>,
         #[serde(default)]
         pub id: Option<String>,
+    }
+
+    /// Resolves the `{{...}}` interpolations a scripted reply may carry.
+    ///
+    /// eve's fixtures script their mock with a programmatic responder that reads the request
+    /// (`e2eAgentConfig({ mock: respond })`): it echoes the last user message, pulls a value out
+    /// of it with a regular expression, quotes a framework-injected announcement such as
+    /// `[Agents]`, or relays a tool result it already has. These tokens are that responder's
+    /// reach, expressed declaratively:
+    ///
+    /// - `{{lastUserMessage}}` — the last authored user message.
+    /// - `{{capture:REGEX}}` — the regex's first capture group, taken from that message.
+    /// - `{{message:PREFIX}}` — the last message in the prompt whose text starts with `PREFIX`.
+    /// - `{{toolResult:ID}}`, or `{{toolResult:ID:FIELD}}` for one field of an object output —
+    ///   that tool result's output, as text when it is a string and as JSON otherwise.
+    ///
+    /// An unknown token, or one that matches nothing, resolves to the empty string.
+    fn interpolate(template: &str, request: &adam_model::mock::MockModelRequest) -> String {
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(start) = rest.find("{{") {
+            let Some(end) = rest[start..].find("}}") else {
+                break;
+            };
+            out.push_str(&rest[..start]);
+            out.push_str(&resolve_token(&rest[start + 2..start + end], request));
+            rest = &rest[start + end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn resolve_token(token: &str, request: &adam_model::mock::MockModelRequest) -> String {
+        let message = request.last_user_message.clone().unwrap_or_default();
+        if token == "lastUserMessage" {
+            return message;
+        }
+        if let Some(pattern) = token.strip_prefix("capture:") {
+            return regex::Regex::new(pattern)
+                .ok()
+                .and_then(|regex| {
+                    regex
+                        .captures(&message)
+                        .and_then(|captures| captures.get(1).map(|m| m.as_str().to_string()))
+                })
+                .unwrap_or_default();
+        }
+        if let Some(prefix) = token.strip_prefix("message:") {
+            return request
+                .messages
+                .iter()
+                .rev()
+                .find(|entry| entry.text.starts_with(prefix))
+                .map(|entry| entry.text.clone())
+                .unwrap_or_default();
+        }
+        if let Some(selector) = token.strip_prefix("toolResult:") {
+            let (id, field) = match selector.split_once(':') {
+                Some((id, field)) => (id, Some(field)),
+                None => (selector, None),
+            };
+            return request
+                .tool_results
+                .iter()
+                .find(|result| result.id == id)
+                .map(|result| match field {
+                    Some(field) => result.output.get(field).cloned().unwrap_or_default(),
+                    None => result.output.clone(),
+                })
+                .map(|value| match value {
+                    adam_protocol::JsonValue::String(text) => text,
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+        }
+        String::new()
+    }
+
+    fn interpolate_value(
+        value: &adam_protocol::JsonValue,
+        request: &adam_model::mock::MockModelRequest,
+    ) -> adam_protocol::JsonValue {
+        use adam_protocol::JsonValue;
+        match value {
+            JsonValue::String(text) => JsonValue::String(interpolate(text, request)),
+            JsonValue::Array(items) => JsonValue::Array(
+                items
+                    .iter()
+                    .map(|item| interpolate_value(item, request))
+                    .collect(),
+            ),
+            JsonValue::Object(entries) => JsonValue::Object(
+                entries
+                    .iter()
+                    .map(|(key, item)| (key.clone(), interpolate_value(item, request)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
 
     #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -233,22 +345,48 @@ pub mod mock {
         let model_name = name.to_string();
         MockModel::respond(move |request| {
             append_mock_capture(&model_name, &request);
+            // A session's script is the replies whose matcher the session's opening message
+            // satisfies, in catalog order. A session that matches at least one matcher runs
+            // *only* those replies, so an eval with its own scripted branch is not offset by
+            // the catalog's unmatched entries; a session that matches none runs the unmatched
+            // replies, exactly as a catalog with no matchers always has.
+            let opening = request.user_messages.first().cloned().unwrap_or_default();
+            let matched: Vec<&ScriptedReply> = replies
+                .iter()
+                .filter(|reply| {
+                    reply
+                        .when_user_message_includes
+                        .as_ref()
+                        .is_some_and(|marker| opening.contains(marker.as_str()))
+                })
+                .collect();
+            let selected: Vec<&ScriptedReply> = if matched.is_empty() {
+                replies
+                    .iter()
+                    .filter(|reply| reply.when_user_message_includes.is_none())
+                    .collect()
+            } else {
+                matched
+            };
             let index = request
                 .user_message_count
                 .saturating_sub(1)
                 .saturating_add(request.tool_results.len());
-            let index = index.min(replies.len().saturating_sub(1));
-            let Some(reply) = replies.get(index) else {
+            let index = index.min(selected.len().saturating_sub(1));
+            let Some(reply) = selected.get(index).copied() else {
                 return MockModelResponse::from("Mock response");
             };
             MockModelResponse {
-                text: reply.text.clone(),
+                text: reply.text.as_ref().map(|text| interpolate(text, &request)),
                 tool_calls: reply
                     .tool_calls
                     .iter()
                     .map(|call| MockModelToolCall {
                         name: call.name.clone(),
-                        input: call.input.clone(),
+                        input: call
+                            .input
+                            .as_ref()
+                            .map(|input| interpolate_value(input, &request)),
                         id: call.id.clone(),
                     })
                     .collect(),

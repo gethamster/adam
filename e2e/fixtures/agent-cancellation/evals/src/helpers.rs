@@ -31,15 +31,12 @@ pub fn actions_requested_matcher(tool_name: &'static str) -> ValueMatcher {
     ValueMatcher::object([(
         "actions",
         ValueMatcher::predicate(move |value| {
-            value
-                .and_then(JsonValue::as_array)
-                .is_some_and(|actions| {
-                    actions.iter().any(|action| {
-                        action.get("kind").and_then(JsonValue::as_str) == Some("tool-call")
-                            && action.get("toolName").and_then(JsonValue::as_str)
-                                == Some(tool_name)
-                    })
+            value.and_then(JsonValue::as_array).is_some_and(|actions| {
+                actions.iter().any(|action| {
+                    action.get("kind").and_then(JsonValue::as_str) == Some("tool-call")
+                        && action.get("toolName").and_then(JsonValue::as_str) == Some(tool_name)
                 })
+            })
         }),
     )])
 }

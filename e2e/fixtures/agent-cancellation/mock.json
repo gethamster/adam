@@ -39,6 +39,34 @@
     { "text": "HTTP-SESSION-INITIAL-OK" },
     { "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
     { "text": "HTTP-SESSION-FOLLOW-UP-OK" },
-    { "text": "HTTP-SESSION-REPLACEMENT-OK" }
+    { "text": "HTTP-SESSION-REPLACEMENT-OK" },
+
+    { "whenUserMessageIncludes": "Return the sleeper result.",
+      "toolCalls": [{ "id": "cancel-sleeper", "name": "workflow",
+        "input": { "js": "return await ctx.agent(\"sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" });" } }] },
+    { "whenUserMessageIncludes": "Return the sleeper result.", "text": "CANCELLATION-SUBAGENT-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "Return the sleeper result.", "text": "{{message:[Agents]}}" },
+    { "whenUserMessageIncludes": "Return the sleeper result.",
+      "toolCalls": [{ "id": "resume-sleeper", "name": "workflow",
+        "input": { "js": "return await ctx.agent(\"sleeper\", { agentId: \"{{capture:agentId \"([^\"]+)\"}}\", message: \"RESUME-CANCELLED-SLEEPER\" });" } }] },
+    { "whenUserMessageIncludes": "Return the sleeper result.", "text": "{{toolResult:resume-sleeper}}" },
+
+    { "whenUserMessageIncludes": "Return the child result.",
+      "toolCalls": [{ "id": "hitl-sleeper", "name": "workflow",
+        "input": { "js": "return await ctx.agent(\"sleeper\", { message: \"GENERATED-PROGRAM-CHILD-HITL\" });" } }] },
+    { "whenUserMessageIncludes": "Return the child result.", "text": "{{toolResult:hitl-sleeper}}" }
+  ]
+  ,
+  "sleeper": [
+    { "whenUserMessageIncludes": "wait until this delegated turn is cancelled",
+      "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] },
+    { "whenUserMessageIncludes": "wait until this delegated turn is cancelled",
+      "text": "CANCELLED-SUBAGENT-RECOVERED" },
+
+    { "whenUserMessageIncludes": "GENERATED-PROGRAM-CHILD-HITL",
+      "toolCalls": [{ "id": "ask-marker", "name": "ask_question",
+        "input": { "prompt": "What marker should the child return?" } }] },
+    { "whenUserMessageIncludes": "GENERATED-PROGRAM-CHILD-HITL",
+      "text": "CHILD_HITL_RESULT={{toolResult:ask-marker:text}}" }
   ]
 }

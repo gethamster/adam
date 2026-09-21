@@ -13,6 +13,7 @@ adam-definitions.workspace = true
 adam-context.workspace = true
 adam-compiler.workspace = true
 adam-model.workspace = true
+adam-workflow-program.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

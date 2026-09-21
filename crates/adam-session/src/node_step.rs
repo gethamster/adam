@@ -207,6 +207,17 @@ fn resolve_harness_tool_definition_body(
     if let Some(workflow_id) = authored.execution.workflow_id() {
         definition.workflow_id = Some(workflow_id.to_string());
     }
+    // `createWorkflowProgramExecuteInput` (`runtime/resolve-tool.ts`): the generated-program
+    // tool's durable body input is the definition's own `{ js, maxSubagents }`, so the authored
+    // per-agent budget — not the registered body's default — bounds the run.
+    if let Some(workflow_program) = authored.workflow_program {
+        definition.execute_input = Some(Arc::new(move |input| {
+            serde_json::json!({
+                "js": input.get("js").cloned().unwrap_or(adam_protocol::JsonValue::Null),
+                "maxSubagents": workflow_program.max_subagents,
+            })
+        }));
+    }
     definition.execute = resolve_authored_execute(authored, &registered.definition.name);
     Some(definition)
 }
