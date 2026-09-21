@@ -346,6 +346,93 @@ async fn exchanges_the_code_with_the_stored_verifier_and_seals_the_token() {
 }
 
 #[tokio::test]
+async fn rejects_the_exchange_when_the_stored_verifier_does_not_match_the_challenge() {
+    // Simulates a PKCE mismatch: the challenge sent in the authorize URL was derived from one
+    // verifier, but a different verifier (an attacker's guess, or a corrupted pending row) is
+    // the one that reaches the token endpoint. A real PKCE-enforcing provider rejects this; the
+    // mock IdP plays that role here by only accepting the verifier that actually matches the
+    // challenge `start()` sent.
+    let harness = harness().await;
+    let (_challenge, resume) = harness
+        .broker
+        .start(&principal(), HOOK_URL)
+        .await
+        .expect("started");
+    let mut pending = harness
+        .pending
+        .get(&resume.state)
+        .await
+        .expect("read")
+        .expect("a row");
+    let correct_verifier = pending.code_verifier.clone().expect("a verifier");
+
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains(format!(
+            "code_verifier={correct_verifier}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "at-1",
+            "token_type": "Bearer",
+        })))
+        .mount(&harness.server)
+        .await;
+
+    harness.pending.remove(&resume.state).await.expect("remove");
+    pending.code_verifier = Some("mismatched-verifier".into());
+    harness.pending.insert(&pending).await.expect("reinsert");
+
+    let error = harness
+        .broker
+        .complete(
+            &principal(),
+            None,
+            &callback(&[("code", "abc"), ("state", &resume.state)]),
+        )
+        .await
+        .expect_err("a mismatched PKCE verifier must not complete the exchange");
+    assert!(matches!(error, OAuthError::Token(_)), "{error}");
+    assert!(
+        harness
+            .vault
+            .get("linear", &principal().key())
+            .await
+            .expect("read")
+            .is_none(),
+        "no token may be sealed when PKCE verification fails"
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_replayed_state_on_a_second_callback() {
+    let harness = harness().await;
+    let (_challenge, resume) = harness
+        .broker
+        .start(&principal(), HOOK_URL)
+        .await
+        .expect("started");
+    mount_token(
+        &harness.server,
+        json!({ "access_token": "at-1", "token_type": "Bearer" }),
+    )
+    .await;
+    let params = callback(&[("code", "abc"), ("state", &resume.state)]);
+
+    harness
+        .broker
+        .complete(&principal(), None, &params)
+        .await
+        .expect("the first callback completes");
+
+    let error = harness
+        .broker
+        .complete(&principal(), None, &params)
+        .await
+        .expect_err("a replayed state must not complete a second time");
+    assert!(matches!(error, OAuthError::UnknownState(_)), "{error}");
+}
+
+#[tokio::test]
 async fn reports_a_provider_error_from_the_callback() {
     let harness = harness().await;
     let (_challenge, resume) = harness

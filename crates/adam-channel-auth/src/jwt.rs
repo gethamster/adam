@@ -517,6 +517,57 @@ mod tests {
         );
     }
 
+    /// `alg: "none"` must never verify: `parse_algorithm` has no arm for `"none"`, so it is
+    /// rejected before any signature check runs, whether or not a signature segment is present.
+    #[test]
+    fn rejects_alg_none() {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            json!({ "iss": "https://issuer", "sub": "svc", "aud": "agent", "exp": now() + 60 })
+                .to_string(),
+        );
+        let forged = format!("{header}.{payload}.");
+        assert_eq!(
+            authenticate_jwt_hmac_strategy(&forged, &strategy("s")),
+            RouteStrategyAuthenticationResult::NotAuthenticated
+        );
+    }
+
+    /// Classic JWT "algorithm confusion": forge an HS256 token using the ECDSA route's own
+    /// public key material (public, by definition, so an attacker has it) as the HMAC secret. A
+    /// route configured for ECDSA only ever allows `alg: "ES256"` in its `JwtVerifyOptions`, so
+    /// this is rejected before the key material is even consulted — if it ever verified, an
+    /// attacker who only knows the service's public key could mint arbitrary tokens.
+    #[test]
+    fn rejects_hs256_forgery_using_the_ecdsa_public_key_as_the_hmac_secret() {
+        use p256::ecdsa::SigningKey;
+        use p256::pkcs8::EncodePublicKey;
+        let signing = SigningKey::random(&mut rand_core::OsRng);
+        let verifying = signing.verifying_key();
+        let pem = verifying
+            .to_public_key_pem(p256::pkcs8::LineEnding::LF)
+            .unwrap();
+
+        let forged = sign_hs256(
+            &pem,
+            &json!({ "iss": "https://issuer", "sub": "svc", "aud": "agent", "exp": now() + 60 }),
+        );
+
+        let strategy = ResolvedJwtEcdsaAuthStrategy {
+            algorithm: EcdsaAlgorithm::ES256,
+            audiences: vec!["agent".into()],
+            clock_skew_seconds: 30,
+            issuer: "https://issuer".into(),
+            public_key: pem,
+            matchers: Default::default(),
+        };
+        assert_eq!(
+            authenticate_jwt_ecdsa_strategy(&forged, &strategy),
+            RouteStrategyAuthenticationResult::NotAuthenticated
+        );
+    }
+
     #[test]
     fn ecdsa_es256_tokens_verify_against_pem_and_jwk_keys() {
         use p256::ecdsa::SigningKey;

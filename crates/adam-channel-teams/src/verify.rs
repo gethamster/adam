@@ -255,6 +255,29 @@ mod tests {
         serde_json::json!({ "kty": "RSA", "n": n, "e": e, "alg": "RS256", "kid": kid, "use": "sig" })
     }
 
+    /// Like [`jwt_fixture`] but with an explicit `exp` offset (seconds from now, negative for an
+    /// already-expired token).
+    fn jwt_fixture_with_exp(audience: &str, issuer: &str, exp_offset_secs: i64) -> (String, Value) {
+        const PRIVATE_KEY_PEM: &str = include_str!("../tests/fixtures/rsa_test_key.pem");
+        let encoding_key = EncodingKey::from_rsa_pem(PRIVATE_KEY_PEM.as_bytes()).unwrap();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("kid-1".to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let claims = Claims {
+            aud: audience.to_string(),
+            iss: issuer.to_string(),
+            exp: now + exp_offset_secs,
+            nbf: 0,
+        };
+        let token = encode(&header, &claims, &encoding_key).unwrap();
+        let public_key_pem = include_str!("../tests/fixtures/rsa_test_key_public.pem");
+        let jwk = rsa_pem_to_jwk(public_key_pem, "kid-1");
+        (token, jwk)
+    }
+
     #[tokio::test]
     async fn verifies_bot_connector_jwts_from_jwks() {
         let (token, jwk) = jwt_fixture("APP", "https://api.botframework.com");
@@ -391,6 +414,127 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("was not found in JWKS")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_expired_tokens() {
+        let (token, jwk) = jwt_fixture_with_exp("APP", "https://api.botframework.com", -300);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "keys": [jwk] })),
+            )
+            .mount(&server)
+            .await;
+
+        let result = verify_teams_jwt(
+            &token,
+            &TeamsJwtVerifyOptions {
+                app_id: Some(TeamsAppId::Value("APP".into())),
+                jwks_url: Some(format!("{}/jwks", server.uri())),
+                // A tight skew so the 5-minute-expired fixture above isn't forgiven by leeway.
+                max_skew_seconds: Some(5),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(result.is_err(), "expired token must not verify");
+    }
+
+    /// `alg: "none"` must never verify: `jsonwebtoken::Algorithm` has no `None` variant, so a
+    /// header claiming it should fail to parse rather than be accepted as "no signature needed".
+    #[tokio::test]
+    async fn rejects_alg_none_tokens() {
+        fn b64(bytes: &[u8]) -> String {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        }
+        let header = b64(br#"{"alg":"none","typ":"JWT","kid":"kid-1"}"#);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let payload = b64(serde_json::json!({
+            "aud": "APP",
+            "iss": "https://api.botframework.com",
+            "exp": now + 300,
+            "nbf": 0,
+        })
+        .to_string()
+        .as_bytes());
+        // The defining feature of an `alg: none` forgery: an empty signature segment.
+        let token = format!("{header}.{payload}.");
+
+        let (_, jwk) = jwt_fixture("APP", "https://api.botframework.com");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "keys": [jwk] })),
+            )
+            .mount(&server)
+            .await;
+
+        let result = verify_teams_jwt(
+            &token,
+            &TeamsJwtVerifyOptions {
+                app_id: Some(TeamsAppId::Value("APP".into())),
+                jwks_url: Some(format!("{}/jwks", server.uri())),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(result.is_err(), "alg:none token must not verify");
+    }
+
+    /// Classic JWT "algorithm confusion": forge an HS256 token, using the RSA key's own public
+    /// material (which is, by definition, public) as the HMAC secret, and set `kid` so the
+    /// forged token resolves to the same JWKS entry a legitimate RS256 token would. If this ever
+    /// verifies, an attacker who only knows the bot's public signing key can mint arbitrary
+    /// activities.
+    #[tokio::test]
+    async fn rejects_hs256_forgery_using_the_rsa_public_key_as_the_hmac_secret() {
+        let public_key_pem = include_str!("../tests/fixtures/rsa_test_key_public.pem");
+        let jwk = rsa_pem_to_jwk(public_key_pem, "kid-1");
+
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some("kid-1".to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let claims = Claims {
+            aud: "APP".to_string(),
+            iss: "https://api.botframework.com".to_string(),
+            exp: now + 300,
+            nbf: 0,
+        };
+        let forged_secret = EncodingKey::from_secret(public_key_pem.as_bytes());
+        let forged_token = encode(&header, &claims, &forged_secret).unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "keys": [jwk] })),
+            )
+            .mount(&server)
+            .await;
+
+        let result = verify_teams_jwt(
+            &forged_token,
+            &TeamsJwtVerifyOptions {
+                app_id: Some(TeamsAppId::Value("APP".into())),
+                jwks_url: Some(format!("{}/jwks", server.uri())),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "an HS256 token forged from the RSA public key must not verify"
         );
     }
 

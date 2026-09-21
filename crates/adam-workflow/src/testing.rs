@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -220,6 +220,268 @@ impl WorldStore for ChaosStore {
         now: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner.purge_run(run_id, now)
+    }
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner.list_retention_due(now, limit)
+    }
+    fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
+        self.inner.subscribe()
+    }
+}
+
+/// splitmix64: a tiny, dependency-free, seedable PRNG. Not cryptographic; good enough to spread
+/// chaos decisions deterministically from a seed for reproducible soak runs.
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Wraps a store and injects randomized crash failures across *every* mutating call (events,
+/// streams, leases, wakes, purges, attributes), seeded for reproducibility. Unlike [`ChaosStore`]
+/// (which targets one exact `create_event` call), this is meant for long-running soak runs that
+/// fuzz many concurrent runs and workers against one store at once: `cargo xtask soak` is the
+/// primary caller.
+pub struct RandomChaosStore {
+    inner: Arc<dyn WorldStore>,
+    rng_state: AtomicU64,
+    /// Chance (0..=1000, i.e. parts per mille) that any given mutating call is chaos-failed.
+    probability_per_mille: u32,
+    calls: AtomicUsize,
+    failures: AtomicUsize,
+}
+
+impl RandomChaosStore {
+    pub fn new(inner: Arc<dyn WorldStore>, seed: u64, probability_per_mille: u32) -> Self {
+        Self {
+            inner,
+            rng_state: AtomicU64::new(seed ^ 0xD1B5_4A32_D192_ED03),
+            probability_per_mille: probability_per_mille.min(1000),
+            calls: AtomicUsize::new(0),
+            failures: AtomicUsize::new(0),
+        }
+    }
+
+    /// Number of mutating calls observed so far (across every wrapped method).
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Number of calls this wrapper actually failed.
+    pub fn failures(&self) -> usize {
+        self.failures.load(Ordering::SeqCst)
+    }
+
+    /// Draws the next pseudo-random u64. Concurrent callers may race the load/store (this is a
+    /// soak-test PRNG, not a synchronization primitive), which only blurs the sequence — it never
+    /// panics or loses atomicity of the store operation each draw gates.
+    fn next_u64(&self) -> u64 {
+        let mut state = self.rng_state.load(Ordering::SeqCst);
+        let value = splitmix64(&mut state);
+        self.rng_state.store(state, Ordering::SeqCst);
+        value
+    }
+
+    /// Rolls whether this mutating call should be chaos-failed, and if so, which mode.
+    fn roll(&self) -> Option<ChaosMode> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.probability_per_mille == 0
+            || (self.next_u64() % 1000) as u32 >= self.probability_per_mille
+        {
+            return None;
+        }
+        self.failures.fetch_add(1, Ordering::SeqCst);
+        Some(if self.next_u64().is_multiple_of(2) {
+            ChaosMode::BeforeCommit
+        } else {
+            ChaosMode::AfterCommit
+        })
+    }
+
+    /// Applies a rolled decision around one mutating call to the inner store.
+    async fn guarded<T, F>(&self, op: F) -> StoreResult<T>
+    where
+        F: std::future::Future<Output = StoreResult<T>>,
+    {
+        match self.roll() {
+            Some(ChaosMode::BeforeCommit) => Err(WorldError::Storage(
+                "chaos: random failure before commit".into(),
+            )),
+            Some(ChaosMode::AfterCommit) => match op.await {
+                Ok(_) => Err(WorldError::Storage(
+                    "chaos: random failure after commit".into(),
+                )),
+                Err(error) => Err(error),
+            },
+            None => op.await,
+        }
+    }
+}
+
+impl WorldStore for RandomChaosStore {
+    fn create_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(self.guarded(self.inner.create_event(run_id, request, params)))
+    }
+    fn list_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        self.inner.list_events(run_id, after_slot, limit)
+    }
+    fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        self.inner.get_run(run_id)
+    }
+    fn list_runs<'a>(
+        &'a self,
+        params: ListRunsParams,
+    ) -> BoxFuture<'a, StoreResult<Page<WorkflowRun>>> {
+        self.inner.list_runs(params)
+    }
+    fn wait_for_terminal_status<'a>(
+        &'a self,
+        run_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        self.inner.wait_for_terminal_status(run_id, timeout)
+    }
+    fn set_attributes<'a>(
+        &'a self,
+        run_id: &'a str,
+        changes: Vec<AttributeChange>,
+        allow_reserved: bool,
+    ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
+        Box::pin(self.guarded(self.inner.set_attributes(run_id, changes, allow_reserved)))
+    }
+    fn get_step<'a>(
+        &'a self,
+        run_id: &'a str,
+        step_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Step>> {
+        self.inner.get_step(run_id, step_id)
+    }
+    fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>> {
+        self.inner.list_steps(run_id)
+    }
+    fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.inner.get_hook(hook_id)
+    }
+    fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.inner.get_hook_by_token(token)
+    }
+    fn list_hooks<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Hook>>> {
+        self.inner.list_hooks(run_id)
+    }
+    fn list_waits<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Wait>>> {
+        self.inner.list_waits(run_id)
+    }
+    fn stream_write<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(self.guarded(self.inner.stream_write(run_id, name, chunks)))
+    }
+    fn stream_close<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(self.guarded(self.inner.stream_close(run_id, name)))
+    }
+    fn stream_info<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<StreamInfo>> {
+        self.inner.stream_info(run_id, name)
+    }
+    fn stream_chunks<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        start_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
+        self.inner.stream_chunks(run_id, name, start_index, limit)
+    }
+    fn list_streams<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner.list_streams(run_id)
+    }
+    fn claim_due_runs<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployment_id: Option<&'a str>,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
+        Box::pin(self.guarded(self.inner.claim_due_runs(
+            worker_id,
+            deployment_id,
+            now,
+            lease_ms,
+            limit,
+        )))
+    }
+    fn claim_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
+        Box::pin(self.guarded(self.inner.claim_run(run_id, worker_id, now, lease_ms)))
+    }
+    fn renew_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
+        Box::pin(self.guarded(self.inner.renew_lease(run_id, worker_id, now, lease_ms)))
+    }
+    fn release_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        wake_at: Option<DateTime<Utc>>,
+        seen_event_count: u64,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(
+            self.guarded(
+                self.inner
+                    .release_lease(run_id, worker_id, wake_at, seen_event_count),
+            ),
+        )
+    }
+    fn wake_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        at: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(self.guarded(self.inner.wake_run(run_id, at)))
+    }
+    fn purge_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(self.guarded(self.inner.purge_run(run_id, now)))
     }
     fn list_retention_due<'a>(
         &'a self,

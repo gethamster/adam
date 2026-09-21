@@ -163,4 +163,39 @@ mod tests {
         let resolved = jail.resolve_from(&root.join("a/b"), "../c").unwrap();
         assert_eq!(resolved, root.join("a/c"));
     }
+
+    /// `resolve_from` (and `coreutils::support::resolve_arg`, its shell-builtin sibling) is
+    /// lexical-only by design, matching `cd`'s own non-physical mode: it never follows a
+    /// symlink, so a link named `escape` whose target is outside the jail still "resolves"
+    /// (lexically) to a path under the jail root. That is fine for `cd`'s own working-directory
+    /// bookkeeping, but every coreutil that actually touches file content (`cat`, `cp`, `rm`,
+    /// `mv`, ...) discards that lexical path and performs the real I/O through
+    /// `cap_std::fs::Dir` instead (`coreutils::support::open_jail_dir`), which independently
+    /// refuses to follow the symlink. This test exercises that real containment directly, the
+    /// way every coreutil does.
+    #[test]
+    #[cfg(unix)]
+    fn cap_std_refuses_to_follow_a_symlink_that_escapes_the_jail() {
+        let outside = tempfile::tempdir().unwrap();
+        let secret_path = outside.path().join("secret.txt");
+        std::fs::write(&secret_path, b"outside-the-jail").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let jail = Jail::open(root.path()).unwrap();
+        std::os::unix::fs::symlink(&secret_path, root.path().join("escape")).unwrap();
+
+        // `resolve_from` lexically "succeeds" (no `..` involved) and even lands the absolute
+        // path outside the jail once the symlink is followed by the OS -- exactly why no
+        // coreutil is allowed to use this path for real I/O.
+        let root_path = jail.root_path.clone();
+        let resolved = jail.resolve_from(&root_path, "escape").unwrap();
+        assert_eq!(resolved, root_path.join("escape"));
+
+        let relative = jail.relativize("/workspace/escape").unwrap();
+        let opened = jail.dir.open(&relative);
+        assert!(
+            opened.is_err(),
+            "cap_std::fs::Dir must refuse to follow a symlink pointing outside the jail root"
+        );
+    }
 }

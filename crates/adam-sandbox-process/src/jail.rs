@@ -98,4 +98,49 @@ mod tests {
             PathBuf::from("a/b")
         );
     }
+
+    /// `Jail::relativize` only rejects lexical `..`; a symlink escape doesn't need one (a link
+    /// named `escape` whose target is `/etc/passwd` relativizes to the innocuous `escape`). The
+    /// real defense is `cap_std::fs::Dir`, which this exercises directly the way the process
+    /// backend's own file operations do (`backend.rs`'s `jail.dir.open(...)`).
+    #[test]
+    #[cfg(unix)]
+    fn cap_std_refuses_to_follow_a_symlink_that_escapes_the_jail() {
+        let outside = tempfile::tempdir().unwrap();
+        let secret_path = outside.path().join("secret.txt");
+        std::fs::write(&secret_path, b"outside-the-jail").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let jail = Jail::open(root.path()).unwrap();
+        std::os::unix::fs::symlink(&secret_path, root.path().join("escape")).unwrap();
+
+        let relative = jail.relativize("/workspace/escape").unwrap();
+        assert_eq!(relative, PathBuf::from("escape"), "no lexical .. involved");
+        let opened = jail.dir.open(&relative);
+        assert!(
+            opened.is_err(),
+            "cap_std::fs::Dir must refuse to follow a symlink pointing outside the jail root"
+        );
+    }
+
+    /// Same escape attempt, but nested a directory deep, and via `create` (the write path) so a
+    /// regression here can't leak a write instead of a read.
+    #[test]
+    #[cfg(unix)]
+    fn cap_std_refuses_to_write_through_a_nested_symlink_escape() {
+        let outside = tempfile::tempdir().unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let jail = Jail::open(root.path()).unwrap();
+        jail.dir.create_dir_all("sub").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("sub/escape")).unwrap();
+
+        let relative = jail.relativize("/workspace/sub/escape/pwned.txt").unwrap();
+        let created = jail.dir.create(&relative);
+        assert!(
+            created.is_err(),
+            "cap_std::fs::Dir must refuse to create a file through a symlinked directory that escapes the jail"
+        );
+        assert!(!outside.path().join("pwned.txt").exists());
+    }
 }
