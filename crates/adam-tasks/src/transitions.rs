@@ -10,6 +10,10 @@ use adam_protocol::{
 use crate::outcome::workflow_tool_run_failure_output;
 
 /// A command applied to a task view: an admission/cancel/input command, or the run's outcome.
+// `WorkflowToolRunOutcomeMessage` carries a `WorkflowToolRunRef` (now with an optional
+// `task_id` for a background run) plus its outcome payload; boxing it would only add an
+// indirection for a value this module immediately destructures.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskTransitionCommand {
     Command(TaskCommand),

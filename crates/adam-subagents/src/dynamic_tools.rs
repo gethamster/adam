@@ -38,6 +38,9 @@ pub fn create_prepared_workflow_tool_harness_definition(
     if prepared.execution.is_some() {
         definition.execution = Some(ToolExecutionMode::Background);
     }
+    // `createWorkflowToolBackgroundExecute`: the harness admits a background call only through
+    // an executor; the task runtime starts the body by workflow id.
+    adam_harness::background_tools::ensure_workflow_tool_background_execute(&mut definition);
     definition
 }
 
@@ -103,7 +106,10 @@ mod tests {
         );
         assert_eq!(definition.node_id.as_deref(), Some("node-1"));
         assert_eq!(definition.execution, Some(ToolExecutionMode::Background));
-        assert!(definition.execute.is_none());
+        assert!(
+            definition.execute.is_some(),
+            "a background delegation tool carries the task-runtime placeholder executor"
+        );
         assert!(definition.behavior.is_some());
     }
 }

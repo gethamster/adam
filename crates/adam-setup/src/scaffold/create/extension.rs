@@ -21,8 +21,7 @@ use crate::primitives::cargo::{CargoStrategy, PackageManagerStrategy};
 use crate::scaffold::create_in_place::blocking_create_in_place_entries;
 use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::workspace_root::{
-    WorkspaceRootMutation, apply_workspace_configuration, is_workspace_member,
-    patch_workspace_root_manifest,
+    WorkspaceRootMutation, apply_workspace_configuration, patch_workspace_root_manifest,
 };
 use crate::state::CURRENT_DIRECTORY_PROJECT_NAME;
 use crate::{SetupError, SetupResult};
@@ -153,7 +152,11 @@ pub async fn scaffold_extension_project(
         .workspace_probe_directory
         .map(Path::to_path_buf)
         .unwrap_or_else(|| target_root.clone());
-    let workspace_member = is_workspace_member(&workspace_probe_root);
+    // See `scaffold::create::project::scaffold_base_project`'s identical comment:
+    // `apply_workspace_configuration` below unconditionally claims this path in any ancestor
+    // workspace it finds, so `root_only` needs that eventual membership, not whether the
+    // workspace's glob already matches today.
+    let workspace_member = crate::primitives::cargo::has_ancestor_workspace(&workspace_probe_root);
 
     if create_in_place {
         assert_can_create_in_place(&target_root, options.overwrite_existing).await?;

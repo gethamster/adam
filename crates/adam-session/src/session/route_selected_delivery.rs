@@ -19,11 +19,22 @@ pub async fn route_selected_delivery(
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
 ) -> SessionResult<RoutedTurnSelection> {
+    // A background task run's envelope (agent requests, terminal views) is the parent's own
+    // work and never reaches a child or a turn.
+    let delivery = crate::session_workflow_tool_run::route_task_envelope(
+        cursor,
+        children,
+        selection.delivery.clone(),
+    )
+    .await?;
+    if delivery.payloads.is_empty() {
+        return Ok(RoutedTurnSelection::Consumed);
+    }
     let routed = children
         .route_deliver_to_children(
             cursor.serialized_context(),
             cursor.session_state(),
-            selection.delivery.clone(),
+            delivery,
         )
         .await?;
     cursor.apply(routed.transition()).await?;

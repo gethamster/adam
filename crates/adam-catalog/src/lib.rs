@@ -255,7 +255,11 @@ mod tests {
         assert_eq!(catalog.channels().count(), 28, "channel count");
         assert_eq!(catalog.connections().count(), 45, "connection count");
         assert_eq!(catalog.extensions().count(), 8, "extension count");
-        assert_eq!(catalog.instrumentation().count(), 8, "instrumentation count");
+        assert_eq!(
+            catalog.instrumentation().count(),
+            8,
+            "instrumentation count"
+        );
         assert_eq!(catalog.memory().count(), 4, "memory count");
         assert_eq!(
             catalog.channels().count()

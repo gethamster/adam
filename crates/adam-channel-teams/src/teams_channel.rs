@@ -105,6 +105,7 @@ impl TeamsChannelContext {
 
 /// A pending, unanswered HITL Adaptive Card, keyed by request id.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TeamsPendingApprovalCard {
     pub activity_id: String,
     pub prompt: String,
@@ -517,13 +518,12 @@ struct TeamsApprovalStatePatch {
 /// already knows about wins over one the patch repeats (cards accumulate as approvals come in
 /// from different requests; a stale patch must never erase a newer card), while a responder
 /// account the patch supplies wins over one already recorded (the latest account info is the
-/// freshest). `ChannelRespondOptions.state` / `ChannelSendOptions.state` only ever reaches
-/// `payload.state` for an in-flight session; `apply_state_patch`
-/// (`adam-session/src/deliver_payloads.rs`) has already shallow-merged the *whole* patch onto the
-/// adapter state by the time this hook runs (the framework default every channel without its own
-/// `deliver` handling gets for free), so this hook's job is to recompute these two nested fields
-/// with eve's precedence and write the corrected result back, overriding that generic pass for
-/// exactly these two keys.
+/// freshest). `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaches `payload.state`
+/// for an in-flight session, but — unlike a brand-new session, which does get the whole patch
+/// shallow-merged onto its adapter state — the framework leaves a running session's
+/// `payload.state` untouched for the channel's own `deliver` hook to consume, matching eve. This
+/// hook is that consumer: it applies these two fields with eve's precedence directly onto the
+/// live state.
 fn merge_teams_approval_state(payload: &DeliverPayload, state: &SharedAdapterState) {
     let Some(patch_state) = &payload.state else {
         return;
@@ -1526,8 +1526,8 @@ mod tests {
             state: Some(
                 serde_json::from_value(json!({
                     "pendingApprovalCards": {
-                        "r1": { "activity_id": "stale-activity", "prompt": "stale prompt" },
-                        "r2": { "activity_id": "new-activity", "prompt": "new prompt" },
+                        "r1": { "activityId": "stale-activity", "prompt": "stale prompt" },
+                        "r2": { "activityId": "new-activity", "prompt": "new prompt" },
                     }
                 }))
                 .unwrap(),

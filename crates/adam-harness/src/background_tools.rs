@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use crate::error::{HarnessError, HarnessResult};
 use crate::execute_tool::{ExecuteInputFn, ToolExecuteOptions};
 use crate::handles::prompt::AgentView;
+use crate::types::HarnessSession;
 
 /// A tool whose call is admitted as a durable background task.
 #[derive(Clone)]
@@ -96,6 +97,43 @@ impl BackgroundToolCallBatch {
     }
 }
 
+/// The `execute` a background workflow-backed tool carries
+/// (`execution/tools/workflow/background.ts` `createWorkflowToolBackgroundExecute`).
+///
+/// The harness requires every background tool to have an executor so its call can be admitted to
+/// the coordination batch; the body itself is started by the task runtime through the tool's
+/// workflow id, so this placeholder only reports a misrouted inline call.
+pub fn create_workflow_tool_background_execute(
+    tool_name: &str,
+    workflow_id: &str,
+) -> crate::execute_tool::HarnessExecuteFn {
+    let message = format!(
+        "Background workflow tool \"{tool_name}\" must be started by the task runtime ({workflow_id})."
+    );
+    Arc::new(move |_input, _options| {
+        let message = message.clone();
+        Box::pin(async move { Err(adam_definitions::tool::ToolError::message(message)) })
+    })
+}
+
+/// Gives a background workflow-backed definition its placeholder executor when the lowering that
+/// built it left `execute` unset (`createWorkflowToolHarnessDefinition`): a delegation tool, a
+/// declared-but-unregistered workflow task, or an authored `execution: "background"` tool.
+pub fn ensure_workflow_tool_background_execute(
+    definition: &mut crate::execute_tool::HarnessToolDefinition,
+) {
+    if !definition.is_background() || definition.execute.is_some() {
+        return;
+    }
+    let Some(workflow_id) = definition.workflow_id.as_deref() else {
+        return;
+    };
+    definition.execute = Some(create_workflow_tool_background_execute(
+        &definition.name,
+        workflow_id,
+    ));
+}
+
 pub fn create_background_tool_call_batch() -> BackgroundToolCallBatch {
     BackgroundToolCallBatch::new()
 }
@@ -115,6 +153,25 @@ pub trait BackgroundToolExecutor: Send + Sync {
         options: ToolExecuteOptions,
         tool_input: JsonValue,
     ) -> BoxFuture<'_, Result<JsonValue, ToolError>>;
+
+    /// Compensates unsettled executions, then records this step's settled task entries onto the
+    /// session being persisted (`BackgroundToolExecutionScope.commit`). The default is a no-op:
+    /// an executor that never starts anything has nothing to record.
+    fn commit(&self, session: HarnessSession) -> BoxFuture<'_, HarnessResult<HarnessSession>> {
+        Box::pin(async move { Ok(session) })
+    }
+
+    /// Compensates incomplete or (outside turn cancellation) settled executions when the step
+    /// fails (`BackgroundToolExecutionScope.rollback`).
+    fn rollback<'a>(&'a self, _cause: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// Attaches `backgroundTasks` / `backgroundTaskSession` to the step result
+    /// (`BackgroundToolExecutionScope.decorate`).
+    fn decorate(&self, result: crate::types::StepResult) -> crate::types::StepResult {
+        result
+    }
 }
 
 adam_context::context_key!(

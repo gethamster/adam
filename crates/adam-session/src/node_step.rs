@@ -117,6 +117,18 @@ fn resolve_harness_tool_definition(
     node: &ResolvedRuntimeAgentNode,
     prepared: &PreparedRuntimeTool,
 ) -> Option<HarnessToolDefinition> {
+    let mut definition = resolve_harness_tool_definition_body(node, prepared)?;
+    // `createWorkflowToolHarnessDefinition`: a background workflow-backed tool (a subagent or
+    // remote delegation, an authored background tool) carries the placeholder executor the
+    // harness requires to admit its call to the coordination batch.
+    adam_harness::background_tools::ensure_workflow_tool_background_execute(&mut definition);
+    Some(definition)
+}
+
+fn resolve_harness_tool_definition_body(
+    node: &ResolvedRuntimeAgentNode,
+    prepared: &PreparedRuntimeTool,
+) -> Option<HarnessToolDefinition> {
     let registered = find_registered_runtime_tool(&node.tool_registry, &prepared.name);
     let mut definition = HarnessToolDefinition::new(
         prepared.name.clone(),

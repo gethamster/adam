@@ -1,8 +1,8 @@
 //! The durable input of one workflow tool run (`execution/tools/workflow/types.ts`).
 
 use adam_protocol::{
-    JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn, WorkflowToolExecution,
-    WorkflowToolRunOwner,
+    JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn, TaskView,
+    WorkflowToolExecution, WorkflowToolRunOwner,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,10 @@ pub struct WorkflowToolRunInput {
     /// Task this run executes when its lifetime is the session's (background).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// The task's view as the parent recorded it at dispatch (`initialView`); the background
+    /// owner advances it through `apply_task_transition` and reports it to the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_view: Option<TaskView>,
 }
 
 fn blocking() -> WorkflowToolExecution {

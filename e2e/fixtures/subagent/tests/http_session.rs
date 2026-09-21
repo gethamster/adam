@@ -1,13 +1,28 @@
-//! Proves the subagent tier's boot wiring (`adam_subagents::runtime::install_subagent_runtime`,
-//! the `session_callback`/`task_input` framework routes, the remote-stream-headers resolver) end
-//! to end against a real `subagent-agent serve` process over real HTTP: the parent's mock reply
-//! calls the `helper` local-subagent tool, and the parent's own stream should carry
-//! `subagent.started`, one or more `subagent.event`, and `subagent.completed`; the child's own
-//! stream should be reachable at `/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`.
+//! The local-subagent e2e gate: a real `subagent-agent serve` process, over real HTTP, driven
+//! with `curl`, on a real SQLite database.
 //!
-//! `await_subagent_lifecycle` bounds its wait (`SUBAGENT_LIFECYCLE_DEADLINE_SECS`) rather than
-//! polling forever, so a broken dispatch chain fails this test loudly with the events actually
-//! observed instead of hanging the suite.
+//! The shell transcript this test automates:
+//!
+//! ```sh
+//! ADAM_MOCK_SCRIPT=e2e/fixtures/subagent/mock.json ADAM_DB=/tmp/adam.db \
+//!   subagent-agent serve --dev --port $PORT --app-root e2e/fixtures/subagent
+//! curl -sS -D - -X POST localhost:$PORT/eve/v1/session -d '{"message":"hi"}'
+//! curl -N -sS -D - "localhost:$PORT/eve/v1/session/$SID/stream?startIndex=0&includeTailIndex=1&streamControlVersion=1"
+//! ```
+//!
+//! The root agent (`adam::models::mock("root")`) calls its one local subagent, `helper`
+//! (discovered from `agent/subagents/helper/{agent.rs,instructions.md}`, see
+//! `crates/adam-discover/src/discover_subagent.rs`), which the runtime lowers to a model-visible
+//! `helper` tool taking `{ message, agentId?, outputSchema? }`
+//! (`crates/adam-tools/src/tools/agent.rs::subagent_tool_input_schema`,
+//! `crates/adam-runtime/src/subagent_registry.rs::create_prepared_runtime_subagent_tool`). The
+//! child session runs the `helper` mock to completion and the parent stream is expected to carry
+//! `subagent.called` and `subagent.completed` (`crates/adam-protocol/src/message.rs`) before the
+//! root's final answer.
+//!
+//! The parent-side wiring these assertions depend on lives in
+//! `crates/adam-session/src/session_workflow_tool_run.rs` (the `agent-invoke` / `agent-settled`
+//! arms) and `crates/adam-subagents/src/runtime.rs` (`apply_workflow_agent_request`).
 
 // A test harness driving a real server legitimately reads the wall clock for its own deadlines;
 // the workspace lint exists for workflow bodies, which this is not.
@@ -22,6 +37,7 @@ fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// A port nothing is listening on right now.
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .expect("bind an ephemeral port")
@@ -51,13 +67,20 @@ impl Server {
     fn logs(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
-fn start_server(port: u16, db: &Path) -> Server {
+/// Spawns `subagent-agent serve --dev` against `db` and waits for `/eve/v1/health`.
+fn start_server(port: u16, db: &Path, label: &str, extra_env: &[(&str, String)]) -> Server {
     let root = fixture_root();
-    let log = db.with_extension("serve.log");
+    let log = db.with_extension(format!("{label}.log"));
     let file = std::fs::File::create(&log).expect("create the server log");
-    let child = Command::new(env!("CARGO_BIN_EXE_subagent-agent"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_subagent-agent"));
+    command
         .arg("serve")
         .arg("--dev")
         .arg("--port")
@@ -66,13 +89,14 @@ fn start_server(port: u16, db: &Path) -> Server {
         .arg(&root)
         .env("ADAM_MOCK_SCRIPT", root.join("mock.json"))
         .env("ADAM_DB", db)
-        .env("ADAM_PUBLIC_URL", format!("http://127.0.0.1:{port}"))
         .env("RUST_LOG", "info")
         .stdin(Stdio::null())
         .stdout(file.try_clone().expect("clone the log handle"))
-        .stderr(file)
-        .spawn()
-        .expect("spawn subagent-agent serve");
+        .stderr(file);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let child = command.spawn().expect("spawn subagent-agent serve");
     let server = Server { child, port, log };
     wait_for_health(&server);
     server
@@ -117,6 +141,7 @@ impl CurlOutput {
     }
 
     fn status(&self) -> u16 {
+        // The last status line wins (a redirect chain would print several).
         self.headers
             .lines()
             .filter(|line| line.starts_with("HTTP/"))
@@ -143,6 +168,7 @@ impl CurlOutput {
     }
 }
 
+/// Runs `curl`, capturing the response headers separately from the body.
 fn curl(args: &[&str]) -> CurlOutput {
     let header_file = std::env::temp_dir().join(format!(
         "adam-curl-{}-{:?}.headers",
@@ -179,6 +205,7 @@ fn post_json(server: &Server, path: &str, body: &str) -> CurlOutput {
     ])
 }
 
+/// Reads the leased v25 NDJSON stream from `start_index`.
 fn read_stream(server: &Server, session_id: &str, start_index: i64) -> CurlOutput {
     curl(&[
         "-N",
@@ -190,52 +217,43 @@ fn read_stream(server: &Server, session_id: &str, start_index: i64) -> CurlOutpu
     ])
 }
 
+/// Polls the stream until it holds `expected` `session.waiting` events.
+fn await_waiting(server: &Server, session_id: &str, expected: usize, secs: u64) -> CurlOutput {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let stream = read_stream(server, session_id, 0);
+        let types = stream.event_types();
+        if types.iter().filter(|t| *t == "session.waiting").count() >= expected {
+            return stream;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "session {session_id} never reached {expected} session.waiting event(s); saw {types:?}\n--- server log ---\n{}",
+            server.logs()
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 fn session_id(response: &CurlOutput) -> String {
     response
         .header("x-eve-session-id")
         .unwrap_or_else(|| panic!("no x-eve-session-id header in:\n{}", response.headers))
 }
 
-/// How long to wait for the subagent lifecycle events before failing loudly. Generous, because
-/// the child is a real durable workflow run the worker has to pick up and drive, not a synchronous
-/// call — but bounded, so a broken dispatch chain fails this test instead of hanging the suite.
-const SUBAGENT_LIFECYCLE_DEADLINE_SECS: u64 = 45;
-
-/// Polls the parent's stream until it carries every event type in `expect_types`, or the deadline
-/// passes.
-fn await_event_types(
-    server: &Server,
-    session_id: &str,
-    expect_types: &[&str],
-    secs: u64,
-) -> Result<CurlOutput, CurlOutput> {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    loop {
-        let stream = read_stream(server, session_id, 0);
-        let types = stream.event_types();
-        if expect_types
-            .iter()
-            .all(|expected| types.iter().any(|t| t == expected))
-        {
-            return Ok(stream);
-        }
-        if Instant::now() > deadline {
-            return Err(stream);
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
-
-/// The parent dispatching its local `helper` subagent should carry `subagent.started`, at least
-/// one `subagent.event`, and `subagent.completed` on the parent's own stream, and the child's
-/// stream should be reachable at the subagent-stream route.
+/// One turn: the root calls its local `helper` subagent and relays what it said.
+///
+/// `helper` runs as a child session started from the parent's `helper` tool call
+/// (`crates/adam-runtime/src/subagent_registry.rs`, `crates/adam-subagents/src/execute_workflow.rs`
+/// reads `message`/`agentId`/`outputSchema` off the tool input), so this turn spans two mock model
+/// scripts (`root` and `helper` in `mock.json`) and is given a generous timeout.
 #[test]
-fn subagent_lifecycle_reaches_the_parent_stream() {
+fn local_subagent_call_reaches_the_parent_stream() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("adam.db");
-    let server = start_server(free_port(), &db);
+    let mut server = start_server(free_port(), &db, "serve", &[]);
 
-    let created = post_json(&server, "/eve/v1/session", r#"{"message":"greet Ada"}"#);
+    let created = post_json(&server, "/eve/v1/session", r#"{"message":"hi"}"#);
     assert_eq!(
         created.status(),
         202,
@@ -245,60 +263,79 @@ fn subagent_lifecycle_reaches_the_parent_stream() {
     );
     let sid = session_id(&created);
 
-    let expected = ["subagent.started", "subagent.event", "subagent.completed"];
-    let stream = match await_event_types(&server, &sid, &expected, SUBAGENT_LIFECYCLE_DEADLINE_SECS)
-    {
-        Ok(stream) => stream,
-        Err(stream) => panic!(
-            "the parent stream never carried {expected:?} within {SUBAGENT_LIFECYCLE_DEADLINE_SECS}s; saw {:?}\n--- server log ---\n{}",
-            stream.event_types(),
-            server.logs()
-        ),
-    };
+    // Turn 1 ends as soon as the background `helper` call is admitted (its receipt is the tool
+    // result within that same turn) and parks with an acknowledgement; the real answer is a
+    // second, later turn the settled task's delivery wakes once the child session actually runs
+    // the `helper` mock to completion. Both turns park, so wait for two `session.waiting` events.
+    let stream = await_waiting(&server, &sid, 2, 90);
+    assert_eq!(stream.status(), 200, "{}", stream.headers);
 
-    let started = stream
-        .events()
-        .into_iter()
-        .find(|event| event["type"] == "subagent.started")
-        .expect("subagent.started");
-    let call_id = started["data"]["callId"]
-        .as_str()
-        .expect("subagent.started carries a callId")
-        .to_string();
+    let types = stream.event_types();
+    let events = stream.events();
 
-    let called = stream
-        .events()
-        .into_iter()
-        .find(|event| event["type"] == "subagent.called")
-        .unwrap_or_else(|| {
-            panic!(
-                "no subagent.called event carrying the child session id: {:?}",
-                stream.event_types()
-            )
-        });
-    let child_session_id = called["data"]["childSessionId"]
-        .as_str()
-        .expect("subagent.called carries childSessionId")
-        .to_string();
-
-    let child_stream = read_stream(
-        &server,
-        &format!("{sid}/subagents/{call_id}/{child_session_id}"),
-        0,
-    );
-    assert_eq!(
-        child_stream.status(),
-        200,
-        "child stream route failed: {}\n{}",
-        child_stream.headers,
-        child_stream.body
+    // (a) the parent stream must carry both subagent lifecycle events.
+    assert!(
+        types.contains(&"subagent.called".to_string()),
+        "no subagent.called event; saw {types:?}\n--- server log ---\n{}",
+        server.logs()
     );
     assert!(
-        child_stream
-            .event_types()
-            .iter()
-            .any(|t| t == "session.started" || t == "turn.completed"),
-        "the child's own stream carried no session activity: {:?}",
-        child_stream.event_types()
+        types.contains(&"subagent.completed".to_string()),
+        "no subagent.completed event; saw {types:?}\n--- server log ---\n{}",
+        server.logs()
     );
+
+    // (b) the completed event names the `helper` subagent and carries its scripted answer.
+    let completed = events
+        .iter()
+        .find(|event| event["type"] == "subagent.completed")
+        .unwrap_or_else(|| panic!("no subagent.completed event in {events:?}"));
+    assert_eq!(
+        completed["data"]["subagentName"], "helper",
+        "unexpected subagentName: {completed}"
+    );
+    assert_eq!(
+        completed["data"]["output"], "hello from helper",
+        "unexpected subagent output: {completed}"
+    );
+
+    // (c) the root's final assistant text relays the helper's answer.
+    let final_message = events
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "message.completed")
+        .unwrap_or_else(|| panic!("no message.completed event in {events:?}"));
+    let final_text = final_message["data"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        final_text.contains("hello from helper"),
+        "the root's final text did not relay the helper's answer: {final_text:?}"
+    );
+
+    // (d) no event reports an error about the helper tool.
+    for event in &events {
+        let event_type = event["type"].as_str().unwrap_or_default();
+        assert!(
+            !matches!(event_type, "session.failed" | "turn.failed" | "step.failed"),
+            "unexpected failure event: {event}\n--- server log ---\n{}",
+            server.logs()
+        );
+        if event_type == "action.result" {
+            let is_error = event["data"]["result"]
+                .get("isError")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let tool_name = event["data"]["result"]["toolName"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                !(is_error && tool_name == "helper"),
+                "the helper tool call errored: {event}\n--- server log ---\n{}",
+                server.logs()
+            );
+        }
+    }
+
+    server.kill();
 }

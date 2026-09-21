@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+adam-definitions.workspace = true
 adam-model.workspace = true
 adam-protocol.workspace = true
 anyhow = "1"

@@ -3,36 +3,62 @@
 //!
 //! A run reports progress, asks for human input, or settles. Reports are streamed as partial
 //! action output; a settlement binds to the recorded blocking run and becomes the tool result the
-//! turn resumes with; a request for input is proxied onto the session's stream exactly the way a
+//! turn resumes with; a background run's settlement instead records a [`TaskView`] on the session
+//! and self-delivers it as `[Task state]` context (`execution/tasks/child/notify.ts`
+//! `notifyTaskParent` folded with the terminal-view half of
+//! `execution/tasks/parent/hitl-proxy-steps.ts` `recordTerminalTaskViewsStep`, simplified to a
+//! same-session delivery: this port does not yet route a settled task's view down through nested
+//! child sessions). A request for input is proxied onto the session's stream exactly the way a
 //! delegated child's is.
 
 use adam_protocol::{
-    ActionPartialData, RuntimeActionResult, StreamEventBody, WorkflowToolRequest,
-    WorkflowToolRunMessage, WorkflowToolRunOutcomeMessage, WorkflowToolRunRequestMessage,
+    ActionPartialData, DeliverHookPayload, DeliverPayload, DeliverTaskEnvelope,
+    RuntimeActionResult, StreamEventBody, SubagentCompletedData, TaskErrorOutput, TaskResultOutput,
+    TaskView, TaskViewState, UserContent, WorkflowToolRequest, WorkflowToolRunMessage,
+    WorkflowToolRunOutcome, WorkflowToolRunOutcomeMessage, WorkflowToolRunRequestMessage,
     encode_message_stream_event, stamp_message_stream_event,
 };
+use adam_tasks::notification::format_task_notification;
 use adam_tasks::workflow_tool_runs::{
-    find_blocking_workflow_tool_run, is_inbox_tool_result_from_recorded_workflow_tool_run,
+    find_background_workflow_tool_run, find_blocking_workflow_tool_run,
+    is_inbox_tool_result_from_recorded_workflow_tool_run, read_workflow_task_view,
+    record_workflow_task_view,
 };
 
 use adam_workflow::WorkflowCtx;
 
 use crate::child_session_runtime::ChildSessionRuntime;
-use crate::error::SessionResult;
+use crate::durable_session_store::{DurableSession, replace_durable_session_snapshot};
+use crate::error::{SessionError, SessionResult};
 use crate::session::state_cursor::SessionStateCursor;
 use crate::tools::workflow::owner_inbox::{
     workflow_tool_run_outcome_to_tool_result, workflow_tool_run_request_to_input_request_payload,
 };
 use crate::tools::workflow::workflow::resume_hook_step;
 
-/// Applies one message from a workflow tool run, returning the runtime action result the turn
-/// should accept when the run settled.
+/// What applying one workflow-tool-run message leaves for its caller.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkflowMessageOutcome {
+    /// Nothing further to do (a report, a proxied request, or a stale/duplicate settlement).
+    None,
+    /// A blocking run settled; feed this into the waiting turn as its tool result.
+    ToolResult(RuntimeActionResult),
+    /// A background task settled; enqueue this as a fresh self-delivery so the next turn sees
+    /// the task's outcome as context.
+    TaskSettled(DeliverHookPayload),
+}
+
+fn task_error(error: adam_tasks::error::TaskError) -> SessionError {
+    SessionError::message(error.to_string())
+}
+
+/// Applies one message from a workflow tool run.
 pub async fn handle_workflow_tool_run_message(
     ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunMessage,
-) -> SessionResult<Option<RuntimeActionResult>> {
+) -> SessionResult<WorkflowMessageOutcome> {
     match message {
         WorkflowToolRunMessage::Report(report) => {
             let event = StreamEventBody::ActionPartial(ActionPartialData {
@@ -53,22 +79,27 @@ pub async fn handle_workflow_tool_run_message(
                 .session_writable()
                 .write(encode_message_stream_event(&stamped))
                 .await?;
-            Ok(None)
+            Ok(WorkflowMessageOutcome::None)
         }
         WorkflowToolRunMessage::Outcome(outcome) => {
-            handle_workflow_tool_run_outcome(cursor, outcome).await
+            handle_workflow_tool_run_outcome(cursor, children, outcome).await
         }
         WorkflowToolRunMessage::Request(request) => {
             handle_workflow_tool_run_request(ctx, cursor, children, request).await?;
-            Ok(None)
+            Ok(WorkflowMessageOutcome::None)
         }
     }
 }
 
 async fn handle_workflow_tool_run_outcome(
     cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunOutcomeMessage,
-) -> SessionResult<Option<RuntimeActionResult>> {
+) -> SessionResult<WorkflowMessageOutcome> {
+    if let Some(task_id) = message.from.task_id.clone() {
+        return handle_background_workflow_tool_run_outcome(cursor, children, message, &task_id)
+            .await;
+    }
     let recorded = find_blocking_workflow_tool_run(
         cursor.session_state().session_state(),
         &message.from.call_id,
@@ -76,18 +107,273 @@ async fn handle_workflow_tool_run_outcome(
     )
     .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
     let Some(recorded) = recorded else {
-        return Ok(None);
+        return Ok(WorkflowMessageOutcome::None);
     };
     if recorded.address.run_id != message.from.run_id {
-        return Ok(None);
+        return Ok(WorkflowMessageOutcome::None);
     }
     let result = workflow_tool_run_outcome_to_tool_result(message);
+
+    // A failed or cancelled workflow may leave an agent invocation unfinished; release whatever
+    // lease it still owns before the outcome is accepted (`cancelAgentInvocationOwnerStep` +
+    // `releaseAgentInvocationOwnerStep`).
+    let cancelled = matches!(
+        message.result,
+        adam_protocol::WorkflowToolRunOutcome::Cancelled { .. }
+    );
+    let released = children
+        .release_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+            cancelled,
+        )
+        .await?;
+    cursor.apply(&released).await?;
+
     let accepted = is_inbox_tool_result_from_recorded_workflow_tool_run(
         cursor.session_state().session_state(),
         &result,
     )
     .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
-    Ok(accepted.then_some(RuntimeActionResult::ToolResult(result)))
+    Ok(
+        match accepted.then_some(RuntimeActionResult::ToolResult(result)) {
+            Some(result) => WorkflowMessageOutcome::ToolResult(result),
+            None => WorkflowMessageOutcome::None,
+        },
+    )
+}
+
+/// Settles a session-owned (background) workflow tool run: records its [`TaskView`], releases
+/// the agent handle it may have owned, emits `subagent.completed` for a settled subagent task,
+/// and returns a self-delivery carrying the task's outcome as `[Task state]` context.
+async fn handle_background_workflow_tool_run_outcome(
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    message: &WorkflowToolRunOutcomeMessage,
+    task_id: &str,
+) -> SessionResult<WorkflowMessageOutcome> {
+    let Some(entry) =
+        find_background_workflow_tool_run(cursor.session_state().session_state(), task_id)
+            .map_err(task_error)?
+    else {
+        return Ok(WorkflowMessageOutcome::None);
+    };
+    if entry.address.run_id != message.from.run_id {
+        return Ok(WorkflowMessageOutcome::None);
+    }
+    if read_workflow_task_view(&entry.task)
+        .map_err(task_error)?
+        .is_some()
+    {
+        // Already settled: a replayed or duplicate outcome delivery.
+        return Ok(WorkflowMessageOutcome::None);
+    }
+
+    let state = match &message.result {
+        WorkflowToolRunOutcome::Completed { output } => TaskViewState::Completed {
+            last_output: TaskResultOutput {
+                output_type: Default::default(),
+                data: output.clone(),
+            },
+        },
+        WorkflowToolRunOutcome::Failed { error } => TaskViewState::Failed {
+            last_output: TaskErrorOutput {
+                output_type: Default::default(),
+                data: error.clone(),
+            },
+        },
+        WorkflowToolRunOutcome::Cancelled { .. } => TaskViewState::Cancelled,
+    };
+    let view = TaskView {
+        task_id: task_id.to_string(),
+        metadata: entry.task.metadata.clone(),
+        usage: None,
+        state,
+    };
+    let Some(view) = record_terminal_task_view(cursor, children, view).await? else {
+        return Ok(WorkflowMessageOutcome::None);
+    };
+    Ok(WorkflowMessageOutcome::TaskSettled(task_settled_delivery(
+        &view,
+    )))
+}
+
+/// The self-delivery a settled task wakes its parent with (`notifyTaskParent` for a terminal
+/// view): the `[Task state]` notification as the message, the view in the task envelope.
+pub fn task_settled_delivery(view: &TaskView) -> DeliverHookPayload {
+    let status = serde_json::to_value(view.status())
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    DeliverHookPayload {
+        task_delivery_id: Some(format!("{}:ready:{status}", view.task_id)),
+        payloads: vec![DeliverPayload {
+            message: Some(UserContent::text(format_task_notification(view))),
+            task: Some(DeliverTaskEnvelope {
+                views: Some(vec![view.clone()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// Records one terminal task view on the parent (`recordTerminalTaskViewsStep`): releases the
+/// child lease the run still owned, writes the view into the task registry, and emits
+/// `subagent.completed` for a completed subagent task. Returns `None` when the view does not bind
+/// to an unsettled background run of this session (a replayed or duplicate delivery).
+pub async fn record_terminal_task_view(
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    view: TaskView,
+) -> SessionResult<Option<TaskView>> {
+    let task_id = view.task_id.clone();
+    let Some(entry) =
+        find_background_workflow_tool_run(cursor.session_state().session_state(), &task_id)
+            .map_err(task_error)?
+    else {
+        return Ok(None);
+    };
+    if read_workflow_task_view(&entry.task)
+        .map_err(task_error)?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    if !view.status().is_terminal() {
+        return Ok(None);
+    }
+
+    let cancelled = matches!(view.state, TaskViewState::Cancelled);
+    let released = children
+        .release_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &task_id,
+            cancelled,
+        )
+        .await?;
+    cursor.apply(&released).await?;
+
+    let next_state = record_workflow_task_view(cursor.session_state().session_state(), &view)
+        .map_err(task_error)?;
+    let session = cursor.session_state().session().clone();
+    let next_session = DurableSession {
+        state: next_state,
+        ..session
+    };
+    let next = replace_durable_session_snapshot(cursor.session_state(), &next_session);
+    cursor
+        .apply(&crate::child_session_runtime::SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(next),
+        })
+        .await?;
+
+    if entry.task.metadata.kind == "subagent"
+        && let TaskViewState::Completed { last_output } = &view.state
+    {
+        let output = match &last_output.data {
+            adam_protocol::JsonValue::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        let event = StreamEventBody::SubagentCompleted(SubagentCompletedData {
+            background_task: None,
+            call_id: entry.call_id.clone(),
+            output,
+            subagent_name: entry.task.metadata.name.clone(),
+        });
+        let stamped = stamp_message_stream_event(event, None);
+        cursor
+            .session_writable()
+            .write(encode_message_stream_event(&stamped))
+            .await?;
+    }
+    Ok(Some(view))
+}
+
+/// Applies the task envelope of one inbound delivery before the delivery reaches a turn
+/// (`route-child-delivery.ts`, the `payload.task` half): agent requests a background task run
+/// delivered on its parent, and terminal task views. The envelope is consumed; what remains is
+/// the ordinary delivery (its `[Task state]` notification message, if any).
+pub async fn route_task_envelope(
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    delivery: DeliverHookPayload,
+) -> SessionResult<DeliverHookPayload> {
+    if delivery
+        .payloads
+        .iter()
+        .all(|payload| payload.task.is_none())
+    {
+        return Ok(delivery);
+    }
+    // Coalescing can put an old request beside its outcome: do not start new work for a task
+    // settling in this same delivery.
+    let settling: std::collections::BTreeSet<String> = delivery
+        .payloads
+        .iter()
+        .filter_map(|payload| payload.task.as_ref())
+        .filter_map(|task| task.views.as_ref())
+        .flatten()
+        .map(|view| view.task_id.clone())
+        .collect();
+
+    for payload in &delivery.payloads {
+        let Some(task) = &payload.task else { continue };
+        for request in task.agent_requests.iter().flatten() {
+            if matches!(
+                request.request,
+                adam_protocol::WorkflowToolAgentRequest::AgentInvoke { .. }
+            ) && settling.contains(&request.task_id)
+            {
+                continue;
+            }
+            let Some(entry) = find_background_workflow_tool_run(
+                cursor.session_state().session_state(),
+                &request.task_id,
+            )
+            .map_err(task_error)?
+            else {
+                continue;
+            };
+            let transition = children
+                .apply_task_agent_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    cursor.session_writable(),
+                    request,
+                    &entry.origin.turn_id,
+                    entry.origin.step_index,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+        }
+        for view in task.views.iter().flatten() {
+            record_terminal_task_view(cursor, children, view.clone()).await?;
+        }
+    }
+
+    let payloads: Vec<DeliverPayload> = delivery
+        .payloads
+        .into_iter()
+        .map(|payload| DeliverPayload {
+            task: None,
+            ..payload
+        })
+        .filter(|payload| {
+            payload.message.is_some()
+                || payload.input_responses.is_some()
+                || payload.context.is_some()
+                || payload.output_schema.is_some()
+        })
+        .collect();
+    Ok(DeliverHookPayload {
+        payloads,
+        ..delivery
+    })
 }
 
 async fn handle_workflow_tool_run_request(
@@ -98,14 +384,42 @@ async fn handle_workflow_tool_run_request(
 ) -> SessionResult<()> {
     match &message.request {
         WorkflowToolRequest::Agent(_) => {
-            // Agent invocations from a workflow body belong to the subagent tier: it owns the
-            // handle store the invocation is recorded in.
+            // `agent-invoke` / `agent-settled` belong to the subagent tier: it owns the handle
+            // store the invocation is recorded in. Admission mirrors eve's own check: the run
+            // must still be the recorded run for its call id — a background run's own task
+            // registry for a background call, the blocking registry otherwise.
+            let admitted = match &message.from.task_id {
+                Some(task_id) => find_background_workflow_tool_run(
+                    cursor.session_state().session_state(),
+                    task_id,
+                )
+                .map_err(task_error)?
+                .is_some_and(|recorded| recorded.address.run_id == message.from.run_id),
+                None => find_blocking_workflow_tool_run(
+                    cursor.session_state().session_state(),
+                    &message.from.call_id,
+                    Some(&message.from.turn_id),
+                )
+                .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+                .is_some_and(|recorded| recorded.address.run_id == message.from.run_id),
+            };
+            let transition = children
+                .apply_workflow_agent_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    cursor.session_writable(),
+                    message,
+                    admitted,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
             Ok(())
         }
         WorkflowToolRequest::Authorization { event } => {
             // `deliverWorkflowAuthorization`: the run's own sign-in events are re-emitted on the
-            // session stream, then acknowledged so the body can go on waiting for the callback.
-            // Agent events reuse their invocation reply channel; that is not an acknowledgement.
+            // session stream exactly as a delegated child's would be, then acknowledged so the
+            // body can go on waiting for the callback. Agent events reuse their invocation reply
+            // channel; that is not an acknowledgement.
             let transition = children
                 .proxy_subagent_authorization_event(
                     cursor.serialized_context(),

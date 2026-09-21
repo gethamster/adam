@@ -1820,6 +1820,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-definitions",
  "adam-model",
  "adam-protocol",
  "anyhow",
@@ -9811,6 +9812,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "subagent-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-evals",
+ "tokio",
 ]
 
 [[package]]

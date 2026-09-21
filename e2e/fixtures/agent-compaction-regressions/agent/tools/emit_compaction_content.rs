@@ -15,7 +15,7 @@ use crate::task_model::{
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Input {}
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Output {
     pub completed: bool,
 }

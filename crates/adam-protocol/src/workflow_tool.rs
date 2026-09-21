@@ -192,6 +192,9 @@ pub struct WorkflowToolRunRef {
     pub step_index: u64,
     pub tool_name: String,
     pub turn_id: String,
+    /// Set when this run executes a session-owned (background) task; absent for a blocking run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -55,6 +55,7 @@ pub mod session;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
+pub mod tasks;
 pub mod terminal_session_event;
 pub mod tools;
 pub mod workflow_callback_url;

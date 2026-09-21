@@ -1,11 +1,12 @@
-// The subagent e2e fixture: a root agent delegating to one local subagent
-// (`agent/subagents/helper/`), both on the scripted mock model. Proves the subagent tier's boot
-// wiring end to end: the parent calling the `helper` tool starts the child session, the child's
-// stream is reachable at `/eve/v1/session/:pid/subagents/:callId/:cid/stream`, and the parent's
-// own stream carries the `subagent.started`/`subagent.event`/`subagent.completed` lifecycle.
+// The local-subagent e2e fixture: a root agent with one local subagent (`agent/subagents/helper`)
+// and two scripted mock models. Proves the local-subagent dispatch path end to end: the root
+// model calls the `helper` tool the runtime derives from the discovered subagent
+// (`crates/adam-runtime/src/subagent_registry.rs::create_prepared_runtime_subagent_tool`), the
+// child session runs the `helper` mock to completion, and the parent stream carries the
+// `subagent.called` / `subagent.completed` events back before the root gives its final answer.
 adam::agent! {
-    description: "Delegates to a local helper subagent.",
-    model: adam::models::mock("parent"),
+    description: "Delegates a greeting to its local `helper` subagent.",
+    model: adam::models::mock("root"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 200_000,
     limits: { session_timeout_ms: 3_600_000 },
