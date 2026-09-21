@@ -1,0 +1,533 @@
+//! End-to-end `agent()` dispatch from a workflow tool run to its owning session
+//! (`execution/tools/subagent/task-agent-requests.test.ts` / `invoke-step.test.ts`, the dispatch
+//! half neither Rust test currently exercises).
+//!
+//! A workflow tool body's `agent()` call reaches its owning session as a
+//! `WorkflowToolRunRequestMessage` carrying `agent-invoke` / `agent-settled`
+//! (`WorkflowToolAgentRequest`), with the run's own reply hook as `reply_to`
+//! (`invoke-agent.ts::run_invocation`). This drives
+//! [`adam_session::child_session_runtime::ChildSessionRuntime::apply_workflow_agent_request`]
+//! directly against a real engine: a "run" workflow owns the reply hook the way an authored
+//! workflow tool run would, a real local child is dispatched and driven to completion, and the
+//! settlement is applied back.
+
+#![allow(clippy::result_large_err)]
+
+use std::sync::{Arc, Mutex};
+
+use adam_compiler::manifest::{
+    CompiledAgentCompactionDefinition, CompiledAgentDefinition, CompiledRuntimeModelReference,
+    CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
+};
+use adam_compiler::module_map::{CompiledModuleMap, CompiledModuleNodeScope};
+use adam_definitions::agent::{ModelInstance, ModelRouting};
+use adam_definitions::source_ref::ModuleSourceRef;
+use adam_model::mock::{MockModel, MockModelResponse};
+use adam_model::resolve::ModelResolver;
+use adam_protocol::{
+    HookPayload, InternalAgentInput, JsonObject, JsonValue, RuntimeActionResult, StreamEvent,
+    SubagentChildResult, SubagentResult, UserContent, WorkflowToolAgentRequest,
+    WorkflowToolExecution, WorkflowToolRequest, WorkflowToolRunRef, WorkflowToolRunRequestMessage,
+};
+use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::runtime_session::BundledCompiledArtifacts;
+use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
+use adam_session::node_step::install_default_model_resolver;
+use adam_session::workflow_registry::register_session_workflows;
+use adam_subagents::agent_handle_errors::AGENT_INVOCATION_NOT_ADMITTED;
+use adam_subagents::child_runtime::SubagentTierConfig;
+use adam_subagents::runtime::install_subagent_runtime;
+use adam_tools::AGENT_TOOL_NAME;
+use adam_workflow::{
+    Engine, EngineConfig, HookOptions, JsonValue as WorkflowJson, MemoryStore, RunReadableOptions,
+    WorkflowCtx, WorkflowError, WorkflowRegistry,
+};
+use futures::StreamExt;
+
+const OWNER_SESSION_ID: &str = "owner-session";
+const OWNER_CONTINUATION_TOKEN: &str = "http:owner";
+const REPLY_HOOK_TOKEN: &str = "run:reply-1";
+const RUN_REPLY_COLLECTOR_WORKFLOW: &str = "workflow//tests//runReplyCollector";
+
+/// Every payload the run's own reply hook received, in delivery order.
+static REPLY_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
+
+fn reply_payloads() -> Vec<JsonValue> {
+    REPLY_PAYLOADS.lock().expect("not poisoned").clone()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bundle: a single tool-less root agent. `agent()` self-delegation (target `"agent"`) dispatches
+// another instance of this same bundle without needing a declared subagent registry entry.
+// ---------------------------------------------------------------------------------------------
+
+struct MockResolver(MockModel);
+
+impl ModelResolver for MockResolver {
+    fn resolve(
+        &self,
+        _reference: &adam_context::keys::RuntimeModelReference,
+        _instance: Option<&ModelInstance>,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+    }
+    fn resolve_id(
+        &self,
+        _id: &str,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        let model = self.0.clone();
+        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+    }
+}
+
+fn model_reference() -> CompiledRuntimeModelReference {
+    CompiledRuntimeModelReference {
+        id: "anthropic/claude-test".into(),
+        routing: ModelRouting::Gateway {
+            target: "anthropic".into(),
+            byok: None,
+        },
+        context_window_tokens: Some(200_000),
+        max_output_tokens: None,
+        provider_options: None,
+        source: None,
+    }
+}
+
+fn install_bundle() {
+    let config = CompiledAgentDefinition {
+        build: None,
+        compaction: CompiledAgentCompactionDefinition::default(),
+        default_tools: Some(false),
+        description: Some("a helpful root agent".into()),
+        experimental: None,
+        name: "root-agent".into(),
+        output_schema: None,
+        reasoning: None,
+        limits: None,
+        source: ModuleSourceRef::new("agent", "agent.rs"),
+        tool: None,
+        model: Some(model_reference()),
+        dynamic_model: None,
+    };
+    let binding = |logical_path: &str, runtime_entry: bool| {
+        adam_compiler::source_graph::CompiledModuleBinding {
+            backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
+                dependencies: None,
+                module_id: logical_path.into(),
+                parameters: None,
+                registry_id: "tests".into(),
+                revision: "1".into(),
+                semantic_revision: None,
+            },
+            logical_path: logical_path.into(),
+            owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+            usage: adam_compiler::source_graph::CompiledModuleUsage {
+                compile: true,
+                runtime_entry,
+            },
+        }
+    };
+    let mut bindings = indexmap::IndexMap::new();
+    bindings.insert("agent".to_string(), binding("agent.rs", false));
+    bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    let manifest = create_compiled_agent_manifest(
+        CreateCompiledAgentResourcesInput {
+            agent_root: "/app/agent".into(),
+            app_root: "/app".into(),
+            bindings,
+            sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
+                backend_name: None,
+                description: None,
+                inherits_parent: None,
+                export_name: None,
+                logical_path: "sandbox.rs".into(),
+                revalidation_key: None,
+                source_hash: "test".into(),
+                source_id: "sandbox".into(),
+                source_kind: Default::default(),
+            }),
+            tools: Vec::new(),
+            ..Default::default()
+        },
+        config,
+        Vec::new(),
+    )
+    .expect("manifest");
+
+    let mut modules = indexmap::IndexMap::new();
+    modules.insert(
+        "sandbox".to_string(),
+        adam_compiler::namespace::ModuleNamespace::default_export(
+            adam_definitions::Export::Sandbox(Arc::new(
+                adam_definitions::sandbox::SandboxDefinition::Own(
+                    adam_definitions::sandbox::OwnSandboxDefinition {
+                        backend: None,
+                        description: None,
+                        on_session: None,
+                        bootstrap: None,
+                        revalidation_key: None,
+                    },
+                ),
+            )),
+        ),
+    );
+    let mut nodes = indexmap::IndexMap::new();
+    nodes.insert(
+        adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
+        CompiledModuleNodeScope { modules },
+    );
+    adam_runtime::runtime_session::install_bundled_compiled_artifacts(BundledCompiledArtifacts {
+        manifest: Arc::new(manifest),
+        metadata: None,
+        module_map: Arc::new(CompiledModuleMap { nodes }),
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------------------------
+
+/// Stands in for the workflow tool run's own reply hook (`invoke-agent.ts::run_invocation`'s
+/// `replies` hook): it never terminates, just records every payload it is resumed with.
+async fn run_reply_collector(
+    ctx: WorkflowCtx,
+    _input: WorkflowJson,
+) -> Result<WorkflowJson, WorkflowError> {
+    let hook = ctx.create_hook(HookOptions {
+        token: Some(REPLY_HOOK_TOKEN.to_string()),
+        ..Default::default()
+    });
+    loop {
+        let payload = hook.next().await?;
+        REPLY_PAYLOADS.lock().expect("not poisoned").push(payload);
+    }
+}
+
+struct Harness {
+    engine: Arc<Engine>,
+}
+
+fn harness(model: MockModel) -> Harness {
+    install_default_model_resolver(Arc::new(MockResolver(model)));
+    let registry = WorkflowRegistry::new();
+    register_session_workflows(&registry);
+    registry.register_fn(RUN_REPLY_COLLECTOR_WORKFLOW, |ctx, input| {
+        Box::pin(run_reply_collector(ctx, input))
+    });
+    let engine = Engine::new(
+        Arc::new(MemoryStore::new()),
+        registry,
+        EngineConfig {
+            park_after: std::time::Duration::from_millis(50),
+            poll_interval: std::time::Duration::from_millis(10),
+            ..EngineConfig::for_deployment("build:test")
+        },
+    );
+    install_subagent_runtime(
+        SubagentTierConfig::new(engine.clone(), RuntimeCompiledArtifactsSource::bundled())
+            .with_callback_base_url("https://parent.example"),
+    );
+    Harness { engine }
+}
+
+fn owner_session_state() -> DurableSessionState {
+    create_durable_session_state(&adam_harness::types::HarnessSession {
+        continuation_token: OWNER_CONTINUATION_TOKEN.into(),
+        session_id: OWNER_SESSION_ID.into(),
+        ..Default::default()
+    })
+}
+
+/// The owning session's serialized context. No `nodeId` on `eve.bundle`: the compiled bundle
+/// resolves as the full root bundle (`node_id: None`), which is what lets `agent()` self-delegate
+/// without a declared subagent registry entry.
+fn owner_context() -> JsonObject {
+    serde_json::json!({
+        "eve.bundle": { "source": { "kind": "bundled" } },
+        "eve.sessionId": OWNER_SESSION_ID,
+        "eve.continuationToken": OWNER_CONTINUATION_TOKEN,
+        "eve.mode": "conversation",
+        "eve.channel": { "kind": "http" },
+    })
+    .as_object()
+    .cloned()
+    .expect("object")
+}
+
+fn agent_invoke_message(
+    call_id: &str,
+    run_id: &str,
+    invocation_id: &str,
+) -> WorkflowToolRunRequestMessage {
+    WorkflowToolRunRequestMessage {
+        from: WorkflowToolRunRef {
+            call_id: call_id.to_string(),
+            execution: WorkflowToolExecution::Blocking,
+            input: JsonObject::new(),
+            run_id: run_id.to_string(),
+            sequence: 0,
+            step_index: 0,
+            tool_name: "helper".into(),
+            turn_id: "turn-1".into(),
+        },
+        reply_to: REPLY_HOOK_TOKEN.to_string(),
+        request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
+            input: InternalAgentInput {
+                agent_id: None,
+                message: UserContent::Text("draft the note".into()),
+                output_schema: None,
+                target: AGENT_TOOL_NAME.to_string(),
+            },
+            invocation_id: invocation_id.to_string(),
+        }),
+        request_coordinates: None,
+    }
+}
+
+fn agent_settled_message(
+    call_id: &str,
+    run_id: &str,
+    result: SubagentChildResult,
+) -> WorkflowToolRunRequestMessage {
+    WorkflowToolRunRequestMessage {
+        from: WorkflowToolRunRef {
+            call_id: call_id.to_string(),
+            execution: WorkflowToolExecution::Blocking,
+            input: JsonObject::new(),
+            run_id: run_id.to_string(),
+            sequence: 0,
+            step_index: 0,
+            tool_name: "helper".into(),
+            turn_id: "turn-1".into(),
+        },
+        reply_to: REPLY_HOOK_TOKEN.to_string(),
+        request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentSettled { result }),
+        request_coordinates: None,
+    }
+}
+
+async fn events(engine: &Arc<Engine>, run_id: &str) -> Vec<StreamEvent> {
+    let name = adam_workflow::stream_name(None);
+    let tail = engine
+        .store()
+        .stream_info(run_id, &name)
+        .await
+        .expect("stream info")
+        .tail_index;
+    if tail < 0 {
+        return Vec::new();
+    }
+    let mut stream = adam_session::ndjson_stream::parse_ndjson_event_stream(
+        engine.readable(run_id, RunReadableOptions::default()),
+    );
+    let mut events = Vec::new();
+    while events.len() as i64 <= tail {
+        match stream.next().await {
+            Some(Ok(event)) => events.push(event),
+            _ => break,
+        }
+    }
+    events
+}
+
+fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
+    events.iter().map(StreamEvent::event_type).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back() {
+    install_bundle();
+    REPLY_PAYLOADS.lock().expect("not poisoned").clear();
+
+    let model = MockModel::respond(|_request| MockModelResponse::from("the note is drafted"));
+    let harness = harness(model);
+
+    // The run's own reply hook exists before anything is dispatched, exactly as
+    // `invoke_agent::invoke_agent` creates it before sending its `agent-invoke` request.
+    let run = harness
+        .engine
+        .start(
+            RUN_REPLY_COLLECTOR_WORKFLOW,
+            JsonValue::Null,
+            Default::default(),
+        )
+        .await
+        .expect("run collector");
+    let run_id = run.run_id().to_string();
+    harness.engine.drive(&run_id).await.expect("drive run");
+
+    let children = adam_session::child_session_runtime::default_child_session_runtime()
+        .expect("the subagent runtime is installed process-wide");
+
+    // --- not-admitted: the run no longer owns the invocation it addresses -----------------------
+    let not_admitted = agent_invoke_message("call-stale", &run_id, "call-stale");
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_session_state(),
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &not_admitted,
+            false,
+        )
+        .await
+        .expect("apply the not-admitted request");
+    assert!(
+        transition.session_state.is_none(),
+        "a not-admitted invocation never touches session state"
+    );
+    harness.engine.drive(&run_id).await.ok();
+    let payloads = reply_payloads();
+    assert_eq!(payloads.len(), 1, "the not-admitted reply landed");
+    assert_eq!(
+        payloads[0]["kind"],
+        serde_json::json!("runtime-action-result")
+    );
+    assert_eq!(
+        payloads[0]["results"][0]["output"]["code"],
+        serde_json::json!(AGENT_INVOCATION_NOT_ADMITTED)
+    );
+    assert_eq!(
+        payloads[0]["results"][0]["callId"],
+        serde_json::json!("call-stale")
+    );
+
+    // --- dispatch: the owning session starts a real local child ---------------------------------
+    let invocation_id = "call-1";
+    let invoke = agent_invoke_message(invocation_id, &run_id, invocation_id);
+    let mut owner_state = owner_session_state();
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &invoke,
+            true,
+        )
+        .await
+        .expect("dispatch the agent invocation");
+    owner_state = transition
+        .session_state
+        .expect("dispatch records the claimed handle");
+
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    assert!(
+        event_types(&owner_events).contains(&"subagent.called"),
+        "the owner stream never saw subagent.called: {:?}",
+        event_types(&owner_events)
+    );
+    let called = owner_events
+        .iter()
+        .find(|event| event.event_type() == "subagent.called")
+        .expect("subagent.called");
+    let called_json = serde_json::to_value(called).expect("event json");
+    assert_eq!(
+        called_json["data"]["callId"],
+        serde_json::json!(invocation_id)
+    );
+    let child_session_id = called_json["data"]["childSessionId"]
+        .as_str()
+        .expect("childSessionId")
+        .to_string();
+
+    // --- the child runs to completion and its terminal answer reaches the run's reply hook ------
+    harness
+        .engine
+        .drive(&child_session_id)
+        .await
+        .expect("drive child");
+    harness.engine.drive(&run_id).await.ok();
+
+    let payloads = reply_payloads();
+    let settlement = payloads
+        .iter()
+        .rev()
+        .find(|payload| payload["kind"] == serde_json::json!("runtime-action-result"))
+        .cloned()
+        .expect("the child's settlement never reached the run's reply hook");
+    let settled = &settlement["results"][0];
+    assert_eq!(settled["kind"], serde_json::json!("subagent-result"));
+    assert_eq!(settled["origin"], serde_json::json!("child"));
+    assert_eq!(settled["callId"], serde_json::json!(invocation_id));
+    assert_eq!(settled["output"], serde_json::json!("the note is drafted"));
+    let child_result: SubagentChildResult =
+        serde_json::from_value(settled.clone()).expect("subagent child result");
+
+    // --- agent-settled: the owner emits subagent.completed and acknowledges the run -------------
+    let settle = agent_settled_message(invocation_id, &run_id, child_result);
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &settle,
+            true,
+        )
+        .await
+        .expect("apply the settlement");
+    let owner_state = transition
+        .session_state
+        .expect("settlement releases the claimed handle");
+    assert!(
+        adam_harness::handles::query::read_agent_handles(owner_state.session_state())
+            .iter()
+            .all(|handle| !matches!(
+                handle,
+                adam_harness::handles::store::AgentHandle::Claimed { .. }
+            )),
+        "the settlement released the claimed handle"
+    );
+
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    let completed = owner_events
+        .iter()
+        .find(|event| event.event_type() == "subagent.completed")
+        .expect("subagent.completed");
+    let completed_json = serde_json::to_value(completed).expect("event json");
+    assert_eq!(
+        completed_json["data"]["output"],
+        serde_json::json!("the note is drafted")
+    );
+
+    harness.engine.drive(&run_id).await.ok();
+    let payloads = reply_payloads();
+    let ack = payloads
+        .last()
+        .cloned()
+        .expect("the agent-settled acknowledgement never reached the run");
+    assert_eq!(ack["kind"], serde_json::json!("agent-settled"));
+    assert_eq!(ack["callId"], serde_json::json!(invocation_id));
+}
+
+/// The `HookPayload::RuntimeActionResult` wire shape a run's reply hook receives on a not-admitted
+/// invocation round-trips (`AGENT_INVOCATION_NOT_ADMITTED`).
+#[test]
+fn a_dispatch_failure_round_trips_through_its_hook_payload() {
+    let payload = serde_json::json!({
+        "kind": "runtime-action-result",
+        "results": [{
+            "callId": "call-1",
+            "isError": true,
+            "kind": "subagent-result",
+            "origin": "dispatch",
+            "output": {"code": AGENT_INVOCATION_NOT_ADMITTED, "message": "gone"},
+            "subagentName": "agent",
+        }],
+    });
+    let parsed: HookPayload = serde_json::from_value(payload.clone()).expect("hook payload");
+    assert!(matches!(parsed, HookPayload::RuntimeActionResult(_)));
+    assert_eq!(serde_json::to_value(&parsed).expect("wire"), payload);
+    if let HookPayload::RuntimeActionResult(payload) = parsed {
+        assert!(matches!(
+            payload.results.as_slice(),
+            [RuntimeActionResult::SubagentResult(
+                SubagentResult::Dispatch(_)
+            )]
+        ));
+    }
+}

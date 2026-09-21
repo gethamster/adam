@@ -7,7 +7,11 @@
 use std::sync::Arc;
 
 use adam_channel::runtime::{Runtime, RuntimeExt};
-use adam_context::deserialize_context;
+use adam_context::keys::{
+    ACTIVITY_OBSERVER_KEY, AUTH_KEY, CAPABILITIES_KEY, CHANNEL_INSTRUMENTATION_KEY,
+    CONVERSATION_CONTEXT_KEY, CONVERSATION_ID_KEY, INITIATOR_AUTH_KEY,
+};
+use adam_context::{ContextReaderExt, deserialize_context};
 use adam_definitions::BoxFuture;
 use adam_harness::handles::query::{
     is_inbox_subagent_result_from_running_handle, read_agent_handles,
@@ -17,8 +21,11 @@ use adam_harness::proxy_input_requests::{ProxyInputRequest, retire_proxy_input_r
 use adam_harness::types::{HarnessSession, SessionStateMap};
 use adam_protocol::{
     CancelCommand, DeliverHookPayload, DeliverPayload, HookPayload, JsonObject, JsonValue,
-    RuntimeActionResult, SendCommand, SubagentAuthorizationEventHookPayload,
-    SubagentInputRequestHookPayload, TokenUsage, TurnCaller, TurnReplyTo,
+    RuntimeActionResult, RuntimeActionResultHookPayload, SendCommand,
+    SubagentAuthorizationEventHookPayload, SubagentChildResult, SubagentDispatchFailure,
+    SubagentInputRequestHookPayload, SubagentResult, TokenUsage, TurnCaller, TurnReplyTo,
+    WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRef,
+    WorkflowToolRunRequestMessage,
 };
 use adam_session::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery,
@@ -28,7 +35,7 @@ use adam_session::durable_session_store::{
     DurableSessionState, read_durable_session, replace_durable_session_snapshot,
 };
 use adam_session::error::{SessionError, SessionResult};
-use adam_workflow::Engine;
+use adam_workflow::{Engine, RunWritable};
 
 use crate::adapter::{ParentHookResumer, set_parent_hook_resumer};
 use crate::callback_step::fire_session_callback;
@@ -44,6 +51,22 @@ use crate::parent_result::{
     create_delegated_subagent_error_result, create_delegated_subagent_success_result,
 };
 use crate::remote_dispatch::{reset_remote_agent_session, resolve_remote_agent_for_action};
+use crate::start_local::{
+    StartLocalSubagent, start_local_subagent, subagent_adapter_from_registry,
+};
+use crate::start_remote::{StartRemoteSubagent, start_remote_subagent};
+use crate::tool::BuildSubagentRunInput;
+use crate::tools::emit_event_step::emit_subagent_event;
+use crate::tools::invoke_preparation::{plan_agent_dispatch, resolve_agent_invocation_action};
+use crate::tools::invoke_step::{
+    AgentInvocationDispatchResult, DispatchAgentInvocation, dispatch_agent_invocation,
+    release_agent_invocation_owner,
+};
+use crate::tools::start::{SubagentStartTarget, subagent_parent_context};
+use crate::tools::task_agent_requests::{
+    AgentRequestDelivery, AppliedTaskAgentRequest, apply_task_agent_request,
+};
+use crate::tools::task_cancel::cancel_agent_invocation_owner;
 
 /// The installed subagent tier.
 #[derive(Clone)]
@@ -185,6 +208,74 @@ fn durable_state_map(state: &DurableSessionState) -> Option<SessionStateMap> {
         .and_then(|durable| durable.state)
 }
 
+/// Reconstructs the [`HarnessSession`] fields a workflow-owned agent dispatch needs from a durable
+/// checkpoint. Limited to the fields [`persist_session_state`] writes back, so the pair round-trips
+/// without touching the durable projections (`agent`, `history`, `compaction`) this path never
+/// rebuilds.
+fn session_from_durable(state: &DurableSessionState) -> SessionResult<HarnessSession> {
+    let durable = read_durable_session(state)?;
+    Ok(HarnessSession {
+        session_id: durable.session_id,
+        root_session_id: durable.root_session_id,
+        continuation_token: durable.continuation_token,
+        state: durable.state,
+        sandbox_state: durable.sandbox_state,
+        limits: durable.limits,
+        output_schema: durable.output_schema,
+        task_id: durable.task_id,
+        ..Default::default()
+    })
+}
+
+/// Writes back the fields [`session_from_durable`] reconstructed, leaving every other durable
+/// projection untouched.
+fn persist_session_state(
+    state: &DurableSessionState,
+    session: &HarnessSession,
+) -> SessionResult<DurableSessionState> {
+    let mut durable = read_durable_session(state)?;
+    durable.session_id = session.session_id.clone();
+    durable.root_session_id = session.root_session_id.clone();
+    durable.continuation_token = session.continuation_token.clone();
+    durable.state = session.state.clone();
+    durable.sandbox_state = session.sandbox_state.clone();
+    durable.limits = session.limits;
+    durable.output_schema = session.output_schema.clone();
+    durable.task_id = session.task_id.clone();
+    Ok(replace_durable_session_snapshot(state, &durable))
+}
+
+/// Synthesizes a `subagent-result` dispatch failure for an `agent-invoke` request this session
+/// cannot dispatch, without a resolved [`adam_protocol::RuntimeAgentDispatchRequest`] to project it
+/// from (`createUnavailableDynamicSubagentResult` and friends all assume one; this path sometimes
+/// fails before one exists).
+fn create_local_dispatch_failure(
+    call_id: &str,
+    subagent_name: &str,
+    code: &str,
+    message: &str,
+) -> SubagentDispatchFailure {
+    SubagentDispatchFailure {
+        call_id: call_id.to_string(),
+        is_error: adam_protocol::True,
+        kind: Default::default(),
+        origin: Default::default(),
+        output: serde_json::json!({ "code": code, "message": message }),
+        subagent_name: subagent_name.to_string(),
+    }
+}
+
+/// The failure an `agent-invoke` request gets when its run no longer owns the invocation
+/// (`AGENT_INVOCATION_NOT_ADMITTED` in `session-workflow-tool-run.ts`).
+fn not_admitted_dispatch_failure(invocation_id: &str, target: &str) -> SubagentDispatchFailure {
+    create_local_dispatch_failure(
+        invocation_id,
+        target,
+        crate::agent_handle_errors::AGENT_INVOCATION_NOT_ADMITTED,
+        "The workflow tool run no longer owns this agent invocation.",
+    )
+}
+
 impl ChildSessionRuntime for SubagentChildRuntime {
     fn route_deliver_to_children<'a>(
         &'a self,
@@ -286,7 +377,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 .await
                 .map_err(SessionError::from)?;
             let bundle = {
-                use adam_context::ContextReaderExt;
                 container
                     .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
                     .cloned()
@@ -491,6 +581,113 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
+    fn apply_workflow_agent_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        message: &'a WorkflowToolRunRequestMessage,
+        admitted: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let WorkflowToolRequest::Agent(agent_request) = &message.request else {
+                return Ok(SessionStateTransition::default());
+            };
+            if !admitted {
+                if let WorkflowToolAgentRequest::AgentInvoke {
+                    input,
+                    invocation_id,
+                } = agent_request
+                {
+                    let failure = not_admitted_dispatch_failure(invocation_id, &input.target);
+                    if let Err(error) = self
+                        .resume(
+                            &message.reply_to,
+                            HookPayload::RuntimeActionResult(RuntimeActionResultHookPayload {
+                                kind: Default::default(),
+                                results: vec![RuntimeActionResult::SubagentResult(
+                                    SubagentResult::Dispatch(failure),
+                                )],
+                            }),
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            invocation_id = %invocation_id,
+                            %error,
+                            "the not-admitted agent invocation's reply hook no longer exists"
+                        );
+                    }
+                }
+                return Ok(SessionStateTransition::default());
+            }
+            match agent_request {
+                WorkflowToolAgentRequest::AgentInvoke {
+                    input,
+                    invocation_id,
+                } => {
+                    self.apply_agent_invoke(
+                        serialized_context,
+                        session_state,
+                        session_writable,
+                        &message.from,
+                        &message.reply_to,
+                        input,
+                        invocation_id,
+                    )
+                    .await
+                }
+                WorkflowToolAgentRequest::AgentSettled { result } => {
+                    self.apply_agent_settled(
+                        serialized_context,
+                        session_state,
+                        session_writable,
+                        &message.from,
+                        &message.reply_to,
+                        result,
+                    )
+                    .await
+                }
+            }
+        })
+    }
+
+    fn release_workflow_agent_owner<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        owner_id: &'a str,
+        cancelled: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let session = session_from_durable(session_state)?;
+            let container = deserialize_context(serialized_context.clone())
+                .await
+                .map_err(SessionError::from)?;
+            if let Err(error) = cancel_agent_invocation_owner(
+                &container,
+                owner_id,
+                session.state.as_ref(),
+                self.runtime_for(None),
+                self.http(),
+            )
+            .await
+            {
+                tracing::warn!(
+                    owner_id = %owner_id,
+                    %error,
+                    "failed to cancel every child turn owned by a completed workflow tool run"
+                );
+            }
+            let released = release_agent_invocation_owner(owner_id, &session, cancelled);
+            let updated_state = persist_session_state(session_state, &released)?;
+            Ok(SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(updated_state),
+            })
+        })
+    }
+
     fn accepts_subagent_result(
         &self,
         session_state: &DurableSessionState,
@@ -590,6 +787,303 @@ impl SubagentChildRuntime {
                 Ok(())
             }
         }
+    }
+
+    /// Dispatches one `agent-invoke` request a workflow tool run's `agent()` call addressed to
+    /// its owning session (`execution/tools/subagent/task-agent-requests.ts` `applyTaskAgentRequest`
+    /// folded with `execution/tools/subagent/invoke-step.ts` `dispatchTaskAgentInvocationStep`).
+    ///
+    /// The child's reply target is the run's own hook (`reply_to`), not the session's inbox: the
+    /// run is the one awaiting it (`invoke-agent.ts` `run_invocation`), and the subagent adapter
+    /// forwards the child's HITL and authorization events to that same token, exactly as it does
+    /// for any other delegated child.
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_agent_invoke(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
+        from: &WorkflowToolRunRef,
+        reply_to: &str,
+        input: &adam_protocol::InternalAgentInput,
+        invocation_id: &str,
+    ) -> SessionResult<SessionStateTransition> {
+        let container = deserialize_context(serialized_context.clone())
+            .await
+            .map_err(SessionError::from)?;
+        let bundle = {
+            container
+                .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+                .cloned()
+        }
+        .ok_or_else(|| {
+            SessionError::message("The compiled bundle is missing from the run context.")
+        })?;
+
+        let action = match resolve_agent_invocation_action(&container, input, invocation_id) {
+            Ok(action) => action,
+            Err(message) => {
+                let failure = create_local_dispatch_failure(
+                    invocation_id,
+                    &input.target,
+                    crate::agent_handle_errors::AGENT_UNREACHABLE,
+                    &message,
+                );
+                if let Err(error) = self
+                    .resume(
+                        reply_to,
+                        HookPayload::RuntimeActionResult(RuntimeActionResultHookPayload {
+                            kind: Default::default(),
+                            results: vec![RuntimeActionResult::SubagentResult(
+                                SubagentResult::Dispatch(failure),
+                            )],
+                        }),
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        invocation_id = %invocation_id,
+                        %error,
+                        "an unresolvable agent invocation's reply hook no longer exists"
+                    );
+                }
+                return Ok(SessionStateTransition::default());
+            }
+        };
+        let node_id = crate::tool::read_dispatch_action(&action).1.to_string();
+        let session = session_from_durable(session_state)?;
+        let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
+
+        let session_id = context_session_id(serialized_context);
+        let auth = { container.get(&AUTH_KEY).cloned().flatten() };
+        let initiator_auth = { container.get(&INITIATOR_AUTH_KEY).cloned().flatten() };
+        let capabilities = { container.get(&CAPABILITIES_KEY).cloned() };
+        let channel_metadata = { container.get(&CHANNEL_INSTRUMENTATION_KEY).cloned() };
+        let inherited_conversation = { container.get(&CONVERSATION_CONTEXT_KEY).cloned() };
+        let conversation_id = { container.get(&CONVERSATION_ID_KEY).cloned() };
+        let activity_observer = { container.get(&ACTIVITY_OBSERVER_KEY).cloned() };
+
+        let parent = subagent_parent_context(
+            invocation_id,
+            conversation_id,
+            Some(reply_to.to_string()),
+            &session_id,
+            session.root_session_id.as_deref(),
+            &from.turn_id,
+            from.sequence,
+            None,
+            None,
+        );
+        let bundle_for_start = bundle.clone();
+        let local_runtime = self.runtime_for(Some(&node_id));
+        // Owned rather than `&self`: the `start` closure's future must satisfy `for<'s>` (any
+        // caller-chosen `'s`, including `'static`), which a borrow scoped to this call cannot.
+        let config_for_start = self.config.clone();
+
+        let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
+            bundle: &bundle,
+            ctx: &container,
+            callback_base_url: self.config.callback_base_url.as_deref(),
+            entry,
+            owner_id: &from.run_id,
+            reply_to,
+            session,
+            session_id: &session_id,
+            turn_id: &from.turn_id,
+            sequence: from.sequence,
+            task_id: None,
+            local_runtime,
+            http: self.http(),
+            dynamic_credentials: None,
+            start: Box::new(move |target, current_session, _start_mint| {
+                Box::pin(async move {
+                    match target {
+                        SubagentStartTarget::Local {
+                            dynamic_subagent_agent_config,
+                            source,
+                            ..
+                        } => {
+                            let adapter = match subagent_adapter_from_registry(
+                                &bundle_for_start.adapter_registry,
+                            ) {
+                                Some(adapter) => adapter,
+                                None => {
+                                    return crate::handle_dispatch::DispatchOutcome::Error {
+                                        delivery_ambiguous: None,
+                                        delivery_permanent: Some(true),
+                                        result: create_local_dispatch_failure(
+                                            crate::tool::read_dispatch_action(target.action()).0,
+                                            crate::tool::dispatch_action_name(target.action()),
+                                            crate::agent_handle_errors::SUBAGENT_START_FAILED,
+                                            "The subagent adapter is not registered on this bundle.",
+                                        ),
+                                        session: current_session,
+                                    };
+                                }
+                            };
+                            start_local_subagent(StartLocalSubagent {
+                                action: target.action(),
+                                build: BuildSubagentRunInput {
+                                    action: target.action(),
+                                    auth,
+                                    capabilities,
+                                    channel_metadata,
+                                    inherited_conversation,
+                                    fanout_size: 1,
+                                    initiator_auth,
+                                    graph: Some(&bundle_for_start.graph),
+                                    sandbox_session_id: None,
+                                    self_agent: source.is_runtime(),
+                                    parent: &parent,
+                                    activity_observer,
+                                    session: &current_session,
+                                    source,
+                                    task_id: None,
+                                    adapter,
+                                },
+                                current_session: current_session.clone(),
+                                dynamic_subagent_agent_config: dynamic_subagent_agent_config
+                                    .clone(),
+                                runtimes: &config_for_start,
+                                source,
+                            })
+                            .await
+                        }
+                        SubagentStartTarget::Remote {
+                            dynamic_remote_agent,
+                            ..
+                        } => {
+                            start_remote_subagent(StartRemoteSubagent {
+                                action: target.action(),
+                                auth: auth.as_ref(),
+                                registry: bundle_for_start.subagent_registry(),
+                                callback_base_url: config_for_start.callback_base_url.as_deref(),
+                                current_session: current_session.clone(),
+                                dynamic_remote_agent: dynamic_remote_agent.as_ref(),
+                                dynamic_credentials: None,
+                                initiator_auth: initiator_auth.as_ref(),
+                                parent: &parent,
+                                activity_observer: activity_observer.as_ref(),
+                                task_activity_observer: None,
+                                session: &current_session,
+                                task_id: None,
+                                http: config_for_start.http.as_ref(),
+                            })
+                            .await
+                        }
+                    }
+                })
+            }),
+        })
+        .await;
+
+        match dispatched {
+            AgentInvocationDispatchResult::Dispatched { event, session, .. } => {
+                let updated_state = persist_session_state(session_state, &session)?;
+                let merged_context =
+                    emit_subagent_event(container, &session_id, session_writable.clone(), event)
+                        .await
+                        .map_err(SessionError::message)?;
+                Ok(SessionStateTransition {
+                    serialized_context: Some(merged_context),
+                    session_state: Some(updated_state),
+                })
+            }
+            AgentInvocationDispatchResult::Failed { result, session } => {
+                let updated_state = persist_session_state(session_state, &session)?;
+                self.resume(
+                    reply_to,
+                    HookPayload::RuntimeActionResult(RuntimeActionResultHookPayload {
+                        kind: Default::default(),
+                        results: vec![RuntimeActionResult::SubagentResult(
+                            SubagentResult::Dispatch(result),
+                        )],
+                    }),
+                )
+                .await
+                .map_err(SessionError::message)?;
+                Ok(SessionStateTransition {
+                    serialized_context: None,
+                    session_state: Some(updated_state),
+                })
+            }
+            AgentInvocationDispatchResult::NotAdmitted { session } => {
+                let updated_state = persist_session_state(session_state, &session)?;
+                Ok(SessionStateTransition {
+                    serialized_context: None,
+                    session_state: Some(updated_state),
+                })
+            }
+        }
+    }
+
+    /// Applies one `agent-settled` request: releases the handle, emits `subagent.completed` when
+    /// the settlement produced one, then acknowledges the run's reply hook so its own
+    /// `agent-settled` request unblocks (`applyTaskAgentRequest`'s `agent-settled` arm).
+    async fn apply_agent_settled(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
+        from: &WorkflowToolRunRef,
+        reply_to: &str,
+        result: &SubagentChildResult,
+    ) -> SessionResult<SessionStateTransition> {
+        let session = session_from_durable(session_state)?;
+        let delivery = AgentRequestDelivery {
+            owner_id: from.run_id.clone(),
+            reply_to: reply_to.to_string(),
+            request: WorkflowToolAgentRequest::AgentSettled {
+                result: result.clone(),
+            },
+            task_id: None,
+        };
+        let applied = apply_task_agent_request(&delivery, &session);
+        let AppliedTaskAgentRequest::Settled {
+            completion,
+            session,
+            acknowledge,
+            ..
+        } = applied
+        else {
+            // `agent-settled` always produces `Settled`; the `Invoke` arm belongs to the other
+            // request kind.
+            return Ok(SessionStateTransition::default());
+        };
+        let updated_state = persist_session_state(session_state, &session)?;
+        let session_id = context_session_id(serialized_context);
+        let merged_context = match completion {
+            Some(event) => {
+                let container = deserialize_context(serialized_context.clone())
+                    .await
+                    .map_err(SessionError::from)?;
+                Some(
+                    emit_subagent_event(container, &session_id, session_writable.clone(), event)
+                        .await
+                        .map_err(SessionError::message)?,
+                )
+            }
+            None => None,
+        };
+        // A hook that no longer exists is not an error: the run may already have moved on.
+        if let Err(error) = self
+            .engine()
+            .resume_hook(
+                reply_to,
+                serde_json::json!({ "kind": "agent-settled", "callId": acknowledge }),
+            )
+            .await
+        {
+            tracing::warn!(
+                call_id = %acknowledge,
+                %error,
+                "an agent-settled acknowledgement's reply hook no longer exists"
+            );
+        }
+        Ok(SessionStateTransition {
+            serialized_context: merged_context,
+            session_state: Some(updated_state),
+        })
     }
 }
 

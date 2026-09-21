@@ -1,13 +1,7 @@
 {
-  "parent": [
-    {
-      "toolCalls": [
-        { "name": "helper", "input": { "message": "Write a short greeting for Ada." } }
-      ]
-    },
-    { "text": "Dispatched to the helper." }
+  "root": [
+    { "toolCalls": [{ "name": "helper", "input": { "message": "say hello" } }] },
+    { "text": "The helper said: hello from helper" }
   ],
-  "helper": [
-    { "text": "Hello, Ada! Welcome aboard." }
-  ]
+  "helper": [{ "text": "hello from helper" }]
 }

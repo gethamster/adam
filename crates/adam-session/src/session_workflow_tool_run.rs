@@ -52,7 +52,7 @@ pub async fn handle_workflow_tool_run_message(
             Ok(None)
         }
         WorkflowToolRunMessage::Outcome(outcome) => {
-            handle_workflow_tool_run_outcome(cursor, outcome).await
+            handle_workflow_tool_run_outcome(cursor, children, outcome).await
         }
         WorkflowToolRunMessage::Request(request) => {
             handle_workflow_tool_run_request(cursor, children, request).await?;
@@ -63,6 +63,7 @@ pub async fn handle_workflow_tool_run_message(
 
 async fn handle_workflow_tool_run_outcome(
     cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunOutcomeMessage,
 ) -> SessionResult<Option<RuntimeActionResult>> {
     let recorded = find_blocking_workflow_tool_run(
@@ -78,6 +79,24 @@ async fn handle_workflow_tool_run_outcome(
         return Ok(None);
     }
     let result = workflow_tool_run_outcome_to_tool_result(message);
+
+    // A failed or cancelled workflow may leave an agent invocation unfinished; release whatever
+    // lease it still owns before the outcome is accepted (`cancelAgentInvocationOwnerStep` +
+    // `releaseAgentInvocationOwnerStep`).
+    let cancelled = matches!(
+        message.result,
+        adam_protocol::WorkflowToolRunOutcome::Cancelled { .. }
+    );
+    let released = children
+        .release_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+            cancelled,
+        )
+        .await?;
+    cursor.apply(&released).await?;
+
     let accepted = is_inbox_tool_result_from_recorded_workflow_tool_run(
         cursor.session_state().session_state(),
         &result,
@@ -92,9 +111,43 @@ async fn handle_workflow_tool_run_request(
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<()> {
     match &message.request {
-        WorkflowToolRequest::Agent(_) | WorkflowToolRequest::Authorization { .. } => {
-            // Agent invocations and authorization events from a workflow body belong to the
-            // subagent tier: it owns the handle store the invocation is recorded in.
+        WorkflowToolRequest::Agent(_) => {
+            // `agent-invoke` / `agent-settled` belong to the subagent tier: it owns the handle
+            // store the invocation is recorded in. Admission mirrors eve's own check: the run
+            // must still be the recorded blocking run for its call id.
+            let recorded = find_blocking_workflow_tool_run(
+                cursor.session_state().session_state(),
+                &message.from.call_id,
+                Some(&message.from.turn_id),
+            )
+            .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+            let admitted =
+                recorded.is_some_and(|recorded| recorded.address.run_id == message.from.run_id);
+            let transition = children
+                .apply_workflow_agent_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    cursor.session_writable(),
+                    message,
+                    admitted,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+            Ok(())
+        }
+        WorkflowToolRequest::Authorization { event } => {
+            // `deliverWorkflowAuthorization`: proxy the child's authorization event onto the
+            // parent stream exactly as a delegated child's would be. adam has no standing
+            // acknowledgement channel for this event kind yet, so proxying it is the full
+            // delivery.
+            let transition = children
+                .proxy_subagent_authorization_event(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    event,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
             Ok(())
         }
         WorkflowToolRequest::Ask { .. }

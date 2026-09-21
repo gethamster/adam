@@ -1,1 +1,1 @@
-You write a short, friendly greeting for whatever name you are given.
+You are a terse helper. Reply with a short greeting.

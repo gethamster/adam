@@ -17,8 +17,9 @@ use adam_definitions::BoxFuture;
 use adam_harness::types::SettledTurn;
 use adam_protocol::{
     DeliverHookPayload, JsonObject, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
-    SubagentInputRequestHookPayload, TokenUsage, TurnCaller,
+    SubagentInputRequestHookPayload, TokenUsage, TurnCaller, WorkflowToolRunRequestMessage,
 };
+use adam_workflow::RunWritable;
 
 use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
@@ -185,6 +186,39 @@ pub trait ChildSessionRuntime: Send + Sync {
         _serialized_context: &'a JsonObject,
         _session_state: &'a DurableSessionState,
         _payload: &'a SubagentAuthorizationEventHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Applies one `agent-invoke` / `agent-settled` request a workflow tool run addressed to its
+    /// owning session (`execution/tools/subagent/task-agent-requests.ts` `applyTaskAgentRequest`,
+    /// folded together with the not-admitted branch of
+    /// `execution/session-workflow-tool-run.ts` `handleWorkflowToolRunRequest`).
+    ///
+    /// `admitted` is `true` when the session's own bookkeeping (`findBlockingWorkflowToolRun`)
+    /// still shows this run as the blocking run for its call id; the session tier computes that
+    /// before calling in, since it owns the session state the check reads. A root session never
+    /// sees a message whose request is `agent-invoke` / `agent-settled` (nothing can dispatch an
+    /// agent without this trait installed), so the default is a no-op.
+    fn apply_workflow_agent_request<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _session_writable: &'a RunWritable,
+        _message: &'a WorkflowToolRunRequestMessage,
+        _admitted: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Releases any child lease a completed or cancelled workflow tool run still owns
+    /// (`cancelAgentInvocationOwnerStep` + `releaseAgentInvocationOwnerStep`).
+    fn release_workflow_agent_owner<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _owner_id: &'a str,
+        _cancelled: bool,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
