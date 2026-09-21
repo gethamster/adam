@@ -19,15 +19,20 @@ pub struct Output {
 /// call when explicitly asked to use `network-probe`.
 #[adam::tool]
 pub async fn network_probe(_input: Input, ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
-    let sandbox = ctx.get_sandbox().await?;
+    let sandbox = ctx
+        .get_sandbox()
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     sandbox
         .set_network_policy(adam::SandboxNetworkPolicy::DENY_ALL)
-        .await?;
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let result = sandbox
         .run(adam::SandboxRunOptions::shell(
             "curl -sS --max-time 5 -o /dev/null https://example.com",
         ))
-        .await?;
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     Ok(Output {
         blocked: result.exit_code != 0,
         exit_code: result.exit_code,

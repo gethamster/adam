@@ -18,7 +18,10 @@ pub struct Output {
 /// sandbox. Only call when the user explicitly asks to use `run_python`.
 #[adam::tool]
 pub async fn run_python(input: Input, ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
-    let sandbox = ctx.get_sandbox().await?;
+    let sandbox = ctx
+        .get_sandbox()
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let numbers_json = adam::serde_json::to_string(&input.numbers)?;
     let script = format!(
         "import json\nnums = json.loads({numbers_json:?})\nprint(sum(nums))\n"
@@ -26,11 +29,13 @@ pub async fn run_python(input: Input, ctx: &dyn ToolContext) -> Result<Output, a
     let script_path = "run_python_sum.py";
     sandbox
         .write_text_file(script_path, script)
-        .await?;
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let resolved = sandbox.resolve_path(script_path);
     let result = sandbox
         .run(adam::SandboxRunOptions::shell(format!("python {resolved}")))
-        .await?;
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     if result.exit_code != 0 {
         anyhow::bail!("run_python: python exited {}: {}", result.exit_code, result.stderr);
     }

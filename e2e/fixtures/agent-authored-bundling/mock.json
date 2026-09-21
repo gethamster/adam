@@ -1,0 +1,15 @@
+{
+  "agent-authored-bundling": [
+    {
+      "toolCalls": [
+        {
+          "name": "bundle_probe",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "AUTHORED-BUNDLING-PROBE-COMPLETE"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "Mirrors eve's `defineExtension({ config: z.object({ apiKey: z.string(), tier: z.string()\n.default(\"free\") }) })`. `apiKey`/`tier` stay camelCase (`serde(rename_all = \"camelCase\")`) to\nmatch eve's own zod schema property names on the wire.",
+  "type": "object",
+  "properties": {
+    "apiKey": {
+      "type": "string"
+    },
+    "tier": {
+      "type": "string",
+      "default": "free"
+    }
+  },
+  "required": [
+    "apiKey"
+  ]
+}

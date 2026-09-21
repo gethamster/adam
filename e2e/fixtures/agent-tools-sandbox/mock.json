@@ -1,6 +1,18 @@
 {
   "agent-tools-sandbox": [{ "text": "Mock reply." }],
-  "agent-tools-sandbox-shared-sandbox": [{ "text": "Mock reply." }],
+  "agent-tools-sandbox-shared-sandbox": [
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/parent-write.txt && printf %s sandbox-child-write-ok-V8C > /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    { "text": "sandbox-parent-write-ok-N4K" }
+  ],
   "sb-bootstrap": [
     { "toolCalls": [{ "name": "bash", "input": { "command": "cat /workspace/smoke-marker.txt" } }] },
     { "text": "sandbox-bootstrap-ok-J3Q" }
@@ -43,5 +55,107 @@
       ]
     },
     { "text": "sandbox-persist-ok-D6L" }
+  ],
+  "sb-subagent-sharing-write": [
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "printf %s sandbox-parent-write-ok-N4K > /workspace/parent-write.txt"
+          }
+        }
+      ]
+    },
+    { "text": "done" }
+  ],
+  "sb-subagent-sharing-ask": [
+    {
+      "toolCalls": [
+        {
+          "name": "shared-sandbox",
+          "input": {
+            "message": "Run the bash command `cat /workspace/parent-write.txt && printf %s sandbox-child-write-ok-V8C > /workspace/child-write.txt` and reply with the command output verbatim."
+          }
+        }
+      ]
+    },
+    { "text": "Got it, I'll let you know once shared-sandbox responds." },
+    { "text": "sandbox-parent-write-ok-N4K" }
+  ],
+  "sb-subagent-sharing-read": [
+    { "toolCalls": [{ "name": "bash", "input": { "command": "cat /workspace/child-write.txt" } }] },
+    { "text": "sandbox-child-write-ok-V8C" }
+  ],
+  "sb-cli-install": [
+    { "toolCalls": [{ "name": "bash", "input": { "command": "eve-greet sandbox" } }] },
+    { "text": "eve-greet-cli-ok-R7M:sandbox" }
+  ],
+  "sb-bash-curl-fanout": [
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-01&q=Vercel%20AI%20Gateway%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-02&q=Anthropic%20Claude%20API%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-03&q=OpenAI%20API%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-04&q=Node.js%20fetch%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-05&q=React%20useEffect%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-06&q=TypeScript%20handbook%20generics'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-07&q=MDN%20Fetch%20API%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-08&q=GitHub%20Actions%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-09&q=AWS%20Lambda%20documentation'"
+          }
+        },
+        {
+          "name": "bash",
+          "input": {
+            "command": "curl -fsS --max-time 30 'http://127.0.0.1:43100/barrier?label=curl-10&q=Google%20Search%20Central%20documentation'"
+          }
+        }
+      ]
+    },
+    { "text": "curl fanout complete" }
   ]
 }

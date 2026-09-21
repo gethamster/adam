@@ -17,7 +17,12 @@ include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process
 /// as well, since `adam::serve`/`adam::models::mock` read them there, not here.
-const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_POSTGRES_URL", "ADAM_MOCK_CAPTURE"];
+const FORWARDED_ENV: &[&str] = &[
+    "ADAM_STORE",
+    "ADAM_DB",
+    "ADAM_POSTGRES_URL",
+    "ADAM_MOCK_CAPTURE",
+];
 
 #[tokio::main]
 async fn main() {
@@ -40,8 +45,8 @@ async fn main() {
     options.json = json;
     options.eval_ids = eval_ids;
 
-    let mut spawn =
-        adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone()).cargo_package("agent-tools-sandbox-agent");
+    let mut spawn = adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone())
+        .cargo_package("agent-tools-sandbox-agent");
     spawn.env.push((
         "ADAM_MOCK_SCRIPT".to_string(),
         std::env::var("ADAM_MOCK_SCRIPT").unwrap_or_else(|_| {
@@ -50,6 +55,15 @@ async fn main() {
                 .to_string_lossy()
                 .into_owned()
         }),
+    ));
+    // eve runs this fixture on its docker/Vercel base image and its bootstrap "is not meant to
+    // run against the dependency-free fallback": every eval addresses `/workspace/...` inside
+    // bash commands and `cli-install` relies on the image's PATH, neither of which the
+    // host-process backend `serve --dev` would otherwise pick can provide. Default the spawned
+    // server to the docker backend unless the run names one explicitly.
+    spawn.env.push((
+        "ADAM_SANDBOX".to_string(),
+        std::env::var("ADAM_SANDBOX").unwrap_or_else(|_| "docker".to_string()),
     ));
     for key in FORWARDED_ENV {
         if let Ok(value) = std::env::var(key) {

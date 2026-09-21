@@ -23,10 +23,18 @@ async fn on_message_completed(
     if !message.contains(STOP_SANDBOX_TOKEN) {
         return Ok(());
     }
-    let sandbox = ctx.session.get_sandbox().await?;
+    let sandbox = ctx
+        .session
+        .get_sandbox()
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     sandbox
         .write_text_file(STOP_SANDBOX_MARKER_PATH, STOP_SANDBOX_TOKEN.to_string())
-        .await?;
-    sandbox.stop().await?;
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    sandbox
+        .stop()
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     Ok(())
 }
