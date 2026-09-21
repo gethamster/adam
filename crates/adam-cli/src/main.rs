@@ -15,8 +15,8 @@ use adam_cli::{
 use clap::{Parser, Subcommand};
 
 use bridge::{
-    DeployOptions, DeployTargetKind, IntegrationSetupOptions, LinkOptions,
-    PlainTerminalSetupBridge, PlainTerminalTuiBridge, SetupAnswers, SetupBridge, TuiBridge,
+    AdamSetupBridge, AdamTuiBridge, DeployOptions, DeployTargetKind, IntegrationSetupOptions,
+    LinkOptions, SetupAnswers, SetupBridge, TuiBridge,
 };
 
 #[derive(Parser)]
@@ -47,6 +47,37 @@ fn parse_answer(raw: &str) -> Result<(String, String), String> {
     Ok((key.to_string(), value.to_string()))
 }
 
+/// `parseDisplayMode` (`cli/option-parsers.ts`): `--tools`/`--reasoning`/`--subagents`/
+/// `--connection-auth`.
+fn parse_display_mode(raw: &str) -> Result<adam_tui::TerminalPartDisplayMode, String> {
+    adam_tui::TerminalPartDisplayMode::parse(raw).ok_or_else(|| {
+        format!("Expected one of full, collapsed, auto-collapsed, hidden, received {raw:?}.")
+    })
+}
+
+/// `parseStatsMode`: `--assistant-response-stats`.
+fn parse_stats_mode(raw: &str) -> Result<adam_tui::AssistantResponseStatsMode, String> {
+    adam_tui::AssistantResponseStatsMode::parse(raw)
+        .ok_or_else(|| format!("Expected one of tokens, tokensPerSecond, received {raw:?}."))
+}
+
+/// `parseLogsMode`: `--logs`.
+fn parse_logs_mode(raw: &str) -> Result<adam_tui::LogDisplayMode, String> {
+    adam_tui::log_display_mode::parse_log_display_mode(raw)
+        .ok_or_else(|| format!("Expected one of all, stderr, sandbox, none, received {raw:?}."))
+}
+
+/// `parseContextSizeOption`: `--context-size`.
+fn parse_context_size(raw: &str) -> Result<u64, String> {
+    let size: f64 = raw
+        .parse()
+        .map_err(|_| format!("Expected a positive number, received {raw:?}."))?;
+    if !size.is_finite() || size <= 0.0 {
+        return Err(format!("Expected a positive number, received {raw:?}."));
+    }
+    Ok(size as u64)
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create a new adam agent, or add one to an existing project directory.
@@ -64,7 +95,7 @@ enum Command {
         /// Use path dependencies on an adam checkout instead of published crates
         #[arg(long, env = "ADAM_PATH")]
         adam_path: Option<String>,
-        /// Accepted for compatibility; has no effect
+        /// Skip interactive prompts (refuses instead of guessing where a prompt is required)
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -96,6 +127,30 @@ enum Command {
         /// Pre-fill the prompt input
         #[arg(long)]
         input: Option<String>,
+        /// Start fresh-agent onboarding
+        #[arg(long, hide = true)]
+        onboard: bool,
+        /// How tool calls render: full | collapsed | auto-collapsed | hidden
+        #[arg(long, value_parser = parse_display_mode)]
+        tools: Option<adam_tui::TerminalPartDisplayMode>,
+        /// How reasoning renders: full | collapsed | auto-collapsed | hidden
+        #[arg(long, value_parser = parse_display_mode)]
+        reasoning: Option<adam_tui::TerminalPartDisplayMode>,
+        /// How subagent sections render: full | collapsed | auto-collapsed | hidden
+        #[arg(long, value_parser = parse_display_mode)]
+        subagents: Option<adam_tui::TerminalPartDisplayMode>,
+        /// How connection authorization renders: full | collapsed | auto-collapsed | hidden
+        #[arg(long = "connection-auth", value_parser = parse_display_mode)]
+        connection_auth: Option<adam_tui::TerminalPartDisplayMode>,
+        /// Assistant header statistic: tokens | tokensPerSecond
+        #[arg(long = "assistant-response-stats", value_parser = parse_stats_mode)]
+        assistant_response_stats: Option<adam_tui::AssistantResponseStatsMode>,
+        /// Model context window size, shown as a usage percentage
+        #[arg(long = "context-size", value_parser = parse_context_size)]
+        context_size: Option<u64>,
+        /// Which server/agent logs to show: all | stderr | sandbox | none
+        #[arg(long, value_parser = parse_logs_mode)]
+        logs: Option<adam_tui::LogDisplayMode>,
     },
     /// Build the current adam application.
     Build {
@@ -267,6 +322,12 @@ enum Command {
         /// Request header for a URL target, in "Name: value" form (repeatable)
         #[arg(short = 'H', long = "header", value_parser = parse_header)]
         header: Vec<(String, String)>,
+        /// Read a previous resumable result from stdin
+        #[arg(long)]
+        resume: bool,
+        /// Print the invoke result JSON Schema and exit
+        #[arg(long = "json-schema")]
+        json_schema: bool,
     },
     /// Enable or disable CLI telemetry collection.
     Telemetry {
@@ -393,8 +454,8 @@ fn main() {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| ".".into())
     });
-    let setup_bridge: Box<dyn SetupBridge> = Box::new(PlainTerminalSetupBridge::default());
-    let tui_bridge: Box<dyn TuiBridge> = Box::new(PlainTerminalTuiBridge::default());
+    let setup_bridge: Box<dyn SetupBridge> = Box::new(AdamSetupBridge::default());
+    let tui_bridge: Box<dyn TuiBridge> = Box::new(AdamTuiBridge::default());
 
     let outcome = match cli.command {
         None => {
@@ -414,6 +475,7 @@ fn main() {
                     reasoning: None,
                     name: None,
                     adam_path: None,
+                    non_interactive: false,
                 })
             }
         }
@@ -424,19 +486,15 @@ fn main() {
             name,
             adam_path,
             yes,
-        }) => {
-            if yes {
-                eprintln!("warning: --yes has no effect for adam init.");
-            }
-            init::run(init::InitOptions {
-                root: root.clone(),
-                target,
-                model,
-                reasoning,
-                name,
-                adam_path,
-            })
-        }
+        }) => init::run(init::InitOptions {
+            root: root.clone(),
+            target,
+            model,
+            reasoning,
+            name,
+            adam_path,
+            non_interactive: yes,
+        }),
         Some(Command::Dev {
             url,
             host,
@@ -446,6 +504,14 @@ fn main() {
             no_ui,
             name,
             input,
+            onboard,
+            tools,
+            reasoning,
+            subagents,
+            connection_auth,
+            assistant_response_stats,
+            context_size,
+            logs,
         }) => block_on(dev::run(
             &root,
             dev::DevOptions {
@@ -456,6 +522,14 @@ fn main() {
                 no_ui,
                 name,
                 input,
+                onboard,
+                tools,
+                reasoning,
+                subagents,
+                connection_auth,
+                assistant_response_stats,
+                context_size,
+                logs,
             },
             setup_bridge.as_ref(),
             tui_bridge.as_ref(),
@@ -617,12 +691,16 @@ fn main() {
             prompt,
             url,
             header,
+            resume,
+            json_schema,
         }) => block_on(invoke::run(
             &root,
             prompt,
             invoke::InvokeOptions {
                 url,
                 headers: header,
+                resume,
+                json_schema,
             },
         )),
         Some(Command::Telemetry { action }) => match action {

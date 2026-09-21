@@ -10,14 +10,37 @@ Arguments:
   [URL]  Connect to an existing server URL
 
 Options:
-      --cwd <CWD>        Project directory (defaults to the current directory)
-      --host <HOST>      Host interface to bind
-      --port <PORT>      Port to listen on (defaults to $PORT, then 2000)
-  -u, --url <URL>        Connect to an existing server URL
-  -H, --header <HEADER>  Request header for a URL target, in "Name: value" form (repeatable)
-      --no-ui            Start the server without an interactive UI
-      --name <NAME>      Title shown in the terminal UI (defaults to the app folder name)
-      --input <INPUT>    Pre-fill the prompt input
-  -h, --help             Print help
+      --cwd <CWD>
+          Project directory (defaults to the current directory)
+      --host <HOST>
+          Host interface to bind
+      --port <PORT>
+          Port to listen on (defaults to $PORT, then 2000)
+  -u, --url <URL>
+          Connect to an existing server URL
+  -H, --header <HEADER>
+          Request header for a URL target, in "Name: value" form (repeatable)
+      --no-ui
+          Start the server without an interactive UI
+      --name <NAME>
+          Title shown in the terminal UI (defaults to the app folder name)
+      --input <INPUT>
+          Pre-fill the prompt input
+      --tools <TOOLS>
+          How tool calls render: full | collapsed | auto-collapsed | hidden
+      --reasoning <REASONING>
+          How reasoning renders: full | collapsed | auto-collapsed | hidden
+      --subagents <SUBAGENTS>
+          How subagent sections render: full | collapsed | auto-collapsed | hidden
+      --connection-auth <CONNECTION_AUTH>
+          How connection authorization renders: full | collapsed | auto-collapsed | hidden
+      --assistant-response-stats <ASSISTANT_RESPONSE_STATS>
+          Assistant header statistic: tokens | tokensPerSecond
+      --context-size <CONTEXT_SIZE>
+          Model context window size, shown as a usage percentage
+      --logs <LOGS>
+          Which server/agent logs to show: all | stderr | sandbox | none
+  -h, --help
+          Print help
 
 You can also pass a bare URL, for example: adam dev https://example.com

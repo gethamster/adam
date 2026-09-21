@@ -29,9 +29,9 @@ use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
 use crate::project::{cargo_build_package, package_name, resolve_project};
 
-/// `adam dev [url]` options (`DevelopmentCliOptions`, trimmed to what a plain-terminal bridge and
-/// this crate's own supervisor act on; the render-mode flags are accepted and threaded through to
-/// [`TuiBridge`] for when a real TUI is wired in, but the plain bridge ignores them).
+/// `adam dev [url]` options (`DevelopmentCliOptions`): the render-mode flags are threaded through
+/// to [`TuiBridge`] via [`resolve_tui_display_options`], mirroring eve's
+/// `resolveTuiDisplayOptions`.
 #[derive(Clone, Debug, Default)]
 pub struct DevOptions {
     pub url: Option<String>,
@@ -41,6 +41,46 @@ pub struct DevOptions {
     pub no_ui: bool,
     pub name: Option<String>,
     pub input: Option<String>,
+    /// Internal fresh-agent handoff from `adam init` (`--onboard`, hidden).
+    pub onboard: bool,
+    pub tools: Option<adam_tui::TerminalPartDisplayMode>,
+    pub reasoning: Option<adam_tui::TerminalPartDisplayMode>,
+    pub subagents: Option<adam_tui::TerminalPartDisplayMode>,
+    pub connection_auth: Option<adam_tui::TerminalPartDisplayMode>,
+    pub assistant_response_stats: Option<adam_tui::AssistantResponseStatsMode>,
+    pub context_size: Option<u64>,
+    pub logs: Option<adam_tui::LogDisplayMode>,
+}
+
+/// `resolveTuiDisplayOptions` (`cli/dev/ui-options.ts`): `adam dev`'s own defaults —
+/// `logs: stderr`, `reasoning: auto-collapsed`, `tools: auto-collapsed` — overridden by whichever
+/// flags were passed; `subagents`/`connection-auth`/`assistant-response-stats`/`context-size`
+/// only override [`adam_tui::TuiDisplayOptions`]'s own defaults when explicitly passed.
+#[must_use]
+pub fn resolve_tui_display_options(options: &DevOptions) -> adam_tui::TuiDisplayOptions {
+    let mut display = adam_tui::TuiDisplayOptions {
+        logs: options.logs.unwrap_or(adam_tui::LogDisplayMode::Stderr),
+        reasoning: options
+            .reasoning
+            .unwrap_or(adam_tui::TerminalPartDisplayMode::AutoCollapsed),
+        tools: options
+            .tools
+            .unwrap_or(adam_tui::TerminalPartDisplayMode::AutoCollapsed),
+        ..adam_tui::TuiDisplayOptions::default()
+    };
+    if let Some(subagents) = options.subagents {
+        display.subagents = subagents;
+    }
+    if let Some(connection_auth) = options.connection_auth {
+        display.connection_auth = connection_auth;
+    }
+    if let Some(stats) = options.assistant_response_stats {
+        display.assistant_response_stats = stats;
+    }
+    if let Some(context_size) = options.context_size {
+        display.context_size = Some(context_size);
+    }
+    display
 }
 
 /// The default public port eve's dev server binds (distinct from `start`'s 3000).
@@ -67,6 +107,7 @@ pub async fn run(
     tui: &dyn TuiBridge,
 ) -> anyhow::Result<i32> {
     let _ = setup; // `dev` itself never reaches the setup bridge; kept for a uniform call shape.
+    let display = resolve_tui_display_options(&options);
     if let Some(url) = &options.url {
         tui.attach(&TuiAttachOptions {
             app_root: PathBuf::from(root),
@@ -74,6 +115,8 @@ pub async fn run(
             initial_input: options.input.clone(),
             name: options.name.clone(),
             headers: options.headers.clone(),
+            display: display.clone(),
+            onboard: options.onboard,
         })
         .await?;
         return Ok(0);
@@ -130,6 +173,8 @@ pub async fn run(
             .clone()
             .or_else(|| Some(supervisor.package_name().to_string())),
         headers: options.headers.clone(),
+        display,
+        onboard: options.onboard,
     };
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);

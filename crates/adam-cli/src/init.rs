@@ -1,10 +1,18 @@
-//! `adam init` (`cli/commands/init.ts`, `setup/scaffold/create/project.ts`), non-interactive.
+//! `adam init` (`cli/commands/init.ts`, `setup/scaffold/create/project.ts`).
 //!
-//! The interactive onboarding wizard (login, provider, model, channels) lands with the setup
-//! tier; this scaffold writes the base project eve's wizard would produce for its defaults.
+//! The full eve onboarding wizard (provider login, channel setup, `npm install`, git init,
+//! telemetry consent) lands with the setup tier; this scaffold writes the base project eve's
+//! wizard would produce for its defaults, but it does port one real interactive decision point:
+//! `confirm_init_in_non_empty_directory` is eve's `confirmInitInNonEmptyDirectory`
+//! (`cli/commands/init-confirm.ts`) — when `adam init` (no explicit target name) would scaffold
+//! into a non-empty current directory, it asks whether to use the directory anyway or create a
+//! named subdirectory instead, exactly like eve's `select`+`text` prompt pair. Non-interactive
+//! runs (`--yes`, or no tty) refuse with eve's own message instead of guessing.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use adam_definitions::agent::{DEFAULT_AGENT_MODEL_ID, Reasoning, parse_model_helper};
 use anyhow::{Context, anyhow};
@@ -18,6 +26,104 @@ pub struct InitOptions {
     pub reasoning: Option<String>,
     pub name: Option<String>,
     pub adam_path: Option<String>,
+    /// `--yes`: skip every interactive prompt (`adam init`'s directory-conflict prompt is the
+    /// only one today) and refuse instead, matching eve's non-interactive/`--yes` behavior.
+    pub non_interactive: bool,
+}
+
+/// Directory entries eve ignores when deciding whether a directory is "non-empty"
+/// (`ENVIRONMENT_ONLY_ENTRIES`, `cli/commands/init-target.ts`).
+const ENVIRONMENT_ONLY_ENTRIES: &[&str] = &[
+    ".DS_Store",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    ".git",
+    ".idea",
+    ".vscode",
+];
+
+fn directory_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_environment_only(entries: &[String]) -> bool {
+    entries
+        .iter()
+        .all(|entry| ENVIRONMENT_ONLY_ENTRIES.contains(&entry.as_str()))
+}
+
+/// eve's `hasInteractiveTerminal` (`cli/commands/preconditions.ts`).
+fn has_interactive_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// eve's `formatEntries`.
+fn format_entries(entries: &[String]) -> String {
+    let visible: Vec<&str> = entries.iter().take(5).map(String::as_str).collect();
+    let mut rendered = visible.join(", ");
+    if entries.len() > 5 {
+        rendered.push_str(&format!(", and {} more", entries.len() - 5));
+    }
+    rendered
+}
+
+/// Runs one future on a fresh single-use runtime, mirroring `crate::bridge`'s own `block_on`:
+/// `adam init` is otherwise entirely synchronous, but `adam-setup`'s `Asker` is `async`.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Runtime::new()
+        .expect("adam init: cannot start an async runtime for the setup prompt")
+        .block_on(future)
+}
+
+/// Ports eve's `confirmInitInNonEmptyDirectory`. Returns `Ok(None)` to scaffold in place, or
+/// `Ok(Some(name))` for the subdirectory name the user picked.
+fn confirm_init_in_non_empty_directory(
+    entries: &[String],
+    interactive: bool,
+    asker: &dyn adam_setup::Asker,
+) -> anyhow::Result<Option<String>> {
+    let found = format_entries(entries);
+    if !interactive {
+        anyhow::bail!(
+            "Cannot choose where to initialize the non-empty current directory without an \
+             interactive terminal. Found: {found}. Pass a new directory name, for example: \
+             adam init my-agent."
+        );
+    }
+
+    let choice_question = adam_setup::Question::select(
+        "init-target",
+        "Where should adam initialize the project?",
+        vec![
+            adam_setup::SelectOption::id_valued("subdirectory", "Create a new subdirectory")
+                .hint("Keep the current directory unchanged"),
+            adam_setup::SelectOption::id_valued("current-directory", "Use the current directory")
+                .hint("Overwrite files at generated paths"),
+        ],
+    );
+    let choice = block_on(asker.ask(&choice_question)).map_err(|error| anyhow!("{error}"))?;
+    if choice.as_str() == Some("current-directory") {
+        return Ok(None);
+    }
+
+    let mut name_question = adam_setup::Question::text("init-target-name", "Subdirectory name");
+    name_question.recommended = Some(serde_json::Value::String("my-agent".to_string()));
+    if let adam_setup::QuestionKind::Text { validate, .. } = &mut name_question.kind {
+        *validate = Some(Arc::new(adam_setup::project_name::validate_project_name));
+    }
+    let name = block_on(asker.ask(&name_question)).map_err(|error| anyhow!("{error}"))?;
+    let name = name.as_str().unwrap_or("my-agent");
+    let name =
+        adam_setup::project_name::parse_project_name(name).map_err(|error| anyhow!("{error}"))?;
+    Ok(Some(name))
 }
 
 const AGENT_INSTRUCTIONS_TEMPLATE: &str = "You are a general-purpose AI agent powered by adam, a Rust agent framework compatible with eve.\n\n# Customization\n\nYour behavior and capabilities are defined by this project's code. You can be customized into whatever kind of agent the user wants by updating the project's instructions, tools, skills, connections, channels, subagents, and schedules.\n";
@@ -112,10 +218,22 @@ fn write(path: &Path, content: &str, written: &mut Vec<PathBuf>) -> anyhow::Resu
 
 pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     let theme = Theme::detect();
-    let target = match &options.target {
+    let mut target = match &options.target {
         Some(target) => Path::new(&options.root).join(target),
         None => PathBuf::from(&options.root),
     };
+    if options.target.is_none() && !target.join("Cargo.toml").exists() {
+        let entries = directory_entries(&target);
+        if !entries.is_empty() && !is_environment_only(&entries) {
+            let interactive = !options.non_interactive && has_interactive_terminal();
+            let asker = adam_setup::interactive_asker(Arc::new(adam_setup::PlainPrompter::stdio()));
+            if let Some(name) =
+                confirm_init_in_non_empty_directory(&entries, interactive, asker.as_ref())?
+            {
+                target = target.join(name);
+            }
+        }
+    }
     let model = options
         .model
         .clone()
@@ -281,5 +399,76 @@ mod tests {
         assert!(validate_model_slug("gpt").is_some());
         assert!(validate_model_slug("chatgpt/").is_some());
         assert!(validate_model_slug("anthropic-api/claude-sonnet-5").is_none());
+    }
+
+    // Ports eve's `init-confirm.test.ts` (`confirmInitInNonEmptyDirectory`): a non-interactive
+    // run refuses instead of guessing, "use the current directory" scaffolds in place, and
+    // "create a subdirectory" carries the typed name back out — using `adam-setup`'s own
+    // `with_answers` test seam instead of a mocked prompter.
+
+    fn scripted_asker(answers: &[(&str, serde_json::Value)]) -> adam_setup::SharedAsker {
+        let map = answers
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
+            .collect();
+        adam_setup::with_answers(
+            adam_setup::headless_asker(),
+            map,
+            adam_setup::env::system_env(),
+        )
+    }
+
+    #[test]
+    fn a_non_interactive_run_refuses_to_guess() {
+        let asker = adam_setup::headless_asker();
+        let error =
+            confirm_init_in_non_empty_directory(&["README.md".to_string()], false, asker.as_ref())
+                .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot choose where to initialize")
+        );
+        assert!(error.to_string().contains("adam init my-agent"));
+    }
+
+    #[test]
+    fn choosing_the_current_directory_scaffolds_in_place() {
+        let asker = scripted_asker(&[("init-target", serde_json::json!("current-directory"))]);
+        let choice = confirm_init_in_non_empty_directory(
+            &["README.md".to_string(), "src".to_string()],
+            true,
+            asker.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(choice, None);
+    }
+
+    #[test]
+    fn choosing_a_subdirectory_returns_its_validated_name() {
+        let asker = scripted_asker(&[
+            ("init-target", serde_json::json!("subdirectory")),
+            ("init-target-name", serde_json::json!("my-thing")),
+        ]);
+        let choice =
+            confirm_init_in_non_empty_directory(&["README.md".to_string()], true, asker.as_ref())
+                .unwrap();
+        assert_eq!(choice, Some("my-thing".to_string()));
+    }
+
+    #[test]
+    fn format_entries_truncates_past_five() {
+        let entries: Vec<String> = (0..7).map(|n| format!("file{n}")).collect();
+        let rendered = format_entries(&entries);
+        assert!(rendered.ends_with(", and 2 more"));
+        assert_eq!(rendered.matches(", ").count(), 5);
+    }
+
+    #[test]
+    fn environment_only_directories_are_not_treated_as_non_empty() {
+        let entries = vec![".git".to_string(), ".gitignore".to_string()];
+        assert!(is_environment_only(&entries));
+        let entries = vec![".git".to_string(), "README.md".to_string()];
+        assert!(!is_environment_only(&entries));
     }
 }

@@ -13,4 +13,6 @@ Options:
       --cwd <CWD>        Project directory (defaults to the current directory)
   -u, --url <URL>        Invoke an existing server URL
   -H, --header <HEADER>  Request header for a URL target, in "Name: value" form (repeatable)
+      --resume           Read a previous resumable result from stdin
+      --json-schema      Print the invoke result JSON Schema and exit
   -h, --help             Print help
