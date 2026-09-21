@@ -8,7 +8,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use adam_channel::compiled_channel::Channel;
+use adam_channel::http::ChannelRequest;
 use adam_channel::{SessionAuthContext, TurnPolicy};
+use adam_channel_auth::{AuthFn, VerifyVercelOidcOptions, vercel_oidc};
 use adam_channel_chat::channel::{ChatSdkChannelConfig, chat_channel};
 use adam_channel_chat::message_to_user_content::message_to_user_content;
 use adam_chat_adapter::chat::{Chat, Concurrency};
@@ -19,10 +21,9 @@ use adam_chat_adapter_linq::adapter::{
     LinqAdapterConfig, LinqCredentialProvider, create_linq_adapter,
 };
 use adam_chat_adapter_linq::client::LinqCredentials;
-use adam_chat_adapter_linq::verify::{
-    AlwaysTrustVerifier, HmacWebhookVerifier, LinqWebhookVerifier,
-};
+use adam_chat_adapter_linq::verify::{HmacWebhookVerifier, LinqWebhookVerifier};
 use adam_protocol::UserContent;
+use async_trait::async_trait;
 use regex::Regex;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -115,6 +116,32 @@ pub fn default_linq_auth(message: &Message) -> SessionAuthContext {
     }
 }
 
+/// The default inbound webhook verifier when neither a signing secret nor an explicit verifier
+/// is configured (`vercelOidc()` in `linqChannel.ts`'s `normalizeCredentials`): a trusted-
+/// forwarder check for webhooks relayed by Vercel Connect, backed by `adam-channel-auth`'s
+/// bearer-JWT Vercel OIDC verifier.
+struct VercelOidcWebhookVerifier {
+    auth: AuthFn,
+}
+
+impl VercelOidcWebhookVerifier {
+    fn new() -> Self {
+        Self {
+            auth: vercel_oidc(VerifyVercelOidcOptions::default()),
+        }
+    }
+}
+
+#[async_trait]
+impl LinqWebhookVerifier for VercelOidcWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+        match self.auth.call(request.clone()).await {
+            Ok(session_auth) => Ok(session_auth.is_some()),
+            Err(error) => Err(Box::new(error) as crate::BoxError),
+        }
+    }
+}
+
 /// Resolves credentials eagerly (once, at channel construction) into a [`LinqCredentialProvider`]
 /// and picks a webhook verifier. eve resolves Linq credentials lazily per call so rotating
 /// tokens work; adam keeps that for the API key (the provider closure re-resolves it on every
@@ -126,7 +153,7 @@ async fn normalize_credentials(
     credentials: Option<LinqChannelCredentials>,
 ) -> (Option<LinqCredentialProvider>, Arc<dyn LinqWebhookVerifier>) {
     let Some(credentials) = credentials else {
-        return (None, Arc::new(AlwaysTrustVerifier));
+        return (None, Arc::new(VercelOidcWebhookVerifier::new()));
     };
     let LinqChannelCredentials {
         api_key,
@@ -160,15 +187,8 @@ async fn normalize_credentials(
             Some(signing_secret) => Arc::new(HmacWebhookVerifier { signing_secret }),
             None => {
                 // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for
-                // webhooks relayed by Vercel Connect. `adam-channel-auth` has no equivalent yet
-                // (it covers inbound *route* auth, not this outbound-relay trust chain), so
-                // adam falls back to trusting every request and says so loudly.
-                tracing::warn!(
-                    "linq_channel configured without a signing secret or an explicit \
-                     webhook_verifier; falling back to AlwaysTrustVerifier. Pass \
-                     credentials.webhook_verifier explicitly for production use."
-                );
-                Arc::new(AlwaysTrustVerifier)
+                // webhooks relayed by Vercel Connect.
+                Arc::new(VercelOidcWebhookVerifier::new())
             }
         },
     };
@@ -350,15 +370,54 @@ mod tests {
 
     #[tokio::test]
     async fn normalize_credentials_resolves_the_api_key_lazily() {
+        struct AlwaysTrue;
+        #[async_trait::async_trait]
+        impl LinqWebhookVerifier for AlwaysTrue {
+            async fn verify(
+                &self,
+                _request: &adam_channel::http::ChannelRequest,
+            ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
+                Ok(true)
+            }
+        }
         let (provider, _verifier) = normalize_credentials(Some(LinqChannelCredentials {
             api_key: Some("rotating-token".into()),
             signing_secret: None,
-            webhook_verifier: Some(Arc::new(AlwaysTrustVerifier)),
+            webhook_verifier: Some(Arc::new(AlwaysTrue)),
         }))
         .await;
         let provider = provider.expect("api key configured");
         let credentials = provider().await.unwrap();
         assert_eq!(credentials.api_key, "rotating-token");
+    }
+
+    #[tokio::test]
+    async fn normalize_credentials_defaults_to_vercel_oidc_when_unconfigured() {
+        // eve: `normalizeCredentials` sets `config.webhookVerifier = vercelOidc()` when neither
+        // `webhookVerifier` nor `signingSecret` is given (`linqChannel.ts`).
+        let (provider, verifier) = normalize_credentials(Some(LinqChannelCredentials {
+            api_key: None,
+            signing_secret: None,
+            webhook_verifier: None,
+        }))
+        .await;
+        assert!(provider.is_none());
+        let unsigned_request = adam_channel::http::ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://example.com/eve/v1/linq").unwrap(),
+        );
+        assert!(!verifier.verify(&unsigned_request).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn normalize_credentials_defaults_to_vercel_oidc_when_credentials_are_absent() {
+        let (provider, verifier) = normalize_credentials(None).await;
+        assert!(provider.is_none());
+        let unsigned_request = adam_channel::http::ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://example.com/eve/v1/linq").unwrap(),
+        );
+        assert!(!verifier.verify(&unsigned_request).await.unwrap());
     }
 
     #[test]

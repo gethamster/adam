@@ -41,11 +41,11 @@ impl LinqWebhookVerifier for HmacWebhookVerifier {
     }
 }
 
-/// A verifier that trusts every request. Used only when the channel is deliberately configured
-/// with neither a signing secret nor an explicit verifier — eve instead defaults to
-/// `vercelOidc()` in that case; adam's equivalent trusted-forwarder verifier lives in
-/// `adam-channel-auth` and channel authors should wire it in explicitly (see
-/// `adam-channel-linq`'s `normalize_credentials`).
+/// A verifier that trusts every request, for callers that deliberately want no inbound
+/// verification. `adam-channel-linq` no longer falls back to this: when the channel is
+/// configured with neither a signing secret nor an explicit verifier, it now defaults to
+/// `adam-channel-auth`'s Vercel OIDC trusted-forwarder verifier, matching eve's `vercelOidc()`
+/// default (`linqChannel.ts`).
 pub struct AlwaysTrustVerifier;
 
 #[async_trait]

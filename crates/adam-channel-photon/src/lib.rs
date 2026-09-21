@@ -9,7 +9,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use adam_channel::compiled_channel::Channel;
+use adam_channel::http::ChannelRequest;
 use adam_channel::{SessionAuthContext, TurnPolicy};
+use adam_channel_auth::{AuthFn, VerifyVercelOidcOptions, vercel_oidc};
 use adam_channel_chat::channel::{ChatSdkChannelConfig, chat_channel};
 use adam_channel_chat::message_to_user_content::message_to_user_content;
 use adam_chat_adapter::chat::Concurrency;
@@ -19,10 +21,9 @@ use adam_chat_adapter::{ChatAdapter, memory_state::MemoryState};
 use adam_chat_adapter_imessage::adapter::{
     IMessageAdapterConfig, IMessageCredentialProvider, create_imessage_adapter,
 };
-use adam_chat_adapter_imessage::verify::{
-    AlwaysTrustVerifier, HmacWebhookVerifier, IMessageWebhookVerifier,
-};
+use adam_chat_adapter_imessage::verify::{HmacWebhookVerifier, IMessageWebhookVerifier};
 use adam_protocol::UserContent;
+use async_trait::async_trait;
 use regex::Regex;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -85,6 +86,32 @@ pub fn default_photon_auth(message: &Message) -> SessionAuthContext {
     }
 }
 
+/// The default inbound webhook verifier when neither a webhook secret nor an explicit verifier
+/// is configured (`vercelOidc()` in `photonIMessageChannel.ts`): a trusted-forwarder check for
+/// webhooks relayed by Vercel Connect, backed by `adam-channel-auth`'s bearer-JWT Vercel OIDC
+/// verifier.
+struct VercelOidcWebhookVerifier {
+    auth: AuthFn,
+}
+
+impl VercelOidcWebhookVerifier {
+    fn new() -> Self {
+        Self {
+            auth: vercel_oidc(VerifyVercelOidcOptions::default()),
+        }
+    }
+}
+
+#[async_trait]
+impl IMessageWebhookVerifier for VercelOidcWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+        match self.auth.call(request.clone()).await {
+            Ok(session_auth) => Ok(session_auth.is_some()),
+            Err(error) => Err(Box::new(error) as crate::BoxError),
+        }
+    }
+}
+
 fn resolve_verifier(
     webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
     webhook_secret: Option<String>,
@@ -95,14 +122,9 @@ fn resolve_verifier(
     if let Some(webhook_secret) = webhook_secret {
         return Arc::new(HmacWebhookVerifier { webhook_secret });
     }
-    // eve's default here is `vercelOidc()`. See `adam-channel-linq`'s matching note: adam has no
-    // trusted-forwarder verifier equivalent yet, so this falls back to trusting every request.
-    tracing::warn!(
-        "photon_imessage_channel configured without a webhook secret or an explicit \
-         webhook_verifier; falling back to AlwaysTrustVerifier. Pass webhook_verifier \
-         explicitly for production use."
-    );
-    Arc::new(AlwaysTrustVerifier)
+    // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for webhooks relayed by
+    // Vercel Connect. See `adam-channel-linq`'s matching `VercelOidcWebhookVerifier`.
+    Arc::new(VercelOidcWebhookVerifier::new())
 }
 
 /// Creates an eve channel for Photon-powered iMessage.
@@ -262,6 +284,18 @@ mod tests {
         // Just assert we got *a* verifier without panicking; behavioral coverage of the HMAC
         // path lives in `adam-chat-adapter-imessage`.
         let _ = verifier;
+    }
+
+    #[tokio::test]
+    async fn resolve_verifier_defaults_to_vercel_oidc_when_unconfigured() {
+        // eve: `photonIMessageChannel` passes `webhookVerifier: vercelOidc()` when neither
+        // `webhookVerifier` nor a webhook secret is configured.
+        let verifier = resolve_verifier(None, None);
+        let unsigned_request = adam_channel::http::ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
+        );
+        assert!(!verifier.verify(&unsigned_request).await.unwrap());
     }
 
     #[test]

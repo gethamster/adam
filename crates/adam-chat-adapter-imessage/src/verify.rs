@@ -42,9 +42,11 @@ impl IMessageWebhookVerifier for HmacWebhookVerifier {
     }
 }
 
-/// A verifier that trusts every request. Used only when the channel is deliberately configured
-/// with neither a webhook secret nor an explicit verifier — eve instead defaults to
-/// `vercelOidc()` in that case; see `adam-channel-photon`'s `normalize_credentials`.
+/// A verifier that trusts every request, for callers that deliberately want no inbound
+/// verification. `adam-channel-photon` no longer falls back to this: when the channel is
+/// configured with neither a webhook secret nor an explicit verifier, it now defaults to
+/// `adam-channel-auth`'s Vercel OIDC trusted-forwarder verifier, matching eve's `vercelOidc()`
+/// default (`photonIMessageChannel.ts`).
 pub struct AlwaysTrustVerifier;
 
 #[async_trait]

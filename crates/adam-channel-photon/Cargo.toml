@@ -21,9 +21,9 @@ tracing.workspace = true
 tokio.workspace = true
 futures.workspace = true
 regex.workspace = true
+async-trait.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
-async-trait.workspace = true
 http = "1"
 url = "2"

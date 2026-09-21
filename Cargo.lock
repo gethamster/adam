@@ -614,8 +614,10 @@ dependencies = [
  "adam-extension",
  "adam-protocol",
  "adam-registry",
+ "adam-setup",
  "adam-source-change",
  "adam-tracing",
+ "adam-tui",
  "anyhow",
  "async-trait",
  "bytes",
@@ -628,6 +630,7 @@ dependencies = [
  "insta",
  "notify",
  "parking_lot",
+ "schemars 1.2.2",
  "serde",
  "serde_json",
  "tempfile",
@@ -820,9 +823,11 @@ dependencies = [
  "minijinja",
  "parking_lot",
  "pretty_assertions",
+ "proc-macro2",
  "regex",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.20",
  "toml 0.8.23",
@@ -1557,6 +1562,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-workflow-program"
+version = "0.1.0"
+dependencies = [
+ "adam-definitions",
+ "adam-protocol",
+ "base64 0.22.1",
+ "futures",
+ "hmac 0.12.1",
+ "pretty_assertions",
+ "rand 0.9.5",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1687,6 +1711,7 @@ dependencies = [
  "adam-client",
  "adam-evals",
  "adam-protocol",
+ "bytes",
  "regex",
  "tokio",
 ]
@@ -2262,6 +2287,7 @@ dependencies = [
  "adam-evals",
  "adam-protocol",
  "regex",
+ "serde_json",
  "tokio",
 ]
 
@@ -5071,6 +5097,11 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.2.0",
+]
 
 [[package]]
 name = "hashlink"
@@ -5795,7 +5826,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8189,6 +8220,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "relative-path"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bca40a312222d8ba74837cb474edef44b37f561da5f773981007a10bbaa992b0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8371,6 +8411,35 @@ checksum = "e025feb26210bc196b908e72deb063b1b4000754304341cbc168a1e72c857ebc"
 dependencies = [
  "archery",
  "smallvec",
+]
+
+[[package]]
+name = "rquickjs"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24"
+dependencies = [
+ "hashbrown 0.17.1",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
