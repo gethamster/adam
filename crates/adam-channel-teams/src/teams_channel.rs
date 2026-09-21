@@ -1508,6 +1508,20 @@ mod tests {
     }
 
     #[test]
+    fn pending_approval_card_uses_eve_wire_names() {
+        // `teamsChannel.ts:93`: `{ activityId, prompt }` — the persisted card must round-trip
+        // through the camelCase shape so on-disk state and `deliver` patches match eve.
+        let card = TeamsPendingApprovalCard {
+            activity_id: "A1".into(),
+            prompt: "Approve?".into(),
+        };
+        let value = serde_json::to_value(&card).unwrap();
+        assert_eq!(value, json!({ "activityId": "A1", "prompt": "Approve?" }));
+        let parsed: TeamsPendingApprovalCard = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, card);
+    }
+
+    #[test]
     fn deliver_merges_pending_approval_cards_with_the_live_state_winning() {
         // `teamsChannel.ts:320-334`: `{ ...cards, ...channel.state.pendingApprovalCards }` — a
         // card already known to the channel is never clobbered by a repeated patch entry, while a
