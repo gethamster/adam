@@ -17,6 +17,7 @@ async fn cli_install(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalA
     // Vercel base image). This fixture's `evals/src/main.rs` spawns the server on the docker
     // backend by default; a run that names another backend through `ADAM_SANDBOX` cannot install
     // onto PATH, so skip rather than fail there.
+    #[allow(clippy::disallowed_methods)] // eval-runner configuration, not a workflow body
     let backend = std::env::var("ADAM_SANDBOX").unwrap_or_else(|_| "docker".to_string());
     if backend != "docker" {
         return Err(t.skip(&format!(

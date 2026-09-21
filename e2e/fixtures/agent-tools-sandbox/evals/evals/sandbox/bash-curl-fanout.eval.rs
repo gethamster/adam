@@ -53,7 +53,7 @@ async fn bash_curl_fanout(t: adam_evals::EvalContext) -> Result<(), adam_evals::
     turn.no_failed_actions();
     turn.events_satisfy(
         "at least ten Bash curls reach the concurrency barrier",
-        |events| curl_calls_reach_barrier(events),
+        curl_calls_reach_barrier,
     );
     Ok(())
 }
