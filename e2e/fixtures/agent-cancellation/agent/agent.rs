@@ -12,7 +12,7 @@
 // is `t.skip`-ped (see the evals under `evals/evals/cancellation/`).
 adam::agent! {
     description: "Test fixture agent for turn-cancellation coverage.",
-    model: adam::models::mock("agent-cancellation"),
+    model: e2e_config::e2e_model("agent-cancellation"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 200_000,
     limits: { session_timeout_ms: 3_600_000 },

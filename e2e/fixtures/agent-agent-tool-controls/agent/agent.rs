@@ -6,7 +6,7 @@
 // `tool: false`.
 adam::agent! {
     description: "Coordinate specialist work and delegate focused subtasks.",
-    model: adam::models::mock("root-agent-tool-disabled"),
+    model: e2e_config::e2e_model("root-agent-tool-disabled"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 1_000_000,
     tool: false,

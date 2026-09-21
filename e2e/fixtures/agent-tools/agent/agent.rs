@@ -11,7 +11,7 @@
 // fixture's final report for the eval-by-eval mapping).
 adam::agent! {
     description: "Exercises the authored tool surface: static tools, dynamic tool resolvers, custom channels and an observe-only hook.",
-    model: adam::models::mock("agent-tools"),
+    model: e2e_config::e2e_model("agent-tools"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 200_000,
     limits: { session_timeout_ms: 3_600_000 },

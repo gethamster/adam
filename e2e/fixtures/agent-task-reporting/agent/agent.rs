@@ -7,7 +7,7 @@
 // subagent) is still ported in full so a later agent can wire the evals for real once adam grows
 // a mock-model-compatible (or real-model) path for cohort/reporting assertions.
 adam::agent! {
-    model: adam::models::mock("task-reporting"),
+    model: e2e_config::e2e_model("task-reporting"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 1_000_000,
 }

@@ -14,7 +14,7 @@ use std::sync::Once;
 
 use adam::model::mock::{MockModelRequest, MockModelResponse, MockModelToolCall};
 use adam::model::resolve::register_mock_model;
-use adam::{DynamicResolveContext, ModelSelection};
+use adam::DynamicResolveContext;
 use regex::Regex;
 
 const MODEL_NAME: &str = "agent-tools-hitl";
@@ -35,7 +35,7 @@ adam::agent! {
     model: adam::dynamic!(model {
         "session.started": |_event, _ctx: DynamicResolveContext| async move {
             ensure_mock_registered();
-            Ok::<_, anyhow::Error>(ModelSelection::from(adam::models::mock(MODEL_NAME)))
+            Ok::<_, anyhow::Error>(e2e_config::e2e_model_selection(MODEL_NAME))
         },
     }),
     // A mock instance is not in the gateway catalog, so its context window is authored.

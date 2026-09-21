@@ -15,6 +15,7 @@ dependencies = [
  "adam-definitions",
  "adam-discover",
  "adam-host",
+ "adam-instrumentation",
  "adam-instrumentation-runtime",
  "adam-macros",
  "adam-memory",
@@ -38,6 +39,7 @@ dependencies = [
  "http",
  "indexmap 2.14.2",
  "pretty_assertions",
+ "regex",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -612,6 +614,7 @@ dependencies = [
  "adam-discover",
  "adam-evals",
  "adam-extension",
+ "adam-oauth",
  "adam-protocol",
  "adam-registry",
  "adam-setup",
@@ -1433,6 +1436,7 @@ dependencies = [
  "adam-discover",
  "adam-model",
  "adam-protocol",
+ "adam-workflow-program",
  "bytes",
  "futures",
  "futures-core",
@@ -1640,6 +1644,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1658,6 +1663,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-authored-bundling-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-protocol",
+ "anyhow",
+ "base64 0.22.1",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "agent-authored-bundling-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "adam-session",
+ "chrono",
+ "regex",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "agent-background-tools-agent"
 version = "0.1.0"
 dependencies = [
@@ -1665,6 +1703,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1724,13 +1763,46 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "agent-cancellation-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "bytes",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-channels-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-protocol",
+ "anyhow",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agent-channels-evals"
 version = "0.1.0"
 dependencies = [
  "adam",
@@ -1751,6 +1823,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1774,6 +1847,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1797,6 +1871,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1878,6 +1953,7 @@ dependencies = [
  "adam-channel-eve",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1927,6 +2003,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -1975,6 +2052,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2000,6 +2078,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2025,6 +2104,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2052,6 +2132,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2107,6 +2188,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2131,6 +2213,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2155,6 +2238,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2180,6 +2264,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "base64 0.22.1",
+ "e2e-config",
  "futures",
  "schemars 1.2.2",
  "serde",
@@ -2216,6 +2301,7 @@ dependencies = [
  "adam-channel-eve",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "http",
  "regex",
  "schemars 1.2.2",
@@ -2246,6 +2332,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "regex",
  "schemars 1.2.2",
  "serde",
@@ -2271,6 +2358,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2328,6 +2416,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "async-stream",
+ "e2e-config",
  "futures",
  "hex",
  "http",
@@ -3640,6 +3729,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "axum",
+ "e2e-config",
  "rmcp",
  "schemars 1.2.2",
  "serde",
@@ -4324,6 +4414,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "e2e-config"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-model",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.16.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4634,6 +4732,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25905e51abafe4dcea6c15fec58c57b601cdbd0ee53d22ea1d3016c587d39b"
 
 [[package]]
+name = "fixture-tasks-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-channel",
+ "adam-channel-auth",
+ "adam-channel-eve",
+ "adam-connections",
+ "adam-definitions",
+ "adam-protocol",
+ "anyhow",
+ "futures",
+ "http",
+ "parking_lot",
+ "regex",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "fixture-tasks-evals"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-client",
+ "adam-evals",
+ "adam-protocol",
+ "bytes",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4887,6 +5024,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gadget-extension"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-macros",
+ "anyhow",
+ "regex",
+ "schemars 1.2.2",
+ "serde",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4957,6 +5107,19 @@ checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
  "zeroize",
+]
+
+[[package]]
+name = "gizmo-extension"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-macros",
+ "anyhow",
+ "schemars 1.2.2",
+ "serde",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -5126,6 +5289,7 @@ dependencies = [
  "adam-build",
  "adam-client",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -6000,6 +6164,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "js-only-extension"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "anyhow",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "js-only-extension-src"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "anyhow",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6489,6 +6677,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -9877,6 +10066,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
+ "e2e-config",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -10394,6 +10584,19 @@ dependencies = [
  "bytes",
  "prost",
  "tonic",
+]
+
+[[package]]
+name = "toolkit-extension"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-macros",
+ "anyhow",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -11624,6 +11827,7 @@ dependencies = [
  "bytes",
  "cargo_metadata 0.19.2",
  "chrono",
+ "e2e-config",
  "futures",
  "serde",
  "serde_json",

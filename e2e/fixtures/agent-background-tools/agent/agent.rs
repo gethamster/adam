@@ -7,7 +7,7 @@
 // mock queue is consumed in a stable, one-eval-at-a-time order.
 adam::agent! {
     description: "Test agent for generic background tools.",
-    model: adam::models::mock("agent-background-tools"),
+    model: e2e_config::e2e_model("agent-background-tools"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 1_000_000,
 }

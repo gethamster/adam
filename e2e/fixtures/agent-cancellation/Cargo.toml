@@ -9,11 +9,13 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+e2e-config.workspace = true
 adam-protocol.workspace = true
 anyhow = "1"
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [build-dependencies]
 adam-build.workspace = true

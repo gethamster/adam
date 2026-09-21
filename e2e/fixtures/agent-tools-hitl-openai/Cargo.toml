@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+e2e-config.workspace = true
 anyhow = "1"
 regex.workspace = true
 schemars.workspace = true

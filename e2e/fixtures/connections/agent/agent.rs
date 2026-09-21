@@ -5,7 +5,7 @@
 // live in-test server.
 adam::agent! {
     description: "Searches its connections and calls the discovered MCP tool.",
-    model: adam::models::mock("root"),
+    model: e2e_config::e2e_model("root"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 200_000,
     limits: { session_timeout_ms: 3_600_000 },

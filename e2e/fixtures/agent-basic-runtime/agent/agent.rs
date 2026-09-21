@@ -24,8 +24,11 @@ adam::agent! {
     model: adam::dynamic!(model {
         "step.started": select_model
     }),
-    // A mock instance is not in the gateway catalog, so its context window is authored.
-    model_context_window_tokens: 200_000,
+    // A dynamic model config does not accept a sibling `model_context_window_tokens`
+    // (`adam-definitions::agent::AgentDefinition::validate`'s `DynamicModelMetadata` rule,
+    // mirroring eve's type system): a mock instance is not in the gateway catalog, so every
+    // branch of `select_model` authors its own context window on the returned `ModelSelection`
+    // instead.
     reasoning: "high",
     limits: { session_timeout_ms: 3_600_000 },
 }
@@ -54,13 +57,16 @@ async fn select_model(
             ..ModelSelection::from(adam::models::mock("agent-basic-runtime-child"))
         });
     }
-    Ok(ModelSelection::from(adam::models::mock(route(
-        ctx.messages
-            .last()
-            .and_then(user_text)
-            .unwrap_or_default()
-            .as_str(),
-    ))))
+    Ok(ModelSelection {
+        model_context_window_tokens: Some(200_000),
+        ..ModelSelection::from(adam::models::mock(route(
+            ctx.messages
+                .last()
+                .and_then(user_text)
+                .unwrap_or_default()
+                .as_str(),
+        )))
+    })
 }
 
 /// Routes the base (non-child, non-disabled-probe) branch to a per-eval mock model name.
@@ -91,6 +97,8 @@ fn route(latest_user_text: &str) -> &'static str {
         "rt-session-prewarm"
     } else if latest_user_text.contains("report-ready") {
         "rt-stale-client-cursor"
+    } else if latest_user_text.starts_with("Call call_child ") {
+        "rt-recursive-client-result"
     } else {
         "agent-basic-runtime"
     }

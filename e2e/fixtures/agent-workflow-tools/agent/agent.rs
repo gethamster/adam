@@ -31,9 +31,9 @@ adam::agent! {
     model_context_window_tokens: 1_000_000,
 }
 
-fn workflow_model() -> adam::StaticModel {
+fn workflow_model() -> adam::AgentModel {
     adam::model::resolve::register_mock_model("workflow", respond_model());
-    adam::models::mock("workflow")
+    e2e_config::e2e_model("workflow")
 }
 
 fn respond_model() -> adam::model::mock::MockModel {

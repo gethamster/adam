@@ -465,6 +465,39 @@ fn world_process_env(
     }
 }
 
+/// Resolves a `--model` value against `e2e/matrix.toml`'s `[[models]]` registry (mirroring eve's
+/// `e2e/matrix.json` `models` table): `mock` passes through as-is, a registered short name (e.g.
+/// `anthropic`) resolves to its provider-qualified `id`, and anything else is treated as an
+/// already-qualified gateway/provider model id (so ad-hoc ids not in the registry still work,
+/// exactly like eve's matrix short-name-or-raw-id handling documented in `e2e/README.md`).
+fn resolve_model_id(matrix: &matrix::Matrix, requested: &str) -> String {
+    if requested == "mock" {
+        return requested.to_string();
+    }
+    match matrix.model(requested) {
+        Some(entry) => entry.id.clone().unwrap_or_else(|| requested.to_string()),
+        None => requested.to_string(),
+    }
+}
+
+/// The `ADAM_E2E_MODEL` pair `e2e-config::e2e_model`/`e2e_agent_config`/`e2e_subagent_config`
+/// read (see `e2e/e2e-config/src/lib.rs`), set on the spawned evals process for one resolved
+/// model. Also forwards `ADAM_E2E_WORKFLOW_WORLD` from xtask's own environment when already set,
+/// unchanged (mirroring eve's `e2e-<world>.yml` jobs, which set `EVE_E2E_WORKFLOW_WORLD` on the
+/// eval process directly rather than deriving it from `--world`).
+fn model_process_env(matrix: &matrix::Matrix, model: &str) -> Vec<(String, String)> {
+    let mut env = vec![(
+        e2e_config::ADAM_E2E_MODEL.to_string(),
+        resolve_model_id(matrix, model),
+    )];
+    if let Ok(world) = std::env::var(e2e_config::ADAM_E2E_WORKFLOW_WORLD) {
+        if !world.trim().is_empty() {
+            env.push((e2e_config::ADAM_E2E_WORKFLOW_WORLD.to_string(), world));
+        }
+    }
+    env
+}
+
 /// Runs one fixture's evals package once, for one world, returning its `--json` summary.
 /// Runs one fixture's evals package once, for one world. Returns `(status, stdout, stderr)` —
 /// callers must print `stderr` on failure themselves; a bare cargo/build error (missing
@@ -474,6 +507,8 @@ fn run_fixture_evals(
     cargo: &str,
     evals_package: &str,
     world: &matrix::WorldEntry,
+    matrix: &matrix::Matrix,
+    model: &str,
     scratch_dir: &std::path::Path,
     fixture_dir: &str,
     extra: &[String],
@@ -490,6 +525,9 @@ fn run_fixture_evals(
     for (key, value) in world_process_env(world, scratch_dir, fixture_dir) {
         command.env(key, value);
     }
+    for (key, value) in model_process_env(matrix, model) {
+        command.env(key, value);
+    }
     let output = command
         .output()
         .with_context(|| format!("running {evals_package} evals (world {})", world.name))?;
@@ -501,11 +539,18 @@ fn run_fixture_evals(
 }
 
 /// Builds and exercises the end-to-end fixture agents (`e2e/fixtures/*`): each one is an ordinary
-/// workspace member whose integration tests spawn its own `serve` binary over real HTTP. Each
-/// fixture's sibling `evals/` package (when linked) additionally runs through `adam_evals::run`
-/// against every `--world` (default: every world `e2e/matrix.toml` reports available) crossed
-/// with every `--model` (default: the matrix's default model, `mock` — the only one any fixture
-/// is currently authored against; any other requested model is reported and skipped).
+/// workspace member whose integration tests spawn its own `serve` binary over real HTTP (always
+/// against the mock model — those tests don't vary with `--model`). Each fixture's sibling
+/// `evals/` package (when linked) additionally runs through `adam_evals::run` against every
+/// `--world` (default: every world `e2e/matrix.toml` reports available) crossed with every
+/// `--model` (default: the matrix's default model, `mock`). A `--model` value resolves through
+/// `e2e/matrix.toml`'s `[[models]]` registry (a short name like `anthropic` to its `id`, or an
+/// already-qualified gateway id verbatim — see `resolve_model_id`) and is forwarded to each
+/// fixture's evals process as `ADAM_E2E_MODEL` (mirroring eve's `e2e-local.yml` setting
+/// `EVE_E2E_MODEL` on the eval process per matrix leg). Not every fixture's agent is wired to
+/// `e2e-config`'s model helpers yet (some are deliberately mock-only by design — see each
+/// fixture's own `agent/agent.rs` doc comment); those still pass under a real `--model` since an
+/// unmigrated fixture simply keeps using its named mock model regardless of `ADAM_E2E_MODEL`.
 fn e2e(extra: &[String]) -> Result<()> {
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let mut fixtures = discover_fixtures(&meta)?;
@@ -544,12 +589,6 @@ fn e2e(extra: &[String]) -> Result<()> {
             continue;
         };
         for model in &models {
-            if model != "mock" {
-                println!(
-                    "xtask e2e: skipping {evals_package} for model `{model}` (fixtures are authored against the mock model only; use --model mock)"
-                );
-                continue;
-            }
             for world in &worlds {
                 println!(
                     "xtask e2e: cargo run -p {evals_package} -- --json  (world={}, model={model})",
@@ -559,6 +598,8 @@ fn e2e(extra: &[String]) -> Result<()> {
                     &cargo,
                     evals_package,
                     world,
+                    &matrix,
+                    model,
                     &scratch_dir,
                     &fixture.dir,
                     &rest,
@@ -629,7 +670,11 @@ fn print_json_summary(stdout: &str) {
 /// fixture × eval × world → pass/ignored/fail parity table (the plan's Phase 5 conformance
 /// gate). Unlike `e2e`, a failing eval is recorded in the table rather than stopping the run, so
 /// one broken fixture doesn't hide the rest of the checklist; the command still exits non-zero
-/// if any cell is `fail`.
+/// if any cell is `fail`. `--model` (repeatable) accepts the matrix's default (`mock`, run when
+/// no `--model` is given) or one or more real model ids — a short `e2e/matrix.toml` name or an
+/// already-qualified gateway id, resolved the same way `e2e`'s does (see `resolve_model_id`) and
+/// forwarded to each fixture's evals process as `ADAM_E2E_MODEL`. When more than one model is
+/// requested, the eval id column is prefixed `<model>:` to disambiguate rows.
 fn conformance(extra: &[String]) -> Result<()> {
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let mut fixtures = discover_fixtures(&meta)?;
@@ -638,15 +683,12 @@ fn conformance(extra: &[String]) -> Result<()> {
     let matrix = matrix::Matrix::load(&meta.workspace_root.clone().into_std_path_buf())?;
     let (requested_worlds, requested_models, rest) = parse_matrix_flags(extra);
     let worlds = resolve_worlds(&matrix, &requested_worlds)?;
-    let model = requested_models
-        .first()
-        .cloned()
-        .unwrap_or_else(|| matrix.default_model().to_string());
-    if model != "mock" {
-        bail!(
-            "xtask conformance only runs the `mock` model today (fixtures are authored against it); got `{model}`"
-        );
-    }
+    let models = if requested_models.is_empty() {
+        vec![matrix.default_model().to_string()]
+    } else {
+        requested_models
+    };
+    let label_models = models.len() > 1;
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let scratch_dir = std::env::temp_dir().join("adam-xtask-conformance");
@@ -662,56 +704,68 @@ fn conformance(extra: &[String]) -> Result<()> {
             continue;
         };
         any_evals = true;
-        for world in &worlds {
-            let (status, stdout, stderr) = run_fixture_evals(
-                &cargo,
-                evals_package,
-                world,
-                &scratch_dir,
-                &fixture.dir,
-                &rest,
-            )?;
-            let line = stdout
-                .lines()
-                .find(|line| line.trim_start().starts_with('{'));
-            let Some(line) = line else {
-                if !stderr.trim().is_empty() {
-                    eprintln!("-- {evals_package} ({}) stderr:\n{stderr}", world.name);
-                }
-                rows.push((
-                    fixture.dir.clone(),
-                    "(crashed before reporting)".to_string(),
-                    world.name.clone(),
-                    "fail".to_string(),
-                ));
-                any_failed = true;
-                continue;
-            };
-            let summary: serde_json::Value = serde_json::from_str(line)
-                .with_context(|| format!("parsing {evals_package}'s --json summary"))?;
-            let results = summary["results"].as_array().cloned().unwrap_or_default();
-            for result in results {
-                let id = result["id"].as_str().unwrap_or("?").to_string();
-                let verdict = match result["verdict"].as_str().unwrap_or("") {
-                    "passed" | "scored" => "pass",
-                    "skipped" => "ignored",
-                    _ => "fail",
+        for model in &models {
+            for world in &worlds {
+                let (status, stdout, stderr) = run_fixture_evals(
+                    &cargo,
+                    evals_package,
+                    world,
+                    &matrix,
+                    model,
+                    &scratch_dir,
+                    &fixture.dir,
+                    &rest,
+                )?;
+                let line = stdout
+                    .lines()
+                    .find(|line| line.trim_start().starts_with('{'));
+                let Some(line) = line else {
+                    if !stderr.trim().is_empty() {
+                        eprintln!(
+                            "-- {evals_package} ({}, model={model}) stderr:\n{stderr}",
+                            world.name
+                        );
+                    }
+                    rows.push((
+                        fixture.dir.clone(),
+                        "(crashed before reporting)".to_string(),
+                        world.name.clone(),
+                        "fail".to_string(),
+                    ));
+                    any_failed = true;
+                    continue;
                 };
-                if verdict == "fail" {
+                let summary: serde_json::Value = serde_json::from_str(line)
+                    .with_context(|| format!("parsing {evals_package}'s --json summary"))?;
+                let results = summary["results"].as_array().cloned().unwrap_or_default();
+                for result in results {
+                    let id = result["id"].as_str().unwrap_or("?").to_string();
+                    let id = if label_models {
+                        format!("{model}:{id}")
+                    } else {
+                        id
+                    };
+                    let verdict = match result["verdict"].as_str().unwrap_or("") {
+                        "passed" | "scored" => "pass",
+                        "skipped" => "ignored",
+                        _ => "fail",
+                    };
+                    if verdict == "fail" {
+                        any_failed = true;
+                    }
+                    rows.push((
+                        fixture.dir.clone(),
+                        id,
+                        world.name.clone(),
+                        verdict.to_string(),
+                    ));
+                }
+                if !status.success() && results_all_ignored(&summary) {
+                    // An eval package whose evals are all `t.skip(..)` still exits 0; a non-zero
+                    // status with no failing row means the runner itself errored (e.g. discovery).
+                } else if !status.success() {
                     any_failed = true;
                 }
-                rows.push((
-                    fixture.dir.clone(),
-                    id,
-                    world.name.clone(),
-                    verdict.to_string(),
-                ));
-            }
-            if !status.success() && results_all_ignored(&summary) {
-                // An eval package whose evals are all `t.skip(..)` still exits 0; a non-zero
-                // status with no failing row means the runner itself errored (e.g. discovery).
-            } else if !status.success() {
-                any_failed = true;
             }
         }
     }

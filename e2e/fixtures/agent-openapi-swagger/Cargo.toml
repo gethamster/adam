@@ -1,0 +1,23 @@
+[package]
+name = "agent-openapi-swagger-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+e2e-config.workspace = true
+anyhow = "1"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

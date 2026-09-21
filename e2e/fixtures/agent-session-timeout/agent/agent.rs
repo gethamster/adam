@@ -11,7 +11,7 @@
 // not depend on turn duration and is unaffected.
 adam::agent! {
     description: "A deterministic session-timeout test agent.",
-    model: adam::models::mock("agent-session-timeout"),
+    model: e2e_config::e2e_model("agent-session-timeout"),
     model_context_window_tokens: 1_000_000,
     limits: { session_timeout_ms: 750 },
 }

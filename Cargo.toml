@@ -4,6 +4,7 @@ members = [
     "crates/*",
     "xtask",
     "examples/*",
+    "e2e/e2e-config",
     "e2e/fixtures/*",
     "e2e/fixtures/*/evals",
     "docs/snippets",
@@ -27,11 +28,13 @@ adam-compiler = { path = "crates/adam-compiler" }
 adam-tasks = { path = "crates/adam-tasks" }
 adam-context = { path = "crates/adam-context" }
 adam-workflow = { path = "crates/adam-workflow" }
+adam-workflow-program = { path = "crates/adam-workflow-program" }
 adam-model = { path = "crates/adam-model" }
 adam-tools = { path = "crates/adam-tools" }
 adam-macros = { path = "crates/adam-macros" }
 adam-build = { path = "crates/adam-build" }
 adam = { path = "crates/adam" }
+e2e-config = { path = "e2e/e2e-config" }
 adam-source-change = { path = "crates/adam-source-change" }
 adam-cli = { path = "crates/adam-cli" }
 adam-channel = { path = "crates/adam-channel" }

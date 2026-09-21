@@ -5,7 +5,7 @@
 // turn is byte-deterministic and no provider is ever contacted.
 adam::agent! {
     description: "Greets, and echoes text through its one tool.",
-    model: adam::models::mock("hello"),
+    model: e2e_config::e2e_model("hello"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 200_000,
     limits: { session_timeout_ms: 3_600_000 },

@@ -1,0 +1,9 @@
+[package]
+name = "e2e-config"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+adam.workspace = true
+adam-model.workspace = true

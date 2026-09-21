@@ -7,7 +7,7 @@
 // accordingly (see `evals/evals/*.eval.rs`).
 adam::agent! {
     description: "Storefront release assistant: reviews and prepares release handoffs.",
-    model: adam::models::mock("compaction-regression-task"),
+    model: e2e_config::e2e_model("compaction-regression-task"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 32_000,
     compaction: {

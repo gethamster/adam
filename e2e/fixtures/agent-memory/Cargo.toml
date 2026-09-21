@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+e2e-config.workspace = true
 adam-channel-auth.workspace = true
 adam-channel-eve.workspace = true
 adam-protocol.workspace = true

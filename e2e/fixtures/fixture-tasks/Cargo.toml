@@ -1,0 +1,33 @@
+[package]
+name = "fixture-tasks-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+adam-connections.workspace = true
+adam-definitions.workspace = true
+adam-protocol.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
+anyhow = "1"
+futures.workspace = true
+http.workspace = true
+regex.workspace = true
+parking_lot.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "time"] }
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+e2e-config.workspace = true
 adam-connections.workspace = true
 adam-definitions.workspace = true
 adam-protocol.workspace = true

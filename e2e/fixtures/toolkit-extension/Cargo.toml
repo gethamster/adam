@@ -1,0 +1,25 @@
+[package]
+name = "toolkit-extension"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Required so this crate's build script can publish `cargo:root=`/`cargo:crate=` for consuming
+# agents to resolve `extensions/<ns>.rs` mounts (see `adam-build`'s doc comment, and
+# `crates/adam-extension/templates/Cargo.toml.jinja`, the `adam extension init` scaffold this
+# crate follows by hand).
+links = "toolkit-extension"
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"
+
+[dependencies]
+adam.workspace = true
+adam-macros.workspace = true
+anyhow = "1"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true

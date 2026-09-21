@@ -17,12 +17,10 @@ pub struct Matrix {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelEntry {
     pub name: String,
-    /// The provider-qualified model id (`anthropic/claude-opus-5`); absent for `mock`. Not yet
-    /// read anywhere (no fixture is wired to a live provider yet — see the `e2e`/`conformance`
-    /// doc comments); kept so `e2e/matrix.toml` round-trips and a future real-model runner has
-    /// it ready to read.
+    /// The provider-qualified model id (`anthropic/claude-opus-5`); absent for `mock`. Read by
+    /// `xtask::resolve_model_id` to translate a `--model <short-name>` into the id forwarded as
+    /// `ADAM_E2E_MODEL`.
     #[serde(default)]
-    #[allow(dead_code)]
     pub id: Option<String>,
     #[serde(default)]
     pub default: bool,
@@ -67,9 +65,8 @@ impl Matrix {
             .collect()
     }
 
-    /// Not yet called anywhere (kept for a future real-model runner); silences dead-code past
-    /// the struct-field allows above by giving the type at least one live consumer path.
-    #[allow(dead_code)]
+    /// Looks up a registered model by its short matrix name (e.g. `anthropic`); used by
+    /// `xtask::resolve_model_id` to resolve a `--model` flag to its provider-qualified id.
     pub fn model(&self, name: &str) -> Option<&ModelEntry> {
         self.models.iter().find(|model| model.name == name)
     }

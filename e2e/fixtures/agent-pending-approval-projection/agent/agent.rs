@@ -4,7 +4,7 @@
 // for the full explanation of why it is `t.skip`-ped here).
 adam::agent! {
     description: "Helps users prepare changes; emits a revised plan when the target is corrected.",
-    model: adam::models::mock("agent-pending-approval-projection"),
+    model: e2e_config::e2e_model("agent-pending-approval-projection"),
     model_context_window_tokens: 200_000,
     reasoning: "high",
 }

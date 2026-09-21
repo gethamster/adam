@@ -12,7 +12,7 @@
 // as a further callable "tool" of its own).
 adam::agent! {
     description: "Handle general tasks that do not belong to a specialist.",
-    model: adam::models::mock("agent-router"),
+    model: e2e_config::e2e_model("agent-router"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 1_000_000,
     limits: { session_timeout_ms: 3_600_000 },

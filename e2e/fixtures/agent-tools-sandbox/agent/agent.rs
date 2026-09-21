@@ -9,7 +9,8 @@
 //! text is a per-eval fixed script in `mock.json`. Because this fixture's tokens/paths are fixed
 //! constants (not randomly generated), the exact text a real sandbox command will produce is
 //! knowable ahead of time, so every wired eval's mock script is scripted with that real content.
-use adam::{DynamicResolveContext, JsonValue, ModelMessage, ModelSelection, UserMessageContent};
+use adam::{DynamicResolveContext, JsonValue, ModelMessage, ModelSelection};
+use adam_protocol::model_message::{UserMessageContent, UserMessageKind};
 use adam_protocol::user_content::UserContentPart;
 
 adam::agent! {
@@ -17,7 +18,6 @@ adam::agent! {
     model: adam::dynamic!(model {
         "step.started": select_model
     }),
-    model_context_window_tokens: 200_000,
     reasoning: "high",
 }
 
@@ -25,8 +25,23 @@ async fn select_model(
     _event: JsonValue,
     ctx: DynamicResolveContext,
 ) -> Result<ModelSelection, anyhow::Error> {
-    let text = ctx.messages.last().and_then(user_text).unwrap_or_default();
-    let name = if text.contains("smoke-marker.txt") {
+    // `messages` is the full running history (oldest first), so by the second model call of a
+    // turn `.last()` is a tool-result message, not the directive itself; find the most recent
+    // *user* message instead so every step of a multi-step script keeps routing to the same
+    // scripted mock model.
+    let text = ctx
+        .messages
+        .iter()
+        .rev()
+        .find_map(user_text)
+        .unwrap_or_default();
+    let name = if text.contains("Ask the `shared-sandbox` subagent") {
+        "sb-subagent-sharing-ask"
+    } else if text.contains("child-write.txt") {
+        "sb-subagent-sharing-read"
+    } else if text.contains("parent-write.txt") {
+        "sb-subagent-sharing-write"
+    } else if text.contains("smoke-marker.txt") {
         "sb-bootstrap"
     } else if text.contains("session-marker.txt") {
         "sb-session-setup"
@@ -34,21 +49,33 @@ async fn select_model(
         "sb-hook-stop"
     } else if text.contains("persist") {
         "sb-session-persistence"
+    } else if text.contains("eve-greet") {
+        "sb-cli-install"
+    } else if text.contains("curl fanout complete") {
+        "sb-bash-curl-fanout"
     } else {
         "agent-tools-sandbox"
     };
-    Ok(ModelSelection::from(adam::models::mock(name)))
+    Ok(e2e_config::e2e_model_selection(name))
 }
 
+/// Text of a genuine, eval-authored user turn — never a framework-inserted `User`-role message
+/// (parked-agents announcements, context instructions/state, memory loads, …), which would
+/// otherwise win `.rev().find_map(user_text)` once one gets inserted mid-turn and silently
+/// misroute a later step of a multi-step script.
 fn user_text(message: &ModelMessage) -> Option<String> {
     match message {
-        ModelMessage::User { content, .. } => match content {
+        ModelMessage::User {
+            content,
+            kind: Some(UserMessageKind::User) | None,
+            ..
+        } => match content {
             UserMessageContent::Text(text) => Some(text.clone()),
             UserMessageContent::Parts(parts) => {
                 let mut text = String::new();
                 for part in parts {
                     if let UserContentPart::Text { text: part_text, .. } = part {
-                        text.push_str(part_text);
+                        text.push_str(&part_text);
                     }
                 }
                 Some(text)

@@ -17,17 +17,15 @@ name: Nightly Evals
 #     fixtures serially and is too slow for a required PR check.
 #
 #   - `real-model-evals`: the analogue of eve's `e2e-local.yml` real-model matrix
-#     (`EVE_E2E_MODEL=<matrix.model_id>`, provider credentials from `AI_GATEWAY_API_KEY`). adam
-#     does not yet have eve's env-var model override: `crates/adam-evals` (see
-#     `crates/adam-evals/src/cli/eval.rs`'s `RunOptions` and `crates/adam-model/src/resolve.rs`)
-#     has no `ADAM_E2E_MODEL`-equivalent hook, and `e2e/matrix.toml`'s `anthropic`/`openai` model
-#     entries are registered but unused — `cargo xtask e2e --model <name>` and `cargo xtask
-#     conformance` both refuse anything but `mock` today. Every eval tagged `real-model` under
-#     `e2e/fixtures/*/evals` already self-skips with `t.skip("eve tags this eval real-model...")`
-#     explaining why. This job still checks for credentials and reports status so wiring in real
-#     model selection later is a one-line swap of the placeholder step below for
-#     `cargo run -p xtask -- conformance --model anthropic --model openai`, once that flag is
-#     implemented.
+#     (`EVE_E2E_MODEL=<matrix.model_id>`, provider credentials from `AI_GATEWAY_API_KEY`).
+#     `cargo xtask conformance --model <name>` now resolves a matrix short name to its
+#     provider-qualified id (`e2e/matrix.toml`'s `anthropic`/`openai` entries, mirroring eve's
+#     `e2e/matrix.json`) and forwards it as `ADAM_E2E_MODEL` to every fixture's evals process (see
+#     `xtask/src/main.rs`'s `resolve_model_id`/`model_process_env` and
+#     `e2e/e2e-config/src/lib.rs`). Every eval tagged `real-model` under `e2e/fixtures/*/evals`
+#     still self-skips with `t.skip("eve tags this eval real-model...")` — un-skipping those is a
+#     separate concern this job does not take on; it only proves the wiring (fixture agents built
+#     against real gateway models, non-`real-model` evals scored live) works end to end.
 #
 # Run locally:
 #   ADAM_TEST_POSTGRES_URL=postgres://user:pass@host/db cargo run -p xtask -- e2e --world postgres
@@ -89,7 +87,7 @@ jobs:
       - name: Check for model credentials
         id: creds
         run: |
-          if [ -n "${{ secrets.ANTHROPIC_API_KEY }}" ] || [ -n "${{ secrets.OPENAI_API_KEY }}" ]; then
+          if [ -n "${{ secrets.AI_GATEWAY_API_KEY }}" ] || [ -n "${{ secrets.ANTHROPIC_API_KEY }}" ] || [ -n "${{ secrets.OPENAI_API_KEY }}" ]; then
             echo "have_credentials=true" >> "$GITHUB_OUTPUT"
           else
             echo "have_credentials=false" >> "$GITHUB_OUTPUT"
@@ -97,18 +95,21 @@ jobs:
 
       - name: No model credentials configured
         if: steps.creds.outputs.have_credentials != 'true'
-        run: echo "ANTHROPIC_API_KEY / OPENAI_API_KEY not set on this repo; skipping the real-model eval run."
+        run: echo "AI_GATEWAY_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY not set on this repo; skipping the real-model eval run."
 
-      # Placeholder: neither `cargo xtask e2e --model <name>` nor `cargo xtask conformance`
-      # supports a real model yet (see xtask/src/main.rs's `e2e`/`conformance` and this workflow's
-      # header comment for the adam-evals gap that blocks it). Once a model override lands,
-      # replace this step with the real invocation, e.g.:
-      #   cargo run -p xtask -- conformance --model anthropic --model openai
-      - name: Real-model conformance run (placeholder)
+      # `--model <name>` resolves through e2e/matrix.toml's [[models]] registry (anthropic ->
+      # anthropic/claude-opus-5, openai -> openai/gpt-5.6-sol) and is forwarded to each fixture's
+      # evals process as ADAM_E2E_MODEL, which e2e-config's e2e_model()/e2e_agent_config() read
+      # (see e2e/e2e-config/src/lib.rs). Those gateway-routed ids resolve through
+      # AI_GATEWAY_API_KEY (crates/adam-model/src/resolve.rs's ModelRouting::Gateway); a fixture
+      # authored with adam::models::anthropic(..)/openai(..) directly instead would need
+      # ANTHROPIC_API_KEY/OPENAI_API_KEY, so this job sets all three. Real-model-tagged evals
+      # still self-skip (t.skip("eve tags this eval real-model...")) — un-skipping them is a
+      # separate concern.
+      - name: Real-model conformance run
         if: steps.creds.outputs.have_credentials == 'true'
-        run: |
-          echo "Model credentials are configured, but adam-evals has no live-model override yet (mock only); see this workflow's header comment."
-          echo "Every eval tagged real-model under e2e/fixtures/*/evals self-skips with t.skip(...) until that hookup lands."
+        run: cargo run -p xtask -- conformance --model anthropic --model openai
         env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

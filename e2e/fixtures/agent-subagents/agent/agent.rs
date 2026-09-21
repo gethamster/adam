@@ -9,7 +9,7 @@
 // real-model/remote evals; since every eval that needed them is skipped here, this port uses one
 // plain static mock instead of porting that dynamic routing.
 adam::agent! {
-    model: adam::models::mock("agent-subagents-root"),
+    model: e2e_config::e2e_model("agent-subagents-root"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 1_000_000,
     reasoning: "high",

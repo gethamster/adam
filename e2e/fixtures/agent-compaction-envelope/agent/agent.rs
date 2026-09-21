@@ -5,7 +5,7 @@
 // `hello`/`memory` use) because it must branch on request content; see `src/main.rs`.
 adam::agent! {
     description: "Verifies request-envelope compaction driven by growing instructions and tool schemas.",
-    model: adam::models::mock("envelope"),
+    model: e2e_config::e2e_model("envelope"),
     // A mock instance is not in the gateway catalog, so its context window is authored.
     model_context_window_tokens: 50_000,
     compaction: { threshold_percent: 0.2 },

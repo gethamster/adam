@@ -8,6 +8,7 @@ publish = false
 anyhow.workspace = true
 cargo_metadata = "0.19"
 adam-workflow.workspace = true
+e2e-config.workspace = true
 tokio.workspace = true
 futures.workspace = true
 chrono.workspace = true

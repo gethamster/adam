@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+e2e-config.workspace = true
 adam-protocol.workspace = true
 anyhow = "1"
 base64.workspace = true
