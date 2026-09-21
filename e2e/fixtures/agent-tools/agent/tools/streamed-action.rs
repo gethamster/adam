@@ -38,7 +38,7 @@ enum StreamState {
 pub async fn streamed_action(
     input: Input,
     _ctx: &dyn ToolContext,
-) -> impl Stream<Item = Result<Output, anyhow::Error>> {
+) -> impl Stream<Item = Result<Output, anyhow::Error>> + use<> {
     stream::unfold(StreamState::Start, move |state| {
         let label = input.label.clone();
         async move {

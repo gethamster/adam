@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use adam::context::DynamicResolveContext;
+use adam::DynamicResolveContext;
 use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolOutcome};
 
 pub const DYNAMIC_ECHO_TOKEN: &str = "dynamic-echo-ok-X7R2";

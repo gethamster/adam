@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use adam::context::DynamicResolveContext;
+use adam::DynamicResolveContext;
 use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolOutcome};
 
 pub const OVERRIDE_TOKEN: &str = "dynamic-override-ok-K2P7";

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use adam::context::DynamicResolveContext;
+use adam::DynamicResolveContext;
 use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome};
 
 pub const MODEL_OUTPUT_TOKEN: &str = "projected-X9K3";

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use adam::context::DynamicResolveContext;
+use adam::DynamicResolveContext;
 use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolOutcome};
 
 fn optional_label_schema() -> JsonObject {

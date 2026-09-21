@@ -1,5 +1,5 @@
 use adam::JsonValue;
-use adam::context::DynamicResolveContext;
+use adam::DynamicResolveContext;
 use adam::DynamicToolResult;
 
 async fn resolve_session(

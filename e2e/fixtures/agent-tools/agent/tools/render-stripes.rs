@@ -25,6 +25,9 @@ const PALETTE: [(&str, [u8; 3]); 6] = [
     ("yellow", [255, 220, 0]),
 ];
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Input {}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Output {
@@ -36,7 +39,7 @@ pub struct Output {
 /// when the user explicitly asks to use `render-stripes`. The colors appear ONLY in the
 /// returned image — inspect it visually; do not guess.
 #[adam::tool(to_model_output = project_stripes)]
-pub async fn render_stripes(_ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+pub async fn render_stripes(_input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
     let colors = pick_stripe_colors();
     let rgb: Vec<[u8; 3]> = colors
         .iter()
