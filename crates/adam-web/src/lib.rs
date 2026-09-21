@@ -10,9 +10,9 @@
 //!   `adam-host` on the native side) and [`agent_bridge`] (the target-agnostic glue between
 //!   [`adam_client::eve_agent_store::AgentStore`] and a plain, pollable snapshot — this is what
 //!   `cargo test -p adam-web` exercises; see `tests/agent_bridge.rs`).
-//! - **wasm32 only**: [`use_agent`] (the actual Leptos hook, a thin `RwSignal` wrapper around
-//!   [`agent_bridge::AgentBridge`]) and [`app`]/[`components`] (the chat UI itself, driven by
-//!   [`use_agent::use_agent`]). `#[wasm_bindgen(start)]` in [`app`] is the crate's mount entry
+//! - **wasm32 only**: `use_agent` (the actual Leptos hook, a thin `RwSignal` wrapper around
+//!   [`agent_bridge::AgentBridge`]) and `app`/`components` (the chat UI itself, driven by
+//!   `use_agent::use_agent`). `#[wasm_bindgen(start)]` in `app` is the crate's mount entry
 //!   point, invoked by the wasm-bindgen glue `trunk` generates — the only JS in the build
 //!   (decision 12).
 

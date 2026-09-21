@@ -85,19 +85,25 @@ assert_ne!(fresh.session.session_id(), session.session_id());
 for new input; use `stream()` for explicit cursors, tail-relative reads, and bounded catch-up (see
 [Streaming](./streaming)):
 
+`stream()` is the raw event stream — like eve's `openStream()`, it never stops itself on a
+turn/session boundary event. A caller that wants to stop there (rather than reconnect past it)
+checks `event.is_current_turn_boundary_event()` itself, exactly as `MessageResponse::events()`
+does internally:
+
 ```rust
 let session = client.sessions.attach("wrun_A", Some(10))?;
 let mut stream = session.stream(StreamOptions::default())?;
 while let Some(event) = stream.next().await {
-    event?;
+    let event = event?;
+    if event.is_current_turn_boundary_event() {
+        break;
+    }
 }
 assert_eq!(session.state().stream_index, 11);
 ```
 
 (Compiled version: `docs/snippets/src/guides/client/continuations.rs`, test
-`reconnect_an_existing_stream_from_its_saved_cursor` — compiles against the real API; currently
-`#[ignore]`d pending re-verification of the exact request URL against `adam-client`'s current,
-still-evolving query-parameter construction. The API shape shown is correct.)
+`reconnect_an_existing_stream_from_its_saved_cursor`.)
 
 ## What to read next
 

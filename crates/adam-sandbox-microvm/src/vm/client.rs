@@ -4,7 +4,7 @@
 //! here is a short-lived one-request-per-connection round trip (`Connection: close`), which keeps
 //! the transport small enough to hand-roll rather than pull in a full HTTP client stack just to
 //! talk to a socket. Because the client only needs a socket path, it is exercised in tests against
-//! [`fake::FakeFirecrackerServer`], an in-process Unix-socket server that scripts responses and
+//! `fake::FakeFirecrackerServer`, an in-process Unix-socket server that scripts responses and
 //! records the requests it received — no real `firecracker` binary needed.
 
 use std::path::{Path, PathBuf};

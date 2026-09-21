@@ -62,7 +62,11 @@ async fn read_and_persist_state() {
         )
         .await
         .unwrap();
-    let _result = created.response.result::<serde_json::Value>().await.unwrap();
+    let _result = created
+        .response
+        .result::<serde_json::Value>()
+        .await
+        .unwrap();
 
     let saved = created.session.state();
     assert_eq!(saved.session_id, "wrun_1");
@@ -72,7 +76,10 @@ async fn read_and_persist_state() {
 /// Attach a fixed handle to the saved ID and restore its cursor. `attach()` performs no request;
 /// every later operation targets exactly `saved.session_id` — it never follows or creates a
 /// replacement.
-pub fn resume_session(client: &Client, saved: ClientSessionState) -> adam_client::session::ClientSession {
+pub fn resume_session(
+    client: &Client,
+    saved: ClientSessionState,
+) -> adam_client::session::ClientSession {
     client
         .sessions
         .attach(saved.session_id, Some(saved.stream_index))
@@ -116,7 +123,10 @@ async fn reset_then_create_starts_a_new_session() {
 
     let fresh = client
         .sessions
-        .create(UserContent::text("Begin again."), SendTurnOptions::default())
+        .create(
+            UserContent::text("Begin again."),
+            SendTurnOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(fresh.session.session_id(), "wrun_2");
@@ -127,28 +137,33 @@ async fn reset_then_create_starts_a_new_session() {
 /// `send()` for new input; use `stream()` for explicit cursors, tail-relative reads, and bounded
 /// catch-up (see [`crate::guides::client::streaming`]).
 #[tokio::test]
-#[ignore = "adam-client's exact startIndex query-param construction for stream()'s implicit \
-    saved-cursor case has drifted since this test was written — the shown API usage \
-    (session.stream(StreamOptions::default()) after attach(id, Some(cursor))) is correct in \
-    shape; re-verify the exact request URL against crates/adam-client/src/open_stream.rs's \
-    current search-param building before un-ignoring."]
 async fn reconnect_an_existing_stream_from_its_saved_cursor() {
     let transport = ScriptedTransport::with_handler(|request| {
         assert!(request.url.contains("startIndex=10"));
         ScriptedResponse::ndjson(
             200,
             vec![("x-eve-stream-version".into(), "25".into())],
-            vec![r#"{"type":"session.waiting","data":{"continuationToken":"wrun_A","wait":"next-user-message"},"meta":{"at":"a"}}"#],
+            vec![
+                r#"{"type":"session.waiting","data":{"continuationToken":"wrun_A","wait":"next-user-message"},"meta":{"at":"a"}}"#,
+            ],
         )
     });
     let client = scripted_client(transport);
     let session = client.sessions.attach("wrun_A", Some(10)).unwrap();
 
+    // `session.stream()` is the raw event stream: like eve's `openStream()`, it never stops
+    // itself on a turn/session boundary event — an unbounded caller that keeps pulling past one
+    // would drive it to reconnect past the boundary and issue another request. Real callers
+    // (and `MessageResponse::events()`) stop pulling once they observe
+    // `event.is_current_turn_boundary_event()`, exactly as shown here.
     let mut stream = session.stream(StreamOptions::default()).unwrap();
     let mut count = 0;
     while let Some(event) = stream.next().await {
-        event.unwrap();
+        let event = event.unwrap();
         count += 1;
+        if event.is_current_turn_boundary_event() {
+            break;
+        }
     }
     assert_eq!(count, 1);
     assert_eq!(session.state().stream_index, 11);

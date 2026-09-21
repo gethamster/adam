@@ -1,7 +1,7 @@
 //! Target-agnostic glue between [`adam_client::eve_agent_store::AgentStore`] and a plain,
 //! change-notified snapshot — the part of the `use_agent` hook that has nothing to do with
 //! Leptos signals or the DOM, and so is the part `cargo test -p adam-web` actually exercises
-//! (`tests/agent_bridge.rs`). The wasm32-only [`crate::use_agent`] is a thin `RwSignal` wrapper
+//! (`tests/agent_bridge.rs`). The wasm32-only `crate::use_agent` is a thin `RwSignal` wrapper
 //! around this.
 //!
 //! Mirrors eve's `useEveAgent` (`react/use-eve-agent.ts`, `vue/use-eve-agent.ts`,
@@ -37,7 +37,7 @@ pub type BridgeSnapshot = EveAgentStoreSnapshot<EveMessageData>;
 pub use adam_client::eve_agent_store::EveAgentStoreStatus as BridgeStatus;
 
 /// Configuration for [`AgentBridge::new`] — the `use_agent` hook's session-shaping options
-/// (`host`/`auth`/`headers` are already folded into the [`SessionContext`] the caller passes in;
+/// (`host`/`auth`/`headers` are already folded into the [`adam_client::SessionContext`] the caller passes in;
 /// see [`Client::sessions`]'s `context()` accessor).
 #[derive(Default)]
 pub struct AgentBridgeOptions {

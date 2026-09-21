@@ -230,7 +230,7 @@ pub(crate) fn encode_hitl_action_id(
 
 /// Renders one [`InputRequest`] as Block Kit blocks (`renderInputRequestBlocks`):
 ///
-/// - `display == Select` with <= [`RADIO_SELECT_OPTION_LIMIT`] options -> `radio_buttons`.
+/// - `display == Select` with <= `RADIO_SELECT_OPTION_LIMIT` options -> `radio_buttons`.
 ///   Single-click answer, options stay visible.
 /// - `display == Select` with more options -> `static_select` dropdown so the picker stays
 ///   scrollable.

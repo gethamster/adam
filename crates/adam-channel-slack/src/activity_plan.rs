@@ -2,8 +2,8 @@
 //!
 //! eve iterates `Object.values(snapshot.work)` / builds `new Set(...)` over that insertion-ordered
 //! walk; adam's [`ActivitySnapshotV1`] stores work/actions/blockers in `BTreeMap`s keyed by id, so
-//! [`project`]'s `parents`/`entities` (and the per-root-turn iteration order in
-//! [`SlackPlanRenderer::render`]) walk in id order rather than eve's temporal order. None of the
+//! `project`'s `parents`/`entities` (and the per-root-turn iteration order in
+//! `SlackPlanRenderer::render`) walk in id order rather than eve's temporal order. None of the
 //! ported `activity-plan.test.ts` assertions depend on that order (they assert membership via
 //! `.toContain`, not positional equality), so this is a cosmetic difference only.
 

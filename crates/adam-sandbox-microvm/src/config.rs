@@ -29,7 +29,7 @@ pub struct MicrovmConfig {
     pub mem_size_mib: u32,
     /// Root directory for per-session state: API sockets, tap-device bookkeeping, and (for a
     /// templated session) the session-local snapshot-file copies described on
-    /// [`crate::vm::process::spawn_firecracker`].
+    /// [`crate::vm::process::FirecrackerProcess::spawn`].
     pub run_dir: PathBuf,
     /// Root directory for prewarmed template snapshots (`<run_dir>/<template_key>/{rootfs.ext4,
     /// mem.snap, vmstate.snap}`).

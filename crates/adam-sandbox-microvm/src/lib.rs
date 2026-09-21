@@ -14,7 +14,7 @@
 //!   fake Unix-socket server that records and replays the REST calls — no real Firecracker needed.
 //! - [`guest_agent`]: the minimal wire protocol the backend speaks to a guest-resident agent over
 //!   vsock (newline-delimited JSON: `run` with streamed stdout/stderr/exit, `read_file`,
-//!   `write_file`, `remove_path`, `ping`). [`guest_agent::server::serve`] is the same async
+//!   `write_file`, `remove_path`, `ping`). [`guest_agent::server::serve_connection`] is the same async
 //!   function both the real `guest/` binary and this crate's in-process tests run, over a
 //!   `tokio::io::duplex` pair standing in for the real vsock connection, so the protocol and the
 //!   `InternalSandboxSession` it backs are tested end-to-end without a VM.

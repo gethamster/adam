@@ -1,5 +1,5 @@
-//! The Firecracker backend: [`MicrovmBackend`] (`SandboxBackend`), [`MicrovmSandboxHandle`]
-//! (`SandboxBackendHandle`), and [`MicrovmInternalSession`] (`InternalSandboxSession`, built on
+//! The Firecracker backend: [`MicrovmBackend`] (`SandboxBackend`), `MicrovmSandboxHandle`
+//! (`SandboxBackendHandle`), and `MicrovmInternalSession` (`InternalSandboxSession`, built on
 //! [`crate::guest_agent`]).
 //!
 //! # Session lifecycle

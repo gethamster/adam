@@ -42,7 +42,10 @@ pub mod who_called_me {
                 .initiator
                 .as_ref()
                 .map(|auth| auth.principal_id.clone()),
-            parent_session_id: session.parent.as_ref().map(|parent| parent.session_id.clone()),
+            parent_session_id: session
+                .parent
+                .as_ref()
+                .map(|parent| parent.session_id.clone()),
             parent_call_id: session.parent.as_ref().map(|parent| parent.call_id.clone()),
         })
     }
@@ -77,11 +80,16 @@ pub async fn read_skill_checklist(ctx: &dyn ToolContext) -> Result<String, anyho
     Ok(text)
 }
 
-/// Durable per-session state shared by tools, hooks, and channel handlers (eve's
-/// `defineState(name, initial)`). adam has no dedicated sugar yet: declare a
-/// [`adam_context::ContextKey`] at module scope with `adam_context::context_key!`, then read and
-/// write it through the ambient context from inside eve-managed execution
-/// (`adam_context::load_context()`).
+// Durable per-session state shared by tools, hooks, and channel handlers (eve's
+// `defineState(name, initial)`). adam has no dedicated sugar yet: declare a
+// `adam_context::ContextKey` at module scope with `adam_context::context_key!`, then read and
+// write it through the ambient context from inside eve-managed execution
+// (`adam_context::load_context()`).
+//
+// This is a plain `//` comment, not `///`: rustdoc does not attach doc comments to a macro
+// invocation itself (only to whatever item the macro's expansion documents), so a `///` comment
+// here would be a silently-dropped, warned-on "unused doc comment" rather than real
+// documentation on `CALL_COUNT_KEY`.
 adam_context::context_key!(pub static CALL_COUNT_KEY: u64 = "guides.session-context.call-count");
 
 /// Increments and returns the durable call count for the active session. Call only from inside a

@@ -9,7 +9,7 @@ const MAX_HANDLED_EVENTS: usize = 10_000;
 /// Bounded insertion-ordered set of Slack `event_id`s already handled by this process.
 ///
 /// eve keeps a `Set<string>` and relies on JavaScript's insertion-ordered iteration to evict the
-/// oldest half once the set exceeds [`MAX_HANDLED_EVENTS`]; the `VecDeque` here reproduces that
+/// oldest half once the set exceeds `MAX_HANDLED_EVENTS`; the `VecDeque` here reproduces that
 /// order explicitly. Light-weight and per-process, exactly as eve documents: not reliable across
 /// multiple invocations.
 #[derive(Debug, Default)]
@@ -46,7 +46,7 @@ impl HandledEvents {
 }
 
 /// `markEventHandled(eventId, handledEvents)`: records the id, then evicts the oldest entries
-/// down to half the cap once the set grows past [`MAX_HANDLED_EVENTS`].
+/// down to half the cap once the set grows past `MAX_HANDLED_EVENTS`.
 pub fn mark_event_handled(event_id: &str, handled_events: &HandledEvents) {
     let mut guard = handled_events.inner.lock();
     if guard.seen.insert(event_id.to_string()) {
