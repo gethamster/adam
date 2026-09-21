@@ -154,7 +154,7 @@ struct PrompterState {
 /// `SetupFlowPrompterRenderer`, extended to the full `SetupFlowRenderer` interface as adam folds
 /// the two together — see the module docs).
 ///
-/// Backed by a shared, lock-protected [`PrompterState`] rather than a terminal: every `read_*`
+/// Backed by a shared, lock-protected `PrompterState` rather than a terminal: every `read_*`
 /// call records its question and parks on a `oneshot` channel; `pending_*`/`answer_*` let a
 /// driver — the real terminal loop, or a test — observe and resolve it without one.
 pub struct TuiPrompter {

@@ -11,7 +11,7 @@
 //! target, then call the agent's own info endpoint — and replaces the OIDC
 //! credential gate with the boundary adam actually has: the URL under
 //! inspection must match the production URL this project's own
-//! [`crate::deploy`] link recorded, exactly as
+//! [`mod@crate::deploy`] link recorded, exactly as
 //! [`crate::project_resolution::detect_deploy_resolution`] resolves it. A
 //! `server_url` that does not match is inspected anonymously rather than
 //! refused outright (eve's own fallback for an unresolved deployment is the

@@ -51,7 +51,7 @@ const MAX_SUMMARY_PATHS: usize = 3;
 
 /// Summarizes one batch of watcher change events as `<paths> <verb>` — e.g. `tui/setup-panel.ts
 /// changed`. Paths shrink to their last two components, duplicates collapse, and everything past
-/// [`MAX_SUMMARY_PATHS`] folds into a `+N more` (combined with `more`, the count the watcher
+/// `MAX_SUMMARY_PATHS` folds into a `+N more` (combined with `more`, the count the watcher
 /// already truncated from its own log line).
 #[must_use]
 pub fn summarize_changed_files(events: &[WatcherChangeEvent], more: usize) -> String {

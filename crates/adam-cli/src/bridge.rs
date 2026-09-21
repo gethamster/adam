@@ -486,12 +486,11 @@ impl SetupBridge for AdamSetupBridge {
 }
 
 /// The real `TuiBridge`, backed by [`adam_tui::run_tui`]. The TUI's own setup-adjacent slash
-/// commands (`/login`, `/add`, `/deploy`, the first-run wizard) still run against
-/// [`adam_tui::setup_bridge::unavailable_bridge`] rather than a full `adam-setup`-backed
-/// implementation of `adam_tui::setup_bridge::SetupBridge` — that seam needs an `Asker` adapter
-/// driving `adam-setup`'s interactive questions through the TUI's own live panel
-/// (`SetupFlowRenderer`), which is real, additional work tracked separately (see this crate's
-/// final report); everything else about the terminal UI (the transcript, streaming, tool
+/// commands (`/login`, `/add`, `/deploy`, the first-run wizard) run against
+/// [`crate::setup_tui_bridge::AdamSetupTuiBridge`] — the `adam-setup`-backed implementation of
+/// `adam_tui::setup_bridge::SetupBridge` (see that module's doc for the `Asker`/`Prompter` adapter
+/// driving `adam-setup`'s interactive questions through the TUI's own live panel,
+/// `SetupFlowRenderer`); everything else about the terminal UI (the transcript, streaming, tool
 /// approvals, `/traces`, subagents) is the real `adam-tui` renderer, not a stand-in.
 pub struct AdamTuiBridge {
     pub theme: Theme,
@@ -524,7 +523,9 @@ impl TuiBridge for AdamTuiBridge {
             onboard: options.onboard,
             theme: adam_tui::Theme::new(),
             ambient: adam_tui::env::Ambient::system(),
-            setup: adam_tui::setup_bridge::unavailable_bridge(),
+            setup: std::sync::Arc::new(crate::setup_tui_bridge::AdamSetupTuiBridge::new(
+                options.app_root.clone(),
+            )),
             traces: adam_tui::trace_store::unavailable_trace_store(),
         };
         adam_tui::run_tui(tui_options)

@@ -1,10 +1,13 @@
 //! The `SetupBridge` seam.
 //!
 //! eve's TUI imports the setup wizard directly (`#setup/*`) for `/login`, `/add`, `/model`
-//! credential refresh, `/deploy`, and the startup setup-issue checks. adam's `adam-setup` crate
-//! does not exist yet, and the dependency direction would be wrong anyway: the TUI is
-//! presentation, the wizard drives external services. So adam-tui declares the operations it
-//! needs and `adam-cli` supplies an implementation.
+//! credential refresh, `/deploy`, and the startup setup-issue checks. `adam-setup` exists, but the
+//! dependency direction would be wrong for `adam-tui` to depend on it directly: the TUI is
+//! presentation, the wizard drives external services, and `xtask check-deps`'s `TUI_ALLOWED` list
+//! does not include `adam-setup`. So adam-tui declares the operations it needs and `adam-cli`
+//! supplies the real implementation (`adam_cli::setup_tui_bridge::AdamSetupTuiBridge`, wired in as
+//! `AdamTuiBridge`'s `setup`) — [`UnavailableSetupBridge`] below remains the default for callers
+//! (tests, other embedders) that never construct one.
 //!
 //! Everything the bridge returns is plain data the panels render; everything it takes is either
 //! plain data or the [`crate::setup_flow::SetupFlowRenderer`] trait object the TUI itself

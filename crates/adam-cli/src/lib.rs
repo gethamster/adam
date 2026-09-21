@@ -20,6 +20,7 @@ pub mod logs;
 pub mod project;
 pub mod registry_cmd;
 pub mod set;
+pub mod setup_tui_bridge;
 pub mod start;
 pub mod telemetry;
 pub mod traces;

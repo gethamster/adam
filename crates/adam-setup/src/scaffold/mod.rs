@@ -6,6 +6,7 @@ pub mod connections;
 pub mod create;
 pub mod create_in_place;
 pub mod files;
+pub mod git_init;
 pub mod update;
 pub mod version_tokens;
 pub mod workspace_glob;
@@ -32,6 +33,7 @@ pub use create::web_template::{
     web_app_template_files,
 };
 pub use files::WriteFileExistsError;
+pub use git_init::{GitInitResult, GitInitSkipReason, GitInitStage, try_initialize_git};
 pub use update::channels::{
     ChannelMutationAction, ChannelMutationResult, DEFAULT_SLACK_CONNECTOR_SLUG,
     EnsureChannelOptions, ManifestMutation, RenderSlackChannelModule, SLACK_CHANNEL_DEFAULT_ROUTE,

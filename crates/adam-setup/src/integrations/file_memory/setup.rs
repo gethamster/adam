@@ -3,8 +3,10 @@
 //! eve derives the Blob store's name from the *linked Vercel project's* `id`/`name` (fetched live
 //! from the Vercel API in `vercel.ts`'s `prepareFileMemoryBlob`). adam has no such live project
 //! record — [`crate::deploy::DeployResolution`] carries only the target's `name` — so both the
-//! "project name" and "project id" inputs to [`file_memory_store_name`] are the resolved deploy
-//! target's name here; the effect (a stable, deploy-target-scoped store name) is the same.
+//! "project name" and "project id" inputs to
+//! [`file_memory_store_name`](crate::integrations::file_memory::store::file_memory_store_name)
+//! are the resolved deploy target's name here; the effect (a stable, deploy-target-scoped store
+//! name) is the same.
 
 use crate::SetupResult;
 use crate::integrations::file_memory::store::{

@@ -9,8 +9,8 @@
 //!
 //! eve's `SetupPresenter` is `Pick<Prompter, "log" | "note"> & { nextSteps,
 //! beginExternalAction }`. Rust cannot express a structural pick of a trait, so
-//! [`SetupPresenter`] is its own object-safe trait; [`shared::ui::SetupPresenterImpl`]
-//! implements it over a `Prompter`.
+//! [`SetupPresenter`] is its own object-safe trait;
+//! [`crate::integrations::shared::ui::SetupPresenterImpl`] implements it over a `Prompter`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -101,8 +101,9 @@ pub enum IntegrationSetupResult {
     Cancelled,
 }
 
-/// Both lifecycle contexts, bundled the way [`shared::ui::create_setup_contexts`]
-/// builds them and [`SetupIntegration::run`] takes them.
+/// Both lifecycle contexts, bundled the way
+/// [`crate::integrations::shared::ui::create_setup_contexts`] builds them and
+/// [`SetupIntegration::run`] takes them.
 pub struct SetupContexts {
     pub prepare: SetupPrepareContext,
     pub apply: SetupApplyContext,

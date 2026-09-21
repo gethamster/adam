@@ -16,7 +16,7 @@
 //! source edits are adam-tui's own concern per the porting brief — so it *is* fully reimplemented
 //! here on top of `adam_source_change` (agent.rs edits) and the `model_picker`/`setup_flow` seams,
 //! with the same interrupt-preserves-effect semantics eve's `runTuiSetupCommand` has. See
-//! [`default_model_flow`] for the specific gaps this leaves (no catalog listing, no authored
+//! `default_model_flow` for the specific gaps this leaves (no catalog listing, no authored
 //! reasoning/fast-mode read-back, no provider sub-flow) and why each one is unavoidable without a
 //! crate this workspace does not give `adam-tui`.
 
@@ -134,7 +134,7 @@ pub type WithExclusiveTerminal = Arc<
         + Sync,
 >;
 
-/// Cooperative cancellation for [`default_model_flow`] (eve's `AbortSignal`, narrowed to the one
+/// Cooperative cancellation for `default_model_flow` (eve's `AbortSignal`, narrowed to the one
 /// thing this port's flow checks: whether an interrupt already started unwinding it).
 #[derive(Clone, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
@@ -276,7 +276,7 @@ pub struct TuiSetupCommandInput<'a> {
     pub chatgpt_account_label: Option<String>,
     /// Groups setup writes under one runtime update.
     pub with_exclusive_terminal: Option<WithExclusiveTerminal>,
-    /// Test seam; defaults to [`default_model_flow`].
+    /// Test seam; defaults to `default_model_flow`.
     pub model_flow: Option<ModelFlowOverride>,
 }
 

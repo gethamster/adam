@@ -1,8 +1,10 @@
 //! Port of eve's `cli/dev/tui/provider-picker.ts`: the provider-only picker with masked async
 //! key validation.
 //!
-//! STUB CONTRACT: the request/choice/phase types below are the seam `setup_flow` programs
-//! against; the picker's full rendering is ported against eve's `provider-picker.ts`.
+//! The request/choice/phase types below are the real seam `setup_flow` programs against, parked
+//! on the live `crate::tui_prompter::TuiPrompter` `crate::terminal_renderer` holds — see
+//! `crate::model_picker`'s module doc for the real gap this leaves (no terminal paint/key path
+//! answers a parked request yet).
 
 use crate::setup_panel::SetupPanelOption;
 

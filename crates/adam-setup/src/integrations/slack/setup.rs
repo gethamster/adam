@@ -17,7 +17,7 @@
 //!
 //! eve's `chooseConnector` inspects Vercel Connect's account-wide connector directory during
 //! `prepare` and bakes the answer into the plan, so `apply`'s `selectConnector` callback just
-//! replays it (`async () => plan.connector`) instead of asking again. [`choose_slack_app`] is
+//! replays it (`async () => plan.connector`) instead of asking again. `choose_slack_app` is
 //! that same choice, ported onto adam's local vault record
 //! ([`crate::slack::connect_lifecycle::find_slack_app`], per `slack/slackbot.rs`'s module doc);
 //! [`prepare_slack_setup`] runs it when given a vault (a caller with broker access, the same one
@@ -63,7 +63,7 @@ pub enum SlackSetupPlan {
     /// eve `{ credentials: "vercel-connect" }`, renamed: adam provisions a managed app directly.
     Managed {
         slug: String,
-        /// [`choose_slack_app`]'s answer, pre-resolved during `prepare` (eve `plan.connector`);
+        /// `choose_slack_app`'s answer, pre-resolved during `prepare` (eve `plan.connector`);
         /// `None` when `prepare` had no vault to inspect for existing apps.
         app_choice: Option<SlackAppSelection>,
     },

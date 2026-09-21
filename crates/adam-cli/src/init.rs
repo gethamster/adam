@@ -11,7 +11,7 @@
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 
 use adam_definitions::agent::{DEFAULT_AGENT_MODEL_ID, Reasoning, parse_model_helper};
@@ -318,7 +318,7 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
         &mut written,
     )?;
     write(&target.join("CLAUDE.md"), "@AGENTS.md\n", &mut written)?;
-    try_initialize_git(&target);
+    let git_result = adam_setup::scaffold::try_initialize_git(&target);
     println!(
         "{}",
         render_tagged_line(
@@ -332,11 +332,87 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             )
         )
     );
-    println!(
-        "Next steps:\n  cd {}\n  adam build\n  adam info",
-        target.display()
+    report_git_init_result(&theme, &git_result, &target);
+
+    let interactive = !options.non_interactive && has_interactive_terminal();
+    if !interactive {
+        println!(
+            "Next steps:\n  cd {}\n  adam build\n  adam info",
+            target.display()
+        );
+        return Ok(0);
+    }
+
+    // Hand off to `adam dev --onboard`, exactly as eve's `runInitCommand` spawns
+    // `spawnPackageManager(pm, projectPath, [...devArguments, "--onboard"])` once a fresh
+    // interactive scaffold is ready: the onboarding wizard (provider login, channel setup) runs
+    // inside `adam dev`'s TUI, not `adam init` itself. Re-exec the current `adam` binary rather
+    // than calling into `crate::dev`/the TUI in-process, matching eve's "hand off to a child
+    // process" shape.
+    println!();
+    let status = spawn_dev_onboard(&target);
+    match status {
+        Ok(status) if status.success() => Ok(0),
+        Ok(status) => Err(anyhow!(
+            "Development server exited unsuccessfully in {}.",
+            target.display()
+        )
+        .context(format!("exit status: {status}"))),
+        Err(error) => Err(anyhow!(error).context(format!(
+            "could not start `adam dev --onboard` in {}",
+            target.display()
+        ))),
+    }
+}
+
+/// Re-executes the current `adam` binary as `adam dev --onboard <target>` (eve's
+/// `spawnPackageManager(pm, projectPath, [...devArguments, "--onboard"])`, adapted: adam has no
+/// package-manager indirection, so this runs the same binary `adam init` is already running as,
+/// strictly the adam binary and never a project-local script, matching eve's own comment that it
+/// never runs "the project's dev script, which in an existing app may start unrelated processes."
+fn spawn_dev_onboard(target: &Path) -> std::io::Result<std::process::ExitStatus> {
+    let exe = std::env::current_exe()?;
+    Command::new(exe)
+        .arg("dev")
+        .arg("--onboard")
+        .arg(target)
+        .status()
+}
+
+/// Reports `tryInitializeGit`'s result the way eve's `runInitCommand` does: a skip is silent
+/// (eve reports nothing for `kind: "skipped"`), and a failure names the stage and reason, with a
+/// distinct message for a failed `commit` stage (repository and staged files survive; the commit
+/// is optional and can be created later).
+fn report_git_init_result(
+    theme: &Theme,
+    result: &adam_setup::scaffold::GitInitResult,
+    target: &Path,
+) {
+    use adam_setup::scaffold::GitInitResult;
+    let GitInitResult::Failed { reason, stage, .. } = result else {
+        return;
+    };
+    eprintln!(
+        "{}",
+        render_tagged_line(
+            theme,
+            "init",
+            Tone::Warning,
+            &format!(
+                "Git initialization failed during {}: {reason}",
+                stage.as_str()
+            )
+        )
     );
-    Ok(0)
+    if matches!(stage, adam_setup::scaffold::GitInitStage::Commit) {
+        eprintln!(
+            "The adam agent was created successfully. Git repository metadata and staged files \
+             were preserved at {:?}; the initial commit is optional.\n\nTo create it later, \
+             configure Git identity and run:\n  git -C {:?} commit -m \"Initial commit from adam\"",
+            target.display(),
+            target.display()
+        );
+    }
 }
 
 /// Rejects selections eve would (`validateModelSlug`), minus the gateway catalog round trip.
@@ -353,31 +429,6 @@ pub fn validate_model_slug(slug: &str) -> Option<String> {
         ));
     }
     None
-}
-
-fn try_initialize_git(target: &Path) {
-    if target.join(".git").exists() {
-        return;
-    }
-    let inside = Command::new("git")
-        .arg("rev-parse")
-        .arg("--is-inside-work-tree")
-        .current_dir(target)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if inside {
-        return;
-    }
-    let _ = Command::new("git")
-        .arg("init")
-        .arg("-q")
-        .current_dir(target)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 #[cfg(test)]

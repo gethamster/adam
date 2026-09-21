@@ -344,7 +344,7 @@ fn validate_model_slug(slug: &str) -> Option<String> {
 }
 
 /// eve's `changeAgentModel` / `changeValidatedAgentModel`, narrowed to a source-only edit — see
-/// [`validate_model_slug`] and the module doc for why there is no discovery-crate manifest
+/// `validate_model_slug` and the module doc for why there is no discovery-crate manifest
 /// lookup.
 #[must_use]
 pub fn default_apply_model(app_root: &str, slug: &str) -> ApplyModelOutcome {
@@ -376,7 +376,7 @@ pub fn default_apply_model(app_root: &str, slug: &str) -> ApplyModelOutcome {
 }
 
 /// eve's `modelChangeRefusalForUneditableModel`, read straight from authored source (see
-/// [`crate::setup_commands::default_model_flow`]'s doc for the same simplification: no compiled
+/// `crate::setup_commands::default_model_flow`'s doc for the same simplification: no compiled
 /// manifest is available, so this cannot distinguish "external provider" from "SDK model call" —
 /// both a computed expression and an unrecognized call refuse with the generic wording below).
 #[must_use]

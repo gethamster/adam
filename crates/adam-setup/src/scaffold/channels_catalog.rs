@@ -89,7 +89,7 @@ fn build_scaffoldable_channels() -> Vec<ScaffoldableChannel> {
 }
 
 /// Channels adam can scaffold, in picker order. Derived from `adam_catalog`
-/// (`surfaces.scaffoldable`) overlaid with [`CHANNEL_SCAFFOLDS`]. Panics on
+/// (`surfaces.scaffoldable`) overlaid with `CHANNEL_SCAFFOLDS`. Panics on
 /// first access if the two disagree.
 pub static SCAFFOLDABLE_CHANNELS: LazyLock<Vec<ScaffoldableChannel>> =
     LazyLock::new(build_scaffoldable_channels);

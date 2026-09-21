@@ -1,7 +1,10 @@
 //! Port of eve's `cli/dev/tui/tui.ts`: the entry point `adam dev` calls.
 //!
-//! STUB CONTRACT: [`TuiOptions`] and [`run_tui`] are the surface `adam-cli` programs against.
-//! The full port wires [`crate::runner`] to [`adam_client`]'s `AgentStore`.
+//! [`TuiOptions`] and [`run_tui`] are the surface `adam-cli` programs against; [`run_tui`] wires
+//! [`crate::runner`] to [`adam_client`]'s `AgentStore` for real (not a seam stub — see
+//! `tests/scenarios.rs` for the scripted end-to-end coverage). `setup` defaults to
+//! [`unavailable_bridge`]; `adam-cli`'s `AdamTuiBridge` passes a real
+//! `adam_cli::setup_tui_bridge::AdamSetupTuiBridge` instead.
 
 use std::sync::Arc;
 

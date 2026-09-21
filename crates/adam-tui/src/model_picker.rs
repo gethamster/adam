@@ -1,8 +1,14 @@
 //! Port of eve's `cli/dev/tui/model-picker.ts`: the `/model` picker's state machine.
 //!
-//! STUB CONTRACT: the request/result types below are the seam `setup_flow` and `runner` program
-//! against; the picker's full rendering and key handling are ported against eve's
-//! `model-picker.ts`.
+//! The request/result types below are the real seam `setup_flow`, `runner` and `setup_commands`
+//! program against — not placeholders. [`crate::terminal_renderer`] holds a live
+//! `crate::tui_prompter::TuiPrompter` and exposes it as its `setup_flow()`, so a
+//! [`ModelSettingsRequest`] issued through [`crate::setup_flow::SetupFlowRenderer::read_model_picker`]
+//! really does park on it. What is still missing (a real gap, not this file's concern) is the
+//! terminal paint/key-handling code that would read that parked request and answer it from a key
+//! press — `terminal_renderer.rs`'s paint loop has no picker-rendering path yet, so a live
+//! `/model` invocation would park forever rather than show a picker. See this crate's SetupBridge
+//! wiring report for the full accounting.
 
 use crate::setup_panel::SetupPanelOption;
 

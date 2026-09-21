@@ -4,7 +4,7 @@
 //! `AbortController` per operation and combines it with an optional caller-supplied signal via
 //! `AbortSignal.any`. This port keeps the same staleness guard (an incrementing generation
 //! counter — `isCurrent`) as the primary mechanism, and represents "combine two cancellation
-//! sources" with a small linked-signal helper ([`link_signals`]) built on
+//! sources" with a small linked-signal helper (`link_signals`) built on
 //! [`adam_client::cancel::CancelSignal`], since that type has no built-in combinator.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
