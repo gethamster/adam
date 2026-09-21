@@ -45,6 +45,7 @@ pub fn create_workflow_body_ref(input: &WorkflowToolRunInput, run_id: &str) -> W
         step_index: input.step_index,
         tool_name: input.tool_name.clone(),
         turn_id: input.session.turn.id.clone(),
+        task_id: input.task_id.clone(),
     }
 }
 

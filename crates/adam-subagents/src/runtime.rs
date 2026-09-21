@@ -23,8 +23,8 @@ use adam_protocol::{
     CancelCommand, DeliverHookPayload, DeliverPayload, HookPayload, JsonObject, JsonValue,
     RuntimeActionResult, RuntimeActionResultHookPayload, SendCommand,
     SubagentAuthorizationEventHookPayload, SubagentChildResult, SubagentDispatchFailure,
-    SubagentInputRequestHookPayload, SubagentResult, TokenUsage, TurnCaller, TurnReplyTo,
-    WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRef,
+    SubagentInputRequestHookPayload, SubagentResult, TaskAgentRequestDelivery, TokenUsage,
+    TurnCaller, TurnReplyTo, WorkflowToolAgentRequest, WorkflowToolRequest,
     WorkflowToolRunRequestMessage,
 };
 use adam_session::child_session_runtime::{
@@ -621,6 +621,13 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 }
                 return Ok(SessionStateTransition::default());
             }
+            // A background run's invocations are owned by its task; a blocking run's by the
+            // run itself.
+            let owner_id = message
+                .from
+                .task_id
+                .as_deref()
+                .unwrap_or(&message.from.run_id);
             match agent_request {
                 WorkflowToolAgentRequest::AgentInvoke {
                     input,
@@ -630,7 +637,10 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         serialized_context,
                         session_state,
                         session_writable,
-                        &message.from,
+                        owner_id,
+                        &message.from.turn_id,
+                        message.from.sequence,
+                        message.from.task_id.as_deref(),
                         &message.reply_to,
                         input,
                         invocation_id,
@@ -642,8 +652,55 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         serialized_context,
                         session_state,
                         session_writable,
-                        &message.from,
+                        owner_id,
+                        message.from.task_id.as_deref(),
                         &message.reply_to,
+                        result,
+                    )
+                    .await
+                }
+            }
+        })
+    }
+
+    fn apply_task_agent_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        delivery: &'a TaskAgentRequestDelivery,
+        turn_id: &'a str,
+        sequence: u64,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let task_id = delivery.task_id.as_str();
+            match &delivery.request {
+                WorkflowToolAgentRequest::AgentInvoke {
+                    input,
+                    invocation_id,
+                } => {
+                    self.apply_agent_invoke(
+                        serialized_context,
+                        session_state,
+                        session_writable,
+                        task_id,
+                        turn_id,
+                        sequence,
+                        Some(task_id),
+                        &delivery.reply_to,
+                        input,
+                        invocation_id,
+                    )
+                    .await
+                }
+                WorkflowToolAgentRequest::AgentSettled { result } => {
+                    self.apply_agent_settled(
+                        serialized_context,
+                        session_state,
+                        session_writable,
+                        task_id,
+                        Some(task_id),
+                        &delivery.reply_to,
                         result,
                     )
                     .await
@@ -803,7 +860,10 @@ impl SubagentChildRuntime {
         serialized_context: &JsonObject,
         session_state: &DurableSessionState,
         session_writable: &RunWritable,
-        from: &WorkflowToolRunRef,
+        owner_id: &str,
+        turn_id: &str,
+        sequence: u64,
+        task_id: Option<&str>,
         reply_to: &str,
         input: &adam_protocol::InternalAgentInput,
         invocation_id: &str,
@@ -869,8 +929,8 @@ impl SubagentChildRuntime {
             Some(reply_to.to_string()),
             &session_id,
             session.root_session_id.as_deref(),
-            &from.turn_id,
-            from.sequence,
+            turn_id,
+            sequence,
             None,
             None,
         );
@@ -885,13 +945,13 @@ impl SubagentChildRuntime {
             ctx: &container,
             callback_base_url: self.config.callback_base_url.as_deref(),
             entry,
-            owner_id: &from.run_id,
+            owner_id,
             reply_to,
             session,
             session_id: &session_id,
-            turn_id: &from.turn_id,
-            sequence: from.sequence,
-            task_id: None,
+            turn_id,
+            sequence,
+            task_id: task_id.map(str::to_string),
             local_runtime,
             http: self.http(),
             dynamic_credentials: None,
@@ -1020,23 +1080,25 @@ impl SubagentChildRuntime {
     /// Applies one `agent-settled` request: releases the handle, emits `subagent.completed` when
     /// the settlement produced one, then acknowledges the run's reply hook so its own
     /// `agent-settled` request unblocks (`applyTaskAgentRequest`'s `agent-settled` arm).
+    #[allow(clippy::too_many_arguments)]
     async fn apply_agent_settled(
         &self,
         serialized_context: &JsonObject,
         session_state: &DurableSessionState,
         session_writable: &RunWritable,
-        from: &WorkflowToolRunRef,
+        owner_id: &str,
+        task_id: Option<&str>,
         reply_to: &str,
         result: &SubagentChildResult,
     ) -> SessionResult<SessionStateTransition> {
         let session = session_from_durable(session_state)?;
         let delivery = AgentRequestDelivery {
-            owner_id: from.run_id.clone(),
+            owner_id: owner_id.to_string(),
             reply_to: reply_to.to_string(),
             request: WorkflowToolAgentRequest::AgentSettled {
                 result: result.clone(),
             },
-            task_id: None,
+            task_id: task_id.map(str::to_string),
         };
         let applied = apply_task_agent_request(&delivery, &session);
         let AppliedTaskAgentRequest::Settled {

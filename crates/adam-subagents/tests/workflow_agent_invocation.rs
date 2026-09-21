@@ -271,6 +271,7 @@ fn agent_invoke_message(
             step_index: 0,
             tool_name: "helper".into(),
             turn_id: "turn-1".into(),
+            task_id: None,
         },
         reply_to: REPLY_HOOK_TOKEN.to_string(),
         request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
@@ -301,6 +302,7 @@ fn agent_settled_message(
             step_index: 0,
             tool_name: "helper".into(),
             turn_id: "turn-1".into(),
+            task_id: None,
         },
         reply_to: REPLY_HOOK_TOKEN.to_string(),
         request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentSettled { result }),

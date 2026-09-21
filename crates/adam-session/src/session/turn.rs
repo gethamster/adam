@@ -116,6 +116,10 @@ impl SessionExecution {
                         session_state: Some(background_state),
                     })
                     .await?;
+                self.acknowledge_delegated_tasks(
+                    result.fields.background_tasks.as_deref().unwrap_or(&[]),
+                )
+                .await?;
             }
 
             let aborted = turn.abort.is_cancelled();
@@ -217,12 +221,14 @@ impl SessionExecution {
         let deps = self.deps.clone();
         let abort = input.abort.clone();
         let steering = input.steering.clone();
+        let workflow_ctx = self.ctx.clone();
         let value = self
             .inbox
             .with_pump(self.ctx.step("turnStep", payload, move |_step, payload| {
                 let deps = deps.clone();
                 let abort = abort.clone();
                 let steering = steering.clone();
+                let workflow_ctx = workflow_ctx.clone();
                 async move {
                     let journal: TurnStepJournalInput = serde_json::from_value(payload)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
@@ -233,7 +239,7 @@ impl SessionExecution {
                         serialized_context: journal.serialized_context,
                         session_state: journal.session_state,
                     };
-                    let result = Box::pin(run_session_step(&input, &deps))
+                    let result = Box::pin(run_session_step(&input, &deps, &workflow_ctx))
                         .await
                         .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
                     serde_json::to_value(result)
@@ -244,12 +250,62 @@ impl SessionExecution {
         Ok(serde_json::from_value(value)?)
     }
 
+    /// Releases task events only after the parent session index committed
+    /// (`acknowledgeDelegatedTasksStep`): every task run started by the step waits for `ready`
+    /// on its inbox before it runs its body, so nothing it sends can race this turn's commit.
+    async fn acknowledge_delegated_tasks(
+        &self,
+        tasks: &[adam_harness::types::StartedBackgroundTask],
+    ) -> SessionResult<()> {
+        const ATTEMPTS: u32 = 20;
+        for task in tasks {
+            let mut attempt = 0u32;
+            loop {
+                let payload = serde_json::json!({
+                    "token": task.task_inbox_token,
+                    "taskId": task.task_id,
+                    "attempt": attempt,
+                });
+                let delivered = self
+                    .ctx
+                    .step(
+                        "acknowledgeDelegatedTask",
+                        payload,
+                        |step, input| async move {
+                            let token = input["token"].as_str().unwrap_or_default().to_string();
+                            let command = serde_json::json!({
+                                "kind": "task-command",
+                                "command": { "kind": "ready" },
+                            });
+                            Ok(adam_protocol::JsonValue::Bool(
+                                step.engine().resume_hook(&token, command).await.is_ok(),
+                            ))
+                        },
+                    )
+                    .await?;
+                if delivered.as_bool() == Some(true) {
+                    break;
+                }
+                attempt += 1;
+                if attempt >= ATTEMPTS {
+                    return Err(SessionError::message(format!(
+                        "Task run \"{}\" did not accept its readiness command.",
+                        task.task_id
+                    )));
+                }
+                // The run creates its inbox hook as its first act; give it a moment.
+                self.ctx.sleep(chrono::Duration::milliseconds(250)).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Handles one workflow-tool-run message addressed to this session.
     pub async fn handle_workflow_message(
         &self,
         cursor: &mut SessionStateCursor,
         message: &WorkflowToolRunMessage,
-    ) -> SessionResult<Option<RuntimeActionResult>> {
+    ) -> SessionResult<crate::session_workflow_tool_run::WorkflowMessageOutcome> {
         handle_workflow_tool_run_message(cursor, self.children.as_ref(), message).await
     }
 
@@ -342,12 +398,25 @@ impl SessionExecution {
                     results.extend(accepted);
                 }
                 RuntimeEvent::Workflow(message) => {
-                    if let Some(result) = self.handle_workflow_message(cursor, &message).await? {
-                        accepted_at_ms_by_call_id.insert(
-                            result.call_id().to_string(),
-                            self.ctx.now().timestamp_millis(),
-                        );
-                        results.push(result);
+                    match self.handle_workflow_message(cursor, &message).await? {
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::ToolResult(
+                            result,
+                        ) => {
+                            accepted_at_ms_by_call_id.insert(
+                                result.call_id().to_string(),
+                                self.ctx.now().timestamp_millis(),
+                            );
+                            results.push(result);
+                        }
+                        // A background task settling while this turn actively waits on a
+                        // different (blocking) call: queue its context for the turn that
+                        // follows rather than feeding it into this wait.
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
+                            delivery,
+                        ) => {
+                            queue.enqueue_delivery(delivery);
+                        }
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::None => {}
                     }
                 }
             }

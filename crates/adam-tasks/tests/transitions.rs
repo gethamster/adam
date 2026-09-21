@@ -36,6 +36,7 @@ fn outcome(output: JsonValue) -> WorkflowToolRunOutcomeMessage {
             step_index: 0,
             tool_name: "export".into(),
             turn_id: "turn".into(),
+            task_id: None,
         },
         result: WorkflowToolRunOutcome::Completed { output },
     }

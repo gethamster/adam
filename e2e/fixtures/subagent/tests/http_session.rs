@@ -20,12 +20,9 @@
 //! `subagent.called` and `subagent.completed` (`crates/adam-protocol/src/message.rs`) before the
 //! root's final answer.
 //!
-//! As of this writing, the runtime wiring that surfaces `subagent.called` /
-//! `subagent.completed` on the *parent* stream is being implemented in `crates/adam-session` and
-//! `crates/adam-subagents` by another workstream. Until that lands, the assertions below are
-//! expected to fail (most likely because the session never reaches `session.waiting` after the
-//! root calls `helper`, so `await_waiting` times out) — that is the known, intentional state of
-//! this fixture; do not weaken the assertions to make it pass early.
+//! The parent-side wiring these assertions depend on lives in
+//! `crates/adam-session/src/session_workflow_tool_run.rs` (the `agent-invoke` / `agent-settled`
+//! arms) and `crates/adam-subagents/src/runtime.rs` (`apply_workflow_agent_request`).
 
 // A test harness driving a real server legitimately reads the wall clock for its own deadlines;
 // the workspace lint exists for workflow bodies, which this is not.
@@ -266,9 +263,11 @@ fn local_subagent_call_reaches_the_parent_stream() {
     );
     let sid = session_id(&created);
 
-    // A subagent turn runs a whole child session before the parent turn can finish, so this is
-    // deliberately much longer than a single-model turn's timeout.
-    let stream = await_waiting(&server, &sid, 1, 90);
+    // Turn 1 ends as soon as the background `helper` call is admitted (its receipt is the tool
+    // result within that same turn) and parks with an acknowledgement; the real answer is a
+    // second, later turn the settled task's delivery wakes once the child session actually runs
+    // the `helper` mock to completion. Both turns park, so wait for two `session.waiting` events.
+    let stream = await_waiting(&server, &sid, 2, 90);
     assert_eq!(stream.status(), 200, "{}", stream.headers);
 
     let types = stream.event_types();

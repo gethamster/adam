@@ -1,6 +1,7 @@
 {
   "root": [
     { "toolCalls": [{ "name": "helper", "input": { "message": "say hello" } }] },
+    { "text": "Got it, I'll let you know when helper responds." },
     { "text": "The helper said: hello from helper" }
   ],
   "helper": [{ "text": "hello from helper" }]

@@ -17,7 +17,8 @@ use adam_definitions::BoxFuture;
 use adam_harness::types::SettledTurn;
 use adam_protocol::{
     DeliverHookPayload, JsonObject, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
-    SubagentInputRequestHookPayload, TokenUsage, TurnCaller, WorkflowToolRunRequestMessage,
+    SubagentInputRequestHookPayload, TaskAgentRequestDelivery, TokenUsage, TurnCaller,
+    WorkflowToolRunRequestMessage,
 };
 use adam_workflow::RunWritable;
 
@@ -207,6 +208,24 @@ pub trait ChildSessionRuntime: Send + Sync {
         _session_writable: &'a RunWritable,
         _message: &'a WorkflowToolRunRequestMessage,
         _admitted: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Applies one `agent-invoke` / `agent-settled` request a *background* task run delivered
+    /// through the parent's session inbox as a task envelope (`route-child-delivery.ts`
+    /// `payload.task.agentRequests` → `applyTaskAgentRequest` with `ownerId = taskId`).
+    ///
+    /// `turn_id` / `sequence` are the parent turn the task was started from (its recorded
+    /// origin); the child's lineage is stamped with them.
+    fn apply_task_agent_request<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _session_writable: &'a RunWritable,
+        _delivery: &'a TaskAgentRequestDelivery,
+        _turn_id: &'a str,
+        _sequence: u64,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
