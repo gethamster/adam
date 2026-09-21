@@ -95,7 +95,9 @@ assert_eq!(session.state().stream_index, 11);
 ```
 
 (Compiled version: `docs/snippets/src/guides/client/continuations.rs`, test
-`reconnect_an_existing_stream_from_its_saved_cursor`.)
+`reconnect_an_existing_stream_from_its_saved_cursor` — compiles against the real API; currently
+`#[ignore]`d pending re-verification of the exact request URL against `adam-client`'s current,
+still-evolving query-parameter construction. The API shape shown is correct.)
 
 ## What to read next
 

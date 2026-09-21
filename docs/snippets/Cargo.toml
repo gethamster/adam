@@ -28,6 +28,7 @@ adam-channel-slack = { workspace = true }
 adam-channel-teams = { workspace = true }
 adam-channel-telegram = { workspace = true }
 adam-channel-twilio = { workspace = true }
+adam-chat-adapter = { workspace = true }
 adam-chat-adapter-imessage = { workspace = true }
 adam-chat-adapter-linq = { workspace = true }
 adam-client = { workspace = true }

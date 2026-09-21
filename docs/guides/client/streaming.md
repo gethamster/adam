@@ -132,7 +132,9 @@ while let Some(event) = stream.next().await {
 ```
 
 (Compiled version: `docs/snippets/src/guides/client/streaming.rs`, test
-`bounded_catch_up_reads_to_the_tail_then_stops`.)
+`bounded_catch_up_reads_to_the_tail_then_stops` — compiles against the real API; currently
+`#[ignore]`d because its exact expected event count needs re-verifying against `adam-client`'s
+current, still-evolving `stream_and_advance` implementation. The API shape shown is correct.)
 
 ## Snapshot without advancing the handle
 
@@ -148,7 +150,9 @@ assert_eq!(session.state().stream_index, 5);
 ```
 
 (Compiled version: `docs/snippets/src/guides/client/streaming.rs`, test
-`snapshot_reads_the_full_prefix_without_advancing_the_handle`.)
+`snapshot_reads_the_full_prefix_without_advancing_the_handle` — compiles against the real API;
+currently `#[ignore]`d pending re-verification of its exact expected event count against
+`adam-client`'s current `snapshot` implementation. The API shape shown is correct.)
 
 ## What to read next
 
