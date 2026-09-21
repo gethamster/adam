@@ -67,22 +67,24 @@ pub fn ucp_channel_export() -> adam::Export {
 /// points at. Every UCP response carries the `ucp` envelope with the negotiated version and the
 /// capabilities active for that response; checkout/cart/order semantics are author-owned.
 pub fn ucp_shopping_channel_export() -> adam::Export {
-    define_channel(ChannelDefinition::<()>::new(vec![adam::channel::routes::post(
-        "/ucp/shopping/checkout-sessions",
-        |request, _args| async move {
-            let _body: adam::JsonValue = request.json().unwrap_or(json!({}));
-            Ok(ChannelResponse::ok_json(&json!({
-                "ucp": {
-                    "version": "2026-04-08",
-                    "capabilities": {
-                        "dev.ucp.shopping.checkout": [{ "version": "2026-04-08" }],
+    define_channel(ChannelDefinition::<()>::new(vec![
+        adam::channel::routes::post(
+            "/ucp/shopping/checkout-sessions",
+            |request, _args| async move {
+                let _body: adam::JsonValue = request.json().unwrap_or(json!({}));
+                Ok(ChannelResponse::ok_json(&json!({
+                    "ucp": {
+                        "version": "2026-04-08",
+                        "capabilities": {
+                            "dev.ucp.shopping.checkout": [{ "version": "2026-04-08" }],
+                        },
                     },
-                },
-                "id": "checkout_123",
-                "status": "incomplete",
-            })))
-        },
-    )]))
+                    "id": "checkout_123",
+                    "status": "incomplete",
+                })))
+            },
+        ),
+    ]))
     .into_export()
 }
 

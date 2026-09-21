@@ -4,7 +4,9 @@ use adam_evals::runner::reporters::{
     Braintrust, BraintrustReporterConfig, Datadog, DatadogReporterConfig, EvalCompleteContext,
     EvalReporter,
 };
-use adam_evals::{Eval, EvalAbort, EvalAssertions, EvalContext, EvalResult, EvalRunSummary, Target};
+use adam_evals::{
+    Eval, EvalAbort, EvalAssertions, EvalContext, EvalResult, EvalRunSummary, Target,
+};
 use std::sync::Arc;
 
 // `evals/evals.config.rs`: one `Braintrust()` instance covers the whole run.

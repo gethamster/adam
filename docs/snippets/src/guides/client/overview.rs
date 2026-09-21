@@ -10,9 +10,9 @@
 use std::sync::Arc;
 
 use adam_client::client::Client;
+use adam_client::clock::TokioSleeper;
 use adam_client::transport::{RedirectPolicy, ScriptedResponse, ScriptedTransport};
 use adam_client::types::{ClientAuth, ClientOptions, HeadersValue, TokenValue};
-use adam_client::clock::TokioSleeper;
 use adam_protocol::user_content::UserContent;
 
 /// A `Client` binds one host, auth policy, and header policy (`new Client({ host })`).
@@ -94,11 +94,7 @@ async fn prewarm_parks_a_session_before_its_first_turn() {
     });
     let client = scripted_client(transport);
 
-    let session = client
-        .sessions
-        .prewarm(Default::default())
-        .await
-        .unwrap();
+    let session = client.sessions.prewarm(Default::default()).await.unwrap();
     assert_eq!(session.session_id(), "wrun_prewarmed");
     assert_eq!(session.state().stream_index, 0);
 }
@@ -118,12 +114,14 @@ async fn attach_targets_a_known_session_without_a_request() {
 /// session ID and stream cursor from the same shared `Client`.
 pub async fn summarize_two_accounts(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
     let (alice, bob) = tokio::join!(
-        client
-            .sessions
-            .create(UserContent::text("Summarize account A."), Default::default()),
-        client
-            .sessions
-            .create(UserContent::text("Summarize account B."), Default::default()),
+        client.sessions.create(
+            UserContent::text("Summarize account A."),
+            Default::default()
+        ),
+        client.sessions.create(
+            UserContent::text("Summarize account B."),
+            Default::default()
+        ),
     );
     let alice = alice?;
     let bob = bob?;

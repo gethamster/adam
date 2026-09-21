@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use adam_client::cancel::CancelSignal;
 use adam_client::client::Client;
-use adam_client::clock::TokioSleeper;
 use adam_client::client_error::ClientError;
+use adam_client::clock::TokioSleeper;
 use adam_client::session::SessionError;
 use adam_client::transport::{ScriptedResponse, ScriptedTransport};
 use adam_client::types::{ClientOptions, SendTurnOptions};
@@ -61,7 +61,11 @@ async fn send_text_returns_the_final_message() {
     // Metadata is available as soon as the POST succeeds.
     assert_eq!(created.response.session_id, "sess_1");
 
-    let result = created.response.result::<serde_json::Value>().await.unwrap();
+    let result = created
+        .response
+        .result::<serde_json::Value>()
+        .await
+        .unwrap();
     assert_eq!(result.message.as_deref(), Some("Sunny, 68F."));
 }
 

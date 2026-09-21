@@ -1,7 +1,7 @@
 //! Snippets for `docs/guides/client/output-schema.md`.
 
-use adam_protocol::message::{EventMeta, ResultCompletedData, StreamEvent, StreamEventBody};
 use adam_protocol::JsonObject;
+use adam_protocol::message::{EventMeta, ResultCompletedData, StreamEvent, StreamEventBody};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -44,7 +44,11 @@ mod tests {
                 step_index: 0,
                 turn_id: "t1".to_string(),
             }),
-            meta: Some(EventMeta { at: "x".into(), id: None, delivery_ids: None }),
+            meta: Some(EventMeta {
+                at: "x".into(),
+                id: None,
+                delivery_ids: None,
+            }),
         }
     }
 

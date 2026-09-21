@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+adam-connections.workspace = true
 e2e-config.workspace = true
 anyhow = "1"
 schemars.workspace = true

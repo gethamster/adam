@@ -25,7 +25,11 @@ use anyhow::{Result, anyhow};
 pub fn fixture_url(path: &str) -> Result<String> {
     let origin = std::env::var("WORKFLOW_LOCAL_BASE_URL")
         .ok()
-        .or_else(|| std::env::var("PORT").ok().map(|port| format!("http://127.0.0.1:{port}")))
+        .or_else(|| {
+            std::env::var("PORT")
+                .ok()
+                .map(|port| format!("http://127.0.0.1:{port}"))
+        })
         .ok_or_else(|| anyhow!("Fixture service origin is unavailable"))?;
     let prefix = std::env::var("EVE_PUBLIC_ROUTE_PREFIX").unwrap_or_default();
     Ok(format!("{}{prefix}{path}", origin.trim_end_matches('/')))

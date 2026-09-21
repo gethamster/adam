@@ -3,12 +3,16 @@
 use std::sync::Arc;
 
 use adam_connections::definitions::openapi::define_openapi_connection;
-use adam_definitions::connection::{ConnectionDefinition, OpenApiConnectionDefinition, OpenApiSpecSource, ToolFilter};
+use adam_definitions::connection::{
+    ConnectionDefinition, OpenApiConnectionDefinition, OpenApiSpecSource, ToolFilter,
+};
 
 /// `agent/connections/petstore.rs`: a spec fetched by URL, filtered to two operations.
 pub fn petstore_connection() -> Arc<ConnectionDefinition> {
     define_openapi_connection(OpenApiConnectionDefinition {
-        spec: OpenApiSpecSource::Url("https://petstore3.swagger.io/api/v3/openapi.json".to_string()),
+        spec: OpenApiSpecSource::Url(
+            "https://petstore3.swagger.io/api/v3/openapi.json".to_string(),
+        ),
         base_url: None,
         description: "Pet store inventory and orders.".to_string(),
         auth: None,
@@ -77,8 +81,17 @@ mod tests {
 
     #[test]
     fn connections_build() {
-        assert!(matches!(*petstore_connection(), ConnectionDefinition::OpenApi(_)));
-        assert!(matches!(*crm_connection(), ConnectionDefinition::OpenApi(_)));
-        assert!(matches!(*cart_connection(), ConnectionDefinition::OpenApi(_)));
+        assert!(matches!(
+            *petstore_connection(),
+            ConnectionDefinition::OpenApi(_)
+        ));
+        assert!(matches!(
+            *crm_connection(),
+            ConnectionDefinition::OpenApi(_)
+        ));
+        assert!(matches!(
+            *cart_connection(),
+            ConnectionDefinition::OpenApi(_)
+        ));
     }
 }

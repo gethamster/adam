@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use adam_memory::definitions::{
-    MemoryDefinition, MemoryScopeContext, MemoryScopeDefinition, MemoryScopeValue, MemoryVisibility,
-    by_principal,
+    MemoryDefinition, MemoryScopeContext, MemoryScopeDefinition, MemoryScopeValue,
+    MemoryVisibility, by_principal,
 };
 use adam_memory::file::{FileMemoryOptions, file_memory};
 use adam_protocol::AuthAttributeValue;

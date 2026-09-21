@@ -3,12 +3,12 @@
 use std::sync::{Arc, OnceLock};
 
 use adam::ToolContext;
-use adam_connections::validate_authorization::{AuthorizationSpec, normalize_authorization_spec};
 use adam::{
-    ConnectionAuthDefinition, ConnectionAuthError, ConnectionPrincipal, CredentialOwner, GetTokenFn,
-    HeaderValue, HeadersDefinition, McpClientConnectionDefinition, OpenApiConnectionDefinition,
-    OpenApiSpecSource, ToolFilter, TokenRequest, TokenResult,
+    ConnectionAuthDefinition, ConnectionAuthError, ConnectionPrincipal, CredentialOwner,
+    GetTokenFn, HeaderValue, HeadersDefinition, McpClientConnectionDefinition,
+    OpenApiConnectionDefinition, OpenApiSpecSource, TokenRequest, TokenResult, ToolFilter,
 };
+use adam_connections::validate_authorization::{AuthorizationSpec, normalize_authorization_spec};
 use adam_protocol::AuthAttributeValue;
 
 /// Derives the tenant from verified route auth, never a prompt, tool argument, or remote API
@@ -67,10 +67,7 @@ pub mod tenant_app_auth_channel {
                         "tenantId".to_string(),
                         AuthAttributeValue::One(caller.tenant_id),
                     ),
-                    (
-                        "roles".to_string(),
-                        AuthAttributeValue::Many(caller.roles),
-                    ),
+                    ("roles".to_string(), AuthAttributeValue::Many(caller.roles)),
                 ]);
                 Ok(Some(SessionAuthContext {
                     attributes,
@@ -84,8 +81,13 @@ pub mod tenant_app_auth_channel {
         })
     }
 
-    pub fn channel(verifier: Arc<dyn AppCallerVerifier>) -> adam_channel::compiled_channel::Channel {
-        eve_channel(EveChannelInput::new(vec![tenant_app_auth(verifier), local_dev()]))
+    pub fn channel(
+        verifier: Arc<dyn AppCallerVerifier>,
+    ) -> adam_channel::compiled_channel::Channel {
+        eve_channel(EveChannelInput::new(vec![
+            tenant_app_auth(verifier),
+            local_dev(),
+        ]))
     }
 
     /// A no-op result type alias so this module's public `AuthFnResult` re-export documents the
@@ -167,9 +169,7 @@ fn tenant_credentials() -> &'static Arc<dyn TenantCredentials> {
     CREDENTIALS.get_or_init(|| Arc::new(FixedTenantCredentials))
 }
 
-fn require_tenant_principal(
-    principal: &ConnectionPrincipal,
-) -> Result<(String, String), String> {
+fn require_tenant_principal(principal: &ConnectionPrincipal) -> Result<(String, String), String> {
     match principal {
         ConnectionPrincipal::User {
             id,
@@ -190,8 +190,10 @@ fn require_tenant_principal(
 pub fn tenant_bearer_auth(service: &'static str) -> ConnectionAuthDefinition {
     let get_token: GetTokenFn = Arc::new(move |request: TokenRequest| {
         Box::pin(async move {
-            let (tenant_id, user_id) = require_tenant_principal(&request.principal)
-                .map_err(|reason| ConnectionAuthError::failed(service, Some(reason), Some(false)))?;
+            let (tenant_id, user_id) =
+                require_tenant_principal(&request.principal).map_err(|reason| {
+                    ConnectionAuthError::failed(service, Some(reason), Some(false))
+                })?;
             let credential = tenant_credentials()
                 .get_bearer(&tenant_id, service, Some(&user_id))
                 .await
@@ -278,9 +280,15 @@ pub mod list_invoices_tool {
         ctx: &dyn ToolContext,
     ) -> Result<Vec<Invoice>, anyhow::Error> {
         let (tenant_id, _user_id) = require_tenant_caller(ctx)?;
-        let credential = tenant_credentials().get_bearer(&tenant_id, "billing", None).await?;
+        let credential = tenant_credentials()
+            .get_bearer(&tenant_id, "billing", None)
+            .await?;
         billing_api()
-            .list_invoices(&credential.bearer_token, &credential.external_tenant_id, input.limit)
+            .list_invoices(
+                &credential.bearer_token,
+                &credential.external_tenant_id,
+                input.limit,
+            )
             .await
     }
 }
@@ -389,7 +397,9 @@ pub fn support_connection_with_api_key() -> McpClientConnectionDefinition {
                     .clone()
                     .ok_or_else(|| -> adam::BoxError { "tenant is required".into() })?;
                 let (tenant_id, user_id) = match current.attributes.get("tenantId") {
-                    Some(AuthAttributeValue::One(value)) => (value.clone(), current.principal_id.clone()),
+                    Some(AuthAttributeValue::One(value)) => {
+                        (value.clone(), current.principal_id.clone())
+                    }
                     _ => return Err("tenant is required".into()),
                 };
                 let credential = tenant_credentials()

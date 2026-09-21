@@ -29,52 +29,48 @@ pub fn create_fake_auth_provider(expired_token: bool) -> ToolAuthProvider {
             })
         }),
         evict: None,
-        start_authorization: std::sync::Arc::new(
-            |request: TokenRequest, callback_url: String| {
-                Box::pin(async move {
-                    let ConnectionPrincipal::User { id, .. } = &request.principal else {
-                        return Err(ConnectionAuthError::Other(
-                            "Expected a requester".to_string(),
-                        ));
-                    };
-                    let url = url_with_code(&callback_url, id);
-                    Ok(StartedAuthorization {
-                        challenge: ConnectionAuthorizationChallenge {
-                            url: Some(url),
-                            ..Default::default()
-                        },
-                        resume: Some(serde_json::json!({ "user": id })),
-                    })
+        start_authorization: std::sync::Arc::new(|request: TokenRequest, callback_url: String| {
+            Box::pin(async move {
+                let ConnectionPrincipal::User { id, .. } = &request.principal else {
+                    return Err(ConnectionAuthError::Other(
+                        "Expected a requester".to_string(),
+                    ));
+                };
+                let url = url_with_code(&callback_url, id);
+                Ok(StartedAuthorization {
+                    challenge: ConnectionAuthorizationChallenge {
+                        url: Some(url),
+                        ..Default::default()
+                    },
+                    resume: Some(serde_json::json!({ "user": id })),
                 })
-            },
-        ),
-        complete_authorization: std::sync::Arc::new(
-            |request: CompleteAuthorizationRequest| {
-                Box::pin(async move {
-                    let ConnectionPrincipal::User { id, .. } = &request.principal else {
-                        return Err(ConnectionAuthError::Other(
-                            "Authorization did not match the workflow requester".to_string(),
-                        ));
-                    };
-                    let code = request.callback.params.get("code").map(String::as_str);
-                    let resume_user = request
-                        .resume
-                        .as_ref()
-                        .and_then(|value| value.get("user"))
-                        .and_then(|value| value.as_str());
-                    if code != Some(id.as_str()) || resume_user != Some(id.as_str()) {
-                        return Err(ConnectionAuthError::Other(
-                            "Authorization did not match the workflow requester".to_string(),
-                        ));
-                    }
-                    Ok(TokenResult {
-                        token: "authorized-fixture-token".to_string(),
-                        expires_at: None,
-                        provider_subject: None,
-                    })
+            })
+        }),
+        complete_authorization: std::sync::Arc::new(|request: CompleteAuthorizationRequest| {
+            Box::pin(async move {
+                let ConnectionPrincipal::User { id, .. } = &request.principal else {
+                    return Err(ConnectionAuthError::Other(
+                        "Authorization did not match the workflow requester".to_string(),
+                    ));
+                };
+                let code = request.callback.params.get("code").map(String::as_str);
+                let resume_user = request
+                    .resume
+                    .as_ref()
+                    .and_then(|value| value.get("user"))
+                    .and_then(|value| value.as_str());
+                if code != Some(id.as_str()) || resume_user != Some(id.as_str()) {
+                    return Err(ConnectionAuthError::Other(
+                        "Authorization did not match the workflow requester".to_string(),
+                    ));
+                }
+                Ok(TokenResult {
+                    token: "authorized-fixture-token".to_string(),
+                    expires_at: None,
+                    provider_subject: None,
                 })
-            },
-        ),
+            })
+        }),
     })
 }
 

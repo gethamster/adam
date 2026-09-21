@@ -66,7 +66,9 @@ pub mod override_write_file_scoped {
             Box::pin(async move {
                 let parsed: adam::tools::WriteFileInput = adam::tools::parse_input(input)?;
                 if !parsed.file_path.starts_with("/workspace/") {
-                    return Err(adam::ToolError::message("write_file is limited to /workspace"));
+                    return Err(adam::ToolError::message(
+                        "write_file is limited to /workspace",
+                    ));
                 }
                 let sandbox = ctx.get_sandbox().await.map_err(adam::ToolError::Other)?;
                 let result = adam::tools::execute_write_file_on_sandbox(&*sandbox, &parsed).await?;
@@ -85,10 +87,7 @@ mod tests {
 
     #[test]
     fn each_sample_builds_a_tool_or_disabled_export() {
-        assert!(matches!(
-            super::add_glob::__adam_default(),
-            Export::Tool(_)
-        ));
+        assert!(matches!(super::add_glob::__adam_default(), Export::Tool(_)));
         assert!(matches!(
             super::add_web_search_default::__adam_default(),
             Export::WebSearch(_)

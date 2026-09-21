@@ -13,8 +13,8 @@ use std::sync::Arc;
 use adam::{
     AgentDefinition, ConnectionDefinition, DynamicConnectionResult, DynamicInstructionsResult,
     DynamicResolveContext, DynamicSkillResult, DynamicSubagentResult, DynamicToolResult,
-    InstructionsDefinition, JsonValue, McpClientConnectionDefinition, SkillDefinition,
-    ToolContext, ToolDefinition, ToolOutcome,
+    InstructionsDefinition, JsonValue, McpClientConnectionDefinition, SkillDefinition, ToolContext,
+    ToolDefinition, ToolOutcome,
 };
 
 /// A dynamic subagent (`agent/subagents/finance/agent.rs`): exposes a local finance specialist
@@ -29,7 +29,9 @@ pub mod dynamic_finance_subagent {
             .current
             .as_ref()
             .and_then(|auth| auth.attributes.get("plan"))
-            == Some(&adam_protocol::AuthAttributeValue::One("enterprise".to_string()))
+            == Some(&adam_protocol::AuthAttributeValue::One(
+                "enterprise".to_string(),
+            ))
     }
 
     adam::dynamic!(subagent {

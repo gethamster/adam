@@ -36,7 +36,9 @@ pub fn teams_channel_continue_without_mention() -> TeamsChannel {
     adam_channel_teams::teams_channel::teams_channel(TeamsChannelConfig {
         on_message: Some(Arc::new(|ctx, message| {
             Box::pin(async move {
-                if message.from.role.as_deref() == Some("bot") || message.from.id == message.recipient.id {
+                if message.from.role.as_deref() == Some("bot")
+                    || message.from.id == message.recipient.id
+                {
                     return Ok(None);
                 }
                 let is_direct_message = message.scope == TeamsConversationScope::Personal;

@@ -7,15 +7,19 @@ async fn schema_validation(t: adam_evals::EvalContext) -> Result<(), adam_evals:
         "eve's inputSchema is `z.object({ value: z.string().trim().min(1) })`: zod both trims \
          the value and rejects the call BEFORE `execute` runs when the trimmed result is blank, \
          and the eval's final assertion (`invalid.notCalledTool(\"schema_validate\")`) depends on \
-         that pre-execute rejection never appearing as a recorded tool call. adam's tool input \
-         schema is plain JSON Schema with no trim-then-validate transform step (see \
-         agent/tools/dynamic-schema-validation.rs, which approximates it by trimming and \
-         rejecting by hand inside `execute`), and adam-evals' `not_called_tool` counts any \
-         `actions.requested` entry for the name regardless of status (crates/adam-evals/src/ \
-         assertions/run.rs::not_called_tool) — whether adam's runtime ever emits `actions.requested` \
-         for a call whose input fails harness-level schema validation (as opposed to a call that \
-         reaches `execute` and errors) needs verification against the compiled-manifest schema \
-         enforcement pipeline (adam-runtime/adam-session), which was out of scope to trace fully \
-         here. Skipping rather than risk a flaky/incorrect assertion on unverified behavior.",
+         that pre-execute rejection never appearing as a recorded tool call. CONFIRMED (traced \
+         `crates/adam-harness/src/model_call.rs`'s `invalid` flag and \
+         `crates/adam-harness/src/step_hooks.rs::emit_step_actions`): adam has no JSON-Schema \
+         constraint enforcement stage at all — `invalid` is only set for an unknown tool name or \
+         non-object input, never for `minLength`/`required`/`pattern`-style constraint failures, \
+         and there is no `jsonschema`-crate dependency anywhere in the workspace. \
+         `HarnessToolDefinition.input_schema` (`crates/adam-harness/src/execute_tool.rs`) is \
+         advertised to the model but never enforced pre-dispatch. So \
+         `agent/tools/dynamic-schema-validation.rs`'s hand-rolled trim+reject-inside-`execute` \
+         approximation always produces a well-formed `actions.requested` entry, which would make \
+         `invalid.notCalledTool(\"schema_validate\")` fail outright (not flake) if un-skipped as-is. \
+         This is a genuine, not-yet-ported adam-harness gap (real JSON-Schema constraint \
+         validation with pre-execute rejection excluded from `actions.requested`), not a \
+         real-model/network limitation — left skipped pending that feature.",
     ));
 }

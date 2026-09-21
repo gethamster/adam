@@ -32,7 +32,11 @@ async fn webhook_ingress(t: EvalContext) -> Result<(), EvalAbort> {
     t.check(
         serde_json::json!(status),
         adam_evals::expect::satisfies(
-            |value| value.as_u64().is_some_and(|status| (200..300).contains(&status)),
+            |value| {
+                value
+                    .as_u64()
+                    .is_some_and(|status| (200..300).contains(&status))
+            },
             "webhook route accepted the request",
         ),
     );

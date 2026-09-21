@@ -1,7 +1,10 @@
 //! Snippets for `docs/evals/overview.md`.
 
 use adam_evals::mock_model::mock_model_with;
-use adam_evals::{mock_model, EvalAbort, EvalAssertions, EvalContext, MockModelRequest, MockModelResponse, MockModelToolCall};
+use adam_evals::{
+    EvalAbort, EvalAssertions, EvalContext, MockModelRequest, MockModelResponse, MockModelToolCall,
+    mock_model,
+};
 use adam_model::evaluate::EvaluationModel;
 use adam_model::mock::MockModel;
 

@@ -22,7 +22,10 @@ pub mod get_weather {
 
     /// Get the current weather for a city.
     #[adam::tool]
-    pub async fn get_weather(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+    pub async fn get_weather(
+        input: Input,
+        _ctx: &dyn ToolContext,
+    ) -> Result<Output, anyhow::Error> {
         Ok(Output {
             city: input.city,
             condition: "Sunny".to_string(),
@@ -47,8 +50,13 @@ pub mod coordinator {
 
     /// Coordinate work that only the top-level root agent should start.
     #[adam::tool(available_in_subagents = false)]
-    pub async fn coordinator(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
-        Ok(Output { ok: !input.task.is_empty() })
+    pub async fn coordinator(
+        input: Input,
+        _ctx: &dyn ToolContext,
+    ) -> Result<Output, anyhow::Error> {
+        Ok(Output {
+            ok: !input.task.is_empty(),
+        })
     }
 }
 
@@ -96,7 +104,10 @@ pub mod refund_charge {
 
     /// Refund a charge.
     #[adam::tool(approval = "always")]
-    pub async fn refund_charge(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+    pub async fn refund_charge(
+        input: Input,
+        _ctx: &dyn ToolContext,
+    ) -> Result<Output, anyhow::Error> {
         let _ = input;
         Ok(Output { refunded: true })
     }
@@ -125,9 +136,18 @@ mod tests {
 
     #[test]
     fn tools_export() {
-        assert!(matches!(get_weather::__adam_default(), adam::Export::Tool(_)));
-        assert!(matches!(coordinator::__adam_default(), adam::Export::Tool(_)));
+        assert!(matches!(
+            get_weather::__adam_default(),
+            adam::Export::Tool(_)
+        ));
+        assert!(matches!(
+            coordinator::__adam_default(),
+            adam::Export::Tool(_)
+        ));
         assert!(matches!(deploy::__adam_default(), adam::Export::Tool(_)));
-        assert!(matches!(refund_charge::__adam_default(), adam::Export::Tool(_)));
+        assert!(matches!(
+            refund_charge::__adam_default(),
+            adam::Export::Tool(_)
+        ));
     }
 }

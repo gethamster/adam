@@ -1,0 +1,6 @@
+{
+  "agent-channels": [
+    { "text": "first-turn" },
+    { "text": "second-turn" }
+  ]
+}

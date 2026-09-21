@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use adam::{Approval, ApprovalContext, ApprovalStatus, ToolContext, ToolError};
+use adam::{ConnectionDefinition, OpenApiSpecSource, ToolFilter};
 use adam_connections::definitions::mcp::McpClientConnectionDefinition;
 use adam_connections::definitions::openapi::OpenApiConnectionDefinition;
-use adam::{ConnectionDefinition, OpenApiSpecSource, ToolFilter};
 use adam_protocol::AuthAttributeValue;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -143,7 +143,9 @@ fn approval_policies() -> &'static StaticApprovalPolicies {
 /// `approval = tenant_tool_approval()` on an authored tool, from "Apply it to an authored tool".
 pub fn tenant_tool_approval() -> Approval {
     Approval::Policy(Arc::new(|ctx| {
-        Box::pin(async move { decide_tenant_approval(Surface::Tool, ctx, approval_policies()).await })
+        Box::pin(
+            async move { decide_tenant_approval(Surface::Tool, ctx, approval_policies()).await },
+        )
     }))
 }
 
@@ -151,9 +153,9 @@ pub fn tenant_tool_approval() -> Approval {
 /// connection" / "Apply it to an MCP connection".
 pub fn tenant_connection_approval() -> Approval {
     Approval::Policy(Arc::new(|ctx| {
-        Box::pin(
-            async move { decide_tenant_approval(Surface::Connection, ctx, approval_policies()).await },
-        )
+        Box::pin(async move {
+            decide_tenant_approval(Surface::Connection, ctx, approval_policies()).await
+        })
     }))
 }
 
@@ -180,7 +182,13 @@ pub async fn transfer_funds(
     let tenant_id = tenant_id_of(ctx.session().auth.current.as_ref())
         .ok_or_else(|| anyhow::anyhow!("An authenticated tenant is required."))?;
     let idempotency_key = format!("{}:{}", ctx.session().id, ctx.session().turn.id);
-    let _ = (tenant_id, idempotency_key, input.amount, input.currency, input.destination_account_id);
+    let _ = (
+        tenant_id,
+        idempotency_key,
+        input.amount,
+        input.currency,
+        input.destination_account_id,
+    );
     Ok(TransferFundsOutput {
         transfer_id: "tr_1".into(),
     })
@@ -252,10 +260,14 @@ mod tests {
             denied_resource: None,
         };
 
-        let allow = policies.decide("acme", "u1", "tool:transfer_funds", None).await;
+        let allow = policies
+            .decide("acme", "u1", "tool:transfer_funds", None)
+            .await;
         assert_eq!(allow, PolicyDecision::Allow { reason: None });
 
-        let deny = policies.decide("other", "u1", "tool:transfer_funds", None).await;
+        let deny = policies
+            .decide("other", "u1", "tool:transfer_funds", None)
+            .await;
         assert!(matches!(deny, PolicyDecision::Deny { .. }));
     }
 

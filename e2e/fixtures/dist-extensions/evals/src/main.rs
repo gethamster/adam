@@ -1,0 +1,56 @@
+//! `dist-extensions-evals`: the eval package sibling to `dist-extensions-agent`'s `agent/`.
+//!
+//! Copied from the canonical template at `e2e/fixtures/hello/evals/src/main.rs` /
+//! `e2e/fixtures/agent-tools/evals/src/main.rs`, substituting only the fixture names.
+
+include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
+
+const FORWARDED_ENV: &[&str] = &[
+    "ADAM_STORE",
+    "ADAM_DB",
+    "ADAM_POSTGRES_URL",
+    "ADAM_MOCK_CAPTURE",
+];
+
+#[tokio::main]
+async fn main() {
+    let fixture_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the evals/ package has a fixture-root parent")
+        .to_path_buf();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let list = args.iter().any(|arg| arg == "--list");
+    let json = args.iter().any(|arg| arg == "--json");
+    let eval_ids: Vec<String> = args
+        .into_iter()
+        .filter(|arg| arg != "--list" && arg != "--json")
+        .collect();
+
+    let mut options = adam_evals::RunOptions::new(fixture_root.clone(), ADAM_EVAL_FILES);
+    options.config = Some(adam_eval_config());
+    options.list = list;
+    options.json = json;
+    options.eval_ids = eval_ids;
+
+    let mut spawn = adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone())
+        .cargo_package("dist-extensions-agent");
+    spawn.env.push((
+        "ADAM_MOCK_SCRIPT".to_string(),
+        std::env::var("ADAM_MOCK_SCRIPT").unwrap_or_else(|_| {
+            fixture_root
+                .join("mock.json")
+                .to_string_lossy()
+                .into_owned()
+        }),
+    ));
+    for key in FORWARDED_ENV {
+        if let Ok(value) = std::env::var(key) {
+            spawn.env.push(((*key).to_string(), value));
+        }
+    }
+    options.spawn = Some(spawn);
+
+    let outcome = adam_evals::run(options).await;
+    std::process::exit(outcome.exit_code);
+}

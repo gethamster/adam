@@ -15,7 +15,12 @@ include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process
 /// as well, since `adam::serve`/`adam::models::mock` read them there, not here.
-const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_POSTGRES_URL", "ADAM_MOCK_CAPTURE"];
+const FORWARDED_ENV: &[&str] = &[
+    "ADAM_STORE",
+    "ADAM_DB",
+    "ADAM_POSTGRES_URL",
+    "ADAM_MOCK_CAPTURE",
+];
 
 #[tokio::main]
 async fn main() {
@@ -38,8 +43,8 @@ async fn main() {
     options.json = json;
     options.eval_ids = eval_ids;
 
-    let mut spawn =
-        adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone()).cargo_package("hello-agent");
+    let mut spawn = adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone())
+        .cargo_package("hello-agent");
     spawn.env.push((
         "ADAM_MOCK_SCRIPT".to_string(),
         std::env::var("ADAM_MOCK_SCRIPT").unwrap_or_else(|_| {

@@ -49,7 +49,10 @@ async fn value_assertions(t: EvalContext) -> Result<(), EvalAbort> {
         turn.message.clone().unwrap_or_default().into(),
         includes(regex::Regex::new("(?i)sunny").unwrap().as_str().to_string()),
     );
-    t.check(parsed.clone(), equals(serde_json::json!({ "city": "Brooklyn" })));
+    t.check(
+        parsed.clone(),
+        equals(serde_json::json!({ "city": "Brooklyn" })),
+    );
     t.check(parsed, matches(typed::<Weather>()));
     t.check(
         turn.message.clone().unwrap_or_default().into(),
@@ -150,7 +153,11 @@ async fn events_satisfy_escape_hatch(t: EvalContext) -> Result<(), EvalAbort> {
         events.iter().any(|event| {
             event.event_type() == "message.completed"
                 && adam_evals::r#match::event_data(event)
-                    .and_then(|data| data.get("message").and_then(|m| m.as_str()).map(String::from))
+                    .and_then(|data| {
+                        data.get("message")
+                            .and_then(|m| m.as_str())
+                            .map(String::from)
+                    })
                     .is_some_and(|message| message.contains(marker))
         })
     });
@@ -164,7 +171,10 @@ async fn required_preconditions(t: EvalContext) -> Result<(), EvalAbort> {
     let session_ids: Vec<String> = vec!["s1".to_string()];
     t.require(
         serde_json::json!(session_ids.len()),
-        satisfies(|value| value.as_u64().is_some_and(|n| n > 0), "dispatch started a session"),
+        satisfies(
+            |value| value.as_u64().is_some_and(|n| n > 0),
+            "dispatch started a session",
+        ),
     )
     .await?;
     t.target().attach_session(&session_ids[0], None).await?;
@@ -177,8 +187,10 @@ async fn required_lookups(t: EvalContext) -> Result<(), EvalAbort> {
     let turn = t.send_text("Search for the answer.").await?;
     let _call = turn.require_tool_call("search", ToolCallMatchOptions::default())?;
     let session = t.session(Default::default()).await?;
-    let _request =
-        session.require_input_request(InputRequestMatchOptions { tool_name: Some("guarded".to_string()), ..Default::default() })?;
+    let _request = session.require_input_request(InputRequestMatchOptions {
+        tool_name: Some("guarded".to_string()),
+        ..Default::default()
+    })?;
     Ok(())
 }
 

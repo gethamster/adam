@@ -31,7 +31,12 @@ mod shared;
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process
 /// as well, since `adam::serve`/`adam::models::mock` read them there, not here.
-const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_POSTGRES_URL", "ADAM_MOCK_CAPTURE"];
+const FORWARDED_ENV: &[&str] = &[
+    "ADAM_STORE",
+    "ADAM_DB",
+    "ADAM_POSTGRES_URL",
+    "ADAM_MOCK_CAPTURE",
+];
 
 /// Fixed local port this fixture's server binds to, so its own tools/connections can reach it
 /// back over HTTP (see the module doc above).

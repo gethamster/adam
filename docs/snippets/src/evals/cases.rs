@@ -35,9 +35,7 @@ async fn draft_then_send(t: EvalContext) -> Result<(), EvalAbort> {
         draft.message.clone().unwrap_or_default().into(),
         includes("Best regards"),
     );
-    t.judge
-        .criteria("professional tone")
-        .at_least(0.6);
+    t.judge.criteria("professional tone").at_least(0.6);
 
     draft.session.send_text("Now send it.").await?;
     t.called_tool("send_email", Default::default());
@@ -51,8 +49,11 @@ async fn session_continuity(t: EvalContext) -> Result<(), EvalAbort> {
     let first = t.send_text("My favorite word is marigold.").await?;
 
     let second = first.session.send_text("What is my favorite word?").await?;
-    t.require(second.session_id.clone().into(), equals(first.session_id.clone().into()))
-        .await?;
+    t.require(
+        second.session_id.clone().into(),
+        equals(first.session_id.clone().into()),
+    )
+    .await?;
 
     t.succeeded();
     second.message_includes("marigold");
@@ -74,8 +75,11 @@ async fn session_continuity(t: EvalContext) -> Result<(), EvalAbort> {
 async fn prewarm(t: EvalContext) -> Result<(), EvalAbort> {
     let session = t.session(Default::default()).await?;
     let turn = session.send_text("Greet Alice briefly.").await?;
-    t.require(turn.session_id.clone().into(), equals(session.session_id().into()))
-        .await?;
+    t.require(
+        turn.session_id.clone().into(),
+        equals(session.session_id().into()),
+    )
+    .await?;
     turn.event(adam_evals::EventMatch::new("session.started").count(1));
     turn.event(adam_evals::EventMatch::new("turn.started").count(1));
     t.succeeded();

@@ -31,26 +31,29 @@ pub fn slack_channel_custom_route() -> SlackChannel {
 pub fn slack_channel_with_allowlist() -> SlackChannel {
     let allowed_conversations: Arc<HashSet<String>> =
         Arc::new(["C01234567", "D01234567"].map(str::to_string).into());
-    let allowed_users: Arc<HashSet<String>> =
-        Arc::new(["U01234567"].map(str::to_string).into());
+    let allowed_users: Arc<HashSet<String>> = Arc::new(["U01234567"].map(str::to_string).into());
 
     let conversations = allowed_conversations.clone();
     let users = allowed_users.clone();
-    let on_app_mention = Arc::new(move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
-        let conversations = conversations.clone();
-        let users = users.clone();
-        Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
-            as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-    });
+    let on_app_mention = Arc::new(
+        move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
+            let conversations = conversations.clone();
+            let users = users.clone();
+            Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        },
+    );
 
     let conversations = allowed_conversations.clone();
     let users = allowed_users.clone();
-    let on_direct_message = Arc::new(move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
-        let conversations = conversations.clone();
-        let users = users.clone();
-        Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
-            as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-    });
+    let on_direct_message = Arc::new(
+        move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
+            let conversations = conversations.clone();
+            let users = users.clone();
+            Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        },
+    );
 
     adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig {
         credentials: SlackChannelCredentials::default(),
@@ -66,7 +69,10 @@ fn gate(
     allowed_conversations: &HashSet<String>,
     allowed_users: &HashSet<String>,
 ) -> Result<Option<SlackMentionOutcome>, adam_channel_slack::BoxError> {
-    let user_id = message.author.as_ref().map(|author| author.user_id.as_str());
+    let user_id = message
+        .author
+        .as_ref()
+        .map(|author| author.user_id.as_str());
     let is_allowed_user = user_id.is_some_and(|id| allowed_users.contains(id));
     if !is_allowed_user || !allowed_conversations.contains(ctx.slack.channel_id()) {
         return Ok(None);
@@ -75,11 +81,13 @@ fn gate(
         thread: ctx.thread.clone(),
         slack: ctx.slack.clone(),
     };
-    Ok(default_slack_auth(message, &slack_ctx).map(|auth| SlackMentionOutcome {
-        auth: Some(auth),
-        context: Vec::new(),
-        title: None,
-    }))
+    Ok(
+        default_slack_auth(message, &slack_ctx).map(|auth| SlackMentionOutcome {
+            auth: Some(auth),
+            context: Vec::new(),
+            title: None,
+        }),
+    )
 }
 
 /// Loads earlier thread replies on every mention, but only what's new since this installed

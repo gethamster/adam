@@ -1,7 +1,9 @@
 //! Backing code for `docs/channels/mcp.md`.
 
 use adam_channel::compiled_channel::Channel;
-use adam_channel_auth::{OAuthResourceOptions, VerifyOidcConfig, local_dev, none, oauth_resource, oidc};
+use adam_channel_auth::{
+    OAuthResourceOptions, VerifyOidcConfig, local_dev, none, oauth_resource, oidc,
+};
 use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
 
 fn base_input(auth: adam_channel_auth::AuthList) -> McpChannelInput {

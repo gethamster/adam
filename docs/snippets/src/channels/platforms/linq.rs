@@ -21,7 +21,9 @@ pub async fn linq_channel_env_credentials() -> Channel {
     linq_channel(LinqChannelConfig {
         base_url: None,
         credentials: Some(LinqChannelCredentials {
-            api_key: std::env::var("LINQ_API_KEY").ok().map(LinqCredentialValue::from),
+            api_key: std::env::var("LINQ_API_KEY")
+                .ok()
+                .map(LinqCredentialValue::from),
             signing_secret: std::env::var("LINQ_WEBHOOK_SECRET")
                 .ok()
                 .map(LinqCredentialValue::from),

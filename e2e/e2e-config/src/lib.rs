@@ -20,6 +20,13 @@
 //! `mod workflow_bodies` (see that file's header comment); ordinary configuration code such as
 //! this crate, `xtask`, and `adam-evals::spawn` reads the process environment directly.
 
+// The lint itself is warn-by-default everywhere and `-D warnings` promotes it, so — exactly like
+// `xtask/src/main.rs` and `crates/adam-evals/src/spawn.rs` — this configuration crate carries the
+// crate-level allow the paragraph above describes. Without it, any dependent fixture linted from
+// a cold target directory (where this crate is not a cached, already-linted artifact) fails
+// `cargo clippy -p <fixture> -- -D warnings` on lines 47 and 55 below.
+#![allow(clippy::disallowed_methods)]
+
 use adam::{AgentModel, Experimental, ModelSelection, StaticModel, WorkflowConfig};
 
 /// Sentinel value for `ADAM_E2E_MODEL` that makes fixtures author a deterministic

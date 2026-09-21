@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use adam_memory::definitions::{MemoryDefinition, MemoryScopeDefinition, MemoryScopeValue, by_principal};
+use adam_memory::definitions::{
+    MemoryDefinition, MemoryScopeDefinition, MemoryScopeValue, by_principal,
+};
 use adam_memory::file::backend::{
     MemoryBackendError, MemoryBackendResult, MemoryDocument, MemoryDocumentBackend,
     MemoryDocumentConflictError, MemoryDocumentReadInput, MemoryDocumentWriteInput,

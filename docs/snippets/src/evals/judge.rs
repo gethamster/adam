@@ -12,7 +12,8 @@ adam::eval_config! {
 /// A criteria string becomes a boolean judge question, soft by default.
 #[adam::eval]
 async fn quantum_explanation(t: EvalContext) -> Result<(), EvalAbort> {
-    t.send_text("Explain quantum tunneling to a 10-year-old.").await?;
+    t.send_text("Explain quantum tunneling to a 10-year-old.")
+        .await?;
     t.succeeded();
     t.judge
         .criteria("The response uses no math beyond arithmetic.")
@@ -59,7 +60,9 @@ async fn grade_a_draft(t: EvalContext) -> Result<(), EvalAbort> {
 /// Grade a whole multi-turn conversation via the session transcript.
 #[adam::eval]
 async fn remembers_across_turns(t: EvalContext) -> Result<(), EvalAbort> {
-    let first = t.send_text("My favorite word is marigold. Remember it.").await?;
+    let first = t
+        .send_text("My favorite word is marigold. Remember it.")
+        .await?;
     first.session.send_text("What is my favorite word?").await?;
     t.judge
         .criteria_with(
@@ -128,7 +131,9 @@ async fn severity_examples(t: EvalContext) -> Result<(), EvalAbort> {
         .criteria("The response cites a source.")
         .label("citation")
         .at_least(0.8);
-    t.judge.criteria("The response cites a source.").gate(Some(0.9));
+    t.judge
+        .criteria("The response cites a source.")
+        .gate(Some(0.9));
     Ok(())
 }
 

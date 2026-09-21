@@ -81,7 +81,10 @@ mod tests {
     #[test]
     fn connections_build() {
         assert!(matches!(*linear_connection(), ConnectionDefinition::Mcp(_)));
-        assert!(matches!(*local_dev_connection(), ConnectionDefinition::Mcp(_)));
+        assert!(matches!(
+            *local_dev_connection(),
+            ConnectionDefinition::Mcp(_)
+        ));
         assert!(matches!(
             *linear_connection_with_approval(),
             ConnectionDefinition::Mcp(_)

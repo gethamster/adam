@@ -18,7 +18,12 @@ include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process
 /// as well, since `adam::serve`/`adam::models::mock` read them there, not here.
-const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_POSTGRES_URL", "ADAM_MOCK_CAPTURE"];
+const FORWARDED_ENV: &[&str] = &[
+    "ADAM_STORE",
+    "ADAM_DB",
+    "ADAM_POSTGRES_URL",
+    "ADAM_MOCK_CAPTURE",
+];
 
 #[tokio::main]
 async fn main() {
@@ -41,9 +46,8 @@ async fn main() {
     options.json = json;
     options.eval_ids = eval_ids;
 
-    let mut spawn =
-        adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone())
-            .cargo_package("agent-router-agent");
+    let mut spawn = adam_evals::spawn::SpawnTargetOptions::new(fixture_root.clone())
+        .cargo_package("agent-router-agent");
     // A locally spawned target is eve's `createDevelopmentServer` (`spawn.rs`'s own stated
     // counterpart): `serve --dev`, the same mode `hello/tests/http_session.rs` drives. Plain
     // `serve` is production mode, whose session routes answer the eval client's unauthenticated

@@ -9,7 +9,9 @@ use adam::{
     MemoryToolsContext, MemoryTurnCompletedContext, MemoryTurnStartedContext, ToolError,
     ToolExecuteFn, ToolOutcome,
 };
-use adam_memory::definitions::{MemoryDefinition, MemoryScopeDefinition, MemoryScopeValue, by_principal};
+use adam_memory::definitions::{
+    MemoryDefinition, MemoryScopeDefinition, MemoryScopeValue, by_principal,
+};
 use adam_protocol::{JsonValue, ModelMessage, UserMessageContent};
 
 /// Extracts plain text from a history message, when it has any (messages projected into a
@@ -109,7 +111,11 @@ impl MemoryProvider for NotesMemoryProvider {
         Box::pin(async move {
             for message in &context.operation.messages {
                 if let Some(text) = message_text(message) {
-                    notes.ingest(&context.operation.scope.key, &context.operation.operation_id, text);
+                    notes.ingest(
+                        &context.operation.scope.key,
+                        &context.operation.operation_id,
+                        text,
+                    );
                 }
             }
             Ok(())
@@ -130,10 +136,9 @@ impl MemoryProvider for NotesMemoryProvider {
                 let notes = Arc::clone(&execute_notes);
                 let key = execute_key.clone();
                 Box::pin(async move {
-                    let id = input
-                        .get("id")
-                        .and_then(JsonValue::as_str)
-                        .ok_or_else(|| ToolError::InvalidInput("expected a string \"id\"".into()))?;
+                    let id = input.get("id").and_then(JsonValue::as_str).ok_or_else(|| {
+                        ToolError::InvalidInput("expected a string \"id\"".into())
+                    })?;
                     notes.delete(&key, id);
                     Ok(ToolOutcome::Value(serde_json::json!({ "deleted": true })))
                 })

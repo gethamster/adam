@@ -1,6 +1,8 @@
 //! Backing code for `docs/channels/discord.md`.
 
-use adam_channel_discord::channel::{DiscordChannel, DiscordChannelConfig, DiscordChannelCredentials};
+use adam_channel_discord::channel::{
+    DiscordChannel, DiscordChannelConfig, DiscordChannelCredentials,
+};
 use adam_channel_discord::defaults::default_discord_auth;
 use adam_channel_discord::inbound::DiscordCommandInteraction;
 use adam_channel_discord::{discord_channel, discord_on_command};
@@ -17,12 +19,14 @@ pub fn discord_channel_with_on_command() -> DiscordChannel {
     discord_channel(DiscordChannelConfig {
         on_command: Some(discord_on_command(
             |_ctx, interaction: DiscordCommandInteraction| async move {
-                Ok(Some(adam_channel_discord::channel::DiscordCommandResultValue {
-                    auth: Some(default_discord_auth(&interaction)),
-                    ephemeral: None,
-                    context: None,
-                    title: None,
-                }))
+                Ok(Some(
+                    adam_channel_discord::channel::DiscordCommandResultValue {
+                        auth: Some(default_discord_auth(&interaction)),
+                        ephemeral: None,
+                        context: None,
+                        title: None,
+                    },
+                ))
             },
         )),
         ..Default::default()

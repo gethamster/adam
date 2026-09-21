@@ -10,12 +10,12 @@
 use std::collections::BTreeMap;
 
 use adam_channel::http::{ChannelRequest, Outcome};
+use adam_channel_auth::types::HmacAlgorithm;
 use adam_channel_auth::{
     AuthError, AuthErrorOptions, AuthFn, HttpBasicAuthOptions, HttpBasicCredentials,
     OAuthResourceOptions, VerifyJwtHmacConfig, extract_bearer_token, http_basic, jwt_hmac,
     local_dev, none, oauth_resource, route_auth, verify_jwt_hmac, with_auth_challenges,
 };
-use adam_channel_auth::types::HmacAlgorithm;
 use adam_protocol::SessionAuthContext;
 
 /// A custom `AuthFn` that resolves the caller from an application session cookie or header,
@@ -125,8 +125,13 @@ pub fn basic_auth() -> AuthFn {
 
 /// Declares OAuth protected-resource metadata on top of an existing auth policy
 /// (`oauthResource(...)` in eve).
-pub fn with_oauth_resource_metadata(auth: Vec<AuthFn>) -> Result<AuthFn, adam_channel_auth::BoxError> {
-    oauth_resource(auth, OAuthResourceOptions::issuer("https://auth.example.com"))
+pub fn with_oauth_resource_metadata(
+    auth: Vec<AuthFn>,
+) -> Result<AuthFn, adam_channel_auth::BoxError> {
+    oauth_resource(
+        auth,
+        OAuthResourceOptions::issuer("https://auth.example.com"),
+    )
 }
 
 /// Anonymous access, used as the explicit final entry when a route should accept unauthenticated
@@ -139,9 +144,9 @@ pub fn anonymous_auth() -> AuthFn {
 /// `eveChannel`). The predicate receives the *verified* route-auth principal of the forwarder
 /// itself, never the forwarded identity it is vouching for.
 pub fn trust_only_router_deployment() -> adam_channel::forwarded_principal::TrustedForwarders {
-    adam_channel::forwarded_principal::trusted_forwarders(|forwarder: SessionAuthContext| async move {
-        Ok(forwarder.principal_id == "router-deployment")
-    })
+    adam_channel::forwarded_principal::trusted_forwarders(
+        |forwarder: SessionAuthContext| async move { Ok(forwarder.principal_id == "router-deployment") },
+    )
 }
 
 /// Parses a CIDR/exact-IP allow list once and checks a caller IP against it (eve's

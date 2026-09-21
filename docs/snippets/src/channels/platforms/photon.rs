@@ -28,7 +28,10 @@ pub fn photon_channel_env_credentials() -> Channel {
                 as std::pin::Pin<
                     Box<
                         dyn std::future::Future<
-                                Output = Result<IMessageCredentials, adam_chat_adapter_imessage::BoxError>,
+                                Output = Result<
+                                    IMessageCredentials,
+                                    adam_chat_adapter_imessage::BoxError,
+                                >,
                             > + Send,
                     >,
                 >
@@ -60,7 +63,10 @@ pub fn photon_channel_with_on_message() -> Channel {
                 as std::pin::Pin<
                     Box<
                         dyn std::future::Future<
-                                Output = Result<IMessageCredentials, adam_chat_adapter_imessage::BoxError>,
+                                Output = Result<
+                                    IMessageCredentials,
+                                    adam_chat_adapter_imessage::BoxError,
+                                >,
                             > + Send,
                     >,
                 >
@@ -80,7 +86,11 @@ pub fn photon_channel_with_on_message() -> Channel {
                 })
             })
                 as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Option<adam_channel_photon::PhotonInboundResult>> + Send>,
+                    Box<
+                        dyn std::future::Future<
+                                Output = Option<adam_channel_photon::PhotonInboundResult>,
+                            > + Send,
+                    >,
                 >
         })),
         route: None,

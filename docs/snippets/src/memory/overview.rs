@@ -48,7 +48,10 @@ pub mod account_memory {
         if caller.principal_type != "user" {
             return None;
         }
-        Some(MemoryScopeValue::Many(vec![tenant_id, caller.principal_id.clone()]))
+        Some(MemoryScopeValue::Many(vec![
+            tenant_id,
+            caller.principal_id.clone(),
+        ]))
     }
 
     adam::memory!(MemoryDefinition {

@@ -82,15 +82,15 @@ pub mod deny_all_by_default {
 
 /// Opting a declared subagent into sharing its parent's live sandbox instead of owning one.
 pub mod inherit_parent_sandbox {
-    adam::sandbox!(adam_sandbox::define_inherited_sandbox(::std::sync::Arc::new(
-        |ctx: adam::SandboxParentDefinitionContext| {
+    adam::sandbox!(adam_sandbox::define_inherited_sandbox(
+        ::std::sync::Arc::new(|ctx: adam::SandboxParentDefinitionContext| {
             Box::pin(async move {
                 ctx.parent
                     .map(|reference| reference.sandbox)
                     .ok_or_else(|| "reviewer must run as a child".into())
             })
-        }
-    )));
+        })
+    ));
 }
 
 /// A per-domain credential-brokering allow-list: the header is injected at the firewall, so the

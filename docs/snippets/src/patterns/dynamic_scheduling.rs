@@ -154,7 +154,9 @@ impl ScheduleStore for InMemoryScheduleStore {
 
     async fn delete(&self, owner: &ScheduleOwner, id: &str) -> Result<bool, anyhow::Error> {
         let mut rows = self.rows.lock().expect("lock");
-        let owns = rows.get(id).is_some_and(|(row, _)| row.tenant_id == owner.tenant_id);
+        let owns = rows
+            .get(id)
+            .is_some_and(|(row, _)| row.tenant_id == owner.tenant_id);
         if owns {
             rows.remove(id);
         }
@@ -272,7 +274,9 @@ pub mod update_schedule_tool {
         ctx: &dyn ToolContext,
     ) -> Result<ScheduleRow, anyhow::Error> {
         let owner = require_schedule_owner(ctx)?;
-        schedule_store().update(&owner, &input.id, input.enabled).await
+        schedule_store()
+            .update(&owner, &input.id, input.enabled)
+            .await
     }
 }
 
@@ -408,7 +412,13 @@ mod tests {
         };
 
         let row = store
-            .create(&owner_a, "check inbox".into(), "C1".into(), "2026-01-01T00:00:00Z".into(), None)
+            .create(
+                &owner_a,
+                "check inbox".into(),
+                "C1".into(),
+                "2026-01-01T00:00:00Z".into(),
+                None,
+            )
             .await
             .unwrap();
 
@@ -427,7 +437,13 @@ mod tests {
             auth: user_ctx_with_tenant("tenant-a"),
         };
         store
-            .create(&owner, "p".into(), "C1".into(), "2026-01-01T00:00:00Z".into(), Some(5))
+            .create(
+                &owner,
+                "p".into(),
+                "C1".into(),
+                "2026-01-01T00:00:00Z".into(),
+                Some(5),
+            )
             .await
             .unwrap();
 

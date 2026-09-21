@@ -10,6 +10,11 @@
 //! This file is the canonical template every other `e2e/fixtures/<name>/evals/src/main.rs`
 //! copies verbatim, substituting only the two `hello`/`hello-agent` names.
 
+// `clippy.toml`'s `disallowed-methods` ban on raw `std::env::var` targets workflow bodies; this
+// is the eval runner's own process, which reads its configuration from the environment `xtask`
+// sets (the same exemption `adam-evals::spawn` and the other fixtures' runners carry).
+#![allow(clippy::disallowed_methods)]
+
 mod golden;
 
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));

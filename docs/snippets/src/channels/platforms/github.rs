@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use adam_channel_github::auth::GitHubChannelCredentials;
 use adam_channel_github::defaults::default_github_auth;
-use adam_channel_github::github_channel::{GitHubChannel, GitHubChannelConfig, GitHubInboundResult};
+use adam_channel_github::github_channel::{
+    GitHubChannel, GitHubChannelConfig, GitHubInboundResult,
+};
 
 /// `agent/channels/github.rs`: App id, private key, and webhook secret resolved from
 /// `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_WEBHOOK_SECRET` at request time, and
@@ -35,16 +37,18 @@ pub fn github_channel_explicit_credentials() -> GitHubChannel {
 /// Replaces the default invocation-token comment gate and opts in to `issues` / `pull_request`
 /// dispatch, mirroring eve's `onComment` / `onIssue` / `onPullRequest` example.
 pub fn github_channel_with_custom_hooks() -> GitHubChannel {
-    let on_comment = Arc::new(|ctx, comment: adam_channel_github::inbound_types::GitHubComment| {
-        Box::pin(async move {
-            let _ = &comment;
-            Ok(Some(GitHubInboundResult {
-                auth: Some(default_github_auth(&ctx)),
-                context: None,
-                title: None,
-            }))
-        }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-    });
+    let on_comment = Arc::new(
+        |ctx, comment: adam_channel_github::inbound_types::GitHubComment| {
+            Box::pin(async move {
+                let _ = &comment;
+                Ok(Some(GitHubInboundResult {
+                    auth: Some(default_github_auth(&ctx)),
+                    context: None,
+                    title: None,
+                }))
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        },
+    );
 
     adam_channel_github::github_channel::github_channel(GitHubChannelConfig {
         bot_name: Some("my-agent".into()),

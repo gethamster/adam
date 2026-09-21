@@ -1,0 +1,22 @@
+{
+  "agent-openapi-swagger": [
+    {
+      "whenUserMessageIncludes": "DYNAMIC_CONNECTION_E2E",
+      "toolCalls": [
+        {
+          "id": "dynamic-connection-search",
+          "name": "connection_search",
+          "input": { "connection": "dynamic-catalog", "keywords": "status", "limit": 10 }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "DYNAMIC_CONNECTION_E2E",
+      "text": "DYNAMIC_CONNECTION_FOUND"
+    },
+    {
+      "whenUserMessageIncludes": "DYNAMIC_MCP_CONNECTION_E2E",
+      "text": "DYNAMIC_MCP_CONNECTION_FOUND"
+    }
+  ]
+}

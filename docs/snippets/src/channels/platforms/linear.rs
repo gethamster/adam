@@ -32,21 +32,23 @@ pub fn linear_channel_explicit_credentials() -> LinearChannel {
 /// adding extra context, mirroring eve's `onAgentSession` example.
 pub fn linear_channel_restricted_to_ops_team() -> LinearChannel {
     adam_channel_linear::linear_channel::linear_channel(LinearChannelConfig {
-        on_agent_session: Some(std::sync::Arc::new(|_ctx, event: LinearAgentSessionEvent| {
-            Box::pin(async move {
-                if event.action != "created" && event.action != "prompted" {
-                    return Ok(None);
-                }
-                Ok(Some(LinearInboundDispatch {
-                    auth: Some(default_linear_auth(&event)),
-                    context: Some(vec![
-                        "Only make reversible changes unless the issue says otherwise."
-                            .to_string(),
-                    ]),
-                    title: None,
-                }))
-            }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-        })),
+        on_agent_session: Some(std::sync::Arc::new(
+            |_ctx, event: LinearAgentSessionEvent| {
+                Box::pin(async move {
+                    if event.action != "created" && event.action != "prompted" {
+                        return Ok(None);
+                    }
+                    Ok(Some(LinearInboundDispatch {
+                        auth: Some(default_linear_auth(&event)),
+                        context: Some(vec![
+                            "Only make reversible changes unless the issue says otherwise."
+                                .to_string(),
+                        ]),
+                        title: None,
+                    }))
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            },
+        )),
         ..Default::default()
     })
 }
