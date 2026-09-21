@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>adam-agent</title>
+    <link rel="stylesheet" href="/style-ac2697c6e54f9166.css" integrity="sha384-PBBPp+Sdq+bdA8siiYztgWtXk3aauBJc4xLpTDntGpaBa8g+1kafKbZ0OIBsfSqV"/>
+  <link rel="modulepreload" href="/adam-web-5a4d79c4632c3cd6.js" crossorigin="anonymous" integrity="sha384-HvMA9mIp6n6kr3H0avJDeQgw+7yoB9LDip1xLpsgqrudukAAR0QJS2i01AaKNRrk"><link rel="preload" href="/adam-web-5a4d79c4632c3cd6_bg.wasm" crossorigin="anonymous" integrity="sha384-0ygtf2xkl4ka82l6uEv5YuXldxArJuPTb9siedlv8CMgZ295VNhKAZoV2KG4xrzr" as="fetch" type="application/wasm"></head>
+  <body>
+    <!--
+      Static shell shown before the wasm bundle boots. `app::main` (via `#[wasm_bindgen(start)]`,
+      the one script trunk injects below) removes this element and mounts the reactive chat UI
+      in its place — see `tests/snapshot.rs`'s insta snapshot of this same markup.
+    -->
+    <div id="loading" role="status" aria-live="polite">Loading adam-agent…</div>
+  
+<script type="module">
+import init, * as bindings from '/adam-web-5a4d79c4632c3cd6.js';
+const wasm = await init({ module_or_path: '/adam-web-5a4d79c4632c3cd6_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script></body>
+</html>

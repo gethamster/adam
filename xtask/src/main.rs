@@ -465,6 +465,10 @@ fn world_process_env(
 }
 
 /// Runs one fixture's evals package once, for one world, returning its `--json` summary.
+/// Runs one fixture's evals package once, for one world. Returns `(status, stdout, stderr)` —
+/// callers must print `stderr` on failure themselves; a bare cargo/build error (missing
+/// Cargo.toml, a compile error) only ever appears there, never in the `--json` summary on
+/// stdout.
 fn run_fixture_evals(
     cargo: &str,
     evals_package: &str,
@@ -472,7 +476,7 @@ fn run_fixture_evals(
     scratch_dir: &std::path::Path,
     fixture_dir: &str,
     extra: &[String],
-) -> Result<(std::process::ExitStatus, String)> {
+) -> Result<(std::process::ExitStatus, String, String)> {
     let mut command = std::process::Command::new(cargo);
     command
         .arg("run")
@@ -491,6 +495,7 @@ fn run_fixture_evals(
     Ok((
         output.status,
         String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
 }
 
@@ -549,7 +554,7 @@ fn e2e(extra: &[String]) -> Result<()> {
                     "xtask e2e: cargo run -p {evals_package} -- --json  (world={}, model={model})",
                     world.name
                 );
-                let (status, stdout) = run_fixture_evals(
+                let (status, stdout, stderr) = run_fixture_evals(
                     &cargo,
                     evals_package,
                     world,
@@ -559,6 +564,9 @@ fn e2e(extra: &[String]) -> Result<()> {
                 )?;
                 print_json_summary(&stdout);
                 if !status.success() {
+                    if !stderr.trim().is_empty() {
+                        eprintln!("{stderr}");
+                    }
                     bail!(
                         "e2e evals `{evals_package}` failed (world={}, model={model})",
                         world.name
@@ -654,7 +662,7 @@ fn conformance(extra: &[String]) -> Result<()> {
         };
         any_evals = true;
         for world in &worlds {
-            let (status, stdout) = run_fixture_evals(
+            let (status, stdout, stderr) = run_fixture_evals(
                 &cargo,
                 evals_package,
                 world,
@@ -666,6 +674,9 @@ fn conformance(extra: &[String]) -> Result<()> {
                 .lines()
                 .find(|line| line.trim_start().starts_with('{'));
             let Some(line) = line else {
+                if !stderr.trim().is_empty() {
+                    eprintln!("-- {evals_package} ({}) stderr:\n{stderr}", world.name);
+                }
                 rows.push((
                     fixture.dir.clone(),
                     "(crashed before reporting)".to_string(),

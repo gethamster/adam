@@ -3,3 +3,11 @@ xtask = "run --quiet --package xtask --"
 
 [build]
 # No fast linker on this machine yet; `adam init` may add mold/lld when present.
+
+[target.wasm32-unknown-unknown]
+# `getrandom` 0.3 (pulled in transitively — `ulid`, `uuid`, etc.) refuses to pick a wasm32 RNG
+# backend without this: https://docs.rs/getrandom/latest/getrandom/#webassembly-support. adam-web
+# is the crate that actually builds for this target; adam-client's `wasm` feature is additive
+# and native behavior of every other crate is unaffected by a rustflag that only applies when
+# `--target wasm32-unknown-unknown` is passed.
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]
