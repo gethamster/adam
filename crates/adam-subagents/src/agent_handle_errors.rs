@@ -29,6 +29,10 @@ pub const REMOTE_AGENT_FAILED: &str = "REMOTE_AGENT_FAILED";
 /// Error code a child session reports back when the whole session failed.
 pub const SESSION_FAILED: &str = "SESSION_FAILED";
 
+/// Error code for an `agent-invoke` request from a workflow tool run that no longer owns the
+/// invocation it addresses (the recorded blocking run moved on before the request landed).
+pub const AGENT_INVOCATION_NOT_ADMITTED: &str = "AGENT_INVOCATION_NOT_ADMITTED";
+
 /// Describes the owner blocking a continuation without exposing workflow run ids.
 pub fn format_agent_busy_message(
     agent_id: &str,
