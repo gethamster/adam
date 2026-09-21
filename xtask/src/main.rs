@@ -8,10 +8,11 @@
 //! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
 //! - `ci`: run the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, locally and
 //!   in the same order (decision 14's "Static gates"), so a contributor can reproduce a CI
-//!   failure without pushing. The workflow's Postgres service job and the nightly real-model eval
-//!   job are not reproduced here (they need a running Postgres / live model credentials); the
-//!   Postgres step runs locally too when `ADAM_TEST_POSTGRES_URL` is already set in the
-//!   environment.
+//!   failure without pushing. The workflow's Postgres service job and
+//!   `.github/workflows/nightly-evals.yml`'s Postgres-world/real-model jobs are not reproduced
+//!   here (they need a running Postgres / live model credentials); the Postgres step runs locally
+//!   too when `ADAM_TEST_POSTGRES_URL` is already set in the environment, and `cargo run -p xtask
+//!   -- e2e --world postgres` reproduces the nightly Postgres-world fixture run directly.
 
 // Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
 // workflow bodies, which this is not.
