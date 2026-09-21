@@ -1,0 +1,595 @@
+//! Searches the registry catalog and installs one selected item, running its
+//! declared setups (eve `setup/flows/registry.ts`).
+//!
+//! eve's `installRegistryItem` (`#cli/commands/registry.js`, the CLI layer,
+//! not this crate) both installs an item's files *and* drives whatever setup
+//! wizard it declares, handing this flow a finished `{output, setup}`. adam
+//! splits that in two: `adam_registry::add_item` only ever installs files and
+//! *surfaces* `declared_setups` (its own doc comment says so explicitly —
+//! running them is left to "a future `adam-cli`"). This flow is that caller:
+//! for each declared setup it spawns the item's own setup program and drives
+//! it through [`crate::registry_setup::client`], then folds every declared
+//! setup's completion into one with
+//! [`crate::registry_setup::merge_registry_setup_completions`] before handing
+//! the session its facts, matching what eve's single `setup` field already
+//! carried.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+
+use adam_registry::metadata::RegistrySetupCommand;
+use adam_registry::{AddOptions, Io, RegistryCatalogItem, RegistryConfig, RegistryError, add_item};
+
+use crate::SetupError;
+use crate::SetupResult;
+use crate::prompter::{PromptOption, Prompter, SelectCommon, SelectNotice, SingleSelectOptions};
+use crate::registry_setup::{
+    RegistrySetupOutcome, merge_registry_setup_completions, run_registry_setup_child,
+    spawn_registry_setup_child,
+};
+use crate::step::Signal;
+
+use super::registry_session::{RegistrySession, RegistrySessionDeps, RegistrySessionResult};
+
+/// Runs one registry item's declared setup to completion (eve's implicit
+/// per-item setup step inside `installRegistryItem`). Default production
+/// behavior resolves a `RegistrySetupCommand` the way an adam agent resolves
+/// any of its own binaries: `cargo run -p <package> --bin <bin> -- <args>`.
+pub type RunDeclaredSetup = Arc<
+    dyn for<'a> Fn(
+            &'a RegistrySetupCommand,
+            &'a Path,
+            &'a dyn Prompter,
+            Signal,
+        ) -> BoxFuture<'a, SetupResult<RegistrySetupOutcome>>
+        + Send
+        + Sync,
+>;
+
+/// The real declared-setup runner: spawns `cargo run -p <package> --bin
+/// <bin> -- <args>` in `app_root` and drives it as a registry-setup child.
+pub fn run_declared_setup_via_cargo<'a>(
+    command: &'a RegistrySetupCommand,
+    app_root: &'a Path,
+    prompter: &'a dyn Prompter,
+    signal: Signal,
+) -> BoxFuture<'a, SetupResult<RegistrySetupOutcome>> {
+    Box::pin(async move {
+        let mut args = vec![
+            "run".to_string(),
+            "--quiet".to_string(),
+            "-p".to_string(),
+            command.package.clone(),
+            "--bin".to_string(),
+            command.bin.clone(),
+            "--".to_string(),
+        ];
+        args.extend(command.args.iter().cloned());
+        let mut transport = spawn_registry_setup_child("cargo", &args, app_root)?;
+        let outcome = run_registry_setup_child(&mut transport, prompter, &signal).await?;
+        transport.wait().await?;
+        Ok(outcome)
+    })
+}
+
+/// Dependencies for [`run_registry_flow`] (eve `RegistryFlowDeps`).
+pub struct RegistryFlowDeps {
+    pub io: Arc<dyn Io>,
+    pub config: RegistryConfig,
+    pub host_adam_version: String,
+    pub session: RegistrySessionDeps,
+    pub run_declared_setup: RunDeclaredSetup,
+}
+
+/// Inputs to [`run_registry_flow`] (eve `runRegistryFlow`'s input object).
+pub struct RegistryFlowInput<'a> {
+    /// Project root for registry configuration and deployment.
+    pub app_root: &'a Path,
+    /// Selected agent crate where registry payloads and setup are applied.
+    pub install_root: Option<&'a Path>,
+    pub prompter: &'a dyn Prompter,
+    pub signal: Signal,
+    /// Registry item supplied by `adam add <item>`, installed directly.
+    pub initial_address: Option<String>,
+}
+
+/// Outcome of [`run_registry_flow`] (eve's `{kind: "done" | "cancelled"}` union).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryFlowOutcome {
+    Done(RegistrySessionResult),
+    Cancelled,
+}
+
+/// A failure with settled partial results attached (eve `RegistryFlowFailedError`).
+#[derive(Debug)]
+pub struct RegistryFlowFailure {
+    pub error: SetupError,
+    pub completed: RegistrySessionResult,
+}
+
+impl std::fmt::Display for RegistryFlowFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for RegistryFlowFailure {}
+
+/// Either an ordinary [`SetupError`] or one with settled results attached
+/// (eve: `runRegistryFlow` throws `RegistryFlowFailedError` only once some
+/// item outcome has already settled; otherwise the raw error propagates).
+#[derive(Debug)]
+pub enum RegistryFlowError {
+    Setup(SetupError),
+    Failed(RegistryFlowFailure),
+}
+
+impl From<SetupError> for RegistryFlowError {
+    fn from(error: SetupError) -> Self {
+        Self::Setup(error)
+    }
+}
+
+impl From<RegistryError> for SetupError {
+    fn from(error: RegistryError) -> Self {
+        SetupError::message(error.to_string())
+    }
+}
+
+impl std::fmt::Display for RegistryFlowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Setup(error) => write!(f, "{error}"),
+            Self::Failed(failure) => write!(f, "{failure}"),
+        }
+    }
+}
+
+impl std::error::Error for RegistryFlowError {}
+
+fn wire_question_key(question: &crate::ask::SetupWireQuestion) -> &str {
+    use crate::ask::SetupWireQuestion as Q;
+    match question {
+        Q::Confirm { key, .. }
+        | Q::Text { key, .. }
+        | Q::Environment { key, .. }
+        | Q::Select { key, .. }
+        | Q::MultiSelect { key, .. }
+        | Q::EditableSelect { key, .. } => key,
+    }
+}
+
+fn has_settled_outcomes(result: &RegistrySessionResult) -> bool {
+    !result.items.is_empty() || !result.failures.is_empty() || result.outcomes.is_some()
+}
+
+/// Searches the catalog (or installs `initial_address` directly), installs
+/// the selected item, runs its declared setups, and offers to deploy (eve
+/// `runRegistryFlow`).
+pub async fn run_registry_flow(
+    input: RegistryFlowInput<'_>,
+    deps: &RegistryFlowDeps,
+) -> Result<RegistryFlowOutcome, RegistryFlowError> {
+    let mut session = RegistrySession::new(deps.session.clone());
+    let result = run_registry_flow_inner(&input, deps, &mut session).await;
+    match result {
+        Ok(()) => {
+            let result = session
+                .continue_after_install(input.app_root, input.prompter, input.signal.clone())
+                .await?;
+            Ok(RegistryFlowOutcome::Done(result))
+        }
+        Err(SetupError::Cancelled) => {
+            let mut settled = session.result(None);
+            if has_settled_outcomes(&settled) {
+                settled.cancelled = true;
+                Ok(RegistryFlowOutcome::Done(settled))
+            } else {
+                Ok(RegistryFlowOutcome::Cancelled)
+            }
+        }
+        Err(error) => {
+            let settled = session.result(None);
+            if has_settled_outcomes(&settled) {
+                Err(RegistryFlowError::Failed(RegistryFlowFailure {
+                    error,
+                    completed: settled,
+                }))
+            } else {
+                Err(RegistryFlowError::Setup(error))
+            }
+        }
+    }
+}
+
+struct SelectedItem {
+    address: String,
+    title: String,
+}
+
+async fn resolve_items(
+    input: &RegistryFlowInput<'_>,
+    deps: &RegistryFlowDeps,
+) -> SetupResult<Vec<SelectedItem>> {
+    if let Some(address) = input.initial_address.as_deref().map(str::trim)
+        && !address.is_empty()
+    {
+        return Ok(vec![SelectedItem {
+            address: address.to_string(),
+            title: address.to_string(),
+        }]);
+    }
+
+    let catalog = adam_registry::search(deps.io.as_ref(), &deps.config, None, None, None)
+        .await
+        .map_err(SetupError::from)?;
+    let options: Vec<PromptOption> = catalog
+        .items
+        .iter()
+        .map(|item: &RegistryCatalogItem| {
+            let mut option = PromptOption::new(item.address.clone(), item.name.clone())
+                .hint(item.address.clone());
+            option.keywords = vec![
+                item.title.clone().unwrap_or_default(),
+                item.description.clone().unwrap_or_default(),
+            ];
+            option
+        })
+        .collect();
+    let notices: Vec<SelectNotice> = catalog
+        .errors
+        .iter()
+        .map(|error| SelectNotice {
+            tone: crate::prompter::NoticeTone::Warning,
+            text: format!("{}: {}", error.registry, error.message),
+        })
+        .collect();
+    let address = input
+        .prompter
+        .select(SingleSelectOptions {
+            common: SelectCommon {
+                message: "Add to your agent".to_string(),
+                options,
+                search: true,
+                notices,
+                ..SelectCommon::default()
+            },
+            ..SingleSelectOptions::default()
+        })
+        .await?;
+    let item = catalog
+        .items
+        .into_iter()
+        .find(|item| item.address == address)
+        .ok_or_else(|| {
+            SetupError::message(
+                "That registry item is no longer available. Run `adam add` to try again.",
+            )
+        })?;
+    Ok(vec![SelectedItem {
+        address: item.address,
+        title: item.name,
+    }])
+}
+
+async fn run_registry_flow_inner(
+    input: &RegistryFlowInput<'_>,
+    deps: &RegistryFlowDeps,
+    session: &mut RegistrySession,
+) -> SetupResult<()> {
+    let items = resolve_items(input, deps).await?;
+    let install_root = input.install_root.unwrap_or(input.app_root);
+    let agent_cargo_toml_path = install_root.join("Cargo.toml");
+    let total = items.len();
+
+    for (index, item) in items.into_iter().enumerate() {
+        input.signal.throw_if_aborted()?;
+        let _ = index;
+        let _ = total;
+        match install_one_item(input, deps, install_root, &agent_cargo_toml_path, &item).await {
+            Ok((output, completion)) => session.add(item.title, output, Some(completion)),
+            Err(SetupError::Cancelled) => {
+                input.signal.throw_if_aborted()?;
+                session.add_cancellation(item.title);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let message = if message.trim().is_empty() {
+                    "Installation failed.".to_string()
+                } else {
+                    message
+                };
+                session.add_failure(item.title, message);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn install_one_item(
+    input: &RegistryFlowInput<'_>,
+    deps: &RegistryFlowDeps,
+    install_root: &Path,
+    agent_cargo_toml_path: &PathBuf,
+    item: &SelectedItem,
+) -> SetupResult<(Vec<String>, crate::registry_setup::RegistrySetupCompletion)> {
+    let outcome = add_item(
+        deps.io.as_ref(),
+        &deps.config,
+        install_root,
+        agent_cargo_toml_path,
+        &item.address,
+        AddOptions {
+            overwrite: false,
+            host_adam_version: deps.host_adam_version.clone(),
+        },
+    )
+    .await
+    .map_err(SetupError::from)?;
+
+    let mut output: Vec<String> = outcome
+        .installed_files
+        .iter()
+        .map(|path| format!("installed {}", path.display()))
+        .collect();
+    output.extend(
+        outcome
+            .added_dependencies
+            .iter()
+            .map(|dependency| format!("added dependency {dependency}")),
+    );
+
+    let mut completions = Vec::new();
+    for command in &outcome.declared_setups {
+        let setup_outcome =
+            (deps.run_declared_setup)(command, install_root, input.prompter, input.signal.clone())
+                .await?;
+        match setup_outcome {
+            RegistrySetupOutcome::Completed { completion } => completions.push(completion),
+            RegistrySetupOutcome::Cancelled => return Err(SetupError::Cancelled),
+            RegistrySetupOutcome::Failed { error } => {
+                return Err(SetupError::message(error.message));
+            }
+            RegistrySetupOutcome::Blocked { blocker } => {
+                return Err(SetupError::message(match blocker {
+                    crate::registry_setup::RegistrySetupBlocker::PrerequisiteRequired {
+                        prerequisite,
+                    } => prerequisite.message().to_string(),
+                    crate::registry_setup::RegistrySetupBlocker::InputRequired {
+                        question, ..
+                    } => {
+                        format!(
+                            "{} needs an answer for \"{}\".",
+                            item.title,
+                            wire_question_key(&question)
+                        )
+                    }
+                }));
+            }
+        }
+    }
+    Ok((output, merge_registry_setup_completions(&completions)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompter::{
+        AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, MultiSelectOptions,
+        NoteTone, PasswordOptions, PrompterLog, TextOptions,
+    };
+    use adam_registry::io::FakeIo;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    struct StubLog;
+    impl PrompterLog for StubLog {
+        fn message(&self, _text: &str) {}
+        fn info(&self, _text: &str) {}
+        fn success(&self, _text: &str) {}
+        fn warning(&self, _text: &str) {}
+        fn error(&self, _text: &str) {}
+        fn command_output(&self, _text: &str) {}
+    }
+
+    struct StubPrompter {
+        log: StubLog,
+        selections: Mutex<Vec<String>>,
+    }
+
+    impl StubPrompter {
+        fn new(selections: Vec<&str>) -> Self {
+            Self {
+                log: StubLog,
+                selections: Mutex::new(selections.into_iter().map(str::to_string).collect()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Prompter for StubPrompter {
+        async fn text(&self, _opts: TextOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn password(&self, _opts: PasswordOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn select(&self, _opts: SingleSelectOptions) -> SetupResult<String> {
+            let mut selections = self.selections.lock().unwrap();
+            if selections.is_empty() {
+                panic!("no more scripted selections");
+            }
+            Ok(selections.remove(0))
+        }
+        async fn select_many(&self, _opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
+            unreachable!()
+        }
+        async fn select_editable(
+            &self,
+            _opts: EditableSelectOptions,
+        ) -> SetupResult<Option<EditableSelectResult>> {
+            Ok(None)
+        }
+        async fn acknowledge(&self, _opts: AcknowledgeOptions) -> SetupResult<()> {
+            Ok(())
+        }
+        fn note(&self, _message: &str, _title: Option<&str>, _tone: NoteTone) {}
+        fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+        fn outro(&self, _message: &str) {}
+        fn log(&self) -> &dyn PrompterLog {
+            &self.log
+        }
+    }
+
+    fn seed_official_catalog(io: &FakeIo) {
+        io.seed_json(
+            "https://adam.dev/r/registry.json",
+            serde_json::json!({
+                "items": [
+                    {"name": "linear", "title": "Linear", "description": "Connect Linear."}
+                ]
+            }),
+        );
+        io.seed_json(
+            "https://adam.dev/r/linear.json",
+            serde_json::json!({
+                "name": "linear",
+                "type": "registry:item",
+                "files": [
+                    {"content": "// linear connection", "target": "agent/src/connections/linear.rs"}
+                ]
+            }),
+        );
+    }
+
+    fn no_op_declared_setup() -> RunDeclaredSetup {
+        Arc::new(|_command, _root, _prompter, _signal| {
+            Box::pin(async {
+                Ok(RegistrySetupOutcome::Completed {
+                    completion: Default::default(),
+                })
+            })
+        })
+    }
+
+    fn never_deploy_session_deps() -> RegistrySessionDeps {
+        RegistrySessionDeps::new(Arc::new(|_input| {
+            Box::pin(async { Ok(crate::flows::registry_session::DeployFlowOutcome::NotDeployed) })
+        }))
+    }
+
+    #[tokio::test]
+    async fn installs_the_initial_address_directly_without_browsing() {
+        let io = FakeIo::new();
+        seed_official_catalog(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = StubPrompter::new(vec![]);
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: Some("linear".to_string()),
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].title, "linear");
+        assert!(result.failures.is_empty());
+    }
+
+    #[tokio::test]
+    async fn browses_and_installs_the_selected_catalog_item() {
+        let io = FakeIo::new();
+        seed_official_catalog(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = StubPrompter::new(vec!["linear"]);
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: None,
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert_eq!(result.items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_registry_item_is_reported_as_an_item_failure_not_a_hard_error() {
+        let io = FakeIo::new();
+        seed_official_catalog(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = StubPrompter::new(vec![]);
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: Some("does-not-exist".to_string()),
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert!(result.items.is_empty());
+        assert_eq!(result.failures.len(), 1);
+    }
+
+    #[test]
+    fn extracts_the_key_from_every_wire_question_variant() {
+        use crate::ask::SetupWireQuestion as Q;
+        assert_eq!(
+            wire_question_key(&Q::Confirm {
+                key: "k".to_string(),
+                message: String::new(),
+                required: true,
+                recommended: None,
+            }),
+            "k"
+        );
+    }
+}

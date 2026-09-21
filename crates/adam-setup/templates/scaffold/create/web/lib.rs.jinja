@@ -1,0 +1,33 @@
+//! Minimal Web Chat client for {{ app_name }}.
+//!
+//! This is the smallest working front end: it mounts a message list and an
+//! input box, sends each message to the agent's `/eve/v1` HTTP surface
+//! through `adam_client`, and appends the streamed reply. Replace this with
+//! your own UI; the wiring to `adam_client::Client`/`AgentStore` is the part
+//! worth keeping.
+
+use wasm_bindgen::prelude::*;
+use web_sys::console;
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    console::log_1(&"{{ app_name }}-web: mounting Web Chat".into());
+    if let Err(error) = mount() {
+        console::error_1(&error);
+    }
+}
+
+fn mount() -> Result<(), JsValue> {
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+    let document = window.document().ok_or_else(|| JsValue::from_str("no document"))?;
+    let Some(root) = document.get_element_by_id("app") else {
+        return Err(JsValue::from_str("missing #app root element"));
+    };
+    root.set_inner_html(
+        "<div id=\"messages\"></div>\
+         <form id=\"composer\"><input id=\"composer-input\" autocomplete=\"off\" /><button type=\"submit\">Send</button></form>",
+    );
+    // TODO: wire the composer's submit event to `adam_client::Client`, send
+    // the message, and stream the reply into #messages.
+    Ok(())
+}

@@ -1,0 +1,302 @@
+---
+title: "Agents"
+description: "Configure an adam agent's model, reasoning effort, compaction, limits, and runtime behavior in agent.rs."
+---
+
+An adam app has one root agent assembled from the files under `agent/`. Its optional `agent.rs` calls the `adam::agent!` macro when you need to configure the model or other runtime behavior. Declared [subagents](./subagents) have their own `agent.rs` and capabilities; this page covers the configuration shared by root agents and subagents.
+
+## Set the model
+
+A typical config selects a model:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-sonnet-5",
+}
+```
+
+For a static AI Gateway model ID, you can make the same source change from the
+project root with `adam set --model anthropic/claude-sonnet-5`.
+
+The root `agent.rs` can be omitted when no runtime config is needed. adam then selects a default agent configured with `openai/gpt-5.6-luna-fast`; authoring the file replaces that source. When `agent.rs` is present, `model` is required — it is the only required key.
+
+**No `name` key, ever.** Every definition macro (`agent!`, `#[tool]`, `skill!`, `schedule!`, and the rest) derives identity from the file path. Writing `name: "..."` inside any of them is a hard compile error: `"{what} definitions have no \`name\`; identity is derived from the file path"` (enforced in `adam-macros/src/config.rs`).
+
+`model` accepts a gateway model id string, which routes through the model gateway/catalog. To call a provider directly, pass one of the model helper expressions from `adam::models`:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: adam::models::anthropic::default(), // claude-sonnet-5
+}
+```
+
+`adam::models::anthropic(id)` takes an optional native provider model ID (`adam::models::anthropic::default()` uses `claude-sonnet-5`) and uses `ANTHROPIC_API_KEY`. `adam::models::openai(id)` defaults to `gpt-5.6-luna-fast` on the Responses API and uses `OPENAI_API_KEY`. `adam::models::chatgpt(id)` bills to a local ChatGPT login instead of an API key (dev-only; cannot run in a deployment). `adam::models::gateway(base_url, model, api_key_env)` targets any OpenAI-compatible gateway by URL. `adam::models::ollama(model)` targets a local Ollama daemon. `adam::models::mock(name)` resolves through the process-local mock registry (see [`e2e/fixtures/hello`](https://github.com/andrewsomervell/adam) for a worked example) and is the deterministic seam used in tests; because a mock instance has no gateway catalog entry, pair it with an explicit `model_context_window_tokens`:
+
+```rust title="agent/agent.rs — e2e/fixtures/hello"
+adam::agent! {
+    description: "Greets, and echoes text through its one tool.",
+    model: adam::models::mock("hello"),
+    // A mock instance is not in the gateway catalog, so its context window is authored.
+    model_context_window_tokens: 200_000,
+    limits: { session_timeout_ms: 3_600_000 },
+}
+```
+
+Model use is subject to the terms, data-processing commitments, retention behavior, and available controls of the selected provider and routing path. Review the provider's terms when you configure a direct model.
+
+For every OpenAI or Anthropic model call, adam fills the provider's end-user
+safety identifier from the active turn's auth principal when you have not configured it yourself. For OpenAI, the option is
+`providerOptions.openai.safetyIdentifier`; for Anthropic, it is
+`providerOptions.anthropic.metadata.userId`. The default value is a SHA-256
+fingerprint of the principal's authenticator, issuer, type, id, and subject;
+adam does not send the raw principal fields or attributes. The fingerprint
+follows the current caller when a later turn changes users. An authored value
+at either provider path takes precedence and is forwarded unchanged. When
+there is no current principal, adam does not add an identifier. The same rules apply
+to compaction calls.
+
+### Choose the model dynamically
+
+`model` also accepts a `dynamic!(model { .. })` resolver. Each matching handler must
+return the concrete model for its scope; a dynamic model has no compiled
+default.
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    description: "Escalates to a stronger model for enterprise-plan callers.",
+    model: adam::dynamic!(model {
+        "session.started": |_event, ctx: adam::DynamicResolveContext| async move {
+            let is_enterprise = ctx
+                .session
+                .auth
+                .initiator
+                .as_ref()
+                .and_then(|initiator| initiator.attributes.get("plan"))
+                == Some(&adam_protocol::AuthAttributeValue::One("enterprise".to_string()));
+            let id = if is_enterprise {
+                "anthropic/claude-opus-4.8"
+            } else {
+                "anthropic/claude-sonnet-5"
+            };
+            Ok::<_, anyhow::Error>(adam::ModelSelection::from(adam::StaticModel::from(id)))
+        },
+    }),
+}
+```
+
+Handlers receive the shared dynamic resolver context and return a `ModelSelection` (a gateway model id, a direct-provider `StaticModel`, or the full selection struct below). Returning an error fails the turn.
+
+- **Scopes.** `session.started` (once per session), `turn.started` (once per
+  turn), `step.started` (every model step). Precedence: step > turn >
+  session. Prefer `session.started`: prompt caches are per model, so every
+  switch re-ingests the conversation at uncached prices. If no active
+  selection exists before model-dependent work begins, the turn fails.
+- **Failures stop the turn.** A resolver that errors, or returns an invalid selection, fails before the provider call. A selected
+  model without valid credentials fails at request time.
+- **Selection struct.** `ModelSelection { model, reasoning, model_context_window_tokens, model_options }`.
+  When `model_context_window_tokens` is omitted, adam resolves it from the
+  model catalog and caches successful metadata in durable session state for
+  24 hours. Set it explicitly for an unlisted or custom model.
+
+The `session.started` runtime identity does not include a model id for a
+dynamic agent. Each public `step.started` event reports the concrete model id
+selected for that model call.
+
+## Reasoning effort
+
+Set `reasoning` to control the model's reasoning effort through a
+provider-agnostic option:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "openai/gpt-5.5",
+    reasoning: "high",
+}
+```
+
+Supported values are `"provider-default"`, `"none"`, `"minimal"`, `"low"`,
+`"medium"`, `"high"`, and `"xhigh"`. The selected model and provider determine
+which levels are available and how they map to provider-native settings. Use
+provider-specific model options when you need provider-specific reasoning controls.
+A dynamic model selection can return `reasoning` alongside `model` to override
+the agent-level setting for that selection. Omitting it inherits the agent setting;
+`"provider-default"` explicitly uses the provider's default.
+
+Run `adam set --reasoning high` to update this field from the command line.
+
+## Compaction
+
+Compaction summarizes older turns as you approach the context window. It's on by default, so you only tune when it kicks in. adam adds the estimated fixed checkpoint-prompt envelope to the trigger count, so compaction starts sooner than the conversation-only estimate. Lower `threshold_percent` to compact sooner:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-opus-4.8",
+    compaction: {
+        threshold_percent: 0.75, // default 0.9
+    },
+}
+```
+
+`compaction` also accepts `model` (a separate model used only for generating compaction summaries) and `model_context_window_tokens`.
+
+## Runtime limits
+
+Use `limits` for framework-owned runtime caps. Session usage limits stop the
+current durable session from starting another model call after accumulated
+provider-reported tokens or model token cost reaches a configured limit:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-opus-4.8",
+    limits: {
+        max_input_tokens_per_session: 200_000,
+        max_output_tokens_per_session: 20_000,
+        max_token_cost_usd_per_session: 1.5,
+        session_timeout_ms: 7 * 24 * 60 * 60 * 1_000,
+    },
+}
+```
+
+`session_timeout_ms` sets the lifetime for every session, including delegated
+sessions. It defaults to 30 days and starts at creation. Each successful
+deployment handoff or legacy-session import restarts the original configured
+duration. Process restarts, ordinary messages, and failed or skipped handoffs
+keep the existing deadline. At the deadline, adam lets an active turn settle,
+then emits `session.completed` and releases every continuation address; the next
+qualifying channel message starts fresh. Set it to `false` to disable the
+timeout. Expiration does not delete stored session data.
+
+Input tokens, output tokens, and model token cost are checked independently.
+The model call that crosses a limit is allowed to finish because exact usage
+arrives after the call completes. Before the next model call, adam pauses the
+session and sends a deterministic continuation prompt with two options:
+**Approve** grants a fresh window of each configured size, and **Stop**
+cancels the in-flight turn through the standard cancellation path
+(`turn.cancelled` → `session.waiting`) — a user decision, not an error. The session stays resumable; because it is
+still over budget, the next message re-raises the prompt. Declining a
+delegated child's prompt cancels the root turn, which cascades to the whole
+delegation tree — the delegating parent never receives an error result it
+could retry against a fresh quota share. A reply that answers neither option
+is queued while the existing prompt stays pending; adam does not raise another
+copy. The reply is processed once the budget is granted.
+
+Sessions that cannot reach a human — task-mode runs such as schedules and
+delegated runs without input proxying — skip the prompt and fail the next model
+call with `SESSION_TOKEN_LIMIT_REACHED` for token budgets or
+`SESSION_TOKEN_COST_LIMIT_REACHED` for model token cost. A delegated task with
+no inherited quota also fails instead of raising a continuation prompt that
+could only grant another zero-value window.
+
+When `max_input_tokens_per_session` is omitted, root sessions apply a default
+input budget of `40_000_000` provider-reported input tokens.
+`max_output_tokens_per_session` and `max_token_cost_usd_per_session` are unset by
+default. `max_token_cost_usd_per_session` is a US-dollar limit on model token cost,
+not tool or infrastructure spend. It uses the cost reported with each model
+step; model steps without reported cost do not add to the limit. Set any usage limit to `false` to uncap that axis.
+
+Delegated subagent sessions have no fixed default. Each child receives a
+share of the delegating parent's remaining quota at dispatch time — the
+remainder in the current budget window split evenly across the batch's local
+subagent calls — and a completed child's usage counts against the parent's
+quota. Token-cost budgets follow the same rules, including splitting the
+remaining US-dollar budget across a batch and adding completed child cost back
+to the parent. Approving a continuation opens a fresh parent window for later
+child grants without erasing lifetime usage. An authored child limit applies
+only when it is tighter than the parent's grant; an uncapped parent delegates
+uncapped children.
+
+## Experimental: workflow durability
+
+By default, adam commits a durable workflow step after every model call and its
+inline tool calls. You can experimentally let one workflow step run several
+sequential model calls:
+
+```rust title="agent/agent.rs — examples/weather-agent/agent/agent.rs"
+adam::agent! {
+    description: "Answers weather questions and forecasts.",
+    model: "anthropic/claude-sonnet-5",
+    reasoning: "medium",
+    limits: { session_timeout_ms: 3_600_000, max_input_tokens_per_session: false },
+    experimental: { workflow: { model_calls_per_step: 1, retention: "default" } },
+}
+```
+
+`experimental.workflow.model_calls_per_step` is a positive-integer ceiling. It defaults to
+`1` and applies independently to each root agent or declared subagent. A higher
+value can reduce checkpoint overhead in sequential tool loops, but it
+widens the replay unit: if the durable step is interrupted, its earlier model
+calls and inline tool executions can run again. That can repeat provider costs,
+events, and side effects. Use stable idempotency keys for non-idempotent tools.
+
+adam ends a batch before it waits for input, authorization, or blocking
+coordination, and before it acknowledges a background task. A batch can also
+end below the configured ceiling when the turn completes or steering arrives.
+This option is experimental and may change or disappear in any release.
+
+### Where eve's Workflow world selection goes
+
+eve's `experimental.workflow.world` selects an npm `@workflow/world-*` package (Postgres, etc.) to swap out Vercel's durable backend. adam has no npm packages to swap: `experimental.workflow.world` here is a durable-backend *selector string* (`"sqlite"`, `"postgres"`, or a custom name registered by your own code), resolved entirely within the compiled binary — there is nothing to `pnpm add` or pin a version of.
+
+## Run data retention
+
+The runtime keeps each run's data after the run finishes: model and tool
+payloads, streamed output, and the event log adam replays from. Set
+`experimental.workflow.retention` to `0` to have it deleted as soon as the run
+finishes instead:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-opus-4.8",
+    experimental: {
+        workflow: {
+            retention: 0,
+        },
+    },
+}
+```
+
+This applies to every run that owns the session, including successor owners
+started after a deployment handoff, and to the run that collects session
+activity. Runs adam starts for other purposes keep the durable backend's default: session
+timeouts, background tasks, and [workflow tools](./tools/workflows).
+
+The value applies per agent. A [subagent](./subagents) that runs its own session
+uses its own value, unlike `experimental.workflow.world`, which is root-only.
+
+> ⚠️ **At `0`, a finished session's output is usually gone before you can read it.** Since data is deleted immediately before it can be read back, results and transcripts become unreadable and a client polling for a finished session's output can see it disappear.
+
+## Experimental: background subagent tasks
+
+`experimental.tasks: true` runs delegated subagent calls as durable background tasks instead of inline. Root agents only.
+
+## Other `agent!` fields
+
+The `agent!` macro takes a few more fields, all optional. For the exact struct, see the [Rust API Reference](./reference/rust-api.md).
+
+| Field              | Type                                     | Default          | Description                                                                                                                                                                                                                                               |
+| ------------------ | ----------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `description`      | `String`                                  | none              | What this agent does. Required for a subagent (it becomes the parent-visible tool description); optional and informational on the root agent.                                                                                                           |
+| `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
+| `model_options`    | provider option overrides                 | none              | Provider option overrides forwarded to the model call.                                                                                                                                                                                                    |
+| `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
+| `experimental`     | `{ tasks?, workflow? }`                   | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data; `tasks` runs delegated subagent calls in the background. |
+| `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
+| `build`            | `{ external_dependencies?: [String] }`    | none              | Kept for manifest shape parity with eve's hosted-build packaging controls; adam links everything statically, so this has no build-time effect today.                                                                                                     |
+| `tool`             | `bool`                                    | `true`            | Exposes this agent to its parent model as a tool. On the root agent, controls the built-in `agent` tool. A subagent with `tool: false` remains callable from authored workflow tools through `ctx.agent()`.                                              |
+| `default_tools`    | `bool`                                    | `true`            | Whether the framework-provided default tool set (`bash`, `read_file`, `write_file`, `load_skill`, …) is registered for this agent.                                                                                                                       |
+
+## Where adjacent settings live
+
+| Concern                       | Lives in                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------- |
+| Instructions prompt            | `agent/instructions.md`, [Instructions](./instructions.md)                        |
+| Per-tool approval (HITL)       | `agent/tools/*.rs`, [Tools](./tools)                                              |
+| Inbound auth & network policy  | the channel layer, [Auth & route protection](./guides/auth-and-route-protection)  |
+| Sandbox / workspace            | `agent/sandbox.rs`, [Sandbox](./sandbox.md)                                       |
+| Telemetry & debugging          | `agent/instrumentation/`, [Instrumentation](./observability/instrumentation)      |
+
+## What to read next
+
+- [Default harness](./concepts/default-harness) for compaction and model context, and [Built-in tools](./concepts/built-in-tools) for the framework-provided tool set
+- [Rust API Reference](./reference/rust-api.md) for every `agent!` field and type
+- [Subagents](./subagents) for the `description` requirement and child-agent config

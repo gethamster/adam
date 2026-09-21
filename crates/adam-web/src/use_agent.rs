@@ -1,0 +1,187 @@
+//! `use_agent`: the Leptos hook, matching the react/vue/svelte `useEveAgent` binding surface
+//! one-to-one (`react/use-eve-agent.ts`, `vue/use-eve-agent.ts`, `svelte/use-eve-agent.ts`).
+//!
+//! It is a thin `RwSignal` wrapper around [`crate::agent_bridge::AgentBridge`]: the bridge's
+//! `subscribe`/`snapshot` pair is exactly what `useSyncExternalStore` (react), a Vue
+//! `shallowRef` + `onMounted`/`onUnmounted` subscribe, and a Svelte custom store each wrap
+//! around the same framework-agnostic `EveAgentStore` — here that role is played by a Leptos
+//! `RwSignal<BridgeSnapshot>`, kept in sync by a subscriber that re-reads the snapshot on every
+//! store notification. `send`/`respond` are async (mirroring the hooks' Promise-returning
+//! commands); `cancel`/`reset` are also exposed async so a caller can `.await` and react to
+//! failure the way eve's own chat template does for `agent.cancel()`.
+//!
+//! Scope note (inherited from [`crate::agent_bridge`]): `prewarm`/`resume` are not implemented.
+
+use std::sync::Arc;
+
+use adam_client::Client;
+use adam_client::agent_host::resolve_eve_agent_host;
+use adam_client::eve_agent_store::{EveAgentStoreSnapshot, EveAgentStoreStatus, StoreError};
+use adam_client::message_reducer_types::EveMessageData;
+use adam_client::types::{ClientOptions, ClientSessionState, RespondTurnOptions, SendTurnOptions};
+use adam_protocol::command_results::CancelTurnResult;
+use adam_protocol::input::InputResponse;
+use adam_protocol::message::StreamEvent;
+use adam_protocol::user_content::UserContent;
+use leptos::prelude::*;
+
+use crate::agent_bridge::{AgentBridge, AgentBridgeError, AgentBridgeOptions};
+
+/// Configuration for [`use_agent`] — the hook's session-shaping options, read once when the
+/// store is created (remount/re-navigate to change them, matching every framework binding's own
+/// documented behavior).
+#[derive(Clone)]
+pub struct UseAgentOptions {
+    /// Named agent mounted by a framework integration (`/eve/<name>/v1/...`). Do not combine
+    /// with `host`.
+    pub agent: Option<String>,
+    /// Base URL for eve client requests. Defaults to same-origin `/eve/v1/...` routes. Do not
+    /// combine with `agent`.
+    pub host: Option<String>,
+    pub initial_session: Option<ClientSessionState>,
+    pub initial_events: Vec<StreamEvent>,
+    /// Project submitted user messages before eve confirms them. Defaults to `true`.
+    pub optimistic: bool,
+}
+
+impl Default for UseAgentOptions {
+    fn default() -> Self {
+        Self {
+            agent: None,
+            host: None,
+            initial_session: None,
+            initial_events: Vec::new(),
+            optimistic: true,
+        }
+    }
+}
+
+/// Snapshot plus commands, mirroring `UseEveAgentHelpers<TData>`.
+#[derive(Clone, Copy)]
+pub struct UseAgentHelpers {
+    snapshot: RwSignal<EveAgentStoreSnapshot<EveMessageData>>,
+    bridge: StoredValue<Arc<AgentBridge>>,
+}
+
+fn placeholder_snapshot(
+    session: Option<ClientSessionState>,
+) -> EveAgentStoreSnapshot<EveMessageData> {
+    EveAgentStoreSnapshot {
+        data: EveMessageData::default(),
+        error: None,
+        events: Vec::new(),
+        session,
+        status: EveAgentStoreStatus::Ready,
+    }
+}
+
+/// Creates (or attaches) an eve session and drives it from a Leptos component tree. Returns the
+/// current snapshot (readable through [`UseAgentHelpers`]'s accessors, which are ordinary
+/// reactive reads and so work directly inside a `view!` block) plus the `send`/`respond`/
+/// `cancel`/`reset` commands.
+///
+/// Like `useEveAgent`, call this once per component instance (typically at the top of the
+/// component function); the returned handle is `Copy` and can be passed into child components
+/// or event-handler closures freely.
+pub fn use_agent(options: UseAgentOptions) -> Result<UseAgentHelpers, AgentBridgeError> {
+    let host = resolve_eve_agent_host(options.agent.as_deref(), options.host.as_deref())
+        .unwrap_or_default();
+    let client = Client::new_wasm(ClientOptions::new(host));
+    let bridge = Arc::new(AgentBridge::new(
+        &client,
+        AgentBridgeOptions {
+            initial_session: options.initial_session.clone(),
+            initial_events: options.initial_events,
+            optimistic: options.optimistic,
+        },
+    )?);
+
+    let snapshot = RwSignal::new(placeholder_snapshot(options.initial_session));
+    let stored_bridge = StoredValue::new(bridge.clone());
+
+    // The bridge's own initial snapshot (folding `initial_events`, if any) is only available
+    // asynchronously (`AgentBridge::snapshot` locks a tokio `Mutex`); until this first microtask
+    // runs, `snapshot` holds the cheap synchronous placeholder above. On wasm32's single-threaded
+    // executor this settles before the first paint in practice.
+    wasm_bindgen_futures::spawn_local({
+        let bridge = bridge.clone();
+        async move {
+            snapshot.set(bridge.snapshot().await);
+            let notify_bridge = bridge.clone();
+            bridge
+                .subscribe(move || {
+                    let notify_bridge = notify_bridge.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        snapshot.set(notify_bridge.snapshot().await);
+                    });
+                })
+                .await;
+        }
+    });
+
+    Ok(UseAgentHelpers {
+        snapshot,
+        bridge: stored_bridge,
+    })
+}
+
+impl UseAgentHelpers {
+    /// The reducer-projected UI message tree (`snapshot.data` in every framework binding).
+    pub fn data(&self) -> EveMessageData {
+        self.snapshot.get().data
+    }
+
+    pub fn status(&self) -> EveAgentStoreStatus {
+        self.snapshot.get().status
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.snapshot.get().error
+    }
+
+    /// The authoritative eve stream (unlike `data`, this never includes optimistic events).
+    pub fn events(&self) -> Vec<StreamEvent> {
+        self.snapshot.get().events
+    }
+
+    pub fn session(&self) -> Option<ClientSessionState> {
+        self.snapshot.get().session
+    }
+
+    /// Reactive read of the whole snapshot, for callers that want to derive their own signal
+    /// from more than one field at once (e.g. `Memo::new(move || helpers.snapshot().status)`).
+    pub fn snapshot(&self) -> EveAgentStoreSnapshot<EveMessageData> {
+        self.snapshot.get()
+    }
+
+    /// Sends a message, creating a session first if none is attached yet. While a turn is
+    /// active, pass `options.turn_policy = Some(TurnPolicy::Steer)` to guide it instead of
+    /// rejecting (`StoreError::TurnInProgress`).
+    pub async fn send(
+        &self,
+        message: UserContent,
+        options: SendTurnOptions,
+    ) -> Result<(), StoreError> {
+        self.bridge.get_value().send(message, options).await
+    }
+
+    /// Answers pending HITL input requests. Rejects with `StoreError::TurnInProgress` while a
+    /// turn is already active (only a message can steer one).
+    pub async fn respond(
+        &self,
+        responses: Vec<InputResponse>,
+        options: RespondTurnOptions,
+    ) -> Result<(), StoreError> {
+        self.bridge.get_value().respond(responses, options).await
+    }
+
+    /// Requests durable cancellation of the active turn while continuing to receive its events.
+    pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
+        self.bridge.get_value().cancel().await
+    }
+
+    /// Resets the session: detaches any local stream and clears events and projected data.
+    pub async fn reset(&self) {
+        self.bridge.get_value().reset().await;
+    }
+}

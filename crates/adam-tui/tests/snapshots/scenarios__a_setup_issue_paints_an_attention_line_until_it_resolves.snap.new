@@ -1,0 +1,25 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1160
+expression: screen.transcript_snapshot()
+---
+=== clean boot ===
+
+❯ Send a message…
+
+
+=== setup issue reported ===
+
+⚠ AI Gateway credentials · /model
+
+❯ Send a message…
+
+
+=== setup issue resolved ===
+
+❯ Send a message…
+
+
+=== final ===
+
+❯ Send a message…

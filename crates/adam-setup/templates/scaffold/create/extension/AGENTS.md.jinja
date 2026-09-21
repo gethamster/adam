@@ -1,0 +1,22 @@
+# adam Extension Crate
+
+This crate is an adam extension — a reusable package of tools, channels, connections, skills,
+schedules, subagents, hooks, and instruction fragments that a consuming agent mounts under
+`agent/extensions/`.
+
+## Authoring
+
+- Declare the extension in `extension/extension.rs`. Package identity comes from `Cargo.toml`'s
+  `[package].name`.
+- Add contributions under `extension/` the same way as in an agent: `tools/`, `channels/`,
+  `connections/`, `skills/`, `schedules/`, `subagents/`, `hooks/`. Names come from file paths; the
+  mount supplies the namespace, so name tools for what they do (`search`, not `crm_search`).
+
+## Build
+
+`adam extension build` (`adam-build::extension()`, wired through `build.rs`) transforms the
+extension source tree into `dist/extension/`. Ship `dist/` only.
+
+## Validate the change
+
+Run `cargo check` and `cargo test` for the crate.

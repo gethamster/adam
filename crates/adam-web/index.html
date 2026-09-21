@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>adam-agent</title>
+    <link data-trunk rel="css" href="style.css" />
+  </head>
+  <body>
+    <!--
+      Static shell shown before the wasm bundle boots. `app::main` (via `#[wasm_bindgen(start)]`,
+      the one script trunk injects below) removes this element and mounts the reactive chat UI
+      in its place — see `tests/snapshot.rs`'s insta snapshot of this same markup.
+    -->
+    <div id="loading" role="status" aria-live="polite">Loading adam-agent…</div>
+  </body>
+</html>

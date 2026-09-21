@@ -20,7 +20,6 @@ use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::route_context::TypeMap;
 use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator, RouteSessionInput};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
-use adam_channel_eve::framework_routes::FrameworkRouteHandlers;
 use adam_definitions::channel::ChannelRouteMethod;
 use axum::Router;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Request};
@@ -318,7 +317,10 @@ fn build_route_handler_args(
     });
 
     let mut extensions = TypeMap::default();
-    extensions.insert(FrameworkRouteHandlers::default());
+    extensions.insert(state.config.framework_route_handlers.clone());
+    if let Some(resolver) = state.config.remote_agent_stream_headers_resolver.clone() {
+        extensions.insert(resolver);
+    }
     extensions.insert(build_agent_info_extension(state.clone()));
 
     let runtime = state.config.runtime.clone();

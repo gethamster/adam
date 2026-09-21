@@ -3,12 +3,21 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adam_channel::registry::RuntimeAdapterRegistry;
+use adam_channel::route_context::RemoteAgentStreamHeadersResolver;
 use adam_channel::runtime::SharedRuntime;
+use adam_channel_eve::framework_routes::FrameworkRouteHandlers;
 use adam_runtime::RuntimeCompiledArtifactsSource;
 use adam_workflow::Engine;
 use adam_workflow::SharedClock;
+
+/// Default retention-sweep interval, started alongside the worker whenever an engine is present
+/// (`ADAM_SWEEP_INTERVAL_MS` overrides it — see `adam`'s facade).
+pub const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Default number of expired runs one sweep tick purges at most.
+pub const DEFAULT_SWEEP_BATCH_LIMIT: usize = 200;
 
 /// Whether the host runs with development-only surfaces (dev routes, permissive defaults) or as
 /// a production deployment (`NitroArtifactsConfig.kind`, `AgentInfoResponse.mode`).
@@ -63,6 +72,19 @@ pub struct HostConfig {
     /// Maximum request body size in bytes (`RequestBodyLimitLayer`). eve's Nitro default is 2MiB
     /// for JSON bodies; upload-heavy routes (`upload_policy`) enforce their own ceiling on top.
     pub max_body_bytes: usize,
+    /// Live handlers for the framework routes the eve channel dispatches to on the host's behalf
+    /// (session callback, task input, connection callback, activity, workflow webhook). Empty by
+    /// default: a route with no handler installed answers 500, matching the eve channel's own
+    /// "requires internal channel dispatch context" message.
+    pub framework_route_handlers: FrameworkRouteHandlers,
+    /// Resolves outbound credentials for a remote subagent's proxied stream
+    /// (`/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`). `None`
+    /// leaves that route answering its own "internal dispatch context" error.
+    pub remote_agent_stream_headers_resolver: Option<RemoteAgentStreamHeadersResolver>,
+    /// How often the retention sweep runs; `None` disables it (useful for a fake-runtime test
+    /// that never spawns a worker either). Only takes effect when [`Self::engine`] is set.
+    pub sweeper_interval: Option<Duration>,
+    pub sweeper_batch_limit: usize,
 }
 
 /// eve's Nitro default JSON body cap.
@@ -85,11 +107,34 @@ impl HostConfig {
             clock,
             mode: HostMode::Production,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            framework_route_handlers: FrameworkRouteHandlers::default(),
+            remote_agent_stream_headers_resolver: None,
+            sweeper_interval: Some(DEFAULT_SWEEP_INTERVAL),
+            sweeper_batch_limit: DEFAULT_SWEEP_BATCH_LIMIT,
         }
     }
 
     pub fn with_engine(mut self, engine: Arc<Engine>) -> Self {
         self.engine = Some(engine);
+        self
+    }
+
+    pub fn with_framework_route_handlers(mut self, handlers: FrameworkRouteHandlers) -> Self {
+        self.framework_route_handlers = handlers;
+        self
+    }
+
+    pub fn with_remote_agent_stream_headers_resolver(
+        mut self,
+        resolver: RemoteAgentStreamHeadersResolver,
+    ) -> Self {
+        self.remote_agent_stream_headers_resolver = Some(resolver);
+        self
+    }
+
+    /// Overrides the retention-sweep cadence; `None` disables the sweeper entirely.
+    pub fn with_sweeper_interval(mut self, interval: Option<Duration>) -> Self {
+        self.sweeper_interval = interval;
         self
     }
 

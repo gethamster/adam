@@ -1,0 +1,331 @@
+---
+title: "Subagents"
+description: "Delegate work to root-agent copies or declared specialists with their own tools and sandbox."
+---
+
+adam supports two ways to delegate work: the root-only built-in `agent` tool, which starts or
+continues a copy of the root agent, and declared subagents, which are specialists with their own
+directories. Use a subagent to run independent work in parallel, narrow the available tools, or
+give a task to a specialist. `crates/adam-subagents/src/lib.rs` implements the dispatch model
+(local, remote, workspace) this whole page describes.
+
+## Completion batching
+
+Overlapping background work owned by a session forms a cohort. Tasks launched in later user turns
+join the open cohort while earlier work is still pending or its terminal results await delivery.
+adam holds completion, failure, and cancellation notifications until every task in that cohort is
+terminal, then delivers all outcomes together in one parent turn. This includes cohorts where
+every task failed or was cancelled. Partial settlements do not invoke the parent model. Work
+started after the cohort settles forms a new cohort. No configuration or debounce timer is
+required.
+
+User messages, input requests, and authorization events are handled without waiting for the
+cohort. Failure and cancellation update task lifecycle state immediately; their automatic
+conversational report waits for the cohort. Child lifecycle events are processed before terminal
+delivery so usage accounting and handle cleanup stay ordered. To follow work in progress,
+subscribe to the child session streams.
+
+## The built-in `agent` tool
+
+The root session receives `agent` by default. The model calls it to delegate a task to a new copy
+of the root agent or continue an existing copy. Its input:
+
+```json
+{
+  "message": "...",        // everything the child needs; it does not see the parent's history
+  "agentId": "...",        // optional: continue or steer an existing child
+  "outputSchema": { }       // optional: require structured output for this turn
+}
+```
+
+The copy uses the root's instructions, connections, auth, and sandbox. It receives the same tools
+except for the root-only `agent`, and starts with fresh conversation history and fresh state. Its
+file writes are immediately visible to the root. The built-in `agent` always runs in the
+background and needs no configuration: each call returns `{ status: "working", taskId, agentId }`,
+then task notifications wake the parent with completion, failure, or cancellation. Give parallel
+children non-overlapping write scopes.
+
+`agent` is intentionally root-only. Copies created by it cannot call `agent`, and declared
+subagents never receive the built-in tool. If a stale or forced recursive call reaches execution,
+adam rejects it instead of starting another child session.
+
+The parent transfers data to the child through the `message` input it gives the subagent. Do not
+include sensitive data in a subagent request unless that child and its inherited tools,
+connections, sandbox, and telemetry path are appropriate for that data.
+
+To prevent the root session from delegating to a fresh copy of itself, set `tool: false` on the
+root agent:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-opus-4.8",
+    tool: false,
+}
+```
+
+You can also export `adam::disable_tool!()` from `agent/tools/agent.rs`. Any authored tool at that
+path replaces the model-facing framework tool and takes priority over `tool: false`. Tool
+composition does not change the callable-agent registry: a workflow in a top-level root session
+can still invoke the root copy with `ctx.agent("agent", ...)` and read its description from
+`ctx.agents.agent`.
+
+## Declared subagents
+
+A declared subagent lives under `agent/subagents/<id>/` and uses the same `adam::agent!` macro as
+the root. Its location under `subagents/` is the only thing that marks it as a subagent. Declare
+one when the child needs a clearly different prompt, role, or tool surface.
+
+```rust title="agent/subagents/researcher/agent.rs"
+adam::agent! {
+    description: "Investigate ambiguous questions before the parent agent responds.",
+    model: "anthropic/claude-opus-4.8",
+}
+```
+
+(Real, compiling: `examples/weather-agent/agent/subagents/researcher/agent.rs`.)
+
+`description` is required. The parent reads it to decide whether to delegate, so the compiler
+rejects any subagent whose `agent.rs` leaves it out. The path-derived invocation name `agent` is
+reserved for the built-in root-copy target; rename a declared subagent at
+`agent/subagents/agent/`. Namespaced names such as `crm__agent` do not collide and remain valid.
+Set `tool: false` to keep the subagent out of the parent model's tools while allowing an authored
+[workflow tool](../tools/workflows) to call it by name through `ctx.agent()`:
+
+```rust title="agent/subagents/researcher/agent.rs"
+adam::agent! {
+    description: "Investigate ambiguous questions for the routing workflow.",
+    model: "anthropic/claude-opus-4.8",
+    tool: false,
+}
+```
+
+The parent can alternatively export `adam::disable_tool!()` from a same-named tool path, such as
+`agent/tools/researcher.rs`. This suppresses the derived model tool without removing `researcher`
+from the workflow invocation registry. A same-named authored tool replaces the model-facing
+surface while the workflow can still call the underlying subagent with `ctx.agent("researcher",
+...)`.
+
+Every declared local or remote subagent runs as a durable background task: the call returns
+`{ status: "working", taskId, agentId }` immediately, then task notifications wake the parent with
+completion, failure, or cancellation. Human input requests surface separately on the parent
+session.
+
+The `task_cancel` framework tool is available to sessions that own background tasks, including a
+child that starts nested background work.
+
+A mounted extension can also contribute declared subagents from `extension/subagents/`. The mount
+namespace prefixes the subagent visible to the consuming agent node: mounting an extension as
+`crm` exposes its `reviewer` subagent as `crm__reviewer`. The contributed subagent keeps its own
+isolated tools, connections, skills, hooks, instructions, sandbox, and nested subagents, and its
+modules can read configuration from the extension handle. See [Extensions](../extensions#add-a-subagent)
+for the authoring and override behavior.
+
+### Remote and workspace subagents
+
+eve calls one Vercel-workspace peer as a remote subagent with `defineWorkspaceAgent`. adam has no
+Vercel-specific workspace runtime, but the same shape exists generically: `adam::subagent_remote!`
+for any HTTP-reachable adam deployment (see [Remote agents](../guides/remote-agents) for the full
+transport/auth story), and `adam::subagent_workspace!` for a peer agent app in the same repo:
+
+```rust title="agent/subagents/research.rs"
+adam::subagent_remote! {
+    url: "https://research-agent.example.com",
+    description: "Delegate research questions to the research agent.",
+}
+```
+
+```rust title="agent/subagents/research.rs"
+adam::subagent_workspace! {
+    name: "research",
+    transport: {
+        url: "https://research-agent.internal.example.com",
+    },
+}
+```
+
+`subagent_workspace!` uses the peer's own root `adam::agent! { description }` value as the
+model-visible tool description by default; pass `description` to override it for this caller.
+Unlike eve's Vercel-workspace default transport (which resolves automatically inside `vercel dev`
+or a Vercel deployment), adam has no equivalent auto-discovery yet — always supply an explicit
+`transport { url, auth?, headers? }`. Set `forward_principal: true` only when the peer trusts the
+caller to forward user identity, as described in
+[Remote agents](../guides/remote-agents#forward-the-callers-identity).
+
+### Conditional availability
+
+To expose a declared subagent only for certain sessions or turns, use `adam::dynamic!(subagent {
+.. })` from that subagent's `agent.rs`. Return an agent configuration to expose the subagent, or
+nothing to omit it from the parent's tools:
+
+```rust title="agent/subagents/researcher/agent.rs"
+adam::dynamic!(subagent {
+    "session.started": |_event, ctx| async move {
+        if ctx.session_auth_current_attribute("research") == Some("true") {
+            Ok(Some(adam::AgentDefinition {
+                description: Some("Investigate ambiguous questions before the parent responds.".to_string()),
+                model: "anthropic/claude-opus-4.8".into(),
+                ..Default::default()
+            }))
+        } else {
+            Ok(None)
+        }
+    },
+});
+```
+
+(Illustrative — the exact session-context accessor names and `AgentDefinition`'s `Default` impl
+are unverified here; confirm against `adam_definitions::agent::AgentDefinition` and
+`adam-context`'s `SessionContext` before relying on this verbatim. The `dynamic!` macro shape
+itself — kinds, event names — is verified; see [Reference: Rust API](../reference/rust-api).)
+
+Resolvers run at `session.started` or `turn.started`; `step.started` is not supported for
+subagents. A nullish result removes the subagent's description and tool definition from the
+model-visible surface. The subagent's filesystem manifest is always compiled; a non-nullish result
+injects the returned agent configuration when the child runs. See
+[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-subagents) for scope precedence,
+failure behavior, and the dispatch-time guard.
+
+Minimum files:
+
+```text
+agent/subagents/researcher/
+├── agent.rs             # required
+├── instructions.md      # or instructions.rs, optional
+├── tools/                # optional, its own tools
+├── extensions/            # optional, mounted only into this subagent
+├── skills/                # optional, its own skills
+├── sandbox/                # optional, its own sandbox + workspace seed
+└── subagents/                # optional, nested subagents
+```
+
+The root agent does not receive the extension's tools, skills, instructions, connections, or
+hooks from a subagent-scoped extension mount.
+
+`schedules/` is not supported inside a declared subagent. Schedules are root-only.
+
+## The isolation boundary
+
+A declared subagent inherits nothing from the root's authored slots. Discovery treats its
+directory as its own agent root, so it has only the instructions, tools, connections, skills,
+sandbox, hooks, and nested subagents authored under `agent/subagents/<id>/`. For a slot with a
+framework default, adam selects that source when the subagent does not author a replacement; it
+never inherits the root's authored version.
+
+| Slot | Root built-in `agent` tool | Declared subagent |
+| --- | --- | --- |
+| Instructions | Inherited (copy of the agent) | Own `instructions.{md,rs}`, optional |
+| Tools | Inherited except root-only | Own `tools/` |
+| Connections | Inherited | Own `connections/` |
+| Skills | Inherited | Own `skills/` |
+| Sandbox | Shared with parent | Own `sandbox/`, else framework default |
+| Hooks | Inherited | Own `hooks/` |
+| Extensions | Inherited contributions | Own `extensions/` |
+| State | Fresh | Fresh |
+| Channels | Root-only | Root-only |
+| Schedules | Root-only | Root-only |
+
+For a declared subagent this means authoring or mounting anything the child needs. When two
+subagents need the same procedure, package the skill in a workspace extension and mount that
+extension in each subagent. Share typed helpers through a `lib/` module. The sandbox does not
+inherit from the parent; adam selects the default sandbox source unless the subagent authors
+`subagents/<id>/sandbox.rs` or seeds files via `subagents/<id>/sandbox/workspace/`.
+
+The root built-in `agent` tool is the exception. Its children share the root's sandbox and tools
+because they are copies of the same agent working on the same files.
+
+Durable session state is never shared, for either kind. Each child starts with fresh durable
+state.
+
+## What the parent sees
+
+adam lowers every tool-enabled subagent visible to the current agent (the root built-in copy,
+declared, or [remote](../guides/remote-agents)) into a model-visible tool with the same
+`{ message, agentId?, outputSchema? }` shape. The parent packs `message` with everything the child
+needs, since the child never sees the parent's history. Set `outputSchema` to require structured
+output for that turn; the child remains available for follow-up messages afterward.
+
+Declared subagents can call nested subagents defined under their own directories. adam does not
+apply a separate depth limit; nesting ends where the authored directory tree ends. The built-in
+`agent` follows the stricter root-only rule above.
+
+A directly declared subagent's tool name is the bare path-derived name, with no prefix.
+`agent/subagents/researcher/` registers as the tool `researcher`. A subagent supplied by a mounted
+extension includes the mount namespace, such as `crm__reviewer`. The model, approvals, logs, and
+evals reference the resulting name.
+
+By default, a subagent named `researcher` collides with an authored tool named `researcher`. Set
+the subagent's `tool` to `false` when the authored tool intentionally wraps that subagent; the
+authored tool becomes the model-facing capability while `ctx.agent("researcher", ...)` continues
+to address the child. A same-named `adam::disable_tool!()` removes the model-facing capability
+entirely. Other static and active dynamic collisions remain errors.
+
+Do not rely on subagent delegation by itself as an approval boundary. Put sensitive tools behind
+`approval`, connection approval, route/session authorization, or other controls wherever those
+tools can be called.
+
+Each delegated subagent spins up its own child session and stream. The parent stream carries the
+control-plane events `subagent.called` and `subagent.completed`, plus interactive
+`input.requested`, `authorization.required`, and `authorization.completed` events proxied from
+descendants so the root channel can prompt the user. To follow the child's other progress, read
+the child session id off `subagent.called`'s data and subscribe at
+`GET /eve/v1/session/:childSessionId/stream`.
+
+Both blocking and background invocations emit `subagent.called` after dispatch and
+`subagent.completed` after the parent records successful completion. Completion carries the
+actual output and identifies the same invocation by `callId`; the child session can remain
+available for reuse. A background working receipt is returned as an `action.result` tool output
+and does not emit completion. Background completion events do not wait for the cohort report.
+Failure and cancellation are not successful completion; task notifications retain those outcomes.
+
+A background task that was already admitted survives cancellation of the turn that started it;
+background work that has not yet been admitted is rejected with the cancelled step. Use
+`task_cancel` to stop an admitted task. Cancellation delivers the task's final notification to an
+active parent even if the task must be stopped forcibly. Parent-session finalization cancels
+remaining live tasks.
+
+## Agent messaging
+
+A child parks after answering instead of terminating, keeping its session and conversation
+history alive. A failed child turn can also leave the child parked — its latest status shows the
+error and the parent may message it again. Pass a parked child's `agentId` to the same subagent
+tool with a new `message` to continue that session. Omitting `agentId` (or passing an empty string
+or null) always starts a new child, and an `agentId` that matches no known agent falls back to
+starting a new child rather than failing. Passing a known `agentId` through a different subagent
+tool fails with `AGENT_MISMATCH`.
+
+To steer a running background child, call the same subagent tool with its `agentId` and the
+updated `message`. Before answer output or local tool execution begins, steering interrupts the
+child's pending model generation and applies the update in the same turn. Executing tools finish
+and checkpoint their results first; after answer output starts, steering waits for the next
+committed workflow boundary. The receipt retains the same `agentId` and `taskId`; steering does
+not cancel the task, replace its completion callback, or undo tool side effects that have already
+occurred.
+
+A child that is still starting, or is owned by a blocking workflow invocation rather than an
+admitted background task, continues to return `AGENT_BUSY`. Delivery failures are reported to the
+caller; adam does not start a replacement child session to hide them.
+
+Whenever the set of parked (resumable) children changes, adam appends a framework-injected note to
+the conversation — labeled `[Agents]` and carrying an `<agents>` block — listing each child's
+`agentId`, name, and latest status. The static system prompt tells the model the note is injected
+by adam, not written by the user. The note is appended only when the listing changes (an
+append-only design that preserves the provider prompt cache), the most recent note is
+authoritative, and children that are starting or running do not appear until they park again.
+
+The parent holds agent handles only for its session lifetime. When the parent session ends, adam
+terminates local children and sends authenticated reset requests for remote children. Remote reset
+is best-effort: an unreachable deployment may retain the parked child until its own session
+deadline. For [remote agents](../guides/remote-agents), upgrade both deployments before relying on
+continuation or reset behavior introduced by a newer adam version.
+
+## When to split
+
+Split out a subagent when the task needs a different prompt or specialist role, a narrower tool
+surface, or its own runtime context. Don't reach for one when a [skill](../skills) would do. If
+the agent can keep its identity and needs only an optional procedure, a skill is the lighter
+choice.
+
+## What to read next
+
+- [Remote agents](../guides/remote-agents): call another adam deployment as a subagent.
+- [Workflows as tools](../tools/workflows): `ctx.agent`/`ctx.agents` from inside a workflow tool.

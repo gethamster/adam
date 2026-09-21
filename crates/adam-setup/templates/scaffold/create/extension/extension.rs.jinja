@@ -1,0 +1,6 @@
+//! Extension package declaration ({{ app_name }}).
+//!
+//! This file's presence at the extension's source root is required — `adam extension build`
+//! mirrors eve's `discoverFlatModuleSource({ slotName: "extension" })` check and fails without it
+//! — but nothing reads its contents yet: adam has no `defineExtension`-equivalent top-level macro
+//! today. Package identity comes from this crate's `Cargo.toml` `[package].name`.

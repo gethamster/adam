@@ -177,6 +177,13 @@ pub async fn run_session_step(
         state.insert(key.clone(), value.clone());
         initial_session = initial_session.with_state(Some(state));
     }
+    // The per-session connection registry: built once from the resolved agent's authored
+    // connections and cached for the session's process lifetime (see `connection_provider`), so
+    // its lazily-initialized MCP/OpenAPI clients survive across turn steps.
+    let connection_registry = crate::connection_provider::connection_registry_for_session(
+        &bundle,
+        &initial_session.session_id,
+    );
     // The runtime's resolver-driven lifecycles for this node: the per-event dispatcher the sink
     // routes `observe` through, and the four resolver hooks the harness config takes.
     let lifecycles = Arc::new(adam_runtime::lifecycles::SessionLifecycles::new(
@@ -193,8 +200,10 @@ pub async fn run_session_step(
                     &bundle.compiled_artifacts_source,
                 ),
             abort: input.abort.clone(),
-            connection_registry: None,
-            prepared_tool_lowering: None,
+            connection_registry: Some(Arc::new(crate::connection_provider::RuntimeConnectionRegistry(
+                connection_registry.clone(),
+            ))),
+            prepared_tool_lowering: crate::node_step::default_prepared_tool_lowering(),
             memory_instrumentation: None,
         },
     ));
@@ -354,6 +363,10 @@ pub async fn run_session_step(
             _ => None,
         };
         guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
+        // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
+        // `ctx.require_auth` reach the connections tier through these two context installs, every
+        // step, exactly like the sandbox and model-resolver seams above.
+        crate::connection_provider::install_connection_context(&mut guard, &connection_registry);
     }
 
     let model_resolver = model_resolver_from_context(&*ctx.lock())?;

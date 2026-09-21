@@ -1,0 +1,62 @@
+[package]
+name = "docs-snippets"
+description = "Compile-checked Rust snippets backing docs/ (source of truth for every fenced ```rust block)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = true
+
+[dependencies]
+adam = { workspace = true }
+adam-catalog = { workspace = true }
+async-trait = { workspace = true }
+adam-channel = { workspace = true }
+adam-channel-auth = { workspace = true }
+adam-channel-discord = { workspace = true }
+adam-channel-eve = { workspace = true }
+adam-channel-github = { workspace = true }
+adam-channel-linear = { workspace = true }
+adam-channel-linq = { workspace = true }
+adam-channel-mcp = { workspace = true }
+adam-channel-photon = { workspace = true }
+adam-channel-slack = { workspace = true }
+adam-channel-teams = { workspace = true }
+adam-channel-telegram = { workspace = true }
+adam-channel-twilio = { workspace = true }
+adam-chat-adapter-imessage = { workspace = true }
+adam-chat-adapter-linq = { workspace = true }
+adam-client = { workspace = true }
+adam-connections = { workspace = true }
+adam-context = { workspace = true }
+adam-definitions = { workspace = true }
+adam-evals = { workspace = true }
+adam-extension = { workspace = true }
+adam-host = { workspace = true }
+adam-instrumentation = { workspace = true }
+adam-memory = { workspace = true }
+adam-model = { workspace = true }
+adam-oauth = { workspace = true }
+adam-protocol = { workspace = true }
+adam-registry = { workspace = true }
+adam-sandbox = { workspace = true }
+adam-tools = { workspace = true }
+adam-tracing = { workspace = true }
+anyhow = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+indexmap = { workspace = true }
+regex = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+insta = { workspace = true }

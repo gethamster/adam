@@ -1,0 +1,19 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1199
+expression: screen.transcript_snapshot()
+---
+=== command echoed with its outcome ===
+
+│ /compact
+   ⎿  Context compacted.
+
+⠋ Thinking
+
+
+=== final ===
+
+│ /compact
+   ⎿  Context compacted.
+
+⠋ Thinking

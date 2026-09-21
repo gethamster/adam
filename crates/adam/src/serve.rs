@@ -60,6 +60,11 @@ pub const MOCK_SCRIPT_ENV: &str = "ADAM_MOCK_SCRIPT";
 pub const MOCK_CAPTURE_ENV: &str = "ADAM_MOCK_CAPTURE";
 /// Overrides the SQLite database path (default `<app_root>/.adam/adam.db`).
 pub const DB_ENV: &str = "ADAM_DB";
+/// A Postgres connection string. When set (and `ADAM_STORE` is not `memory`), [`open_store`]
+/// opens an [`adam_workflow::PostgresStore`] instead of SQLite — the `postgres` world in
+/// `e2e/matrix.toml` (plan decision: `PostgresStore` is the multi-worker deployment twin of the
+/// single-binary SQLite default).
+pub const POSTGRES_URL_ENV: &str = "ADAM_POSTGRES_URL";
 /// Overrides the authored `limits.sessionTimeoutMs`; `off` disables the deadline.
 pub const SESSION_TIMEOUT_ENV: &str = "ADAM_SESSION_TIMEOUT_MS";
 
@@ -274,12 +279,27 @@ fn binary_identity() -> String {
     identity
 }
 
-/// Opens the durable store: `<app_root>/.adam/adam.db`, or an in-memory engine under
-/// `ADAM_STORE=memory`.
+/// Opens the durable store: `<app_root>/.adam/adam.db` by default, an in-memory engine under
+/// `ADAM_STORE=memory`, or [`adam_workflow::PostgresStore`] (migrated on connect) when `ADAM_STORE`
+/// itself is a `postgres://`/`postgresql://` URL or [`POSTGRES_URL_ENV`] is set.
 pub async fn open_store(app_root: &str) -> Result<SharedStore, BoxError> {
     let kind = std::env::var(STORE_ENV).unwrap_or_default();
     if kind.eq_ignore_ascii_case("memory") {
         return Ok(Arc::new(MemoryStore::new()) as SharedStore);
+    }
+    let postgres_url = Some(kind.as_str())
+        .filter(|value| value.starts_with("postgres://") || value.starts_with("postgresql://"))
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var(POSTGRES_URL_ENV)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    if let Some(url) = postgres_url {
+        let store = adam_workflow::PostgresStore::connect(&url)
+            .await
+            .map_err(|error| -> BoxError { error.to_string().into() })?;
+        return Ok(Arc::new(store) as SharedStore);
     }
     let path = match std::env::var(DB_ENV).ok().filter(|v| !v.trim().is_empty()) {
         Some(path) => PathBuf::from(path),
@@ -479,6 +499,21 @@ pub async fn build_deployment(
         },
     );
 
+    let public_url = resolve_public_url(options);
+    crate::self_modification::install_dev_capability(&app_root, options.development);
+    let subagent_routing =
+        crate::subagents::install_subagents(engine.clone(), source.clone(), public_url.as_deref());
+    let oauth = crate::connections::open_oauth_store(&app_root).await?;
+    let connection_routing =
+        crate::connections::connection_framework_routing(engine.clone(), oauth.pending.clone());
+    let framework_route_handlers = adam_channel_eve::framework_routes::FrameworkRouteHandlers {
+        session_callback: subagent_routing.session_callback,
+        task_input: subagent_routing.task_input,
+        connection_callback: connection_routing.connection_callback,
+        oauth_callback: connection_routing.oauth_callback,
+        ..Default::default()
+    };
+
     let bind_addr = resolve_bind_addr(options)?;
     let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
     let mut host = HostConfig::new(
@@ -488,17 +523,15 @@ pub async fn build_deployment(
         clock,
     )
     .with_engine(engine.clone())
+    .with_framework_route_handlers(framework_route_handlers)
+    .with_remote_agent_stream_headers_resolver(subagent_routing.stream_headers_resolver)
+    .with_sweeper_interval(sweep_interval())
     .with_mode(if options.development {
         HostMode::Development
     } else {
         HostMode::Production
     });
-    if let Some(url) = options
-        .public_url
-        .clone()
-        .or_else(|| std::env::var(PUBLIC_URL_ENV).ok())
-        .filter(|value| !value.trim().is_empty())
-    {
+    if let Some(url) = public_url {
         host = host.with_public_url(url);
     }
 
@@ -511,6 +544,35 @@ pub async fn build_deployment(
         app_root,
         instrumentation,
     })
+}
+
+/// The public origin resolution `serve`/`adam-worker`/`adam-invoke` share: an explicit `--public-url`
+/// flag, else [`PUBLIC_URL_ENV`], else none (a deployment with no public origin still serves, but
+/// remote subagent dispatch and OAuth authorization fail closed on their absolute-URL steps).
+fn resolve_public_url(options: &ServeOptions) -> Option<String> {
+    options
+        .public_url
+        .clone()
+        .or_else(|| std::env::var(PUBLIC_URL_ENV).ok())
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Overrides the retention-sweep interval (milliseconds); `off` disables the sweeper. Mainly a
+/// test seam — the ignored-unless-`ADAM_TEST_POSTGRES_URL` e2e gate wants a short interval rather
+/// than waiting out [`adam_host::config::DEFAULT_SWEEP_INTERVAL`].
+pub const SWEEP_INTERVAL_ENV: &str = "ADAM_SWEEP_INTERVAL_MS";
+
+fn sweep_interval() -> Option<std::time::Duration> {
+    match std::env::var(SWEEP_INTERVAL_ENV) {
+        Ok(raw) if raw.eq_ignore_ascii_case("off") => None,
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(std::time::Duration::from_millis)
+            .or(Some(adam_host::config::DEFAULT_SWEEP_INTERVAL)),
+        Err(_) => Some(adam_host::config::DEFAULT_SWEEP_INTERVAL),
+    }
 }
 
 /// The authored `limits.sessionTimeoutMs`, in [`SessionRuntimeConfig`]'s nested-option shape,

@@ -1,0 +1,2729 @@
+//! Port of eve's `cli/dev/tui/terminal-renderer.ts`.
+//!
+//! The renderer owns the terminal. It keeps a list of transcript [`Block`]s, decides on every
+//! paint which leading run of them has settled, *appends* those rows to scrollback (where they
+//! can never be corrected again) and *repaints* everything still live into the pinned bottom
+//! region together with the footer — the todo panel, the message queue, the prompt or the
+//! activity line, and the persistent status line.
+//!
+//! eve hand-rolls ANSI and tracks the cursor itself. adam builds each row as a
+//! [`ratatui::text::Line`] and hands it to a [`Screen`], which owns the escape sequences; the
+//! screen-level behaviour — which rows settle, what the footer holds, how live rows are capped —
+//! is eve's, function for function.
+//!
+//! Nothing here reads the clock, sleeps, or touches the environment directly: the caret blink,
+//! the spinner and every elapsed-time readout go through the injected [`Ambient`].
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use ratatui::text::Line;
+
+use crate::agent_header::AgentHeaderInput;
+use crate::blocks::{
+    Block, BlockKind, DisplayBlock, LogVisibility, PreviousBlock, RenderBlockContext, ToolStatus,
+    render_attention_rows, render_block_lines,
+};
+use crate::command_typeahead::{
+    CommandTypeaheadState, inline_command_hint, is_typeahead_open, render_command_suggestions,
+    typeahead_for,
+};
+use crate::env::Ambient;
+use crate::line_editor::{
+    LineState, PromptHistory, layout_prompt_input, visible_line as editor_visible_line,
+};
+use crate::log_display_mode::LogDisplayMode;
+use crate::message_queue::{MessageQueue, MessageQueuePanelRowsInput, render_message_queue_rows};
+use crate::prompt_commands::is_prompt_control_command;
+use crate::rail::TOOL_COLUMN_LEAD;
+use crate::remote_connection_types::RemoteConnectionSnapshot;
+use crate::runner::{
+    AgentTUIAgentHeader, AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle,
+    AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions,
+    AgentTUIStreamEvent, AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse,
+    ConnectionAuthUpdate, RendererFuture, ResultTone, StartupPhase,
+};
+use crate::screen::Screen;
+use crate::setup_flow::SetupFlowRenderer;
+use crate::subagent_pump::{
+    SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate, SubagentView,
+};
+use crate::terminal_text::{
+    BlockCursorInput, clip_visible, line_width, render_input_with_block_cursor,
+    strip_terminal_controls,
+};
+use crate::theme::Theme;
+use crate::todo_panel::{TodoPanelItem, TodoPanelRowsInput, render_todo_panel_rows};
+use crate::tool_block_groups::{GroupToolBlocksOptions, group_tool_blocks_for_display};
+use crate::turn_clock::TurnClock;
+use crate::types::{TerminalPartDisplayMode, TuiDisplayOptions};
+use crate::vercel_status::VercelStatusSnapshot;
+
+/// eve's `caretBlinkMs`: how long each half of the caret's blink lasts.
+pub const CARET_BLINK_MS: i64 = 500;
+/// eve's `tickMs`: the spinner's frame interval.
+pub const TICK_MS: i64 = 90;
+/// eve's `logLevelHintMs`: how long the transient Ctrl+L log-mode hint stays in the status line.
+pub const LOG_LEVEL_HINT_MS: i64 = 5_000;
+/// eve's `turnStatsMinDurationMs`: the end-of-turn coda renders only past this wall time…
+pub const TURN_STATS_MIN_DURATION_MS: i64 = 10_000;
+/// …or past this many input tokens summed across the turn's own steps. A quick cheap exchange
+/// closes silently (eve's `turnStatsMinInputTokens`).
+pub const TURN_STATS_MIN_INPUT_TOKENS: u64 = 20_000;
+/// eve's `STATUS.processing`.
+pub const STATUS_PROCESSING: &str = "Thinking";
+/// eve's `STATUS.connectionAuth`.
+pub const STATUS_CONNECTION_AUTH: &str = "Waiting for connection authorization…";
+/// eve's `STATUS_LINE_LEFT_PADDING`.
+pub const STATUS_LINE_LEFT_PADDING: &str = "  ";
+
+/// eve's `completedTurnStatus`: what the coda calls a turn that has just finished.
+#[must_use]
+pub fn completed_turn_status(
+    interrupted: bool,
+    cancelled: bool,
+    continue_session: bool,
+) -> &'static str {
+    if interrupted {
+        "Interrupted"
+    } else if cancelled {
+        "Cancelled"
+    } else if continue_session {
+        "Ready"
+    } else {
+        "Done"
+    }
+}
+
+/// eve's `previousBlockOf`: kind + title of the previously rendered block, for gap and run
+/// decisions.
+#[must_use]
+pub fn previous_block_of(block: &DisplayBlock) -> OwnedPreviousBlock {
+    OwnedPreviousBlock {
+        kind: block.kind,
+        title: block.title.clone(),
+    }
+}
+
+/// An owned [`PreviousBlock`].
+///
+/// eve carries the previous block's kind and title as a plain object it keeps across paints;
+/// `PreviousBlock` borrows its title, so the renderer stores this and borrows from it per paint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedPreviousBlock {
+    /// The previous block's kind.
+    pub kind: BlockKind,
+    /// The previous block's title, when it had one.
+    pub title: Option<String>,
+}
+
+impl OwnedPreviousBlock {
+    /// Borrows this as the `PreviousBlock` the block renderer takes.
+    #[must_use]
+    pub fn as_ref(&self) -> PreviousBlock<'_> {
+        PreviousBlock {
+            kind: self.kind,
+            title: self.title.as_deref(),
+        }
+    }
+}
+
+/// eve's `leadsWithGap`: whether a block gets a blank line above it.
+///
+/// Top-level "speakers" (user, assistant, reasoning, …) always breathe. The first tool block
+/// after a user prompt breathes too; subsequent tool rows stay tight within the run. Log sections
+/// breathe on both sides — every captured write renders as a closed `○ <source> … └` section, so
+/// consecutive writes get air between their corners and headers.
+#[must_use]
+pub fn leads_with_gap(kind: BlockKind, previous_kind: Option<BlockKind>) -> bool {
+    // A tool run breathes after whoever spoke last — the prompt, the agent's own prose, or an
+    // answered question — and stays tight within the run.
+    if kind == BlockKind::Tool
+        && matches!(
+            previous_kind,
+            Some(BlockKind::User | BlockKind::Assistant | BlockKind::Question)
+        )
+    {
+        return true;
+    }
+    if kind == BlockKind::Sandbox && previous_kind == Some(BlockKind::Sandbox) {
+        return false;
+    }
+    if previous_kind == Some(BlockKind::Sandbox) && kind != BlockKind::Sandbox {
+        return true;
+    }
+    if previous_kind == Some(BlockKind::Log) {
+        return true;
+    }
+    matches!(
+        kind,
+        BlockKind::User
+            | BlockKind::Assistant
+            | BlockKind::Reasoning
+            | BlockKind::Subagent
+            | BlockKind::Error
+            | BlockKind::Notice
+            | BlockKind::Question
+            | BlockKind::ConnectionAuth
+            | BlockKind::Sandbox
+            | BlockKind::Log
+            // The echoed command is typed input — it gets the same air a user message does;
+            // flow warnings, the boot attention line, and a refreshed agent header breathe too.
+            | BlockKind::Command
+            | BlockKind::Warning
+            | BlockKind::Flow
+            | BlockKind::TurnStats
+            | BlockKind::SessionBoundary
+            | BlockKind::TodoList
+            | BlockKind::AgentHeader
+    )
+}
+
+/// eve's `hiddenRowsMarker`.
+#[must_use]
+pub fn hidden_rows_marker(hidden: usize, theme: &Theme) -> Line<'static> {
+    let noun = if hidden == 1 { "row" } else { "rows" };
+    let count = crate::stream_format::format_thousands(hidden as i64);
+    theme
+        .dim(format!(
+            "{} {} {count} earlier {noun} hidden while streaming",
+            theme.glyph.dot, theme.glyph.ellipsis
+        ))
+        .into()
+}
+
+/// eve's `clipLiveRows`: caps the live region, replacing the overflow with one counted marker.
+///
+/// The marker replaces the *head*, not the tail: what the user needs to see while a turn streams
+/// is the newest output, and the transcript above it is still in scrollback.
+#[must_use]
+pub fn clip_live_rows(
+    rows: Vec<Line<'static>>,
+    max_rows: usize,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if rows.len() <= max_rows {
+        return rows;
+    }
+    if max_rows <= 1 {
+        return vec![clip_visible(&hidden_rows_marker(rows.len(), theme), width)];
+    }
+    let visible_tail = max_rows - 1;
+    let hidden = rows.len() - visible_tail;
+    let mut out = vec![clip_visible(&hidden_rows_marker(hidden, theme), width)];
+    out.extend(rows.into_iter().skip(rows_skip(hidden)));
+    out
+}
+
+/// How many rows `clip_live_rows` drops from the head. Split out so the arithmetic is named.
+fn rows_skip(hidden: usize) -> usize {
+    hidden
+}
+
+/// Input to [`prompt_input_rows`] (eve's `PromptInputRowsInput`).
+pub struct PromptInputRowsInput<'a> {
+    /// The editor buffer.
+    pub editor: &'a LineState,
+    /// The terminal width.
+    pub width: usize,
+    /// Glyphs and colors.
+    pub theme: &'a Theme,
+    /// Whether the caret is drawn this frame.
+    pub caret_visible: bool,
+    /// Whether the draft is a recognized slash command (painted blue).
+    pub is_command: bool,
+    /// The dim argument hint trailing a single-line command draft.
+    pub ghost: Option<String>,
+    /// How many rows the prompt may occupy.
+    pub max_rows: usize,
+    /// The dim invitation shown while the buffer is empty.
+    pub placeholder: Option<String>,
+    /// An inert prompt's mark stays dim: the state is legible without claiming readiness.
+    pub inert: bool,
+}
+
+/// eve's `promptInputRows`: the prompt's rows, windowed so the caret stays visible.
+#[must_use]
+pub fn prompt_input_rows(input: &PromptInputRowsInput<'_>) -> Vec<Line<'static>> {
+    let theme = input.theme;
+    let budget = input.width.saturating_sub(3).max(1);
+
+    if input.editor.is_empty()
+        && let Some(placeholder) = &input.placeholder
+    {
+        // The caret rests on the placeholder's first character, like the setup panel's text
+        // fields.
+        let state = LineState::with_cursor(placeholder.clone(), 0);
+        let visible = editor_visible_line(&state, budget, theme.glyph.ellipsis);
+        let mut spans = vec![theme.cyan(format!("{} ", theme.glyph.prompt))];
+        spans.extend(render_input_with_block_cursor(&BlockCursorInput {
+            before: &visible.before,
+            under: &visible.under,
+            after: &visible.after,
+            visible: input.caret_visible,
+            text_style: theme.colors.dim,
+            cursor_style: theme.colors.inverse,
+        }));
+        return vec![
+            clip_visible(&Line::from(spans), input.width),
+            Line::default(),
+        ];
+    }
+
+    let text_style = if input.is_command {
+        theme.colors.blue
+    } else {
+        theme.colors.reset
+    };
+    let layout = layout_prompt_input(input.editor);
+    let visible_count = input.max_rows.max(1).min(layout.rows.len());
+    let top = layout
+        .caret_row
+        .saturating_sub(visible_count.saturating_sub(1))
+        .min(layout.rows.len().saturating_sub(visible_count));
+
+    let prompt_glyph = if input.inert {
+        theme.dim(theme.glyph.prompt)
+    } else {
+        theme.cyan(theme.glyph.prompt)
+    };
+    let mut out = Vec::with_capacity(visible_count + 1);
+    for row_index in top..top + visible_count {
+        let row = &layout.rows[row_index];
+        // The gutter sits at column 0, sharing a column with the conversation marks (`│`, `▲`).
+        // The ellipsis gutter marks a window that is clipped at either end.
+        let clipped_head = row_index == top && top > 0;
+        let clipped_tail =
+            row_index + 1 == top + visible_count && top + visible_count < layout.rows.len();
+        let gutter = if clipped_head || clipped_tail {
+            theme.dim(theme.glyph.ellipsis)
+        } else if row_index == 0 {
+            prompt_glyph.clone()
+        } else {
+            theme.plain_span(" ")
+        };
+
+        let mut spans = vec![gutter, theme.plain_span(" ")];
+        if row_index == layout.caret_row {
+            // Window the active row so the caret remains visible on long lines.
+            let state = LineState::with_cursor(row.text.clone(), layout.caret_offset);
+            let visible = editor_visible_line(&state, budget, theme.glyph.ellipsis);
+            spans.extend(render_input_with_block_cursor(&BlockCursorInput {
+                before: &visible.before,
+                under: &visible.under,
+                after: &visible.after,
+                visible: input.caret_visible,
+                text_style,
+                cursor_style: theme.colors.inverse,
+            }));
+            // The argument hint trails the caret only on a single-line command draft.
+            if let Some(ghost) = &input.ghost
+                && layout.rows.len() == 1
+            {
+                spans.push(theme.dim(format!(" {ghost}")));
+            }
+        } else {
+            spans.push(ratatui::text::Span::styled(row.text.clone(), text_style));
+        }
+        out.push(clip_visible(&Line::from(spans), input.width));
+    }
+    out.push(Line::default());
+    out
+}
+
+/// Options a [`TerminalRenderer`] is built with (eve's `TerminalRendererOptions`).
+pub struct TerminalRendererOptions {
+    /// The surface to paint on.
+    pub screen: Box<dyn Screen + Send>,
+    /// Glyphs and colors.
+    pub theme: Theme,
+    /// Display options (`--tools`, `--reasoning`, `--logs`, …).
+    pub display: TuiDisplayOptions,
+    /// Clock, sleeper and environment.
+    pub ambient: Ambient,
+    /// Whether prose responses are parsed and styled as Markdown.
+    pub render_markdown: bool,
+    /// Whether stdout/stderr writes from the host process are captured into the transcript.
+    pub capture_foreign_output: bool,
+    /// Slash commands available in this local or remote session.
+    pub available_prompt_commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
+}
+
+impl std::fmt::Debug for TerminalRendererOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalRendererOptions")
+            .field("theme", &self.theme)
+            .field("display", &self.display)
+            .field("render_markdown", &self.render_markdown)
+            .field("capture_foreign_output", &self.capture_foreign_output)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TerminalRendererOptions {
+    /// Options over `screen` with everything else defaulted.
+    #[must_use]
+    pub fn new(screen: Box<dyn Screen + Send>) -> Self {
+        Self {
+            screen,
+            theme: Theme::new(),
+            display: TuiDisplayOptions::default(),
+            ambient: Ambient::system(),
+            render_markdown: true,
+            capture_foreign_output: false,
+            available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+        }
+    }
+}
+
+/// Everything the renderer mutates. Held behind one mutex so the `&self` trait methods of
+/// [`crate::runner::AgentTUIRenderer`] can all reach it.
+struct RendererState {
+    screen: Box<dyn Screen + Send>,
+    theme: Theme,
+    display: TuiDisplayOptions,
+    ambient: Ambient,
+    render_markdown: bool,
+    logs: LogDisplayMode,
+
+    /// Blocks not yet committed to scrollback, oldest first (eve's `#blocks`).
+    blocks: Vec<Block>,
+    /// Index of each keyed block within [`Self::blocks`] (eve's `#blockById`).
+    block_index: HashMap<String, usize>,
+    /// Ids already committed, so a late update cannot resurrect them (eve's `#committedIds`).
+    committed_ids: BTreeSet<String>,
+    /// Every block ever committed, for `/loglevel`'s retroactive replay (eve's
+    /// `#transcriptBlocks`).
+    transcript_blocks: Vec<Block>,
+    /// The rows those blocks produced under the current filter (eve's
+    /// `#committedTranscriptRows`).
+    committed_transcript_rows: Vec<Line<'static>>,
+    /// The last committed block's kind and title, for gap decisions (eve's `#lastCommitted`).
+    last_committed: Option<OwnedPreviousBlock>,
+
+    /// The prompt buffer (eve's `#inputText` / `#inputCursor`).
+    editor: LineState,
+    /// Whether the prompt is accepting keys (eve's `#inputActive`).
+    input_active: bool,
+    /// Whether the dim invitation shows (eve's `#promptPlaceholderActive`).
+    prompt_placeholder_active: bool,
+    /// Whether the user has ever sent a message this session (eve's `#hasUserMessage`).
+    has_user_message: bool,
+    /// Prompt history (eve's `#promptHistory`).
+    history: PromptHistory,
+    /// The open `/` popup (eve's `#typeahead`).
+    typeahead: Option<CommandTypeaheadState>,
+    /// Slash commands this session offers (eve's `#availablePromptCommands`).
+    available_prompt_commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
+    /// Whether Ctrl+C is armed to exit on the next press (eve's `#exitArmed`).
+    exit_armed: bool,
+    /// Whether the caret is drawn this frame (eve's `#caretVisible`).
+    caret_visible: bool,
+    /// The spinner's frame counter (eve's `#spinnerIndex`).
+    spinner_index: usize,
+    /// When the shared activity pulse started (eve's `#activityPulseStartedAtMs`).
+    activity_pulse_started_at_ms: i64,
+
+    /// The pinned todo panel's items (eve's `#todoItems`).
+    todo_items: Option<Vec<TodoPanelItem>>,
+    /// Mid-turn input (eve's `#messageQueue`).
+    message_queue: MessageQueue,
+    /// The setup attention line (eve's `#setupAttention`).
+    setup_attention: Option<String>,
+    /// The open HITL question panel's rows (eve's `#questionPanel`).
+    question_panel: Option<Vec<Line<'static>>>,
+    /// How many connections are parked on an OAuth callback (eve's
+    /// `#connectionAuthPendingCount`).
+    connection_auth_pending: usize,
+    /// The bottom status line's current headline (eve's `#status`).
+    status: String,
+    /// Whether a turn is streaming (eve's `#streamDraftActive`).
+    streaming: bool,
+    /// The session id echoed in the parting line (eve's `#sessionId`).
+    session_id: Option<String>,
+    /// Whether the user asked to exit (eve's `#exitRequested`).
+    exit_requested: bool,
+    /// Whether the renderer owns a live terminal (eve's `#isInteractive`).
+    interactive: bool,
+    /// Whether the renderer has shut down, so a late paint is inert.
+    shut_down: bool,
+    /// Monotonically increasing, so an out-of-order update cannot overwrite a newer one (eve's
+    /// `#updateSequence`).
+    update_sequence: u64,
+    /// The startup phase, which keeps preliminary connection diagnostics out of the startup
+    /// presentation (eve's `#startupPhase`).
+    startup_phase: Option<StartupPhase>,
+    /// Call ids owned by a subagent section, whose parent-level row is suppressed (eve's
+    /// `#childToolCallIds`).
+    child_tool_call_ids: BTreeSet<String>,
+    /// Base names of the agent's local subagents, from the last agent-header info, so a tool
+    /// call that dispatches one presents as a delegation (eve's `#agentHeader?.info?.subagents.local`).
+    local_subagent_names: BTreeSet<String>,
+    /// Session-local knowledge of file contents, so a write tool's block can show a diff (eve's
+    /// `#fileContents`).
+    file_contents: crate::file_content_cache::FileContentCache,
+    /// Which block id a tool call's row lives at, so it can be re-upserted on every lifecycle
+    /// event (eve's `#parentToolBlockIds`).
+    parent_tool_block_ids: HashMap<String, String>,
+    /// A local dev build error held back until the next prompt dispatch (eve's
+    /// `#delayedDevBuildError`).
+    delayed_dev_build_error: Option<String>,
+    /// The workspace-scoped project segment of the status line (eve's `#vercelStatus`).
+    vercel_status: Option<VercelStatusSnapshot>,
+    /// The remote deployment badge (eve's `#remoteConnection`).
+    remote_connection: Option<RemoteConnectionSnapshot>,
+    /// Whether the user interrupted the TUI (eve's `#interrupted`).
+    interrupted: bool,
+    /// The turn currently streaming (eve's `#activeTurnState`).
+    turn: Option<RenderTurnState>,
+    /// The turn's wall clock and summed token flow (eve's `#turnClock`).
+    turn_clock: TurnClock,
+    /// Keys pushed in by the key reader, drained by `read_prompt`.
+    keys: std::collections::VecDeque<crate::stream_format::TerminalKey>,
+    /// Answers pushed in for an open question panel, drained by `ask`.
+    answer: Option<Option<AgentTUIInputQuestionResponse>>,
+}
+
+/// What one streaming turn accumulates (eve's `RenderTurnState`).
+#[derive(Debug, Default)]
+struct RenderTurnState {
+    /// Assistant text parts, keyed by part id.
+    text: HashMap<String, String>,
+    /// Reasoning parts, keyed by part id.
+    reasoning: HashMap<String, String>,
+    /// Whether the model is thinking or generating (eve's `modelActivity`).
+    generating: bool,
+    /// Tool calls still executing (eve's `runningTools`).
+    running_tools: BTreeSet<String>,
+    /// Whether the turn was cancelled.
+    cancelled: bool,
+}
+
+impl RenderTurnState {
+    /// eve's `turnActivityLabel`.
+    fn activity_label(&self) -> &'static str {
+        if !self.running_tools.is_empty() {
+            "Running"
+        } else if self.generating {
+            "Generating"
+        } else {
+            "Thinking"
+        }
+    }
+}
+
+/// The transcript renderer (eve's `TerminalRenderer`).
+pub struct TerminalRenderer {
+    state: Arc<Mutex<RendererState>>,
+    /// The surface embedded setup flows ask their questions on (eve's `readonly setupFlow`).
+    prompter: Arc<crate::tui_prompter::TuiPrompter>,
+    /// The subagent section surface (eve's `readonly subagents`).
+    subagents: Arc<RendererSubagents>,
+}
+
+impl std::fmt::Debug for TerminalRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state.lock();
+        f.debug_struct("TerminalRenderer")
+            .field("blocks", &state.blocks.len())
+            .field("committed", &state.transcript_blocks.len())
+            .field("interactive", &state.interactive)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TerminalRenderer {
+    /// Builds a renderer over `options.screen`.
+    #[must_use]
+    pub fn new(options: TerminalRendererOptions) -> Self {
+        let now = options.ambient.now_ms();
+        let logs = options.display.logs;
+        let clock = options.ambient.clock.clone();
+        let subagent_mode = options.display.subagents;
+        let state = Arc::new(Mutex::new(RendererState {
+            screen: options.screen,
+            theme: options.theme,
+            display: options.display,
+            ambient: options.ambient,
+            render_markdown: options.render_markdown,
+            logs,
+            blocks: Vec::new(),
+            block_index: HashMap::new(),
+            committed_ids: BTreeSet::new(),
+            transcript_blocks: Vec::new(),
+            committed_transcript_rows: Vec::new(),
+            last_committed: None,
+            editor: LineState::default(),
+            input_active: false,
+            prompt_placeholder_active: true,
+            has_user_message: false,
+            history: PromptHistory::new(),
+            typeahead: None,
+            available_prompt_commands: options.available_prompt_commands,
+            exit_armed: false,
+            caret_visible: true,
+            spinner_index: 0,
+            activity_pulse_started_at_ms: now,
+            todo_items: None,
+            message_queue: MessageQueue::new(),
+            setup_attention: None,
+            question_panel: None,
+            connection_auth_pending: 0,
+            status: STATUS_PROCESSING.to_string(),
+            streaming: false,
+            session_id: None,
+            exit_requested: false,
+            interactive: true,
+            shut_down: false,
+            update_sequence: 0,
+            startup_phase: None,
+            child_tool_call_ids: BTreeSet::new(),
+            local_subagent_names: BTreeSet::new(),
+            file_contents: crate::file_content_cache::FileContentCache::new(),
+            parent_tool_block_ids: HashMap::new(),
+            delayed_dev_build_error: None,
+            vercel_status: None,
+            remote_connection: None,
+            interrupted: false,
+            turn: None,
+            turn_clock: TurnClock::new(clock),
+            keys: std::collections::VecDeque::new(),
+            answer: None,
+        }));
+        Self {
+            subagents: Arc::new(RendererSubagents {
+                state: state.clone(),
+                mode: subagent_mode,
+            }),
+            prompter: Arc::new(crate::tui_prompter::TuiPrompter::default()),
+            state,
+        }
+    }
+
+    /// The active theme.
+    #[must_use]
+    pub fn theme(&self) -> Theme {
+        self.state.lock().theme
+    }
+
+    /// The active display options.
+    #[must_use]
+    pub fn display(&self) -> TuiDisplayOptions {
+        self.state.lock().display.clone()
+    }
+
+    /// Replaces the display options (`/loglevel`, `/model` context-size updates).
+    pub fn set_display(&self, display: TuiDisplayOptions) {
+        let mut state = self.state.lock();
+        state.logs = display.logs;
+        state.display = display;
+        state.paint();
+    }
+
+    /// The terminal width in columns.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.state.lock().width()
+    }
+
+    /// The terminal height in rows.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.state.lock().height()
+    }
+
+    /// eve's `#pushBlock`: appends a block and repaints.
+    pub fn push_block(&self, block: Block) {
+        let mut state = self.state.lock();
+        state.push_block(block);
+        state.paint();
+    }
+
+    /// eve's `#upsertBlock`: replaces a keyed block in place, or appends it.
+    pub fn upsert_block(&self, block: Block) {
+        let mut state = self.state.lock();
+        state.upsert_block(block);
+        state.paint();
+    }
+
+    /// Advances the spinner one frame and returns it (eve's `#spinnerFrame` plus the ticker).
+    pub fn tick_spinner(&self) -> &'static str {
+        let mut state = self.state.lock();
+        state.spinner_index = state.spinner_index.wrapping_add(1);
+        state.theme.spinner_frame(state.spinner_index)
+    }
+
+    /// Toggles the caret, as the blink timer does.
+    pub fn toggle_caret(&self) {
+        let mut state = self.state.lock();
+        state.caret_visible = !state.caret_visible;
+        state.paint();
+    }
+
+    /// Whether the prompt is currently accepting keys.
+    #[must_use]
+    pub fn input_active(&self) -> bool {
+        self.state.lock().input_active
+    }
+
+    /// Opens the prompt with `draft` seeded, as `read_prompt` does before its first paint.
+    pub fn begin_prompt(&self, draft: Option<String>) {
+        let mut state = self.state.lock();
+        state.editor = LineState::new(draft.unwrap_or_default());
+        state.input_active = true;
+        state.exit_armed = false;
+        state.refresh_typeahead();
+        state.paint();
+    }
+
+    /// Closes the prompt, as `read_prompt` does once a draft is submitted.
+    pub fn end_prompt(&self) {
+        let mut state = self.state.lock();
+        state.input_active = false;
+        state.typeahead = None;
+        state.paint();
+    }
+
+    /// The prompt's current draft.
+    #[must_use]
+    pub fn draft(&self) -> String {
+        self.state.lock().editor.text().to_string()
+    }
+
+    /// The whole visible transcript, for tests and for the scripted scenarios.
+    #[must_use]
+    pub fn committed_rows(&self) -> Vec<Line<'static>> {
+        self.state.lock().committed_transcript_rows.clone()
+    }
+
+    /// Pushes one decoded key in from the key reader (or a scripted scenario).
+    ///
+    /// eve's renderer owns the stdin listener; adam's takes keys from whoever drives it, so the
+    /// same renderer serves a real terminal and a scripted run without a second code path.
+    pub fn push_key(&self, key: crate::stream_format::TerminalKey) {
+        self.state.lock().keys.push_back(key);
+    }
+
+    /// Takes the next queued key, or `None` once the source is exhausted.
+    async fn next_key(&self) -> Option<crate::stream_format::TerminalKey> {
+        loop {
+            {
+                let mut state = self.state.lock();
+                if let Some(key) = state.keys.pop_front() {
+                    return Some(key);
+                }
+                if state.shut_down || state.exit_requested {
+                    return None;
+                }
+            }
+            // Nothing queued: yield so a driver holding the other end can enqueue. A scripted
+            // run drains its script in one pass, so this is the real terminal's idle path.
+            let sleeper = self.state.lock().ambient.sleeper.clone();
+            sleeper.sleep(std::time::Duration::from_millis(10)).await;
+            if self.state.lock().keys.is_empty() {
+                return None;
+            }
+        }
+    }
+
+    /// Answers the open question panel. The driver calls this; `ask` is parked on it.
+    pub fn answer_question(&self, answer: Option<AgentTUIInputQuestionResponse>) {
+        let mut state = self.state.lock();
+        state.answer = Some(answer);
+        state.question_panel = None;
+        state.paint();
+    }
+
+    /// Opens the bottom question panel and waits for an answer (eve's `#readInputQuestion`).
+    async fn ask(&self, question: AgentTUIInputQuestion) -> Option<AgentTUIInputQuestionResponse> {
+        {
+            let mut state = self.state.lock();
+            let width = state.width();
+            state.question_panel = Some(state.render_question(&question, width));
+            state.answer = None;
+            state.input_active = false;
+            state.paint();
+        }
+        loop {
+            {
+                let mut state = self.state.lock();
+                if let Some(answer) = state.answer.take() {
+                    state.question_panel = None;
+                    state.paint();
+                    return answer;
+                }
+                if state.shut_down || state.exit_requested {
+                    state.question_panel = None;
+                    return None;
+                }
+            }
+            let sleeper = self.state.lock().ambient.sleeper.clone();
+            sleeper.sleep(std::time::Duration::from_millis(10)).await;
+            let settled = {
+                let state = self.state.lock();
+                state.answer.is_some() || state.shut_down || state.exit_requested
+            };
+            if !settled {
+                // No driver is going to answer: dismiss rather than hang the turn forever.
+                let mut state = self.state.lock();
+                state.question_panel = None;
+                state.paint();
+                return None;
+            }
+        }
+    }
+
+    /// Arms the turn clock and echoes the submitted prompt (eve's `#startWorking`).
+    fn begin_turn(&self, submitted_prompt: Option<String>) {
+        let mut state = self.state.lock();
+        state.input_active = false;
+        state.streaming = true;
+        state.turn = Some(RenderTurnState::default());
+        state.turn_clock.arm();
+        state.activity_pulse_started_at_ms = state.ambient.now_ms();
+        state.status = STATUS_PROCESSING.to_string();
+        if let Some(prompt) = submitted_prompt {
+            state.has_user_message = true;
+            state.push_block(Block {
+                kind: BlockKind::User,
+                body: Some(prompt),
+                live: Some(false),
+                ..Block::default()
+            });
+        }
+        state.paint();
+    }
+
+    /// Folds one stream event into the transcript (eve's `#applyStreamEvent`).
+    fn apply_stream_event(&self, event: &AgentTUIStreamEvent) {
+        let mut state = self.state.lock();
+        state.apply_stream_event(event);
+        state.paint();
+    }
+
+    /// Settles the turn and renders the end-of-turn coda (eve's `#finishTurn`).
+    fn settle_turn(&self, continue_session: bool) {
+        let mut state = self.state.lock();
+        // Every block the turn left open settles with it: scrollback cannot be corrected later.
+        for block in &mut state.blocks {
+            block.live = Some(false);
+        }
+        let cancelled = state.turn.as_ref().is_some_and(|turn| turn.cancelled);
+        let interrupted = state.interrupted;
+        if let Some(settled) = state.turn_clock.settle() {
+            // The coda renders only for turns that were long or expensive; a quick cheap
+            // exchange closes silently.
+            if settled.elapsed_ms >= TURN_STATS_MIN_DURATION_MS
+                || settled.input_tokens >= TURN_STATS_MIN_INPUT_TOKENS
+            {
+                let flow = crate::stream_format::TokenFlow {
+                    input_tokens: settled.input_tokens,
+                    output_tokens: settled.output_tokens,
+                    context_size: state.display.context_size,
+                };
+                let body = format!(
+                    "{} {} {}",
+                    completed_turn_status(interrupted, cancelled, continue_session),
+                    crate::stream_format::format_turn_duration(settled.elapsed_ms),
+                    crate::stream_format::format_token_flow(
+                        flow,
+                        state.theme.glyph.arrow_up,
+                        state.theme.glyph.arrow_down,
+                    ),
+                );
+                state.push_block(Block {
+                    kind: BlockKind::TurnStats,
+                    body: Some(body),
+                    live: Some(false),
+                    ..Block::default()
+                });
+            }
+        }
+        state.streaming = false;
+        state.turn = None;
+        state.paint();
+    }
+
+    /// Feeds one decoded key to the prompt, returning a submitted draft when Enter settles one.
+    ///
+    /// This is eve's `#handleKey` for the idle prompt: the line editor owns what it owns, the
+    /// typeahead intercepts its navigation keys, and everything else is a controller key.
+    pub fn handle_key(&self, key: &crate::stream_format::TerminalKey) -> PromptKeyOutcome {
+        let mut state = self.state.lock();
+        let outcome = state.handle_key(key);
+        state.paint();
+        outcome
+    }
+}
+
+/// What one key did to the prompt (eve's `#handleKey` return contract, made explicit).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptKeyOutcome {
+    /// The key was consumed; the prompt stays open.
+    Consumed,
+    /// Enter settled this draft.
+    Submitted(String),
+    /// The user asked to exit (Ctrl+C twice, or Ctrl+D on an empty prompt).
+    Exit,
+    /// The key belongs to no one here.
+    Ignored,
+}
+
+impl RendererState {
+    fn width(&self) -> usize {
+        usize::from(self.screen.size().0.max(1))
+    }
+
+    fn height(&self) -> usize {
+        usize::from(self.screen.size().1.max(1))
+    }
+
+    /// eve's `#pushBlock`.
+    fn push_block(&mut self, block: Block) {
+        if let Some(id) = &block.id {
+            if self.committed_ids.contains(id) {
+                return;
+            }
+            self.block_index.insert(id.clone(), self.blocks.len());
+        }
+        self.update_sequence += 1;
+        self.blocks.push(block);
+    }
+
+    /// eve's `#upsertBlock`.
+    fn upsert_block(&mut self, mut block: Block) {
+        self.update_sequence += 1;
+        block.update_seq = Some(self.update_sequence);
+        let Some(id) = block.id.clone() else {
+            self.blocks.push(block);
+            return;
+        };
+        if self.committed_ids.contains(&id) {
+            return;
+        }
+        match self.block_index.get(&id).copied() {
+            Some(index) if index < self.blocks.len() => self.blocks[index] = block,
+            _ => {
+                self.block_index.insert(id, self.blocks.len());
+                self.blocks.push(block);
+            }
+        }
+    }
+
+    /// eve's `#isHiddenLog`: whether the current `/loglevel` filters this block out.
+    fn is_hidden_log(&self, kind: BlockKind, visibility: Option<LogVisibility>) -> bool {
+        if kind != BlockKind::Log && kind != BlockKind::Sandbox {
+            return false;
+        }
+        match self.logs {
+            LogDisplayMode::All => false,
+            LogDisplayMode::None => true,
+            LogDisplayMode::Stderr => {
+                kind == BlockKind::Sandbox || visibility == Some(LogVisibility::AllOnly)
+            }
+            LogDisplayMode::Sandbox => kind != BlockKind::Sandbox,
+        }
+    }
+
+    /// eve's `#progressPulseGlyph`.
+    fn activity_pulse(&self) -> &'static str {
+        // The pulse is on for the first half of each second-long cycle.
+        let elapsed = self.ambient.now_ms() - self.activity_pulse_started_at_ms;
+        if elapsed.rem_euclid(1_000) < 500 {
+            if self.theme.unicode { "▪" } else { "*" }
+        } else {
+            " "
+        }
+    }
+
+    /// eve's `#renderBlock`, including its leading-gap decision.
+    fn render_block(
+        &self,
+        block: &DisplayBlock,
+        width: usize,
+        previous: Option<&OwnedPreviousBlock>,
+    ) -> Vec<Line<'static>> {
+        let pulse = self.activity_pulse();
+        let context = RenderBlockContext {
+            activity_pulse: pulse,
+            render_markdown: Some(self.render_markdown),
+            previous: previous.map(OwnedPreviousBlock::as_ref),
+        };
+        let rows = render_block_lines(block, width, &self.theme, &context);
+        if block.depth.unwrap_or(0) == 0 && leads_with_gap(block.kind, previous.map(|p| p.kind)) {
+            let mut out = Vec::with_capacity(rows.len() + 1);
+            out.push(Line::default());
+            out.extend(rows);
+            return out;
+        }
+        rows
+    }
+
+    /// eve's `#paint` / `#paintNow`, collapsed: eve's re-entrancy guard exists because its paint
+    /// can be re-entered from a listener; adam holds the state lock for the whole paint, so a
+    /// nested paint is impossible by construction.
+    fn paint(&mut self) {
+        if !self.interactive || self.shut_down {
+            return;
+        }
+        let width = self.width();
+        let footer = self.footer_rows(width);
+        let max_block_rows = self.height().saturating_sub(footer.len()).max(1);
+
+        let groups = group_tool_blocks_for_display(&self.blocks, GroupToolBlocksOptions::default());
+
+        // A group's display carries the liveness of its whole run (a counted subagent header
+        // stays live while its children stream), so the settled prefix is judged on displays,
+        // not on raw leading blocks.
+        let settled = groups
+            .iter()
+            .take_while(|group| group.display.live == Some(false))
+            .count();
+
+        let mut committed: Vec<Line<'static>> = Vec::new();
+        let mut previous = self.last_committed.clone();
+
+        if settled > 0 {
+            // Coalesced groups can skip interleaved members of another outcome or call, so
+            // committed members are removed by identity — here, by their id or position.
+            let committed_members: Vec<Block> = groups[..settled]
+                .iter()
+                .flat_map(|group| group.members.clone())
+                .collect();
+            for group in &groups[..settled] {
+                for block in &group.members {
+                    self.transcript_blocks.push(block.clone());
+                    if let Some(id) = &block.id {
+                        self.committed_ids.insert(id.clone());
+                        self.block_index.remove(id);
+                    }
+                }
+                if self.is_hidden_log(group.display.kind, group.display.log_visibility) {
+                    continue;
+                }
+                let rows = self.render_block(&group.display, width, previous.as_ref());
+                previous = Some(previous_block_of(&group.display));
+                self.last_committed = previous.clone();
+                committed.extend(rows.iter().cloned());
+                self.committed_transcript_rows.extend(rows);
+            }
+            self.blocks
+                .retain(|block| !committed_members.contains(block));
+            self.reindex();
+        }
+
+        // Flatten the remaining live blocks. These rows are never partially committed: a live
+        // block may rewrap or receive new deltas on the next paint, and terminal scrollback
+        // cannot be corrected once written.
+        let mut flat: Vec<Line<'static>> = Vec::new();
+        for group in &groups[settled..] {
+            if self.is_hidden_log(group.display.kind, group.display.log_visibility) {
+                continue;
+            }
+            let rows = self.render_block(&group.display, width, previous.as_ref());
+            previous = Some(previous_block_of(&group.display));
+            flat.extend(rows);
+        }
+
+        let mut live = clip_live_rows(flat, max_block_rows, width, &self.theme);
+        live.extend(footer);
+
+        if !committed.is_empty() {
+            let _ = self.screen.append(&committed);
+        }
+        let _ = self.screen.set_live_region(&live);
+        let _ = self.screen.flush();
+    }
+
+    /// Rebuilds [`Self::block_index`] after blocks were removed.
+    fn reindex(&mut self) {
+        self.block_index.clear();
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let Some(id) = &block.id {
+                self.block_index.insert(id.clone(), index);
+            }
+        }
+    }
+
+    /// eve's `#replayTranscript`: re-renders every committed block under the current log filter
+    /// and repaints the whole screen, so `/loglevel` applies retroactively.
+    fn replay_transcript(&mut self) {
+        self.committed_transcript_rows.clear();
+        self.last_committed = None;
+        let width = self.width();
+        let blocks = std::mem::take(&mut self.transcript_blocks);
+        let mut previous: Option<OwnedPreviousBlock> = None;
+        for block in &blocks {
+            let display = DisplayBlock::from(block.clone());
+            if self.is_hidden_log(display.kind, display.log_visibility) {
+                continue;
+            }
+            let rows = self.render_block(&display, width, previous.as_ref());
+            previous = Some(previous_block_of(&display));
+            self.committed_transcript_rows.extend(rows);
+        }
+        self.transcript_blocks = blocks;
+        self.last_committed = previous;
+        let _ = self.screen.append(&self.committed_transcript_rows.clone());
+        self.paint();
+    }
+
+    /// eve's `#footerRows`: everything pinned below the transcript.
+    fn footer_rows(&self, width: usize) -> Vec<Line<'static>> {
+        let mut rows: Vec<Line<'static>> = vec![Line::default()];
+
+        // The HITL question overlay owns the footer down to the status bar — no indicator or
+        // hint row beneath it (the panel carries its own).
+        if let Some(panel) = &self.question_panel {
+            rows.extend(panel.iter().cloned());
+            rows.push(Line::default());
+            self.push_status_line(&mut rows, width);
+            return rows;
+        }
+
+        // The setup attention line rides above the pinned panels as a live element, so resolving
+        // its issue clears it instead of leaving it stale in scrollback.
+        if let Some(attention) = &self.setup_attention {
+            rows.extend(render_attention_rows(attention, width, &self.theme));
+            rows.push(Line::default());
+        }
+
+        // The pinned todo panel holds its place above the prompt, updated in place by each
+        // `todo` tool call rather than scrolling with the stream.
+        if let Some(items) = &self.todo_items {
+            rows.extend(render_todo_panel_rows(&TodoPanelRowsInput {
+                items,
+                width,
+                theme: &self.theme,
+                working: self.streaming,
+                pulse: self.activity_pulse(),
+            }));
+            rows.push(Line::default());
+        }
+
+        // The message-queue panel takes the slot directly above the input — ahead of the todo
+        // panel — because it holds the user's own undelivered words and carries the
+        // steering/cancel affordance.
+        let queue_rows = render_message_queue_rows(&MessageQueuePanelRowsInput {
+            view: self.message_queue.view(),
+            width,
+            theme: &self.theme,
+            working: self.streaming,
+        });
+        if !queue_rows.is_empty() {
+            rows.extend(queue_rows);
+            rows.push(Line::default());
+        }
+
+        if self.input_active {
+            // A complete command name with a single match collapses the dropdown into a dim
+            // argument hint trailing the prompt; partial or ambiguous drafts still open the list
+            // above the input.
+            let inline_hint = self.typeahead.as_ref().and_then(inline_command_hint);
+            if inline_hint.is_none()
+                && let Some(typeahead) = &self.typeahead
+                && is_typeahead_open(typeahead)
+            {
+                rows.extend(render_command_suggestions(typeahead, &self.theme, width));
+            }
+            if self.exit_armed {
+                rows.push(clip_visible(
+                    &self.theme.dim("Press Ctrl+C again to exit").into(),
+                    width,
+                ));
+                rows.push(Line::default());
+            }
+            let mut status_rows: Vec<Line<'static>> = Vec::new();
+            self.push_status_line(&mut status_rows, width);
+            // Keep one transcript row above the footer and one separator below the prompt.
+            // Everything already in `rows` has higher-level footer ownership (attention or
+            // typeahead), so the prompt receives only what remains.
+            let max_prompt_rows = self
+                .height()
+                .saturating_sub(1 + rows.len() + 1 + status_rows.len())
+                .max(1);
+            let placeholder = if self.prompt_placeholder_active && self.editor.is_empty() {
+                Some(if self.has_user_message {
+                    String::new()
+                } else {
+                    "Send a message…".to_string()
+                })
+            } else {
+                None
+            };
+            rows.extend(prompt_input_rows(&PromptInputRowsInput {
+                editor: &self.editor,
+                width,
+                theme: &self.theme,
+                caret_visible: self.caret_visible,
+                // A fully typed known command paints blue, confirming it will dispatch as a
+                // command instead of being sent to the agent as a message.
+                is_command: is_prompt_control_command(self.editor.text()),
+                ghost: inline_hint,
+                max_rows: max_prompt_rows,
+                placeholder,
+                inert: false,
+            }));
+            rows.extend(status_rows);
+            return rows;
+        }
+
+        // Every waiting state — a streaming turn, a just-submitted prompt — shows the activity
+        // line in the prompt's place.
+        rows.push(clip_visible(
+            &Line::from(vec![
+                self.theme
+                    .yellow(format!("{} ", self.theme.spinner_frame(self.spinner_index))),
+                self.theme.dim(self.status.clone()),
+            ]),
+            width,
+        ));
+        rows.push(Line::default());
+        self.push_status_line(&mut rows, width);
+        rows
+    }
+
+    /// eve's `#pushStatusLine`: the persistent bottom line, when there is one to show.
+    fn push_status_line(&self, rows: &mut Vec<Line<'static>>, width: usize) {
+        if self.connection_auth_pending > 0 {
+            rows.push(clip_visible(
+                &Line::from(vec![
+                    self.theme.plain_span(STATUS_LINE_LEFT_PADDING),
+                    self.theme.yellow(STATUS_CONNECTION_AUTH),
+                ]),
+                width,
+            ));
+        }
+    }
+
+    /// eve's `#handleKey` for the idle prompt.
+    fn handle_key(&mut self, key: &crate::stream_format::TerminalKey) -> PromptKeyOutcome {
+        use crate::stream_format::TerminalKey;
+
+        if !self.input_active {
+            return PromptKeyOutcome::Ignored;
+        }
+
+        // The typeahead intercepts its own navigation before the editor sees it.
+        if let Some(typeahead) = self.typeahead.clone()
+            && is_typeahead_open(&typeahead)
+        {
+            match key {
+                TerminalKey::Up => {
+                    self.typeahead = Some(crate::command_typeahead::move_typeahead_selection(
+                        &typeahead, -1,
+                    ));
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Down => {
+                    self.typeahead = Some(crate::command_typeahead::move_typeahead_selection(
+                        &typeahead, 1,
+                    ));
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Tab => {
+                    if let Some(spec) =
+                        crate::command_typeahead::selected_typeahead_command(&typeahead)
+                    {
+                        self.editor =
+                            LineState::new(crate::command_typeahead::typeahead_completion(&spec));
+                        self.refresh_typeahead();
+                    }
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Escape => {
+                    self.typeahead = Some(crate::command_typeahead::dismiss_typeahead(&typeahead));
+                    return PromptKeyOutcome::Consumed;
+                }
+                _ => {}
+            }
+        }
+
+        match key {
+            TerminalKey::Enter => {
+                let draft = self.editor.text().to_string();
+                if draft.trim().is_empty() {
+                    return PromptKeyOutcome::Consumed;
+                }
+                self.history.add(&draft);
+                self.editor = LineState::default();
+                self.typeahead = None;
+                self.exit_armed = false;
+                self.has_user_message = true;
+                PromptKeyOutcome::Submitted(draft)
+            }
+            TerminalKey::CtrlC => {
+                if self.exit_armed || self.editor.is_empty() {
+                    self.exit_requested = true;
+                    return PromptKeyOutcome::Exit;
+                }
+                // A typed draft is cleared first; a second press exits.
+                self.editor = LineState::default();
+                self.exit_armed = true;
+                self.refresh_typeahead();
+                PromptKeyOutcome::Consumed
+            }
+            TerminalKey::CtrlD if self.editor.is_empty() => {
+                self.exit_requested = true;
+                PromptKeyOutcome::Exit
+            }
+            TerminalKey::Up | TerminalKey::CtrlP => {
+                let draft = self.editor.text().to_string();
+                if let Some(entry) = self.history.previous(&draft) {
+                    self.editor = LineState::new(entry);
+                    self.refresh_typeahead();
+                }
+                PromptKeyOutcome::Consumed
+            }
+            TerminalKey::Down | TerminalKey::CtrlN => {
+                if let Some(entry) = self.history.next() {
+                    self.editor = LineState::new(entry);
+                    self.refresh_typeahead();
+                }
+                PromptKeyOutcome::Consumed
+            }
+            TerminalKey::CtrlL => {
+                self.logs = crate::log_display_mode::next_log_display_mode(self.logs);
+                self.display.logs = self.logs;
+                self.replay_transcript();
+                PromptKeyOutcome::Consumed
+            }
+            other => {
+                let edited = crate::line_editor::apply_line_editor_key(
+                    &self.editor,
+                    other,
+                    crate::line_editor::LineEditorOptions { multiline: true },
+                );
+                match edited {
+                    Some(editor) => {
+                        self.editor = editor;
+                        self.exit_armed = false;
+                        self.refresh_typeahead();
+                        PromptKeyOutcome::Consumed
+                    }
+                    None => PromptKeyOutcome::Ignored,
+                }
+            }
+        }
+    }
+
+    /// eve's `#applyStreamEvent`: folds one turn event into the block list.
+    fn apply_stream_event(&mut self, event: &AgentTUIStreamEvent) {
+        use AgentTUIStreamEvent as Event;
+        // eve's `updateTurnActivity` decides what the activity line says next.
+        if let Some(turn) = self.turn.as_mut() {
+            match event {
+                Event::TurnStart { .. }
+                | Event::StepStart { .. }
+                | Event::ReasoningDelta { .. } => {
+                    turn.generating = false;
+                }
+                Event::AssistantDelta { .. } | Event::ToolCallPreparing { .. } => {
+                    turn.generating = true;
+                }
+                Event::AssistantComplete { text, .. } => {
+                    if text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                        turn.generating = true;
+                    }
+                }
+                Event::ToolCall { tool_call_id, .. } => {
+                    turn.running_tools.insert(tool_call_id.clone());
+                    turn.generating = false;
+                }
+                Event::ToolResult { tool_call_id, .. }
+                | Event::ToolError { tool_call_id, .. }
+                | Event::ToolRejected { tool_call_id, .. } => {
+                    turn.running_tools.remove(tool_call_id);
+                }
+                _ => {}
+            }
+            self.status = turn.activity_label().to_string();
+        }
+
+        match event {
+            Event::TurnStart { .. } => {}
+            Event::StepStart { .. } => {}
+            Event::StepFinish { usage } => {
+                if let Some(usage) = usage {
+                    self.turn_clock
+                        .add_usage(usage.input_tokens, usage.output_tokens);
+                }
+            }
+            Event::AssistantDelta { id, delta } => {
+                let text = {
+                    let turn = self.turn.get_or_insert_with(RenderTurnState::default);
+                    let text = turn.text.entry(id.clone()).or_default();
+                    text.push_str(delta);
+                    text.clone()
+                };
+                self.upsert_block(Block {
+                    kind: BlockKind::Assistant,
+                    id: Some(format!("assistant:{id}")),
+                    body: Some(text),
+                    live: Some(true),
+                    ..Block::default()
+                });
+            }
+            Event::AssistantComplete { id, text } => {
+                let body = text.clone().or_else(|| {
+                    self.turn
+                        .as_ref()
+                        .and_then(|turn| turn.text.get(id).cloned())
+                });
+                self.upsert_block(Block {
+                    kind: BlockKind::Assistant,
+                    id: Some(format!("assistant:{id}")),
+                    body,
+                    live: Some(false),
+                    ..Block::default()
+                });
+            }
+            Event::ReasoningDelta { id, delta } => {
+                if self.display.reasoning.is_hidden() {
+                    return;
+                }
+                let text = {
+                    let turn = self.turn.get_or_insert_with(RenderTurnState::default);
+                    let text = turn.reasoning.entry(id.clone()).or_default();
+                    text.push_str(delta);
+                    text.clone()
+                };
+                self.upsert_block(Block {
+                    kind: BlockKind::Reasoning,
+                    id: Some(format!("reasoning:{id}")),
+                    body: Some(text),
+                    collapsed: Some(self.display.reasoning == TerminalPartDisplayMode::Collapsed),
+                    live: Some(true),
+                    ..Block::default()
+                });
+            }
+            Event::ReasoningComplete { id } => {
+                if self.display.reasoning.is_hidden() {
+                    return;
+                }
+                let body = self
+                    .turn
+                    .as_ref()
+                    .and_then(|turn| turn.reasoning.get(id).cloned());
+                self.upsert_block(Block {
+                    kind: BlockKind::Reasoning,
+                    id: Some(format!("reasoning:{id}")),
+                    body,
+                    // `auto-collapsed` folds a reasoning part away the moment it settles.
+                    collapsed: Some(!self.display.reasoning.shows_body(true)),
+                    live: Some(false),
+                    ..Block::default()
+                });
+            }
+            Event::ToolCallPreparing {
+                tool_call_id,
+                tool_name,
+            } => self.render_native_tool_block(
+                tool_call_id,
+                tool_name,
+                None,
+                None,
+                ToolStatus::Running,
+                None,
+                true,
+            ),
+            Event::ToolCall {
+                tool_call_id,
+                tool_name,
+                input,
+            } => self.render_native_tool_block(
+                tool_call_id,
+                tool_name,
+                Some(input.clone()),
+                None,
+                ToolStatus::Running,
+                None,
+                false,
+            ),
+            Event::ToolApprovalRequest { tool_call_id, .. } => {
+                self.set_tool_status(tool_call_id, ToolStatus::Approval);
+            }
+            Event::ToolResult {
+                tool_call_id,
+                output,
+            } => {
+                // The `todo` tool paints the pinned panel instead of an ordinary tool row.
+                if let Some(name) = self.tool_name_of(tool_call_id)
+                    && let Some(items) =
+                        crate::todo_panel::read_todo_tool_items(&name, Some(output))
+                {
+                    self.todo_items =
+                        (!crate::todo_panel::all_todo_items_settled(&items)).then_some(items);
+                }
+                if let Some(tool_name) = self.tool_name_of(tool_call_id) {
+                    self.render_native_tool_block(
+                        tool_call_id,
+                        &tool_name,
+                        None,
+                        Some(output.clone()),
+                        ToolStatus::Done,
+                        None,
+                        false,
+                    );
+                }
+            }
+            Event::ToolError {
+                tool_call_id,
+                error_text,
+            } => {
+                if let Some(tool_name) = self.tool_name_of(tool_call_id) {
+                    self.render_native_tool_block(
+                        tool_call_id,
+                        &tool_name,
+                        None,
+                        None,
+                        ToolStatus::Error,
+                        Some(error_text.clone()),
+                        false,
+                    );
+                }
+            }
+            Event::ToolRejected {
+                tool_call_id,
+                reason,
+            } => {
+                if let Some(tool_name) = self.tool_name_of(tool_call_id) {
+                    self.render_native_tool_block(
+                        tool_call_id,
+                        &tool_name,
+                        None,
+                        None,
+                        ToolStatus::Denied,
+                        Some(reason.clone()),
+                        false,
+                    );
+                }
+            }
+            Event::Error {
+                error_text,
+                hint,
+                detail,
+            } => {
+                self.push_block(Block {
+                    kind: BlockKind::Error,
+                    body: Some(error_text.clone()),
+                    hint: hint.clone(),
+                    detail: detail.clone(),
+                    live: Some(false),
+                    ..Block::default()
+                });
+            }
+            Event::TurnCancelled => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.cancelled = true;
+                }
+            }
+            Event::Finish { usage } => {
+                if let Some(usage) = usage {
+                    self.turn_clock
+                        .add_usage(usage.input_tokens, usage.output_tokens);
+                }
+            }
+        }
+    }
+
+    /// The tool name behind a call id, from the block that carries it.
+    fn tool_name_of(&self, tool_call_id: &str) -> Option<String> {
+        let id = format!("tool:{tool_call_id}");
+        let index = self.block_index.get(&id).copied()?;
+        self.blocks.get(index)?.tool_name.clone()
+    }
+
+    /// Feeds the file-content cache from the call and derives the presentation context a write
+    /// needs for its diff (eve's `#toolPresentationContext`).
+    fn tool_presentation_context(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        input: Option<&adam_protocol::json::JsonValue>,
+        output: Option<&adam_protocol::json::JsonValue>,
+    ) -> Option<crate::tool_presentation::ToolPresentationContext> {
+        if let Some(output) = output {
+            self.file_contents.observe_read(output);
+        }
+        let mut context = crate::tool_presentation::ToolPresentationContext::default();
+        if self
+            .local_subagent_names
+            .contains(crate::tool_presentation::tool_base_name(tool_name))
+        {
+            context.is_subagent = true;
+        }
+        let Some(write) = crate::tool_presentation::read_write_file_input(tool_name, input) else {
+            return context.is_subagent.then_some(context);
+        };
+        let previous =
+            self.file_contents
+                .observe_write(&write.path, &write.content, tool_call_id);
+        if previous.is_some() {
+            context.previous_content = previous;
+        }
+        if let Some(existed) = output
+            .and_then(|output| output.as_object())
+            .and_then(|object| object.get("existed"))
+            .and_then(|existed| existed.as_bool())
+        {
+            context.existed = Some(existed);
+        }
+        Some(context)
+    }
+
+    /// Upserts one tool call's row from its current lifecycle state — call, settlement, or
+    /// approval — through the presentation layer, unless a subagent section already owns the
+    /// call or the `/tools` display mode hides it (eve's `#upsertNativeTool` +
+    /// `renderNativeToolBlock`).
+    #[allow(clippy::too_many_arguments)]
+    fn render_native_tool_block(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        input: Option<adam_protocol::json::JsonValue>,
+        output: Option<adam_protocol::json::JsonValue>,
+        status: ToolStatus,
+        error_text: Option<String>,
+        preparing: bool,
+    ) {
+        if self.display.tools.is_hidden() || self.child_tool_call_ids.contains(tool_call_id) {
+            return;
+        }
+        // The question surface is the whole story of an `ask_question` call; a tool block
+        // beside it would narrate the same thing twice.
+        if crate::tool_presentation::tool_base_name(tool_name) == "ask_question" {
+            return;
+        }
+        let id = format!("tool:{tool_call_id}");
+        self.parent_tool_block_ids
+            .insert(tool_call_id.to_string(), id.clone());
+
+        let existing = self
+            .block_index
+            .get(&id)
+            .copied()
+            .and_then(|index| self.blocks.get(index));
+        let input = input.or_else(|| existing.and_then(|block| block.tool_input.clone()));
+        let output = output.or_else(|| existing.and_then(|block| block.tool_output.clone()));
+
+        let context =
+            self.tool_presentation_context(tool_call_id, tool_name, input.as_ref(), output.as_ref());
+        let presentation = if preparing {
+            crate::tool_presentation::present_preparing_tool(tool_name, context.as_ref())
+        } else {
+            crate::tool_presentation::present_tool(tool_name, input.as_ref(), context.as_ref())
+        };
+
+        let mut block = Block {
+            kind: BlockKind::Tool,
+            id: Some(id),
+            title: Some(strip_terminal_controls(&presentation.title)),
+            subtitle: Some(strip_terminal_controls(&presentation.subtitle)),
+            status: Some(status),
+            live: Some(matches!(status, ToolStatus::Running | ToolStatus::Approval)),
+            expanded: Some(self.display.tools == TerminalPartDisplayMode::Full),
+            tool_input: input,
+            tool_name: Some(tool_name.to_string()),
+            tool_group: presentation.group,
+            ..Block::default()
+        };
+        if let Some(done_title) = &presentation.done_title {
+            block.done_title = Some(strip_terminal_controls(done_title));
+        }
+        if let Some(detail) = presentation.detail {
+            block.detail_lines = Some(detail);
+            block.keep_detail_when_done = Some(presentation.keep_detail_when_done);
+        }
+        if let Some(output) = output.clone() {
+            block.result = presentation.summarize_result.summarize(Some(&output));
+            block.tool_output = Some(output);
+        } else if let Some(error_text) = &error_text {
+            block.result = Some(strip_terminal_controls(error_text));
+        }
+        self.upsert_block(block);
+    }
+
+    /// Moves an existing tool row to `status` without touching its call payload.
+    fn set_tool_status(&mut self, tool_call_id: &str, status: ToolStatus) {
+        let id = format!("tool:{tool_call_id}");
+        let Some(index) = self.block_index.get(&id).copied() else {
+            return;
+        };
+        if let Some(block) = self.blocks.get_mut(index) {
+            block.status = Some(status);
+            block.live = Some(matches!(status, ToolStatus::Running | ToolStatus::Approval));
+        }
+    }
+
+    /// Renders the bottom question panel for `question` (eve's `#questionPanel`).
+    fn render_question(
+        &self,
+        question: &AgentTUIInputQuestion,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let options: Vec<crate::question_panel::QuestionPanelOption> = question
+            .options
+            .iter()
+            .map(|option| crate::question_panel::QuestionPanelOption {
+                id: option.id.clone(),
+                label: option.label.clone(),
+                description: option.description.clone(),
+                style: match option.style {
+                    AgentTUIInputOptionStyle::Primary => {
+                        crate::question_panel::QuestionOptionStyle::Primary
+                    }
+                    AgentTUIInputOptionStyle::Danger => {
+                        crate::question_panel::QuestionOptionStyle::Danger
+                    }
+                    AgentTUIInputOptionStyle::Default => {
+                        crate::question_panel::QuestionOptionStyle::Default
+                    }
+                },
+            })
+            .collect();
+        let state = crate::question_panel::QuestionPanelState {
+            prompt: question.prompt.clone(),
+            options,
+            cursor: 0,
+            editor: LineState::default(),
+            allow_freeform: question.allow_freeform
+                || question.display == AgentTUIInputDisplay::Text,
+            caret_visible: self.caret_visible,
+        };
+        crate::question_panel::render_question_panel(&state, &self.theme, width)
+    }
+
+    /// Recomputes the `/` popup for the current draft.
+    fn refresh_typeahead(&mut self) {
+        let commands: Vec<crate::prompt_commands::PromptCommandSpec> = self
+            .available_prompt_commands
+            .iter()
+            .map(|spec| **spec)
+            .collect();
+        self.typeahead = Some(typeahead_for(
+            &commands,
+            self.editor.text(),
+            self.typeahead.as_ref(),
+        ));
+    }
+}
+
+/// The two-cell lead every pinned panel shares with the transcript's tool column.
+///
+/// Re-exported here because eve's renderer reaches for it directly when it composes footer rows.
+pub const FOOTER_COLUMN_LEAD: &str = TOOL_COLUMN_LEAD;
+
+/// The width a rendered row occupies, for callers checking the renderer's own geometry.
+#[must_use]
+pub fn row_width(line: &Line<'_>) -> usize {
+    line_width(line)
+}
+
+/// Maps a child tool's lifecycle onto the transcript's [`crate::blocks::ToolStatus`].
+fn subagent_tool_status(status: SubagentToolStatus) -> ToolStatus {
+    match status {
+        SubagentToolStatus::Preparing | SubagentToolStatus::Executing => ToolStatus::Running,
+        SubagentToolStatus::ApprovalRequested => ToolStatus::Approval,
+        SubagentToolStatus::Done => ToolStatus::Done,
+        SubagentToolStatus::Failed => ToolStatus::Error,
+        SubagentToolStatus::Rejected => ToolStatus::Denied,
+    }
+}
+
+/// The renderer's own view onto a subagent section (eve's `TerminalRenderer#subagents`).
+///
+/// Each call becomes one `※`-headed section keyed by its call id; its child steps and tool rows
+/// are keyed underneath it, so a late update lands in place instead of appending a duplicate.
+struct RendererSubagents {
+    state: Arc<Mutex<RendererState>>,
+    mode: TerminalPartDisplayMode,
+}
+
+impl RendererSubagents {
+    fn section_id(call_id: &str) -> String {
+        format!("subagent:{call_id}")
+    }
+
+    fn upsert(&self, block: Block) {
+        if self.mode.is_hidden() {
+            return;
+        }
+        let mut state = self.state.lock();
+        state.upsert_block(block);
+        state.paint();
+    }
+}
+
+impl SubagentView for RendererSubagents {
+    fn begin(&self, call_id: &str, name: &str) {
+        self.upsert(Block {
+            kind: BlockKind::Subagent,
+            id: Some(Self::section_id(call_id)),
+            title: Some(name.to_string()),
+            subagent_call_id: Some(call_id.to_string()),
+            live: Some(true),
+            ..Block::default()
+        });
+    }
+
+    fn background(&self, call_id: &str) {
+        // A receipt-returned background call stays mutable across parent turns, so its section
+        // stays live rather than settling with this turn.
+        let mut state = self.state.lock();
+        let id = Self::section_id(call_id);
+        if let Some(index) = state.block_index.get(&id).copied()
+            && let Some(block) = state.blocks.get_mut(index)
+        {
+            block.live = Some(true);
+            block.subtitle = Some("background".to_string());
+        }
+        state.paint();
+    }
+
+    fn upsert_step(&self, update: SubagentStepUpdate) {
+        self.upsert(Block {
+            kind: BlockKind::SubagentStep,
+            id: Some(format!(
+                "subagent-step:{}:{}",
+                update.call_id, update.section_key
+            )),
+            depth: Some(1),
+            subagent_call_id: Some(update.call_id.clone()),
+            title: Some(update.subagent_name.clone()),
+            reasoning: (!update.reasoning.is_empty()).then(|| update.reasoning.clone()),
+            body: (!update.message.is_empty()).then(|| update.message.clone()),
+            live: Some(!update.finalized),
+            ..Block::default()
+        });
+    }
+
+    fn upsert_tool(&self, update: SubagentToolUpdate) {
+        self.upsert(Block {
+            kind: BlockKind::SubagentTool,
+            id: Some(format!(
+                "subagent-tool:{}:{}",
+                update.call_id, update.child_call_id
+            )),
+            depth: Some(1),
+            subagent_call_id: Some(update.call_id.clone()),
+            tool_name: Some(update.tool_name.clone()),
+            tool_input: Some(update.input.clone()),
+            tool_output: update.output.clone(),
+            detail: update.error_text.clone(),
+            status: Some(subagent_tool_status(update.status)),
+            live: Some(!matches!(
+                update.status,
+                SubagentToolStatus::Done
+                    | SubagentToolStatus::Failed
+                    | SubagentToolStatus::Rejected
+            )),
+            ..Block::default()
+        });
+    }
+
+    fn remove_tool(&self, call_id: &str, child_call_id: &str) {
+        let mut state = self.state.lock();
+        let id = format!("subagent-tool:{call_id}:{child_call_id}");
+        if let Some(index) = state.block_index.remove(&id)
+            && index < state.blocks.len()
+        {
+            state.blocks.remove(index);
+            state.reindex();
+        }
+        state.paint();
+    }
+
+    fn complete(&self, call_id: &str, _authoritative: bool) {
+        let mut state = self.state.lock();
+        let id = Self::section_id(call_id);
+        if let Some(index) = state.block_index.get(&id).copied()
+            && let Some(block) = state.blocks.get_mut(index)
+        {
+            block.live = Some(false);
+        }
+        // Every child row settles with its section, so the whole run commits as one unit.
+        for block in &mut state.blocks {
+            if block.subagent_call_id.as_deref() == Some(call_id) {
+                block.live = Some(false);
+            }
+        }
+        state.paint();
+    }
+
+    fn mark_child_tool_call_id(&self, call_id: &str) {
+        // The parent-level row for a child-owned call is suppressed: the section already shows
+        // it, and painting both would duplicate the call.
+        let mut state = self.state.lock();
+        state.child_tool_call_ids.insert(call_id.to_string());
+        state.blocks.retain(|block| {
+            !(block.kind == BlockKind::Tool
+                && block.id.as_deref() == Some(&format!("tool:{call_id}")))
+        });
+        state.reindex();
+        state.paint();
+    }
+}
+
+impl AgentTUIRenderer for TerminalRenderer {
+    fn render_agent_header(&self, header: AgentTUIAgentHeader) {
+        let mut state = self.state.lock();
+        let width = state.width();
+        state.local_subagent_names = header
+            .info
+            .as_ref()
+            .map(|info| {
+                info.subagents
+                    .local
+                    .iter()
+                    .map(|subagent| subagent.entry.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rows = crate::agent_header::build_agent_header(&AgentHeaderInput {
+            name: Some(header.name.as_str()),
+            info: header.info.as_ref(),
+            theme: &state.theme,
+            width,
+        });
+        let body = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.upsert_block(Block {
+            kind: BlockKind::AgentHeader,
+            id: Some("agent-header".to_string()),
+            body: Some(body),
+            preformatted: Some(true),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn set_startup_phase(&self, phase: Option<StartupPhase>) {
+        let mut state = self.state.lock();
+        state.startup_phase = phase;
+        state.paint();
+    }
+
+    fn render_notice(&self, text: &str) {
+        let mut state = self.state.lock();
+        state.push_block(Block {
+            kind: BlockKind::Notice,
+            body: Some(text.to_string()),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn render_session_boundary(&self) {
+        let mut state = self.state.lock();
+        state.push_block(Block {
+            kind: BlockKind::SessionBoundary,
+            body: Some("Session restarted, clear context.".to_string()),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn render_sandbox_log(&self, text: &str) {
+        let mut state = self.state.lock();
+        state.push_block(Block {
+            kind: BlockKind::Sandbox,
+            body: Some(text.to_string()),
+            preformatted: Some(true),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn render_setup_warning(&self, text: &str) {
+        let mut state = self.state.lock();
+        state.setup_attention = Some(text.to_string());
+        state.paint();
+    }
+
+    fn clear_setup_warning(&self) {
+        let mut state = self.state.lock();
+        state.setup_attention = None;
+        state.paint();
+    }
+
+    fn render_command_invocation(&self, text: &str, failed: bool) {
+        let mut state = self.state.lock();
+        state.push_block(Block {
+            kind: BlockKind::Command,
+            body: Some(text.to_string()),
+            status: Some(if failed {
+                ToolStatus::Error
+            } else {
+                ToolStatus::Done
+            }),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn render_command_result(&self, text: &str, tone: ResultTone) {
+        let mut state = self.state.lock();
+        let kind = match tone {
+            ResultTone::Error => BlockKind::Error,
+            ResultTone::Success | ResultTone::Neutral => BlockKind::Result,
+        };
+        state.push_block(Block {
+            kind,
+            body: Some(text.to_string()),
+            live: Some(false),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn setup_flow(&self) -> Option<&dyn SetupFlowRenderer> {
+        Some(self.prompter.as_ref())
+    }
+
+    fn subagents(&self) -> Option<&dyn SubagentView> {
+        Some(self.subagents.as_ref())
+    }
+
+    fn read_prompt<'a>(
+        &'a self,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.begin_prompt(options.initial_draft.clone());
+            loop {
+                if self.state.lock().exit_requested {
+                    self.end_prompt();
+                    return None;
+                }
+                let Some(key) = self.next_key().await else {
+                    self.end_prompt();
+                    return None;
+                };
+                match self.handle_key(&key) {
+                    PromptKeyOutcome::Submitted(draft) => {
+                        self.end_prompt();
+                        return Some(draft);
+                    }
+                    PromptKeyOutcome::Exit => {
+                        self.end_prompt();
+                        return None;
+                    }
+                    PromptKeyOutcome::Consumed | PromptKeyOutcome::Ignored => {}
+                }
+            }
+        })
+    }
+
+    fn take_queued_prompt(&self) -> Option<String> {
+        let mut state = self.state.lock();
+        let taken = state
+            .message_queue
+            .take_steering()
+            .or_else(|| state.message_queue.take_prompt());
+        if taken.is_some() {
+            state.paint();
+        }
+        taken
+    }
+
+    fn set_session_id(&self, session_id: &str) {
+        // Deliberately sticky across `/reset` and interrupt recovery: the parting line echoes the
+        // LAST session this TUI talked to, so an interrupted conversation can still be found.
+        self.state.lock().session_id = Some(session_id.to_string());
+    }
+
+    fn read_tool_approval<'a>(
+        &'a self,
+        request: AgentTUIToolApprovalRequest,
+        _options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, AgentTUIToolApprovalResponse> {
+        Box::pin(async move {
+            let question = AgentTUIInputQuestion {
+                request_id: request.approval_id.clone(),
+                prompt: request
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("Allow {}?", request.tool_name)),
+                display: AgentTUIInputDisplay::Select,
+                options: vec![
+                    AgentTUIInputOption {
+                        id: "approve".into(),
+                        label: "Yes, run it".into(),
+                        description: None,
+                        style: AgentTUIInputOptionStyle::Primary,
+                    },
+                    AgentTUIInputOption {
+                        id: "deny".into(),
+                        label: "No, deny".into(),
+                        description: None,
+                        style: AgentTUIInputOptionStyle::Danger,
+                    },
+                ],
+                allow_freeform: false,
+            };
+            match self.ask(question).await {
+                Some(answer) => AgentTUIToolApprovalResponse {
+                    approved: answer.option_id.as_deref() == Some("approve"),
+                    reason: answer.text,
+                },
+                // A dismissed approval is a denial: a tool must never run because a panel closed.
+                None => AgentTUIToolApprovalResponse {
+                    approved: false,
+                    reason: None,
+                },
+            }
+        })
+    }
+
+    fn read_input_question<'a>(
+        &'a self,
+        question: AgentTUIInputQuestion,
+        _options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, Option<AgentTUIInputQuestionResponse>> {
+        Box::pin(self.ask(question))
+    }
+
+    fn render_stream<'a>(
+        &'a self,
+        events: Vec<AgentTUIStreamEvent>,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, ()> {
+        Box::pin(async move {
+            self.begin_turn(options.submitted_prompt.clone());
+            for event in events {
+                self.apply_stream_event(&event);
+            }
+            self.settle_turn(options.continue_session);
+        })
+    }
+
+    fn render_idle_stream<'a>(
+        &'a self,
+        events: Vec<AgentTUIStreamEvent>,
+        _options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, ()> {
+        // A server-initiated turn must not replace the active key consumer or clear the draft,
+        // so it renders its events without opening or closing the prompt.
+        Box::pin(async move {
+            for event in events {
+                self.apply_stream_event(&event);
+            }
+        })
+    }
+
+    fn upsert_connection_auth(&self, update: ConnectionAuthUpdate) {
+        let mut state = self.state.lock();
+        if state.display.connection_auth.is_hidden() {
+            return;
+        }
+        let mut body = String::new();
+        if let Some(challenge) = &update.challenge {
+            if let Some(url) = &challenge.url {
+                body.push_str(url);
+            }
+            if let Some(code) = &challenge.user_code {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&format!("code: {code}"));
+            }
+            if let Some(instructions) = &challenge.instructions {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(instructions);
+            }
+        }
+        if let Some(reason) = &update.reason {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(reason);
+        }
+        let settled = update.state.is_settled();
+        state.upsert_block(Block {
+            kind: BlockKind::ConnectionAuth,
+            id: Some(format!("connection-auth:{}", update.name)),
+            title: Some(format!(
+                "{} · authorization · {}",
+                crate::terminal_text::strip_terminal_controls(&update.name),
+                update.state
+            )),
+            body: (!body.is_empty()).then_some(body),
+            preformatted: Some(true),
+            live: Some(!settled),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn set_connection_auth_pending_count(&self, count: usize) {
+        let mut state = self.state.lock();
+        if count == state.connection_auth_pending {
+            return;
+        }
+        let was_pending = state.connection_auth_pending > 0;
+        state.connection_auth_pending = count;
+        if count > 0 {
+            state.status = STATUS_CONNECTION_AUTH.to_string();
+            state.paint();
+        } else if was_pending {
+            state.status = STATUS_PROCESSING.to_string();
+            state.paint();
+        }
+    }
+
+    fn log_display_mode(&self) -> Option<LogDisplayMode> {
+        Some(self.state.lock().logs)
+    }
+
+    fn set_log_display_mode(&self, mode: LogDisplayMode) {
+        let mut state = self.state.lock();
+        if mode == state.logs {
+            return;
+        }
+        state.logs = mode;
+        state.display.logs = mode;
+        // Captured output is buffered in the block history regardless of mode, so the committed
+        // transcript is re-rendered under the new filter and replayed: hiding removes past log
+        // lines, showing restores them at their original positions.
+        state.replay_transcript();
+    }
+
+    fn flush_delayed_dev_build_errors(&self) {
+        let mut state = self.state.lock();
+        let Some(body) = state.delayed_dev_build_error.take() else {
+            return;
+        };
+        state.push_block(Block {
+            kind: BlockKind::Log,
+            title: Some("stderr".to_string()),
+            body: Some(body),
+            live: Some(true),
+            ..Block::default()
+        });
+        state.paint();
+    }
+
+    fn set_vercel_status(&self, status: VercelStatusSnapshot) {
+        let mut state = self.state.lock();
+        state.vercel_status = Some(status);
+        // `paint` self-guards on interactivity, so a probe resolving after shutdown is inert.
+        state.paint();
+    }
+
+    fn set_remote_connection_status(&self, status: RemoteConnectionSnapshot) {
+        let mut state = self.state.lock();
+        state.remote_connection = Some(status);
+        state.paint();
+    }
+
+    fn reset(&self) {
+        let mut state = self.state.lock();
+        state.blocks.clear();
+        state.block_index.clear();
+        state.committed_ids.clear();
+        state.transcript_blocks.clear();
+        state.committed_transcript_rows.clear();
+        state.last_committed = None;
+        state.todo_items = None;
+        state.question_panel = None;
+        state.message_queue.reset();
+        state.child_tool_call_ids.clear();
+        state.parent_tool_block_ids.clear();
+        state.file_contents.clear();
+        state.turn_clock.reset();
+        state.turn = None;
+        state.streaming = false;
+        state.has_user_message = false;
+        // `/reset` resets the conversation, not the workspace: the status line's project and
+        // deployment segments outlive it, as does the sticky session id.
+        state.paint();
+    }
+
+    fn shutdown(&self) {
+        let mut state = self.state.lock();
+        if state.shut_down {
+            return;
+        }
+        state.shut_down = true;
+        let _ = state.screen.set_live_region(&[]);
+        let _ = state.screen.flush();
+    }
+
+    fn suspend_prompt_for_input(&self) {
+        let mut state = self.state.lock();
+        state.input_active = false;
+        state.typeahead = None;
+        state.paint();
+    }
+
+    fn request_interrupt(&self) {
+        let mut state = self.state.lock();
+        state.interrupted = true;
+        state.exit_requested = true;
+        state.paint();
+    }
+
+    fn exit_requested(&self) -> bool {
+        self.state.lock().exit_requested
+    }
+}
+
+/// A shared handle to the renderer, as the runner and the setup panel both hold one.
+pub type SharedRenderer = Arc<TerminalRenderer>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::MockScreen;
+    use crate::stream_format::{TerminalKey, TextFraming};
+
+    fn renderer(screen: MockScreen) -> TerminalRenderer {
+        TerminalRenderer::new(TerminalRendererOptions {
+            screen: Box::new(screen),
+            theme: crate::theme::create_theme(crate::theme::CreateThemeOptions {
+                color: false,
+                unicode: true,
+            }),
+            display: TuiDisplayOptions::default(),
+            ambient: Ambient::fake(0, Default::default()),
+            render_markdown: false,
+            capture_foreign_output: false,
+            available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+        })
+    }
+
+    fn user_block(text: &str) -> Block {
+        Block {
+            kind: BlockKind::User,
+            body: Some(text.to_string()),
+            live: Some(false),
+            ..Block::default()
+        }
+    }
+
+    fn typed(character: char) -> TerminalKey {
+        TerminalKey::Text {
+            value: character.to_string(),
+            framing: TextFraming::Unframed,
+        }
+    }
+
+    #[test]
+    fn a_settled_block_is_appended_to_scrollback_and_leaves_the_live_region() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.push_block(user_block("hello"));
+        assert!(screen.scrollback().to_text().contains("hello"));
+        assert!(!screen.live_region().to_text().contains("hello"));
+    }
+
+    #[test]
+    fn a_live_block_stays_in_the_repainted_region_until_it_settles() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.push_block(Block {
+            kind: BlockKind::Assistant,
+            id: Some("a1".into()),
+            body: Some("part".into()),
+            live: Some(true),
+            ..Block::default()
+        });
+        assert!(screen.live_region().to_text().contains("part"));
+        assert!(!screen.scrollback().to_text().contains("part"));
+
+        renderer.upsert_block(Block {
+            kind: BlockKind::Assistant,
+            id: Some("a1".into()),
+            body: Some("part two".into()),
+            live: Some(false),
+            ..Block::default()
+        });
+        assert!(screen.scrollback().to_text().contains("part two"));
+        // The superseded text never reaches scrollback twice.
+        assert_eq!(screen.scrollback().to_text().matches("part").count(), 1);
+    }
+
+    #[test]
+    fn a_keyed_block_is_replaced_in_place_rather_than_duplicated() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        for body in ["one", "two", "three"] {
+            renderer.upsert_block(Block {
+                kind: BlockKind::Assistant,
+                id: Some("a1".into()),
+                body: Some(body.into()),
+                live: Some(true),
+                ..Block::default()
+            });
+        }
+        let text = screen.text();
+        assert!(text.contains("three"));
+        assert!(!text.contains("one"));
+        assert!(!text.contains("two"));
+    }
+
+    #[test]
+    fn a_committed_id_cannot_be_resurrected_by_a_late_update() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.upsert_block(Block {
+            kind: BlockKind::Assistant,
+            id: Some("a1".into()),
+            body: Some("settled".into()),
+            live: Some(false),
+            ..Block::default()
+        });
+        renderer.upsert_block(Block {
+            kind: BlockKind::Assistant,
+            id: Some("a1".into()),
+            body: Some("too late".into()),
+            live: Some(true),
+            ..Block::default()
+        });
+        assert!(!screen.text().contains("too late"));
+    }
+
+    #[test]
+    fn the_prompt_shows_its_invitation_until_the_first_message() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(None);
+        assert!(screen.live_region().to_text().contains("Send a message…"));
+
+        for character in "hi".chars() {
+            renderer.handle_key(&typed(character));
+        }
+        let text = screen.live_region().to_text();
+        assert!(!text.contains("Send a message…"));
+        assert!(text.contains("hi"));
+    }
+
+    #[test]
+    fn enter_submits_a_draft_and_clears_the_prompt() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(None);
+        for character in "hello".chars() {
+            renderer.handle_key(&typed(character));
+        }
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::Enter),
+            PromptKeyOutcome::Submitted("hello".into())
+        );
+        assert_eq!(renderer.draft(), "");
+    }
+
+    #[test]
+    fn a_blank_draft_is_not_submitted() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen);
+        renderer.begin_prompt(None);
+        renderer.handle_key(&typed(' '));
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::Enter),
+            PromptKeyOutcome::Consumed
+        );
+    }
+
+    #[test]
+    fn ctrl_c_clears_a_draft_first_and_exits_on_the_second_press() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(Some("draft".into()));
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::CtrlC),
+            PromptKeyOutcome::Consumed
+        );
+        assert_eq!(renderer.draft(), "");
+        assert!(
+            screen
+                .live_region()
+                .to_text()
+                .contains("Press Ctrl+C again to exit")
+        );
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::CtrlC),
+            PromptKeyOutcome::Exit
+        );
+    }
+
+    #[test]
+    fn ctrl_d_exits_only_on_an_empty_prompt() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen);
+        renderer.begin_prompt(Some("draft".into()));
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::CtrlD),
+            PromptKeyOutcome::Ignored
+        );
+        renderer.begin_prompt(None);
+        assert_eq!(
+            renderer.handle_key(&TerminalKey::CtrlD),
+            PromptKeyOutcome::Exit
+        );
+    }
+
+    #[test]
+    fn history_walks_back_and_forward_through_submitted_prompts() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen);
+        renderer.begin_prompt(None);
+        for character in "first".chars() {
+            renderer.handle_key(&typed(character));
+        }
+        renderer.handle_key(&TerminalKey::Enter);
+        for character in "second".chars() {
+            renderer.handle_key(&typed(character));
+        }
+        renderer.handle_key(&TerminalKey::Enter);
+
+        renderer.handle_key(&TerminalKey::Up);
+        assert_eq!(renderer.draft(), "second");
+        renderer.handle_key(&TerminalKey::Up);
+        assert_eq!(renderer.draft(), "first");
+        renderer.handle_key(&TerminalKey::Down);
+        assert_eq!(renderer.draft(), "second");
+    }
+
+    #[test]
+    fn a_slash_draft_opens_the_typeahead_and_tab_completes_it() {
+        let screen = MockScreen::new(80, 24);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(None);
+        renderer.handle_key(&typed('/'));
+        renderer.handle_key(&typed('c'));
+        let text = screen.live_region().to_text();
+        assert!(
+            text.contains("/clear") || text.contains("/compact") || text.contains("/cancel"),
+            "typeahead should list the /c commands:\n{text}"
+        );
+        renderer.handle_key(&TerminalKey::Tab);
+        assert!(renderer.draft().starts_with('/'));
+        assert!(renderer.draft().len() > 2);
+    }
+
+    #[test]
+    fn ctrl_l_cycles_the_log_display_mode() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen);
+        renderer.begin_prompt(None);
+        assert_eq!(renderer.display().logs, LogDisplayMode::None);
+        renderer.handle_key(&TerminalKey::CtrlL);
+        assert_eq!(renderer.display().logs, LogDisplayMode::All);
+        renderer.handle_key(&TerminalKey::CtrlL);
+        assert_eq!(renderer.display().logs, LogDisplayMode::Stderr);
+    }
+
+    #[test]
+    fn live_rows_are_capped_with_a_counted_marker() {
+        let theme = Theme::new();
+        let rows: Vec<Line<'static>> = (0..10)
+            .map(|index| Line::from(format!("row {index}")))
+            .collect();
+        let clipped = clip_live_rows(rows.clone(), 4, 40, &theme);
+        assert_eq!(clipped.len(), 4);
+        assert!(clipped[0].to_string().contains("7 earlier rows hidden"));
+        assert!(clipped[3].to_string().contains("row 9"));
+
+        // Under the cap, nothing is touched.
+        assert_eq!(clip_live_rows(rows.clone(), 40, 40, &theme).len(), 10);
+        // With no room for a tail, only the marker survives.
+        let single = clip_live_rows(rows, 1, 40, &theme);
+        assert_eq!(single.len(), 1);
+        assert!(single[0].to_string().contains("10 earlier rows hidden"));
+    }
+
+    #[test]
+    fn the_hidden_rows_marker_agrees_with_english() {
+        let theme = Theme::new();
+        assert!(
+            hidden_rows_marker(1, &theme)
+                .to_string()
+                .contains("1 earlier row hidden")
+        );
+        assert!(
+            hidden_rows_marker(4_200, &theme)
+                .to_string()
+                .contains("4,200 earlier rows hidden")
+        );
+    }
+
+    #[test]
+    fn gaps_follow_eves_speaker_rules() {
+        use BlockKind::{Assistant, Result, Sandbox, Tool, User};
+        // A tool run breathes after the prompt but stays tight within the run.
+        assert!(leads_with_gap(Tool, Some(User)));
+        assert!(!leads_with_gap(Tool, Some(Tool)));
+        // Consecutive sandbox writes hang together; leaving the run breathes.
+        assert!(!leads_with_gap(Sandbox, Some(Sandbox)));
+        assert!(leads_with_gap(Assistant, Some(Sandbox)));
+        // The elbow result hangs tight under its invocation — never a gap.
+        assert!(!leads_with_gap(Result, Some(Tool)));
+        // Speakers always breathe.
+        assert!(leads_with_gap(User, None));
+        assert!(leads_with_gap(Assistant, Some(Tool)));
+    }
+
+    #[test]
+    fn completed_turn_status_names_the_outcome() {
+        assert_eq!(completed_turn_status(true, true, true), "Interrupted");
+        assert_eq!(completed_turn_status(false, true, true), "Cancelled");
+        assert_eq!(completed_turn_status(false, false, true), "Ready");
+        assert_eq!(completed_turn_status(false, false, false), "Done");
+    }
+
+    #[test]
+    fn the_prompt_windows_a_long_draft_around_the_caret() {
+        let theme = Theme::new();
+        let editor = LineState::new("x".repeat(200));
+        let rows = prompt_input_rows(&PromptInputRowsInput {
+            editor: &editor,
+            width: 40,
+            theme: &theme,
+            caret_visible: true,
+            is_command: false,
+            ghost: None,
+            max_rows: 4,
+            placeholder: None,
+            inert: false,
+        });
+        // One prompt row plus the trailing separator; every row fits the width.
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert!(line_width(row) <= 40);
+        }
+        assert!(rows[0].to_string().starts_with(theme.glyph.prompt));
+        assert!(rows[0].to_string().contains(theme.glyph.ellipsis));
+    }
+
+    #[test]
+    fn a_multiline_draft_paginates_to_its_row_budget() {
+        let theme = Theme::new();
+        let editor = LineState::new("a\nb\nc\nd\ne");
+        let rows = prompt_input_rows(&PromptInputRowsInput {
+            editor: &editor,
+            width: 40,
+            theme: &theme,
+            caret_visible: false,
+            is_command: false,
+            ghost: None,
+            max_rows: 3,
+            placeholder: None,
+            inert: false,
+        });
+        // Three windowed rows plus the separator, ending on the caret's row.
+        assert_eq!(rows.len(), 4);
+        assert!(rows[2].to_string().contains('e'));
+        // The clipped head is marked with the ellipsis gutter.
+        assert!(rows[0].to_string().starts_with(theme.glyph.ellipsis));
+    }
+
+    #[test]
+    fn an_inert_prompt_keeps_its_mark_dim() {
+        let theme = Theme::new();
+        let editor = LineState::new("draft");
+        let inert = prompt_input_rows(&PromptInputRowsInput {
+            editor: &editor,
+            width: 40,
+            theme: &theme,
+            caret_visible: false,
+            is_command: false,
+            ghost: None,
+            max_rows: 2,
+            placeholder: None,
+            inert: true,
+        });
+        let live = prompt_input_rows(&PromptInputRowsInput {
+            editor: &editor,
+            width: 40,
+            theme: &theme,
+            caret_visible: false,
+            is_command: false,
+            ghost: None,
+            max_rows: 2,
+            placeholder: None,
+            inert: false,
+        });
+        assert_eq!(inert[0].spans[0].style, theme.colors.dim);
+        assert_eq!(live[0].spans[0].style, theme.colors.cyan);
+    }
+
+    #[test]
+    fn a_pending_connection_authorization_takes_over_the_status_line() {
+        let screen = MockScreen::new(80, 20);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(None);
+        assert!(!screen.live_region().to_text().contains("authorization"));
+        {
+            let mut state = renderer.state.lock();
+            state.connection_auth_pending = 1;
+            state.paint();
+        }
+        assert!(
+            screen
+                .live_region()
+                .to_text()
+                .contains(STATUS_CONNECTION_AUTH)
+        );
+    }
+
+    #[test]
+    fn the_todo_panel_is_pinned_above_the_prompt() {
+        use crate::todo_panel::TodoPanelStatus;
+        let screen = MockScreen::new(80, 24);
+        let renderer = renderer(screen.clone());
+        {
+            let mut state = renderer.state.lock();
+            state.todo_items = Some(vec![TodoPanelItem {
+                content: "write the port".into(),
+                status: TodoPanelStatus::InProgress,
+            }]);
+        }
+        renderer.begin_prompt(None);
+        let text = screen.live_region().to_text();
+        let todo_row = text
+            .lines()
+            .position(|line| line.contains("write the port"))
+            .expect("todo row");
+        let prompt_row = text
+            .lines()
+            .position(|line| line.starts_with(renderer.theme().glyph.prompt))
+            .expect("prompt row");
+        assert!(
+            todo_row < prompt_row,
+            "todo panel sits above the prompt:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_spinner_advances_through_its_frames() {
+        let renderer = renderer(MockScreen::new(40, 10));
+        let first = renderer.tick_spinner();
+        let second = renderer.tick_spinner();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_caret_toggles_without_changing_the_row_count() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(Some("abc".into()));
+        let before = screen.live_region().height();
+        renderer.toggle_caret();
+        assert_eq!(screen.live_region().height(), before);
+        assert!(screen.live_region().to_text().contains("abc"));
+    }
+}

@@ -1,0 +1,45 @@
+[package]
+name = "adam-channel-slack"
+description = "The Slack channel: Web API client with rate-limit handling, v0 request-signature verification, Events API and interactivity ingestion, Block Kit + mrkdwn rendering, HITL cards, live activity renderers, attachments, and the multi-workspace token resolver."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-catalog.workspace = true
+adam-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+http = "1"
+url = "2"
+hmac = "0.12"
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+percent-encoding = "2"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+insta.workspace = true
+serde_json.workspace = true

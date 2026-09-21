@@ -8,6 +8,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use adam_workflow::sweeper::SweeperHandle;
 use adam_workflow::worker::WorkerHandle;
 
 use crate::state::AppState;
@@ -41,11 +42,13 @@ pub async fn shutdown_signal() {
 
 /// Runs `serve` to completion, then drains background work in order: stop the cron scheduler
 /// (no more ticks fire), close the `waitUntil` tracker and wait for anything already queued, then
-/// stop the workflow worker so it releases its run leases at the next step boundary.
+/// stop the retention sweeper and the workflow worker so the worker releases its run leases at
+/// the next step boundary. Both use the same cooperative stop-then-join shape.
 pub async fn drain_after<F>(
     state: Arc<AppState>,
     cron: Option<crate::cron::CronScheduler>,
     worker: Option<WorkerHandle>,
+    sweeper: Option<SweeperHandle>,
     serve: F,
 ) where
     F: Future<Output = ()>,
@@ -58,6 +61,11 @@ pub async fn drain_after<F>(
     tracing::info!("draining: waiting for background waitUntil tasks");
     state.wait_until_tracker.close();
     state.wait_until_tracker.wait().await;
+    if let Some(sweeper) = sweeper {
+        tracing::info!("draining: stopping the retention sweeper");
+        sweeper.stop();
+        sweeper.shutdown().await;
+    }
     if let Some(worker) = worker {
         tracing::info!("draining: stopping the workflow worker");
         worker.stop();

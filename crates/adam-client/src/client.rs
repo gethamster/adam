@@ -9,11 +9,19 @@ use futures::future::BoxFuture;
 use crate::agent_info::{AgentInfoResponseError, AgentInfoResult, parse_agent_info_result};
 use crate::cancel::CancelSignal;
 use crate::client_error::ClientError;
-use crate::clock::{Sleeper, TokioSleeper};
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+use crate::clock::GlooSleeper;
+use crate::clock::Sleeper;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::clock::TokioSleeper;
 use crate::health::{HealthResponseError, HealthResult, parse_health_result};
 use crate::sessions::ClientSessions;
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+use crate::transport::GlooTransport;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::ReqwestTransport;
 use crate::transport::{
-    HttpTransport, Method, RedirectPolicy, ReqwestTransport, TransportRequest, TransportResponse,
+    HttpTransport, Method, RedirectPolicy, TransportRequest, TransportResponse,
 };
 use crate::types::{ClientAuth, ClientOptions, HeadersValue, VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER};
 
@@ -74,12 +82,24 @@ pub struct Client {
 }
 
 impl Client {
+    /// Native production constructor: `reqwest` + a real tokio-backed clock. See
+    /// [`Client::new_wasm`] for the wasm32 (`gloo-net`/`gloo-timers`) equivalent, or
+    /// [`Client::with_transport`] to plug in any other [`HttpTransport`]/[`Sleeper`] pair.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(options: ClientOptions) -> Self {
         Self::with_transport(
             options,
             Arc::new(ReqwestTransport::default()),
             Arc::new(TokioSleeper),
         )
+    }
+
+    /// wasm32 production constructor: `gloo-net` (browser `fetch()`) + `gloo-timers`/`Date.now()`
+    /// — the `use_agent` hook's target (`adam-web`'s only allowed non-`adam-protocol` dependency
+    /// is this crate). Requires the `wasm` feature.
+    #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+    pub fn new_wasm(options: ClientOptions) -> Self {
+        Self::with_transport(options, Arc::new(GlooTransport), Arc::new(GlooSleeper))
     }
 
     pub fn with_transport(

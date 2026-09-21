@@ -315,6 +315,33 @@ pub fn model_resolver_from_context(
         })
 }
 
+static DEFAULT_PREPARED_TOOL_LOWERING: std::sync::RwLock<
+    Option<adam_runtime::lifecycles::dynamic_subagent_lifecycle::PreparedToolLoweringFn>,
+> = std::sync::RwLock::new(None);
+
+/// Installs the process-wide lowering from a prepared delegation tool onto a live harness tool
+/// definition (the subagent tier's seam — see [`SessionLifecyclesInput::prepared_tool_lowering`]
+/// (`adam_runtime::lifecycles::session_lifecycles::SessionLifecyclesInput`)). Like the model
+/// resolver, this cannot cross a durable boundary, so the host installs it once at boot and
+/// every turn step reads the process-wide default.
+pub fn install_default_prepared_tool_lowering(
+    lowering: adam_runtime::lifecycles::dynamic_subagent_lifecycle::PreparedToolLoweringFn,
+) {
+    *DEFAULT_PREPARED_TOOL_LOWERING
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(lowering);
+}
+
+/// The installed process-wide prepared-tool lowering, if any (a deployment with no subagent tier
+/// installed has none, and a delegation tool then behaves as if it were never resolved).
+pub fn default_prepared_tool_lowering()
+-> Option<adam_runtime::lifecycles::dynamic_subagent_lifecycle::PreparedToolLoweringFn> {
+    DEFAULT_PREPARED_TOOL_LOWERING
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// The deployment environment label stamped on instrumentation spans (`eve.environment`).
 ///
 /// Mirrors `internal/application/dev-environment.ts`: an `adam dev` worker is `development`, a

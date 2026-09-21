@@ -30,6 +30,8 @@ pub mod cancelled_turn_message;
 pub mod channel_context;
 pub mod child_session_runtime;
 pub mod compaction;
+pub mod connection_authorization_resume;
+pub mod connection_provider;
 pub mod continuation_conflict_step;
 pub mod coordination_dispatch_step;
 pub mod create_session_step;
@@ -64,11 +66,17 @@ pub use child_session_runtime::{
     CHILD_SESSION_RUNTIME_KEY, ChildSessionRuntime, RootOnlyChildSessionRuntime, RoutedDelivery,
     SessionStateTransition, child_session_runtime, set_child_session_runtime,
 };
+pub use connection_authorization_resume::SessionResumeAuthorizationCallback;
+pub use connection_provider::{
+    RuntimeConnectionRegistry, connection_registry_for_session, forget_connection_registry,
+    install_connection_context,
+};
 pub use durable_session_store::{DURABLE_SESSION_VERSION, DurableSession, DurableSessionState};
 pub use error::{SessionError, SessionResult};
 pub use node_step::{
-    default_model_catalog, default_model_resolver, install_default_model_catalog,
-    install_default_model_resolver,
+    default_model_catalog, default_model_resolver, default_prepared_tool_lowering,
+    install_default_model_catalog, install_default_model_resolver,
+    install_default_prepared_tool_lowering,
 };
 pub use sandbox_provider::{
     SandboxProvider, default_sandbox_backend, install_default_sandbox_backend,

@@ -1,0 +1,27 @@
+# adam Agent Crate
+
+This project uses the adam framework: an agent is a directory of files under `agent/`, and `adam-build`/`adam-compile` compile and run it.
+
+For a content-only change to the root agent's identity, purpose, tone, or response guidelines, edit its existing authored instructions in `agent/instructions.md`. A fresh project already has its selected model in `agent/agent.rs`; preserve that file unless the user asks to change the model.
+
+## Read the docs before writing code
+
+Start with the adam documentation before authoring tools, connections, channels, skills, subagents, schedules, or deployment.
+
+## Prefer an existing integration
+
+When a task names an external product or service, search the registry before implementing its integration:
+
+```sh
+adam registry search <query>
+```
+
+Install without driving interactive prompts:
+
+```sh
+adam add <item> --non-interactive
+```
+
+## Validate the change
+
+Run `cargo check` and `cargo test` for the crate. When they do not establish the behavior you changed, run the narrowest relevant check.

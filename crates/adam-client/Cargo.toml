@@ -12,14 +12,57 @@ adam-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 futures.workspace = true
 async-trait.workspace = true
-reqwest.workspace = true
 bytes.workspace = true
 url = "2"
 async-stream = "0.3"
 base64 = "0.22"
+
+# Native target: full tokio (rt + time + the rest of "full") and reqwest (rustls). wasm32: a
+# sync/macros-only tokio (no reactor — `rt`/`time`/`net` don't build for wasm32-unknown-unknown)
+# and no reqwest at all; see `transport.rs`/`clock.rs`/`spawn_compat.rs` for the additive `wasm`
+# feature that swaps in `GlooTransport`/`GlooSleeper` and a `wasm-bindgen-futures` spawn.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+# Needed unconditionally (not gated behind `wasm`): `spawn_compat` (core plumbing for
+# `SessionEventStream`, always compiled) spawns onto this executor on every wasm32 build.
+wasm-bindgen-futures.workspace = true
+gloo-net = { workspace = true, features = ["http"], optional = true }
+gloo-timers = { workspace = true, features = ["futures"], optional = true }
+js-sys = { workspace = true, optional = true }
+wasm-streams = { version = "0.4", optional = true }
+send_wrapper = { version = "0.6", features = ["futures"], optional = true }
+# Not used directly: `adam-protocol` pulls `rand` -> `getrandom` 0.3 (ulid generation) for every
+# wasm32 build regardless of this crate's own `wasm` feature, and the workspace's `.cargo/
+# config.toml` sets `--cfg getrandom_backend="wasm_js"` for the whole `wasm32-unknown-unknown`
+# target — so this is *not* gated behind the `wasm` feature below; without it, any wasm32 build
+# (this crate's or a sibling's) fails with "the wasm_js backend requires the wasm_js feature".
+# Declaring it here unifies the feature onto the one resolved `getrandom` instance via Cargo's
+# normal feature unification.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
+], optional = true }
+
+[features]
+# Additive: native behavior (reqwest + tokio) is unchanged with this feature off. On wasm32, this
+# feature is required to get a production `HttpTransport`/`Sleeper`; without it the crate still
+# builds for wasm32 (store/reducer/protocol logic + tests-in-spirit compile) but ships no
+# browser-fetch transport.
+wasm = [
+    "dep:gloo-net",
+    "dep:gloo-timers",
+    "dep:js-sys",
+    "dep:wasm-streams",
+    "dep:send_wrapper",
+    "dep:web-sys",
+]
 
 [dev-dependencies]
 pretty_assertions.workspace = true

@@ -1,0 +1,21 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1034
+expression: screen.transcript_snapshot()
+---
+=== cheap turn ===
+
+│ hi
+
+▲ Hello.
+
+⠋ Generating
+
+
+=== final ===
+
+│ hi
+
+▲ Hello.
+
+⠋ Generating

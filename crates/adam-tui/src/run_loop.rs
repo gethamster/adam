@@ -1,0 +1,522 @@
+//! The runner's event loop body — the part of eve's `cli/dev/tui/runner.ts` that actually runs.
+//!
+//! Kept apart from [`crate::runner`] so the renderer contract and the option/event vocabulary
+//! stay readable on their own, and so the loop can be exercised against a
+//! [`crate::runner::ScriptedTurnSource`] without a server.
+
+use std::sync::Arc;
+
+use crate::errors::{TuiError, TuiResult};
+use crate::log_display_mode::parse_log_display_mode;
+use crate::prompt_command_handler::{
+    ExtensionCommand, PromptCommandHandler, PromptCommandHandlerContext,
+    PromptCommandHandlerOptions, PromptCommandRenderer, PromptCommandTone,
+    create_prompt_command_handler,
+};
+use crate::prompt_commands::{PromptCommand, parse_prompt_command};
+use crate::runner::{
+    AgentTUIRenderer, AgentTUISessionOptions, RunnerOptions, ScriptedTurnSource, TurnSource,
+};
+
+/// Runs the TUI until the user exits.
+///
+/// eve's `#run()` is one long loop: read a prompt, decide whether it is a slash command or a
+/// turn, dispatch it, render the stream, and go round again. This is that loop.
+pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
+    // A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a
+    // prepared startup surface) keeps it; otherwise the runner opens the real one over the
+    // screen it was given.
+    let renderer: Arc<dyn AgentTUIRenderer> = match options.renderer.clone() {
+        Some(renderer) => renderer,
+        None => {
+            let screen = options
+                .screen
+                .take()
+                .ok_or_else(|| TuiError::Other("no screen was supplied".to_string()))?;
+            let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
+                crate::terminal_renderer::TerminalRendererOptions {
+                    screen,
+                    theme: options.theme,
+                    display: options.display.clone(),
+                    ambient: options.ambient.clone(),
+                    render_markdown: true,
+                    capture_foreign_output: !options.target.is_remote(),
+                    available_prompt_commands: options.available_prompt_commands.clone(),
+                },
+            ));
+            // A scripted run feeds its keys in up front, so the prompt reader finds them
+            // already queued and the whole scenario replays without a live terminal.
+            if let Some(input) = options.input.clone() {
+                for event in input.remaining() {
+                    match event {
+                        crate::mock::InputEvent::Key(key) => terminal
+                            .push_key(crate::stream_format::terminal_key_from_event(key)),
+                        crate::mock::InputEvent::Paste(text) => terminal
+                            .push_key(crate::stream_format::terminal_key_from_paste(&text)),
+                        // Checkpoints and resizes are scenario-harness markers, not keys: the
+                        // scenario records the screen at each one itself.
+                        crate::mock::InputEvent::Checkpoint(..)
+                        | crate::mock::InputEvent::Resize(..)
+                        | crate::mock::InputEvent::OscReply(..) => {}
+                    }
+                }
+            }
+            terminal
+        }
+    };
+    let turns: Arc<dyn TurnSource> = options
+        .turns
+        .clone()
+        .unwrap_or_else(|| Arc::new(ScriptedTurnSource::new(Vec::new())));
+    let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+        target: options.target.clone(),
+        bridge: options.setup.clone(),
+        apply_model: None,
+        model_change_refusal: None,
+        model_flow: None,
+    });
+    let title = crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target)
+        .unwrap_or_else(|| "adam".to_string());
+
+    let mut session = AgentTUISessionOptions {
+        title: crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target),
+        initial_draft: options.initial_input.clone(),
+        tools: Some(options.display.tools),
+        reasoning: Some(options.display.reasoning),
+        subagents: Some(options.display.subagents),
+        connection_auth: Some(options.display.connection_auth),
+        assistant_response_stats: Some(options.display.assistant_response_stats),
+        context_size: options.display.context_size,
+        ..AgentTUISessionOptions::default()
+    };
+
+    loop {
+        if renderer.exit_requested() {
+            break;
+        }
+        let Some(prompt) = renderer.read_prompt(session.clone()).await else {
+            break;
+        };
+        session.initial_draft = None;
+
+        if let Some(command) = parse_prompt_command(&prompt) {
+            renderer.render_command_invocation(&prompt, false);
+            if matches!(command, PromptCommand::Exit) {
+                break;
+            }
+            match dispatch(
+                &command,
+                handler.as_ref(),
+                renderer.as_ref(),
+                turns.as_ref(),
+                &title,
+                &options,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(error) => {
+                    renderer.render_command_result(
+                        &error.to_string(),
+                        crate::runner::ResultTone::Error,
+                    );
+                }
+            }
+            continue;
+        }
+
+        renderer.flush_delayed_dev_build_errors();
+        let events = match turns.send(&prompt).await {
+            Ok(events) => events,
+            Err(error) => {
+                renderer
+                    .render_command_result(&error.to_string(), crate::runner::ResultTone::Error);
+                continue;
+            }
+        };
+        if let Some(session_id) = turns.session_id() {
+            renderer.set_session_id(&session_id);
+        }
+        let mut turn = session.clone();
+        turn.submitted_prompt = Some(prompt);
+        turn.continue_session = true;
+        renderer.render_stream(events, turn).await;
+
+        // eve drains mid-turn input at a clean boundary and submits it as the next turn without
+        // reading the prompt again.
+        while let Some(queued) = renderer.take_queued_prompt() {
+            let events = turns.send(&queued).await.unwrap_or_default();
+            let mut turn = session.clone();
+            turn.submitted_prompt = Some(queued);
+            turn.continue_session = true;
+            renderer.render_stream(events, turn).await;
+        }
+    }
+
+    renderer.shutdown();
+    Ok(())
+}
+
+/// Performs one parsed slash command.
+async fn dispatch(
+    command: &PromptCommand,
+    handler: &dyn PromptCommandHandler,
+    renderer: &dyn AgentTUIRenderer,
+    turns: &dyn TurnSource,
+    title: &str,
+    options: &RunnerOptions,
+) -> TuiResult<()> {
+    match command {
+        PromptCommand::Exit => Ok(()),
+        PromptCommand::Cancel => {
+            turns.cancel();
+            Ok(())
+        }
+        PromptCommand::Clear => {
+            turns.clear().await?;
+            renderer.render_session_boundary();
+            Ok(())
+        }
+        PromptCommand::Compact => turns.compact().await,
+        PromptCommand::Reset => {
+            let session_id = turns.reset().await?;
+            renderer.reset();
+            if let Some(session_id) = session_id {
+                renderer.set_session_id(&session_id);
+            }
+            renderer.render_session_boundary();
+            Ok(())
+        }
+        PromptCommand::LogLevel { argument } => {
+            if argument.is_empty() {
+                let current = renderer.log_display_mode().unwrap_or_default();
+                renderer.render_command_result(
+                    &format!("Logs: {current}"),
+                    crate::runner::ResultTone::Neutral,
+                );
+                return Ok(());
+            }
+            let Some(mode) = parse_log_display_mode(argument) else {
+                return Err(TuiError::Command(format!(
+                    "Unknown log level: {argument}. Expected all, stderr, sandbox or none."
+                )));
+            };
+            renderer.set_log_display_mode(mode);
+            Ok(())
+        }
+        PromptCommand::Help => {
+            renderer.render_command_result(
+                &crate::prompt_commands::format_prompt_command_help(
+                    &options.available_prompt_commands,
+                ),
+                crate::runner::ResultTone::Neutral,
+            );
+            Ok(())
+        }
+        PromptCommand::Traces { argument } => {
+            let entries = options.traces.list().await;
+            if entries.is_empty() {
+                renderer.render_command_result(
+                    crate::trace_store::NO_TRACES_MESSAGE,
+                    crate::runner::ResultTone::Neutral,
+                );
+                return Ok(());
+            }
+            let wanted = if argument.is_empty() {
+                entries[0].trace_id.clone()
+            } else {
+                argument.clone()
+            };
+            match options.traces.read(&wanted).await {
+                Some(trace) => {
+                    renderer.render_command_result(
+                        &format!("{} · {} spans", trace.trace_id, trace.spans.len()),
+                        crate::runner::ResultTone::Neutral,
+                    );
+                    Ok(())
+                }
+                None => Err(TuiError::Command(format!("No trace found for {wanted}"))),
+            }
+        }
+        PromptCommand::Info => {
+            renderer.render_command_result(title, crate::runner::ResultTone::Neutral);
+            Ok(())
+        }
+        PromptCommand::Extension { .. } => {
+            let extension = ExtensionCommand::try_from(command.clone())
+                .map_err(|_| TuiError::Command("not an extension command".to_string()))?;
+            struct Bridge<'a>(&'a dyn AgentTUIRenderer);
+            impl PromptCommandRenderer for Bridge<'_> {
+                fn setup_flow(&self) -> Option<&dyn crate::setup_flow::SetupFlowRenderer> {
+                    self.0.setup_flow()
+                }
+            }
+            let bridge = Bridge(renderer);
+            let context = PromptCommandHandlerContext {
+                renderer: &bridge,
+                title: title.to_string(),
+                initial_model_step: false,
+                on_onboarding_screen: None,
+                chatgpt_account_label: None,
+                settle_outcome: None,
+                with_exclusive_terminal: None,
+            };
+            let outcome = handler.handle(extension, context).await;
+            if let Some(message) = outcome.message.as_deref() {
+                let tone = match outcome.tone {
+                    Some(PromptCommandTone::Success) => crate::runner::ResultTone::Success,
+                    Some(PromptCommandTone::Error) => crate::runner::ResultTone::Error,
+                    None => crate::runner::ResultTone::Neutral,
+                };
+                renderer.render_command_result(message, tone);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::MockScreen;
+    use crate::runner::{AgentTUIStreamEvent, AgentTUIStreamUsage, RendererFuture};
+    use crate::target::{DevelopmentTargetBase, DevelopmentTuiTarget};
+    use parking_lot::Mutex;
+
+    /// A renderer that records what the loop asked it to do, and answers prompts from a script.
+    #[derive(Default)]
+    struct RecordingRenderer {
+        prompts: Mutex<Vec<String>>,
+        calls: Mutex<Vec<String>>,
+        exit: std::sync::atomic::AtomicBool,
+    }
+
+    impl RecordingRenderer {
+        fn with_prompts(prompts: Vec<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                prompts: Mutex::new(prompts.into_iter().rev().map(String::from).collect()),
+                ..Self::default()
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().clone()
+        }
+    }
+
+    impl AgentTUIRenderer for RecordingRenderer {
+        fn read_prompt<'a>(
+            &'a self,
+            _options: AgentTUISessionOptions,
+        ) -> RendererFuture<'a, Option<String>> {
+            let next = self.prompts.lock().pop();
+            Box::pin(std::future::ready(next))
+        }
+
+        fn read_tool_approval<'a>(
+            &'a self,
+            _request: crate::runner::AgentTUIToolApprovalRequest,
+            _options: AgentTUISessionOptions,
+        ) -> RendererFuture<'a, crate::runner::AgentTUIToolApprovalResponse> {
+            Box::pin(std::future::ready(
+                crate::runner::AgentTUIToolApprovalResponse {
+                    approved: true,
+                    reason: None,
+                },
+            ))
+        }
+
+        fn read_input_question<'a>(
+            &'a self,
+            _question: crate::runner::AgentTUIInputQuestion,
+            _options: AgentTUISessionOptions,
+        ) -> RendererFuture<'a, Option<crate::runner::AgentTUIInputQuestionResponse>> {
+            Box::pin(std::future::ready(None))
+        }
+
+        fn render_stream<'a>(
+            &'a self,
+            events: Vec<AgentTUIStreamEvent>,
+            options: AgentTUISessionOptions,
+        ) -> RendererFuture<'a, ()> {
+            self.calls.lock().push(format!(
+                "stream({}, {} events)",
+                options.submitted_prompt.unwrap_or_default(),
+                events.len()
+            ));
+            Box::pin(std::future::ready(()))
+        }
+
+        fn render_command_invocation(&self, text: &str, _failed: bool) {
+            self.calls.lock().push(format!("invoke({text})"));
+        }
+
+        fn render_command_result(&self, text: &str, _tone: crate::runner::ResultTone) {
+            self.calls.lock().push(format!("result({text})"));
+        }
+
+        fn render_session_boundary(&self) {
+            self.calls.lock().push("boundary".to_string());
+        }
+
+        fn reset(&self) {
+            self.calls.lock().push("reset".to_string());
+        }
+
+        fn set_log_display_mode(&self, mode: crate::log_display_mode::LogDisplayMode) {
+            self.calls.lock().push(format!("logs({mode})"));
+        }
+
+        fn shutdown(&self) {
+            self.calls.lock().push("shutdown".to_string());
+        }
+
+        fn exit_requested(&self) -> bool {
+            self.exit.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn options(renderer: Arc<RecordingRenderer>, turns: Arc<dyn TurnSource>) -> RunnerOptions {
+        let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+            server_url: "http://127.0.0.1:3000".into(),
+            workspace_root: "/tmp/agent".into(),
+            agent_root: None,
+        }));
+        options.renderer = Some(renderer);
+        options.turns = Some(turns);
+        options.screen = Some(Box::new(MockScreen::default_size()));
+        options.ambient = crate::env::Ambient::fake(0, Default::default());
+        options
+    }
+
+    #[tokio::test]
+    async fn a_plain_prompt_becomes_one_turn() {
+        let renderer = RecordingRenderer::with_prompts(vec!["hello"]);
+        let turns = Arc::new(ScriptedTurnSource::new(vec![vec![
+            AgentTUIStreamEvent::TurnStart {
+                turn_id: "turn_0".into(),
+            },
+            AgentTUIStreamEvent::Finish {
+                usage: Some(AgentTUIStreamUsage::default()),
+            },
+        ]]));
+        run(options(renderer.clone(), turns.clone()))
+            .await
+            .expect("run");
+        assert_eq!(
+            renderer.calls(),
+            vec![
+                "stream(hello, 2 events)".to_string(),
+                "shutdown".to_string()
+            ]
+        );
+        assert_eq!(turns.prompts(), vec!["hello"]);
+    }
+
+    #[tokio::test]
+    async fn slash_commands_never_reach_the_agent() {
+        let renderer = RecordingRenderer::with_prompts(vec!["/clear", "/cancel", "hi"]);
+        let turns = Arc::new(ScriptedTurnSource::new(vec![vec![
+            AgentTUIStreamEvent::Finish { usage: None },
+        ]]));
+        run(options(renderer.clone(), turns.clone()))
+            .await
+            .expect("run");
+        assert_eq!(turns.prompts(), vec!["hi"]);
+        assert!(turns.cancelled());
+        let calls = renderer.calls();
+        assert!(calls.contains(&"invoke(/clear)".to_string()));
+        assert!(calls.contains(&"boundary".to_string()));
+        assert!(calls.contains(&"invoke(/cancel)".to_string()));
+    }
+
+    #[tokio::test]
+    async fn exit_stops_the_loop_before_dispatching() {
+        let renderer = RecordingRenderer::with_prompts(vec!["/exit", "never"]);
+        let turns = Arc::new(ScriptedTurnSource::new(Vec::new()));
+        run(options(renderer.clone(), turns.clone()))
+            .await
+            .expect("run");
+        assert!(turns.prompts().is_empty());
+        assert_eq!(
+            renderer.calls().last().map(String::as_str),
+            Some("shutdown")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_log_level_reports_eves_message() {
+        let renderer = RecordingRenderer::with_prompts(vec!["/loglevel loud"]);
+        let turns = Arc::new(ScriptedTurnSource::new(Vec::new()));
+        run(options(renderer.clone(), turns)).await.expect("run");
+        assert!(renderer.calls().iter().any(|call| {
+            call == "result(Unknown log level: loud. Expected all, stderr, sandbox or none.)"
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_known_log_level_switches_the_mode() {
+        let renderer = RecordingRenderer::with_prompts(vec!["/loglevel stderr"]);
+        let turns = Arc::new(ScriptedTurnSource::new(Vec::new()));
+        run(options(renderer.clone(), turns)).await.expect("run");
+        assert!(renderer.calls().contains(&"logs(stderr)".to_string()));
+    }
+
+    #[tokio::test]
+    async fn queued_mid_turn_input_runs_as_its_own_turn() {
+        struct QueueOnce {
+            inner: Arc<RecordingRenderer>,
+            queued: Mutex<Option<String>>,
+        }
+        impl AgentTUIRenderer for QueueOnce {
+            fn read_prompt<'a>(
+                &'a self,
+                options: AgentTUISessionOptions,
+            ) -> RendererFuture<'a, Option<String>> {
+                self.inner.read_prompt(options)
+            }
+            fn read_tool_approval<'a>(
+                &'a self,
+                request: crate::runner::AgentTUIToolApprovalRequest,
+                options: AgentTUISessionOptions,
+            ) -> RendererFuture<'a, crate::runner::AgentTUIToolApprovalResponse> {
+                self.inner.read_tool_approval(request, options)
+            }
+            fn read_input_question<'a>(
+                &'a self,
+                question: crate::runner::AgentTUIInputQuestion,
+                options: AgentTUISessionOptions,
+            ) -> RendererFuture<'a, Option<crate::runner::AgentTUIInputQuestionResponse>>
+            {
+                self.inner.read_input_question(question, options)
+            }
+            fn render_stream<'a>(
+                &'a self,
+                events: Vec<AgentTUIStreamEvent>,
+                options: AgentTUISessionOptions,
+            ) -> RendererFuture<'a, ()> {
+                self.inner.render_stream(events, options)
+            }
+            fn take_queued_prompt(&self) -> Option<String> {
+                self.queued.lock().take()
+            }
+            fn shutdown(&self) {
+                self.inner.shutdown();
+            }
+        }
+
+        let inner = RecordingRenderer::with_prompts(vec!["first"]);
+        let renderer = Arc::new(QueueOnce {
+            inner: inner.clone(),
+            queued: Mutex::new(Some("steered".to_string())),
+        });
+        let turns = Arc::new(ScriptedTurnSource::new(vec![
+            vec![AgentTUIStreamEvent::Finish { usage: None }],
+            vec![AgentTUIStreamEvent::Finish { usage: None }],
+        ]));
+        let mut options = options(inner.clone(), turns.clone());
+        options.renderer = Some(renderer);
+        run(options).await.expect("run");
+        assert_eq!(turns.prompts(), vec!["first", "steered"]);
+    }
+}

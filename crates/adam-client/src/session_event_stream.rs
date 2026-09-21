@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::message_response::EventStream;
 use crate::open_stream::OpenStreamError;
 use crate::session::ClientSession;
+use crate::spawn_compat::{self, TaskHandle};
 use crate::types::FollowSessionOptions;
 
 /// A stream-ending failure, shared (cloned) across every reader subscribed when it occurs.
@@ -39,7 +40,7 @@ struct Inner {
     readers: Mutex<HashMap<u64, mpsc::UnboundedSender<FanoutItem>>>,
     next_id: AtomicU64,
     ended: AtomicBool,
-    background: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    background: std::sync::Mutex<Option<TaskHandle>>,
 }
 
 /// One shared session connection, fanning out every event to its currently-subscribed readers.
@@ -59,9 +60,12 @@ impl SessionEventStream {
             background: std::sync::Mutex::new(None),
         });
         let background_inner = inner.clone();
-        let handle = tokio::spawn(async move {
+        let handle = spawn_compat::spawn_loop(move |stop| async move {
             let mut stream = session.follow(options);
             loop {
+                if stop.is_stopped() {
+                    break;
+                }
                 let next = stream.next().await;
                 let Some(item) = next else { break };
                 // A terminal session event ends this connection here, exactly like eve's
@@ -138,7 +142,7 @@ impl Drop for SessionEventReader {
     fn drop(&mut self) {
         let inner = self.inner.clone();
         let id = self.id;
-        tokio::spawn(async move {
+        spawn_compat::spawn_detached(async move {
             inner.readers.lock().await.remove(&id);
         });
     }

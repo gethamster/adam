@@ -1,0 +1,425 @@
+//! The deploy-driver seam (the adam replacement for eve's
+//! `setup/primitives/run-vercel.ts` + `setup/vercel-deployment.ts`).
+//!
+//! eve has exactly one deploy target and reaches it through the `vercel` CLI.
+//! adam has four, so the CLI invocation, the files a target needs on disk, the
+//! preflight check and the "where is it serving?" probe become one trait with
+//! four implementations. Everything above this seam — the link box, the deploy
+//! box, the deploy and link flows — is target-agnostic, exactly as eve's is.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::ask::Question;
+use crate::deploy::{DeployConfig, DeployLink, DeployTargetKind};
+use crate::deploy_failure::{CaptureFailure, CaptureResult};
+use crate::primitives::process_abort::{AbortableExit, wait_with_abort};
+use crate::primitives::process_output::{
+    ProcessOutputBuffer, ProcessOutputHandler, ProcessOutputStream,
+};
+use crate::step::Signal;
+use crate::{SetupError, SetupResult};
+
+/// The default port a deployed agent serves on.
+pub const DEFAULT_AGENT_PORT: u16 = 8080;
+
+/// Everything a driver needs for one operation.
+pub struct DeployRequest<'a> {
+    pub project_root: &'a Path,
+    pub link: &'a DeployLink,
+    /// Gates every interactive tool invocation.
+    pub headless: bool,
+    /// Streams tool output to the rail log.
+    pub on_output: Option<ProcessOutputHandler>,
+    pub signal: &'a Signal,
+}
+
+impl DeployRequest<'_> {
+    /// The binary name a generated artifact runs, defaulting to the link name.
+    pub fn binary(&self) -> String {
+        self.link.name.replace('.', "-")
+    }
+
+    /// The port the target exposes.
+    pub fn port(&self) -> u16 {
+        self.link.config.port.unwrap_or(DEFAULT_AGENT_PORT)
+    }
+}
+
+/// Files a driver materialized (eve reports the same written/skipped split for
+/// package-manager-owned configuration).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreparedFiles {
+    pub written: Vec<String>,
+    /// Present already and therefore left untouched: a deploy artifact the user
+    /// edited is theirs.
+    pub skipped: Vec<String>,
+}
+
+impl PreparedFiles {
+    pub fn changed(&self) -> bool {
+        !self.written.is_empty()
+    }
+}
+
+/// Whether a target's tooling is usable on this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeployPreflight {
+    Ready,
+    /// The tool is missing; `command` installs or provides it.
+    ToolMissing {
+        tool: String,
+        command: String,
+    },
+    /// The tool is present but the user is not signed in.
+    LoggedOut {
+        tool: String,
+        command: String,
+    },
+    /// The tool could not be probed at all.
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl DeployPreflight {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
+/// What one deploy produced.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeployOutcome {
+    pub deployed: bool,
+    pub production_url: Option<String>,
+    /// A one-line explanation when `deployed` is false.
+    pub detail: Option<String>,
+}
+
+/// One self-host deploy target.
+#[async_trait]
+pub trait DeployDriver: Send + Sync {
+    fn kind(&self) -> DeployTargetKind;
+
+    /// The questions `link` asks to fill this target's [`DeployConfig`].
+    /// They travel the ordinary ask channel, so flags and the headless base
+    /// answer them exactly as they answer every other setup question.
+    fn link_questions(&self, agent_name: &str) -> Vec<Question>;
+
+    /// Folds the answers to [`DeployDriver::link_questions`] into a config.
+    fn config_from_answers(&self, answers: &BTreeMap<String, Value>) -> SetupResult<DeployConfig>;
+
+    /// Materializes the target's files idempotently. Existing files are
+    /// reported as skipped, never overwritten.
+    async fn prepare(&self, request: &DeployRequest<'_>) -> SetupResult<PreparedFiles>;
+
+    /// Whether the target's tooling is usable on this host.
+    async fn preflight(&self, request: &DeployRequest<'_>) -> SetupResult<DeployPreflight>;
+
+    /// Runs the deploy.
+    async fn deploy(&self, request: &DeployRequest<'_>) -> SetupResult<DeployOutcome>;
+
+    /// Where the deployment currently serves, if the target can say.
+    async fn production_url(&self, request: &DeployRequest<'_>) -> Option<String>;
+}
+
+/// The driver that owns `kind` (eve `getPackageManagerStrategy`'s shape).
+pub fn driver_for(kind: DeployTargetKind) -> &'static dyn DeployDriver {
+    match kind {
+        DeployTargetKind::Docker => &super::docker::DockerDriver,
+        DeployTargetKind::Systemd => &super::systemd::SystemdDriver,
+        DeployTargetKind::Fly => &super::fly::FlyDriver,
+        DeployTargetKind::Ssh => &super::ssh::SshDriver,
+    }
+}
+
+/// Writes `path` only when it does not already exist, recording which happened.
+pub async fn write_once(
+    project_root: &Path,
+    relative_path: &str,
+    contents: &str,
+    files: &mut PreparedFiles,
+) -> SetupResult<()> {
+    let path = project_root.join(relative_path);
+    if tokio::fs::metadata(&path).await.is_ok() {
+        files.skipped.push(relative_path.to_string());
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| SetupError::io(format!("create {}", parent.display()), error))?;
+    }
+    tokio::fs::write(&path, contents)
+        .await
+        .map_err(|error| SetupError::io(format!("write {}", path.display()), error))?;
+    files.written.push(relative_path.to_string());
+    Ok(())
+}
+
+/// Renders one embedded minijinja template.
+pub fn render_template(name: &str, source: &str, context: Value) -> SetupResult<String> {
+    let mut environment = minijinja::Environment::new();
+    environment
+        .add_template(name, source)
+        .map_err(|error| SetupError::message(format!("template {name}: {error}")))?;
+    let template = environment
+        .get_template(name)
+        .map_err(|error| SetupError::message(format!("template {name}: {error}")))?;
+    template
+        .render(context)
+        .map_err(|error| SetupError::message(format!("template {name}: {error}")))
+}
+
+/// Runs one deploy-tool command, streaming its output, and reports success.
+pub async fn run_tool(
+    program: &str,
+    args: &[String],
+    request: &DeployRequest<'_>,
+) -> SetupResult<bool> {
+    request.signal.throw_if_aborted()?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(request.project_root)
+        .stdin(if request.headless {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(SetupError::io(format!("spawn {program}"), error)),
+    };
+    let mut buffer = request.on_output.clone().map(ProcessOutputBuffer::new);
+    pump(&mut child, buffer.as_mut(), None).await;
+    let exit = wait_with_abort(&mut child, request.signal)
+        .await
+        .map_err(|error| SetupError::io(format!("wait for {program}"), error))?;
+    if let Some(buffer) = buffer.as_mut() {
+        buffer.flush();
+    }
+    match exit {
+        AbortableExit::Exited(status) => Ok(status.success()),
+        AbortableExit::Aborted => Err(SetupError::Cancelled),
+    }
+}
+
+/// Runs one deploy-tool command and captures its output for interpretation
+/// (eve `captureVercel`).
+pub async fn capture_tool(
+    program: &str,
+    args: &[String],
+    request: &DeployRequest<'_>,
+) -> SetupResult<CaptureResult> {
+    request.signal.throw_if_aborted()?;
+    let output = tokio::process::Command::new(program)
+        .args(args)
+        .current_dir(request.project_root)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CaptureResult::Failed {
+                failure: CaptureFailure {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    message: format!("{program} was not found on this host."),
+                },
+            });
+        }
+        Err(error) => return Err(SetupError::io(format!("run {program}"), error)),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    Ok(if output.status.success() {
+        CaptureResult::Ok { stdout }
+    } else {
+        CaptureResult::Failed {
+            failure: CaptureFailure {
+                message: format!("`{program} {}` failed.", args.join(" ")),
+                stdout,
+                stderr,
+            },
+        }
+    })
+}
+
+/// Whether `program` resolves on this host.
+pub async fn tool_available(program: &str) -> bool {
+    tokio::process::Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+}
+
+/// Drains a child's stdout and stderr concurrently.
+///
+/// The two streams must be raced, never read in sequence: a child that writes
+/// only to stderr while holding stdout open would otherwise block the reader
+/// forever on stdout.
+async fn pump(
+    child: &mut tokio::process::Child,
+    mut buffer: Option<&mut ProcessOutputBuffer>,
+    mut collected: Option<&mut String>,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut stdout_chunk = [0_u8; 4096];
+    let mut stderr_chunk = [0_u8; 4096];
+    loop {
+        match (stdout.as_mut(), stderr.as_mut()) {
+            (None, None) => break,
+            (Some(out), None) => match out.read(&mut stdout_chunk).await {
+                Ok(0) | Err(_) => stdout = None,
+                Ok(read) => on_stdout(
+                    &stdout_chunk[..read],
+                    buffer.as_deref_mut(),
+                    collected.as_deref_mut(),
+                ),
+            },
+            (None, Some(err)) => match err.read(&mut stderr_chunk).await {
+                Ok(0) | Err(_) => stderr = None,
+                Ok(read) => on_stderr(&stderr_chunk[..read], buffer.as_deref_mut()),
+            },
+            (Some(out), Some(err)) => {
+                tokio::select! {
+                    result = out.read(&mut stdout_chunk) => match result {
+                        Ok(0) | Err(_) => stdout = None,
+                        Ok(read) => on_stdout(
+                            &stdout_chunk[..read],
+                            buffer.as_deref_mut(),
+                            collected.as_deref_mut(),
+                        ),
+                    },
+                    result = err.read(&mut stderr_chunk) => match result {
+                        Ok(0) | Err(_) => stderr = None,
+                        Ok(read) => on_stderr(&stderr_chunk[..read], buffer.as_deref_mut()),
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn on_stdout(
+    chunk: &[u8],
+    buffer: Option<&mut ProcessOutputBuffer>,
+    collected: Option<&mut String>,
+) {
+    if let Some(buffer) = buffer {
+        buffer.write(ProcessOutputStream::Stdout, chunk);
+    }
+    if let Some(collected) = collected {
+        collected.push_str(&String::from_utf8_lossy(chunk));
+    }
+}
+
+fn on_stderr(chunk: &[u8], buffer: Option<&mut ProcessOutputBuffer>) {
+    if let Some(buffer) = buffer {
+        buffer.write(ProcessOutputStream::Stderr, chunk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deploy::DeployConfig;
+
+    fn link() -> DeployLink {
+        DeployLink {
+            target: DeployTargetKind::Docker,
+            name: "my.agent".to_string(),
+            config: DeployConfig::default(),
+        }
+    }
+
+    #[test]
+    fn every_kind_has_a_driver() {
+        for kind in DeployTargetKind::ALL {
+            assert_eq!(driver_for(kind).kind(), kind);
+        }
+    }
+
+    #[test]
+    fn the_binary_name_is_path_safe() {
+        let link = link();
+        let signal = Signal::none();
+        let request = DeployRequest {
+            project_root: Path::new("/tmp"),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        assert_eq!(request.binary(), "my-agent");
+        assert_eq!(request.port(), DEFAULT_AGENT_PORT);
+    }
+
+    #[tokio::test]
+    async fn write_once_never_overwrites() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut files = PreparedFiles::default();
+        write_once(dir.path(), "Dockerfile", "first", &mut files)
+            .await
+            .expect("write");
+        assert_eq!(files.written, vec!["Dockerfile".to_string()]);
+        write_once(dir.path(), "Dockerfile", "second", &mut files)
+            .await
+            .expect("write");
+        assert_eq!(files.skipped, vec!["Dockerfile".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Dockerfile")).expect("read"),
+            "first"
+        );
+    }
+
+    #[test]
+    fn renders_a_template() {
+        let rendered = render_template(
+            "t",
+            "hello {{ name }}",
+            serde_json::json!({ "name": "agent" }),
+        )
+        .expect("render");
+        assert_eq!(rendered, "hello agent");
+    }
+
+    #[tokio::test]
+    async fn a_missing_tool_is_a_clean_failure_not_an_error() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        assert!(
+            !run_tool("adam-no-such-tool", &[], &request)
+                .await
+                .expect("run")
+        );
+        let captured = capture_tool("adam-no-such-tool", &[], &request)
+            .await
+            .expect("capture");
+        assert!(!captured.is_ok());
+    }
+}

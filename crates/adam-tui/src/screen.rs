@@ -1,0 +1,476 @@
+//! The screen seam every renderer writes through.
+//!
+//! eve's `TerminalRenderer` writes ANSI directly to `process.stdout`: it appends settled
+//! transcript rows to the scrollback and repaints a "live region" pinned at the bottom (the
+//! prompt, the activity line, any open panel) by moving the cursor up and clearing to the end of
+//! the screen. adam keeps that exact two-part model but puts it behind this trait so the real
+//! `crossterm` backend and the test [`crate::MockScreen`] are interchangeable.
+//!
+//! Content is [`ratatui::text::Line`]s, so styling is structured rather than pre-serialized
+//! escape text; the crossterm backend turns each [`Line`] into SGR sequences, and `MockScreen`
+//! rasterizes them into a [`ScreenGrid`] the scenario tests snapshot.
+
+use std::io::Write;
+
+use ratatui::style::Style;
+use ratatui::text::Line;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// One rendered terminal cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// The grapheme cluster occupying the cell. Empty for the trailing half of a wide glyph.
+    pub symbol: String,
+    /// The style in force at the cell.
+    pub style: Style,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            symbol: " ".to_string(),
+            style: Style::default(),
+        }
+    }
+}
+
+impl Cell {
+    /// Whether the cell is an unstyled blank.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        (self.symbol == " " || self.symbol.is_empty()) && self.style == Style::default()
+    }
+}
+
+/// A rasterized rectangle of cells: what a terminal would actually be showing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenGrid {
+    /// The width every row is padded to.
+    pub width: u16,
+    /// The rows, top to bottom.
+    pub rows: Vec<Vec<Cell>>,
+}
+
+impl ScreenGrid {
+    /// An empty grid `width` columns wide.
+    #[must_use]
+    pub fn new(width: u16) -> Self {
+        Self {
+            width,
+            rows: Vec::new(),
+        }
+    }
+
+    /// The number of rows.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Rasterizes one [`Line`] into rows, hard-wrapping at [`Self::width`] exactly as a terminal
+    /// with autowrap does, and appends them.
+    pub fn push_line(&mut self, line: &Line<'_>) {
+        let width = usize::from(self.width.max(1));
+        let mut row: Vec<Cell> = Vec::new();
+        let flush = |row: &mut Vec<Cell>, rows: &mut Vec<Vec<Cell>>| {
+            let mut finished = std::mem::take(row);
+            finished.resize(width, Cell::default());
+            rows.push(finished);
+        };
+        for span in &line.spans {
+            let style = line.style.patch(span.style);
+            for grapheme in span.content.as_ref().graphemes(true) {
+                if grapheme == "\n" {
+                    flush(&mut row, &mut self.rows);
+                    continue;
+                }
+                let cells = UnicodeWidthStr::width(grapheme).max(1);
+                if row.len() + cells > width {
+                    flush(&mut row, &mut self.rows);
+                }
+                row.push(Cell {
+                    symbol: grapheme.to_string(),
+                    style,
+                });
+                for _ in 1..cells {
+                    row.push(Cell {
+                        symbol: String::new(),
+                        style,
+                    });
+                }
+            }
+        }
+        flush(&mut row, &mut self.rows);
+    }
+
+    /// Appends every line in `lines`.
+    pub fn push_lines(&mut self, lines: &[Line<'_>]) {
+        for line in lines {
+            self.push_line(line);
+        }
+    }
+
+    /// Drops the last `count` rows (the renderer's "move up and clear" repaint).
+    pub fn truncate_from_end(&mut self, count: usize) {
+        let keep = self.rows.len().saturating_sub(count);
+        self.rows.truncate(keep);
+    }
+
+    /// The grid as plain text, one row per line, with trailing blanks trimmed. This is what the
+    /// scripted scenario snapshots assert on.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        self.rows
+            .iter()
+            .map(|row| {
+                let text: String = row.iter().map(|cell| cell.symbol.as_str()).collect();
+                text.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The grid as text plus a parallel style map, for snapshots that must pin color as well as
+    /// content. Each style run is rendered as `«style»text`.
+    #[must_use]
+    pub fn to_styled_text(&self) -> String {
+        let mut out = String::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            let trimmed_len = row
+                .iter()
+                .rposition(|cell| !cell.is_blank())
+                .map_or(0, |position| position + 1);
+            let mut current: Option<Style> = None;
+            for cell in &row[..trimmed_len] {
+                if current != Some(cell.style) {
+                    out.push_str(&format!("«{}»", style_name(cell.style)));
+                    current = Some(cell.style);
+                }
+                out.push_str(&cell.symbol);
+            }
+        }
+        out
+    }
+}
+
+/// A compact, stable spelling of a [`Style`] for snapshots.
+#[must_use]
+pub fn style_name(style: Style) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(fg) = style.fg {
+        parts.push(format!("{fg:?}").to_lowercase());
+    }
+    if let Some(bg) = style.bg {
+        parts.push(format!("on-{bg:?}").to_lowercase());
+    }
+    for (modifier, name) in [
+        (ratatui::style::Modifier::BOLD, "bold"),
+        (ratatui::style::Modifier::DIM, "dim"),
+        (ratatui::style::Modifier::ITALIC, "italic"),
+        (ratatui::style::Modifier::UNDERLINED, "underline"),
+        (ratatui::style::Modifier::REVERSED, "inverse"),
+    ] {
+        if style.add_modifier.contains(modifier) {
+            parts.push(name.to_string());
+        }
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join("+")
+    }
+}
+
+/// The two-part surface a renderer paints onto.
+///
+/// Settled transcript rows are *appended* (they scroll away and are never repainted); the live
+/// region is *replaced* on every frame.
+pub trait Screen {
+    /// The terminal size as `(columns, rows)`.
+    fn size(&self) -> (u16, u16);
+
+    /// Appends settled rows above the live region. They become scrollback.
+    fn append(&mut self, lines: &[Line<'static>]) -> std::io::Result<()>;
+
+    /// Replaces the pinned bottom region with `lines`. Passing an empty slice clears it.
+    fn set_live_region(&mut self, lines: &[Line<'static>]) -> std::io::Result<()>;
+
+    /// Pushes any buffered output to the terminal.
+    fn flush(&mut self) -> std::io::Result<()>;
+
+    /// Whether the screen is attached to a real interactive terminal.
+    fn is_tty(&self) -> bool {
+        true
+    }
+
+    /// Swaps to the alternate screen buffer, saving the transcript (DEC private mode 1049).
+    ///
+    /// Full-screen views — the `/traces` viewer, the setup wizard's takeover — open here so the
+    /// transcript is restored untouched when they close. The default is a no-op for surfaces
+    /// with no second buffer.
+    fn enter_alt_screen(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Returns to the main screen buffer, restoring the saved transcript.
+    fn leave_alt_screen(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The production [`Screen`]: ANSI on a real terminal through `crossterm`.
+///
+/// This is the only module allowed to talk to the host terminal, so it carries the crate-level
+/// justification for touching `std::io::stdout` and querying the window size.
+pub struct TerminalScreen<W: Write> {
+    out: W,
+    size: (u16, u16),
+    live_rows: usize,
+    tty: bool,
+    color: bool,
+}
+
+impl<W: Write> TerminalScreen<W> {
+    /// Wraps `out`, reporting `size` and `tty`.
+    pub fn new(out: W, size: (u16, u16), tty: bool, color: bool) -> Self {
+        Self {
+            out,
+            size,
+            live_rows: 0,
+            tty,
+            color,
+        }
+    }
+
+    /// Updates the cached terminal size (a `SIGWINCH` / resize event).
+    pub fn resize(&mut self, size: (u16, u16)) {
+        self.size = size;
+    }
+
+    fn write_line(&mut self, line: &Line<'static>) -> std::io::Result<()> {
+        if self.color {
+            for span in &line.spans {
+                let style = line.style.patch(span.style);
+                let sgr = sgr_for(style);
+                if sgr.is_empty() {
+                    write!(self.out, "{}", span.content)?;
+                } else {
+                    write!(self.out, "\x1b[{sgr}m{}\x1b[0m", span.content)?;
+                }
+            }
+        } else {
+            for span in &line.spans {
+                write!(self.out, "{}", span.content)?;
+            }
+        }
+        writeln!(self.out, "\r")
+    }
+
+    fn clear_live_region(&mut self) -> std::io::Result<()> {
+        if self.live_rows == 0 {
+            return Ok(());
+        }
+        if self.tty {
+            // Move to the top of the live region and erase from there to the end of the screen.
+            write!(self.out, "\x1b[{}A\r\x1b[J", self.live_rows)?;
+        }
+        self.live_rows = 0;
+        Ok(())
+    }
+}
+
+impl<W: Write> Screen for TerminalScreen<W> {
+    fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    fn append(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
+        self.clear_live_region()?;
+        for line in lines {
+            self.write_line(line)?;
+        }
+        Ok(())
+    }
+
+    fn set_live_region(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
+        self.clear_live_region()?;
+        let width = usize::from(self.size.0.max(1));
+        let mut painted = 0usize;
+        for line in lines {
+            self.write_line(line)?;
+            painted += wrapped_rows(line, width);
+        }
+        self.live_rows = painted;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+
+    fn is_tty(&self) -> bool {
+        self.tty
+    }
+
+    fn enter_alt_screen(&mut self) -> std::io::Result<()> {
+        if self.tty {
+            write!(self.out, "\x1b[?1049h")?;
+        }
+        self.live_rows = 0;
+        Ok(())
+    }
+
+    fn leave_alt_screen(&mut self) -> std::io::Result<()> {
+        if self.tty {
+            write!(self.out, "\x1b[?1049l")?;
+        }
+        self.live_rows = 0;
+        Ok(())
+    }
+}
+
+/// How many terminal rows a line occupies once autowrap is applied.
+#[must_use]
+pub fn wrapped_rows(line: &Line<'_>, width: usize) -> usize {
+    let width = width.max(1);
+    let mut rows = 1usize;
+    let mut column = 0usize;
+    for span in &line.spans {
+        for grapheme in span.content.as_ref().graphemes(true) {
+            if grapheme == "\n" {
+                rows += 1;
+                column = 0;
+                continue;
+            }
+            let cells = UnicodeWidthStr::width(grapheme).max(1);
+            if column + cells > width {
+                rows += 1;
+                column = 0;
+            }
+            column += cells;
+        }
+    }
+    rows
+}
+
+/// The SGR parameter list for `style` (empty when the style is a reset).
+#[must_use]
+pub fn sgr_for(style: Style) -> String {
+    use ratatui::style::{Color, Modifier};
+
+    let mut codes: Vec<String> = Vec::new();
+    if style.add_modifier.contains(Modifier::BOLD) {
+        codes.push("1".into());
+    }
+    if style.add_modifier.contains(Modifier::DIM) {
+        codes.push("2".into());
+    }
+    if style.add_modifier.contains(Modifier::ITALIC) {
+        codes.push("3".into());
+    }
+    if style.add_modifier.contains(Modifier::UNDERLINED) {
+        codes.push("4".into());
+    }
+    if style.add_modifier.contains(Modifier::REVERSED) {
+        codes.push("7".into());
+    }
+    let color_code = |color: Color, foreground: bool| -> Option<String> {
+        let base = if foreground { 30 } else { 40 };
+        let bright = if foreground { 90 } else { 100 };
+        Some(match color {
+            // A reset color is the terminal default: nothing to emit, since every styled run is
+            // already closed with SGR 0.
+            Color::Reset => return None,
+            Color::Black => format!("{base}"),
+            Color::Red => format!("{}", base + 1),
+            Color::Green => format!("{}", base + 2),
+            Color::Yellow => format!("{}", base + 3),
+            Color::Blue => format!("{}", base + 4),
+            Color::Magenta => format!("{}", base + 5),
+            Color::Cyan => format!("{}", base + 6),
+            Color::Gray => format!("{}", base + 7),
+            Color::DarkGray => format!("{bright}"),
+            Color::LightRed => format!("{}", bright + 1),
+            Color::LightGreen => format!("{}", bright + 2),
+            Color::LightYellow => format!("{}", bright + 3),
+            Color::LightBlue => format!("{}", bright + 4),
+            Color::LightMagenta => format!("{}", bright + 5),
+            Color::LightCyan => format!("{}", bright + 6),
+            Color::White => format!("{}", bright + 7),
+            Color::Indexed(index) => format!("{};5;{index}", base + 8),
+            Color::Rgb(r, g, b) => format!("{};2;{r};{g};{b}", base + 8),
+        })
+    };
+    if let Some(fg) = style.fg
+        && let Some(code) = color_code(fg, true)
+    {
+        codes.push(code);
+    }
+    if let Some(bg) = style.bg
+        && let Some(code) = color_code(bg, false)
+    {
+        codes.push(code);
+    }
+    codes.join(";")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::{Color, Modifier};
+    use ratatui::text::Span;
+
+    #[test]
+    fn grid_hard_wraps_at_width() {
+        let mut grid = ScreenGrid::new(4);
+        grid.push_line(&Line::from("abcdefg"));
+        assert_eq!(grid.to_text(), "abcd\nefg");
+        assert_eq!(grid.height(), 2);
+    }
+
+    #[test]
+    fn wide_glyphs_occupy_two_cells() {
+        let mut grid = ScreenGrid::new(4);
+        grid.push_line(&Line::from("漢字x"));
+        assert_eq!(grid.rows[0].len(), 4);
+        assert_eq!(grid.rows[0][1].symbol, "");
+        assert_eq!(grid.to_text(), "漢字\nx");
+    }
+
+    #[test]
+    fn styled_text_marks_runs() {
+        let mut grid = ScreenGrid::new(16);
+        grid.push_line(&Line::from(vec![
+            Span::styled("ok", Style::new().fg(Color::Green)),
+            Span::raw(" "),
+            Span::styled("no", Style::new().add_modifier(Modifier::DIM)),
+        ]));
+        assert_eq!(grid.to_styled_text(), "«green»ok«-» «dim»no");
+    }
+
+    #[test]
+    fn sgr_matches_eve_codes() {
+        assert_eq!(sgr_for(Style::new().add_modifier(Modifier::BOLD)), "1");
+        assert_eq!(sgr_for(Style::new().add_modifier(Modifier::DIM)), "2");
+        assert_eq!(sgr_for(Style::new().add_modifier(Modifier::REVERSED)), "7");
+        assert_eq!(sgr_for(Style::new().fg(Color::White)), "97");
+        assert_eq!(sgr_for(Style::new().fg(Color::DarkGray)), "90");
+        assert_eq!(sgr_for(Style::new().fg(Color::Cyan)), "36");
+        assert_eq!(sgr_for(Style::new().fg(Color::Indexed(208))), "38;5;208");
+        assert_eq!(sgr_for(Style::default()), "");
+        assert_eq!(sgr_for(Style::reset()), "");
+    }
+
+    #[test]
+    fn wrapped_rows_counts_newlines_and_overflow() {
+        assert_eq!(wrapped_rows(&Line::from("abcd"), 4), 1);
+        assert_eq!(wrapped_rows(&Line::from("abcde"), 4), 2);
+        // `Line::raw` splits on newlines itself, so an embedded newline only reaches the
+        // rasterizer when a caller builds the span by hand.
+        assert_eq!(wrapped_rows(&Line::from(vec![Span::raw("a\nb")]), 4), 2);
+    }
+}

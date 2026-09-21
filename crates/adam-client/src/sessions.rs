@@ -23,6 +23,15 @@ impl ClientSessions {
         Self { context }
     }
 
+    /// This client's [`SessionContext`] (host, auth/header resolution, transport, sleeper),
+    /// for callers building something other than a [`ClientSession`] on top of it — e.g.
+    /// `adam-web`'s `use_agent` hook, which drives an
+    /// [`crate::eve_agent_store::AgentStore`] directly instead of going through
+    /// [`ClientSessions::create`]/[`ClientSessions::attach`].
+    pub fn context(&self) -> SessionContext {
+        self.context.clone()
+    }
+
     /// Creates a session and starts its first turn with a message.
     pub async fn create(
         &self,

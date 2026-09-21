@@ -262,6 +262,30 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         }
     }
 
+    /// Resets the session: detaches any local stream and clears events and projected data
+    /// (`client/eve-agent-store.ts`'s `reset()`). The store instance and every existing
+    /// [`AgentStore::subscribe`] registration remain valid — this notifies them once, with the
+    /// now-cleared snapshot, exactly like eve's store mutating itself in place rather than being
+    /// replaced. A turn in flight is not cancelled by this call; callers that want that should
+    /// `cancel()` first (eve's own hook does not couple the two either).
+    pub async fn reset(&self) {
+        if let Some(stream) = self.stream.lock().await.take() {
+            stream.close();
+        }
+        *self.session.lock().await = None;
+        *self.active_turn.lock().await = None;
+        {
+            let mut state = self.state.lock().await;
+            state.projection.reset();
+            state.optimistic.reset();
+            state.events.clear();
+            state.error = None;
+            state.status = EveAgentStoreStatus::Ready;
+            state.session = None;
+        }
+        self.notify().await;
+    }
+
     async fn run_turn(self: &Arc<Self>, payload: SendTurnPayload) -> Result<(), StoreError> {
         self.set_status(EveAgentStoreStatus::Submitted).await;
         let submission_id = self.submit_optimistic(&payload).await;

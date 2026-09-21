@@ -1,0 +1,774 @@
+//! Port of eve's `cli/dev/tui/runner.ts`: the TUI's event loop and the renderer contract.
+//!
+//! The runner owns the session lifecycle. It connects through [`adam_client`]'s agent store,
+//! translates the wire stream into the [`AgentTUIStreamEvent`] vocabulary the renderer speaks,
+//! reads keys, dispatches slash commands, drives the HITL panels, and pumps subagent child
+//! sessions. Everything it paints goes through the [`AgentTUIRenderer`] trait object, so the
+//! scripted scenarios can substitute a recording renderer for the real
+//! [`crate::terminal_renderer::TerminalRenderer`].
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use adam_protocol::json::JsonValue;
+
+use crate::env::Ambient;
+use crate::errors::TuiResult;
+use crate::log_display_mode::LogDisplayMode;
+use crate::mock::MockUserInput;
+use crate::prompt_commands::PromptCommandSpec;
+use crate::remote_connection_types::RemoteConnectionSnapshot;
+use crate::screen::Screen;
+use crate::setup_bridge::SharedSetupBridge;
+use crate::setup_flow::SetupFlowRenderer;
+use crate::setup_issues::BootDetection;
+use crate::subagent_pump::SubagentView;
+use crate::target::DevelopmentTuiTarget;
+use crate::theme::Theme;
+use crate::trace_store::SharedTraceStore;
+use crate::types::{AssistantResponseStatsMode, TerminalPartDisplayMode, TuiDisplayOptions};
+use crate::vercel_status::VercelStatusSnapshot;
+
+/// A boxed future returned by a renderer call.
+pub type RendererFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The challenge payload an MCP connection's authorization carries (eve's
+/// `ConnectionAuthChallenge`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionAuthChallenge {
+    /// The URL the user must open.
+    pub url: Option<String>,
+    /// The code the user must enter there.
+    pub user_code: Option<String>,
+    /// When the challenge expires, as the server stated it.
+    pub expires_at: Option<String>,
+    /// Extra instructions from the connection.
+    pub instructions: Option<String>,
+}
+
+/// Where one connection's authorization currently stands (eve's `ConnectionAuthState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionAuthState {
+    /// Authorization is needed but the challenge has not been issued.
+    Required,
+    /// The challenge is out and the agent is parked on the callback.
+    Pending,
+    /// A terminal outcome from the wire.
+    Settled(adam_protocol::message::AuthorizationOutcome),
+}
+
+impl ConnectionAuthState {
+    /// The spelling the section header shows.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        use adam_protocol::message::AuthorizationOutcome;
+        match self {
+            Self::Required => "required",
+            Self::Pending => "pending",
+            Self::Settled(AuthorizationOutcome::Authorized) => "authorized",
+            Self::Settled(AuthorizationOutcome::Declined) => "declined",
+            Self::Settled(AuthorizationOutcome::Failed) => "failed",
+            Self::Settled(AuthorizationOutcome::TimedOut) => "timed-out",
+        }
+    }
+
+    /// Whether the lifecycle has reached a terminal outcome, which is what
+    /// `connectionAuth: auto-collapsed` collapses on.
+    #[must_use]
+    pub fn is_settled(self) -> bool {
+        matches!(self, Self::Settled(_))
+    }
+}
+
+impl std::fmt::Display for ConnectionAuthState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One out-of-band update for an MCP connection's authorization lifecycle (eve's
+/// `ConnectionAuthUpdate`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionAuthUpdate {
+    /// The connection's catalog name.
+    pub name: String,
+    /// The connection's description.
+    pub description: String,
+    /// Where the lifecycle stands.
+    pub state: ConnectionAuthState,
+    /// The challenge, once issued.
+    pub challenge: Option<ConnectionAuthChallenge>,
+    /// Why a terminal outcome happened, when the server said.
+    pub reason: Option<String>,
+}
+
+/// Token usage reported by one step or by a finished turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AgentTUIStreamUsage {
+    /// Prompt tokens.
+    pub input_tokens: Option<u64>,
+    /// Response tokens.
+    pub output_tokens: Option<u64>,
+}
+
+/// The renderer-facing projection of one streaming turn (eve's `AgentTUIStreamEvent`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentTUIStreamEvent {
+    /// `turn.started`.
+    TurnStart {
+        /// The turn's id.
+        turn_id: String,
+    },
+    /// A model step began.
+    StepStart {
+        /// The model the step used, when the server named one.
+        model_id: Option<String>,
+    },
+    /// A model step ended.
+    StepFinish {
+        /// The step's usage.
+        usage: Option<AgentTUIStreamUsage>,
+    },
+    /// A chunk of assistant text.
+    AssistantDelta {
+        /// The part id.
+        id: String,
+        /// The chunk.
+        delta: String,
+    },
+    /// An assistant part finished.
+    AssistantComplete {
+        /// The part id.
+        id: String,
+        /// The whole text, when the server restated it.
+        text: Option<String>,
+    },
+    /// A chunk of reasoning text.
+    ReasoningDelta {
+        /// The part id.
+        id: String,
+        /// The chunk.
+        delta: String,
+    },
+    /// A reasoning part finished.
+    ReasoningComplete {
+        /// The part id.
+        id: String,
+    },
+    /// A tool call is being assembled.
+    ToolCallPreparing {
+        /// The call id.
+        tool_call_id: String,
+        /// The tool's name.
+        tool_name: String,
+    },
+    /// A tool call with its arguments.
+    ToolCall {
+        /// The call id.
+        tool_call_id: String,
+        /// The tool's name.
+        tool_name: String,
+        /// The arguments.
+        input: JsonValue,
+    },
+    /// A tool call needs human approval.
+    ToolApprovalRequest {
+        /// The approval's id.
+        approval_id: String,
+        /// The call it gates.
+        tool_call_id: String,
+    },
+    /// A tool call returned.
+    ToolResult {
+        /// The call id.
+        tool_call_id: String,
+        /// The result.
+        output: JsonValue,
+    },
+    /// A tool call failed.
+    ToolError {
+        /// The call id.
+        tool_call_id: String,
+        /// The failure text.
+        error_text: String,
+    },
+    /// A tool call was denied.
+    ToolRejected {
+        /// The call id.
+        tool_call_id: String,
+        /// Why.
+        reason: String,
+    },
+    /// The turn failed.
+    Error {
+        /// The headline.
+        error_text: String,
+        /// The catalog's remediation hint, when there is one.
+        hint: Option<String>,
+        /// The diagnostic dump, for unrecognized failures.
+        detail: Option<String>,
+    },
+    /// The turn was cancelled cooperatively.
+    TurnCancelled,
+    /// The stream reached its boundary.
+    Finish {
+        /// The turn's usage.
+        usage: Option<AgentTUIStreamUsage>,
+    },
+}
+
+/// Which boundary event settled a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnBoundaryEvent {
+    /// `session.completed`.
+    SessionCompleted,
+    /// `session.failed`.
+    SessionFailed,
+    /// `session.waiting`.
+    SessionWaiting,
+}
+
+/// One tool call awaiting human approval (eve's `AgentTUIToolApprovalRequest`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentTUIToolApprovalRequest {
+    /// The approval's id.
+    pub approval_id: String,
+    /// The call it gates.
+    pub tool_call_id: String,
+    /// The tool's name.
+    pub tool_name: String,
+    /// A human title for the call, when the tool supplies one.
+    pub title: Option<String>,
+    /// The call's arguments.
+    pub input: JsonValue,
+}
+
+/// What the user decided about a tool call (eve's `AgentTUIToolApprovalResponse`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTUIToolApprovalResponse {
+    /// Whether the call may proceed.
+    pub approved: bool,
+    /// The reason, when the user gave one.
+    pub reason: Option<String>,
+}
+
+/// One option in an agent-asked question (eve's `AgentTUIInputOption`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTUIInputOption {
+    /// The option's id.
+    pub id: String,
+    /// The option's label.
+    pub label: String,
+    /// Dim copy under the label.
+    pub description: Option<String>,
+    /// How the option is emphasized.
+    pub style: AgentTUIInputOptionStyle,
+}
+
+/// How an option is emphasized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentTUIInputOptionStyle {
+    /// The recommended choice.
+    Primary,
+    /// A destructive choice.
+    Danger,
+    /// Anything else.
+    #[default]
+    Default,
+}
+
+/// How a question is answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentTUIInputDisplay {
+    /// Pick one of the options.
+    Select,
+    /// Type an answer.
+    Text,
+}
+
+/// A question the agent asked (eve's `AgentTUIInputQuestion`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTUIInputQuestion {
+    /// The request id the answer is posted against.
+    pub request_id: String,
+    /// The question.
+    pub prompt: String,
+    /// How it is answered.
+    pub display: AgentTUIInputDisplay,
+    /// The options, for a select.
+    pub options: Vec<AgentTUIInputOption>,
+    /// Whether a select also accepts typed text.
+    pub allow_freeform: bool,
+}
+
+/// The answer to a question (eve's `AgentTUIInputQuestionResponse`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTUIInputQuestionResponse {
+    /// The chosen option, for a select.
+    pub option_id: Option<String>,
+    /// The typed answer, for text or freeform.
+    pub text: Option<String>,
+}
+
+/// The header the renderer commits before the first prompt (eve's `AgentTUIAgentHeader`).
+#[derive(Clone, Debug)]
+pub struct AgentTUIAgentHeader {
+    /// The title.
+    pub name: String,
+    /// The server the session talks to.
+    pub server_url: String,
+    /// Best-effort agent truth from `/info`.
+    pub info: Option<adam_client::agent_info::AgentInfoResult>,
+}
+
+/// Per-session display overrides (eve's `AgentTUISessionOptions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTUISessionOptions {
+    /// The title shown in the header.
+    pub title: Option<String>,
+    /// Text to seed the editable prompt buffer with before the user types.
+    pub initial_draft: Option<String>,
+    /// The prompt already submitted, echoed above the turn.
+    pub submitted_prompt: Option<String>,
+    /// Whether this turn continues the existing session.
+    pub continue_session: bool,
+    /// How tool calls render.
+    pub tools: Option<TerminalPartDisplayMode>,
+    /// How reasoning renders.
+    pub reasoning: Option<TerminalPartDisplayMode>,
+    /// How subagent sections render.
+    pub subagents: Option<TerminalPartDisplayMode>,
+    /// How connection-authorization sections render.
+    pub connection_auth: Option<TerminalPartDisplayMode>,
+    /// Which assistant statistic is shown.
+    pub assistant_response_stats: Option<AssistantResponseStatsMode>,
+    /// The model's context window.
+    pub context_size: Option<u64>,
+}
+
+/// The startup phase the renderer shows before the first prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupPhase {
+    /// The process is coming up.
+    Starting,
+    /// The client is reaching the server.
+    Connecting,
+    /// Local dev artifacts are rebuilding.
+    Updating,
+}
+
+/// The tone of a committed command-result line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResultTone {
+    /// Neutral.
+    #[default]
+    Neutral,
+    /// `✓`.
+    Success,
+    /// `⨯`.
+    Error,
+}
+
+/// Everything the runner paints through (eve's `AgentTUIRenderer`).
+///
+/// eve makes almost every member optional so a headless renderer can exist. adam gives each one
+/// a default no-op body for the same reason, and the scripted scenarios override only what they
+/// assert on.
+pub trait AgentTUIRenderer: Send + Sync {
+    /// Commits the startup card to the transcript before the first prompt, and refreshes it
+    /// after local dev artifact changes.
+    fn render_agent_header(&self, _header: AgentTUIAgentHeader) {}
+
+    /// Keeps preliminary connection diagnostics out of the startup presentation.
+    fn set_startup_phase(&self, _phase: Option<StartupPhase>) {}
+
+    /// Commits a single informational line. Used for session recovery and slash-command results.
+    fn render_notice(&self, _text: &str) {}
+
+    /// Commits the session boundary (`┌── Session restarted, clear context.`) when a dead
+    /// session is replaced mid-conversation.
+    fn render_session_boundary(&self) {}
+
+    /// Commits one development sandbox lifecycle line.
+    fn render_sandbox_log(&self, _text: &str) {}
+
+    /// Sets the setup attention line.
+    fn render_setup_warning(&self, _text: &str) {}
+
+    /// Clears the setup attention line once its issue is resolved.
+    fn clear_setup_warning(&self) {}
+
+    /// Commits a slash command's echoed invocation.
+    fn render_command_invocation(&self, _text: &str, _failed: bool) {}
+
+    /// Commits a slash command's outcome line.
+    fn render_command_result(&self, _text: &str, _tone: ResultTone) {}
+
+    /// The renderer's setup-question surface, when it has one.
+    fn setup_flow(&self) -> Option<&dyn SetupFlowRenderer> {
+        None
+    }
+
+    /// The renderer's subagent surface — sections, nested steps and tools, ghost sweeps,
+    /// completion. One optional capability with required members: a renderer either has a
+    /// subagent view or it doesn't, and a type-legal partial implementation (which would ghost
+    /// placeholders or duplicate parent tool rows) cannot exist.
+    fn subagents(&self) -> Option<&dyn SubagentView> {
+        None
+    }
+
+    /// Reads the next prompt from the user.
+    fn read_prompt<'a>(
+        &'a self,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, Option<String>>;
+
+    /// Consumes the next prompt produced by mid-turn input: the Esc-popped steering message when
+    /// one is staged, otherwise every message queued during the turn coalesced into one.
+    fn take_queued_prompt(&self) -> Option<String> {
+        None
+    }
+
+    /// Reports the server session id backing the conversation.
+    ///
+    /// Deliberately sticky across `/reset` and interrupt recovery: the terminal renderer echoes
+    /// the LAST session this TUI talked to in the parting line on exit, so an interrupted
+    /// conversation can still be found again.
+    fn set_session_id(&self, _session_id: &str) {}
+
+    /// Asks the user to approve one tool call.
+    fn read_tool_approval<'a>(
+        &'a self,
+        request: AgentTUIToolApprovalRequest,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, AgentTUIToolApprovalResponse>;
+
+    /// Asks the user one agent-authored question.
+    fn read_input_question<'a>(
+        &'a self,
+        question: AgentTUIInputQuestion,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, Option<AgentTUIInputQuestionResponse>>;
+
+    /// Renders one streaming turn to completion.
+    fn render_stream<'a>(
+        &'a self,
+        events: Vec<AgentTUIStreamEvent>,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, ()>;
+
+    /// Renders a server-initiated turn while `read_prompt` still owns input.
+    ///
+    /// Unlike [`AgentTUIRenderer::render_stream`], this must not replace the active key consumer
+    /// or clear the user's draft.
+    fn render_idle_stream<'a>(
+        &'a self,
+        events: Vec<AgentTUIStreamEvent>,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, ()> {
+        self.render_stream(events, options)
+    }
+
+    /// Out-of-band update for one MCP connection authorization lifecycle.
+    fn upsert_connection_auth(&self, _update: ConnectionAuthUpdate) {}
+
+    /// Sets the number of connections currently awaiting an OAuth callback.
+    ///
+    /// The renderer overrides its bottom status bar with a "waiting for connection
+    /// authorization" hint while this is above zero, so the user understands the agent is
+    /// parked, not hung.
+    fn set_connection_auth_pending_count(&self, _count: usize) {}
+
+    /// The captured-log display mode currently in effect.
+    fn log_display_mode(&self) -> Option<LogDisplayMode> {
+        None
+    }
+
+    /// Switches which captured log sources the transcript shows.
+    ///
+    /// Captured output is buffered regardless of mode, so a change applies retroactively: hiding
+    /// removes already-rendered log lines and showing restores buffered ones at their original
+    /// positions.
+    fn set_log_display_mode(&self, _mode: LogDisplayMode) {}
+
+    /// Commits any delayed local dev build errors immediately before dispatching a user prompt.
+    fn flush_delayed_dev_build_errors(&self) {}
+
+    /// Sets the workspace-scoped project segment of the persistent bottom status line.
+    fn set_vercel_status(&self, _status: VercelStatusSnapshot) {}
+
+    /// Sets the remote deployment badge and its connection/authentication state.
+    fn set_remote_connection_status(&self, _status: RemoteConnectionSnapshot) {}
+
+    /// Clears the rendered transcript and resets per-conversation display state, leaving the UI
+    /// interactive on a fresh screen.
+    fn reset(&self) {}
+
+    /// Tears down interactive mode and restores the terminal.
+    fn shutdown(&self) {}
+
+    /// Suspends an idle prompt so a server-initiated HITL request can own input.
+    fn suspend_prompt_for_input(&self) {}
+
+    /// Asks the renderer to interrupt whatever it is doing.
+    fn request_interrupt(&self) {}
+
+    /// Whether the user has asked to exit.
+    fn exit_requested(&self) -> bool {
+        false
+    }
+}
+
+/// Everything the runner needs (eve's `EveTUIRunnerOptions`).
+pub struct RunnerOptions {
+    /// The local server or remote URL.
+    pub target: DevelopmentTuiTarget,
+    /// Display options.
+    pub display: TuiDisplayOptions,
+    /// Additional request headers.
+    pub headers: Vec<(String, String)>,
+    /// Text to seed the first prompt with.
+    pub initial_input: Option<String>,
+    /// Fresh-agent onboarding handoff.
+    pub onboard: bool,
+    /// Glyphs and colors.
+    pub theme: Theme,
+    /// Clock, sleeper and environment.
+    pub ambient: Ambient,
+    /// The setup wizard / `/deploy` seam.
+    pub setup: SharedSetupBridge,
+    /// The `/traces` seam.
+    pub traces: SharedTraceStore,
+    /// The commands discovery offers for this session.
+    pub available_prompt_commands: Vec<&'static PromptCommandSpec>,
+    /// Boot-time installation-state checks; defaults to the built-ins.
+    pub boot_detections: Vec<Box<dyn BootDetection>>,
+    /// The surface to paint on. `None` means "open the real terminal".
+    pub screen: Option<Box<dyn Screen + Send>>,
+    /// A scripted key source. `None` means "read the real terminal".
+    pub input: Option<MockUserInput>,
+    /// The renderer to paint through. `None` builds a
+    /// [`crate::terminal_renderer::TerminalRenderer`] over `screen`.
+    pub renderer: Option<Arc<dyn AgentTUIRenderer>>,
+    /// Where turns come from. `None` opens a session against `target` through `adam-client`.
+    pub turns: Option<Arc<dyn TurnSource>>,
+}
+
+impl std::fmt::Debug for RunnerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerOptions")
+            .field("target", &self.target)
+            .field("display", &self.display)
+            .field("onboard", &self.onboard)
+            .field("scripted", &self.input.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunnerOptions {
+    /// Options for `target` with everything else defaulted.
+    #[must_use]
+    pub fn new(target: DevelopmentTuiTarget) -> Self {
+        let command_target = if target.is_remote() {
+            crate::prompt_commands::PromptCommandTarget::Remote
+        } else {
+            crate::prompt_commands::PromptCommandTarget::Local
+        };
+        Self {
+            target,
+            display: TuiDisplayOptions::default(),
+            headers: Vec::new(),
+            initial_input: None,
+            onboard: false,
+            theme: Theme::new(),
+            ambient: Ambient::system(),
+            setup: crate::setup_bridge::unavailable_bridge(),
+            traces: crate::trace_store::unavailable_trace_store(),
+            available_prompt_commands: crate::prompt_commands::prompt_commands_for(command_target),
+            boot_detections: crate::setup_issues::default_boot_detections(),
+            screen: None,
+            input: None,
+            renderer: None,
+            turns: None,
+        }
+    }
+}
+
+/// Where the runner gets a turn's events.
+///
+/// eve's runner calls `session.send()` and folds the wire stream itself. adam puts that behind a
+/// trait so the scripted scenarios can supply a canned turn without an HTTP server, and so the
+/// `adam-client` session stays an implementation detail of one impl.
+pub trait TurnSource: Send + Sync {
+    /// Dispatches `prompt` and yields the turn's events in order.
+    fn send<'a>(
+        &'a self,
+        prompt: &'a str,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>>;
+
+    /// Requests cooperative server-side cancellation of the streaming turn.
+    ///
+    /// Unlike dropping the stream — which forces a fresh session — the server settles the turn as
+    /// `turn.cancelled` → `session.waiting`, so the stream reaches its boundary normally and the
+    /// session keeps its context. Best-effort and idempotent.
+    fn cancel(&self) {}
+
+    /// Clears the session's context (`/clear`).
+    fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Compacts the session's context (`/compact`).
+    fn compact(&self) -> RendererFuture<'_, TuiResult<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Starts a fresh session (`/reset`), returning its id.
+    fn reset(&self) -> RendererFuture<'_, TuiResult<Option<String>>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// The session id backing the conversation, once a send has been accepted.
+    fn session_id(&self) -> Option<String> {
+        None
+    }
+}
+
+/// A [`TurnSource`] that replays canned turns in order, for the scripted scenarios.
+pub struct ScriptedTurnSource {
+    turns: parking_lot::Mutex<std::collections::VecDeque<Vec<AgentTUIStreamEvent>>>,
+    prompts: parking_lot::Mutex<Vec<String>>,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Debug for ScriptedTurnSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedTurnSource")
+            .field("remaining", &self.turns.lock().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScriptedTurnSource {
+    /// A source that answers each prompt with the next canned turn.
+    #[must_use]
+    pub fn new(turns: Vec<Vec<AgentTUIStreamEvent>>) -> Self {
+        Self {
+            turns: parking_lot::Mutex::new(turns.into()),
+            prompts: parking_lot::Mutex::new(Vec::new()),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Every prompt the runner dispatched, in order.
+    #[must_use]
+    pub fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().clone()
+    }
+
+    /// Whether a cooperative cancel was requested.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl TurnSource for ScriptedTurnSource {
+    fn send<'a>(
+        &'a self,
+        prompt: &'a str,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
+        self.prompts.lock().push(prompt.to_string());
+        let turn = self.turns.lock().pop_front().unwrap_or_default();
+        Box::pin(std::future::ready(Ok(turn)))
+    }
+
+    fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The TUI's event loop (eve's `EveTUIRunner`).
+///
+/// The runner owns the session lifecycle: it dispatches prompts through its [`TurnSource`],
+/// feeds each turn's events to the [`AgentTUIRenderer`], dispatches slash commands through
+/// [`crate::prompt_command_handler`], and drives the HITL panels.
+pub struct Runner {
+    options: RunnerOptions,
+}
+
+impl std::fmt::Debug for Runner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runner")
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+impl Runner {
+    /// Builds a runner.
+    #[must_use]
+    pub fn new(options: RunnerOptions) -> Self {
+        Self { options }
+    }
+
+    /// The options the runner was built with.
+    #[must_use]
+    pub fn options(&self) -> &RunnerOptions {
+        &self.options
+    }
+
+    /// Runs until the user exits.
+    pub async fn run(self) -> TuiResult<()> {
+        crate::run_loop::run(self.options).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_auth_states_spell_themselves_like_eve() {
+        use adam_protocol::message::AuthorizationOutcome;
+        assert_eq!(ConnectionAuthState::Required.as_str(), "required");
+        assert_eq!(ConnectionAuthState::Pending.as_str(), "pending");
+        assert_eq!(
+            ConnectionAuthState::Settled(AuthorizationOutcome::TimedOut).as_str(),
+            "timed-out"
+        );
+        assert!(!ConnectionAuthState::Pending.is_settled());
+        assert!(ConnectionAuthState::Settled(AuthorizationOutcome::Declined).is_settled());
+    }
+
+    #[test]
+    fn scripted_turns_are_replayed_in_order_and_record_prompts() {
+        let source = ScriptedTurnSource::new(vec![
+            vec![AgentTUIStreamEvent::TurnStart {
+                turn_id: "turn_0".into(),
+            }],
+            vec![AgentTUIStreamEvent::Finish { usage: None }],
+        ]);
+        let first = futures::executor::block_on(source.send("hello")).expect("turn");
+        assert_eq!(
+            first,
+            vec![AgentTUIStreamEvent::TurnStart {
+                turn_id: "turn_0".into()
+            }]
+        );
+        let second = futures::executor::block_on(source.send("again")).expect("turn");
+        assert_eq!(second, vec![AgentTUIStreamEvent::Finish { usage: None }]);
+        // Past the script, a send yields an empty turn rather than hanging.
+        assert!(
+            futures::executor::block_on(source.send("third"))
+                .expect("turn")
+                .is_empty()
+        );
+        assert_eq!(source.prompts(), vec!["hello", "again", "third"]);
+        assert!(!source.cancelled());
+        source.cancel();
+        assert!(source.cancelled());
+    }
+}

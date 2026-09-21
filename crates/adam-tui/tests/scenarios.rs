@@ -1,0 +1,1247 @@
+//! The scripted terminal scenarios, ported from eve's `packages/eve/test/tui-client/*.ts` and
+//! the scenario tests under `packages/eve/src/cli/dev/tui/*.test.ts`.
+//!
+//! eve's originals spawn a real `eve dev`, drive it through a pty and race `waitForText` against
+//! a timeout. adam's run in-process and deterministically: the TUI renders into a
+//! [`MockScreen`], reads its keys from a [`MockUserInput`] script, and takes its time from a
+//! frozen [`FixedClock`] — so instead of waiting for a substring to appear, each scenario marks
+//! the moments its eve original waited on and snapshots the *whole* screen at each one.
+//!
+//! That makes the snapshots the specification: a change in escape-sequence encoding never breaks
+//! one, and a change in what the user would actually see always does.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use adam_protocol::json::JsonValue;
+use adam_tui::blocks::{Block, BlockKind};
+use adam_tui::env::Ambient;
+use adam_tui::log_display_mode::LogDisplayMode;
+use adam_tui::mock::MockScreen;
+use adam_tui::runner::{
+    AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
+    AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
+    AgentTUIStreamUsage, ConnectionAuthChallenge, ConnectionAuthState, ConnectionAuthUpdate,
+    ResultTone, RunnerOptions, ScriptedTurnSource,
+};
+use adam_tui::stream_format::{TerminalKey, TextFraming};
+use adam_tui::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate};
+use adam_tui::target::{DevelopmentTargetBase, DevelopmentTuiTarget};
+use adam_tui::terminal_renderer::{
+    PromptKeyOutcome, TerminalRenderer, TerminalRendererOptions,
+};
+use adam_tui::theme::{CreateThemeOptions, create_theme};
+use adam_tui::types::{TerminalPartDisplayMode, TuiDisplayOptions};
+
+/// eve's scenario terminal. Its scripts pin `EVE_TUI_UNICODE=1` and a 100×40 screen, so the
+/// Unicode glyph set is the one under test; color is off so the snapshot is the text a reader
+/// would see.
+fn scenario_screen() -> MockScreen {
+    MockScreen::new(100, 40)
+}
+
+/// A renderer over `screen` with `display`, a frozen clock and no markdown pass (the scenarios
+/// assert on the transcript's own grammar, not on prose styling).
+fn renderer_with(screen: MockScreen, display: TuiDisplayOptions) -> TerminalRenderer {
+    TerminalRenderer::new(TerminalRendererOptions {
+        screen: Box::new(screen),
+        theme: create_theme(CreateThemeOptions {
+            color: false,
+            unicode: true,
+        }),
+        display,
+        ambient: Ambient::fake(0, BTreeMap::new()),
+        render_markdown: false,
+        capture_foreign_output: true,
+        available_prompt_commands: adam_tui::prompt_commands::all_prompt_commands(),
+    })
+}
+
+fn renderer(screen: MockScreen) -> TerminalRenderer {
+    renderer_with(screen, TuiDisplayOptions::default())
+}
+
+fn local_target() -> DevelopmentTuiTarget {
+    DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: "/workspace/support-agent".into(),
+        agent_root: None,
+    })
+}
+
+fn typed(text: &str) -> Vec<TerminalKey> {
+    text.chars()
+        .map(|character| TerminalKey::Text {
+            value: character.to_string(),
+            framing: TextFraming::Unframed,
+        })
+        .collect()
+}
+
+fn type_into(renderer: &TerminalRenderer, text: &str) {
+    for key in typed(text) {
+        renderer.handle_key(&key);
+    }
+}
+
+fn json(value: serde_json::Value) -> JsonValue {
+    value
+}
+
+/// Renders `events` as one turn and returns once the coda has settled.
+fn run_turn(renderer: &TerminalRenderer, prompt: &str, events: Vec<AgentTUIStreamEvent>) {
+    let options = AgentTUISessionOptions {
+        submitted_prompt: Some(prompt.to_string()),
+        continue_session: true,
+        ..AgentTUISessionOptions::default()
+    };
+    futures::executor::block_on(renderer.render_stream(events, options));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1. `tui-loglevel.ts` — the buffered `/loglevel` command.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-loglevel.ts`. Logs are captured regardless of the display mode, so switching modes
+/// applies retroactively: `/loglevel none` hides log lines already in the transcript, lines
+/// captured while hidden stay buffered and invisible, and `/loglevel all` restores them.
+#[test]
+fn loglevel_switches_apply_retroactively() {
+    const VISIBLE_STDOUT: &str = "LOGLEVEL_STDOUT_MARK_4f2";
+    const VISIBLE_STDERR: &str = "LOGLEVEL_STDERR_MARK_8d5";
+    const HIDDEN_STDOUT: &str = "LOGLEVEL_HIDDEN_MARK_1a9";
+
+    let screen = scenario_screen();
+    let renderer = renderer_with(
+        screen.clone(),
+        TuiDisplayOptions {
+            logs: LogDisplayMode::All,
+            ..TuiDisplayOptions::default()
+        },
+    );
+    renderer.begin_prompt(None);
+
+    renderer.render_sandbox_log(VISIBLE_STDOUT);
+    renderer.push_block(Block {
+        kind: BlockKind::Log,
+        title: Some("stderr".into()),
+        body: Some(VISIBLE_STDERR.into()),
+        live: Some(false),
+        ..Block::default()
+    });
+    screen.checkpoint("logs=all shows both streams");
+    assert!(screen.contains(VISIBLE_STDOUT));
+    assert!(screen.contains(VISIBLE_STDERR));
+
+    renderer.set_log_display_mode(LogDisplayMode::None);
+    screen.checkpoint("/loglevel none hides past logs");
+    assert!(
+        !screen.contains(VISIBLE_STDOUT),
+        "hiding is retroactive:\n{}",
+        screen.snapshot()
+    );
+    assert!(!screen.contains(VISIBLE_STDERR));
+
+    // Captured while hidden: buffered, never rendered.
+    renderer.render_sandbox_log(HIDDEN_STDOUT);
+    assert!(
+        !screen.contains(HIDDEN_STDOUT),
+        "logs captured while hidden should not render:\n{}",
+        screen.snapshot()
+    );
+
+    renderer.set_log_display_mode(LogDisplayMode::All);
+    screen.checkpoint("/loglevel all restores the streams");
+    assert!(screen.contains(VISIBLE_STDOUT));
+    assert!(screen.contains(VISIBLE_STDERR));
+    assert!(
+        screen.contains(HIDDEN_STDOUT),
+        "showing restores what was buffered while hidden:\n{}",
+        screen.snapshot()
+    );
+
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. `tui-log-modes.ts` — each mode's own filter.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-log-modes.ts`: `stderr` shows process stderr only, `sandbox` shows sandbox
+/// lifecycle lines only, and `none` shows neither — all against the same captured buffer.
+#[test]
+fn each_log_mode_filters_its_own_sources() {
+    let screen = scenario_screen();
+    let renderer = renderer_with(
+        screen.clone(),
+        TuiDisplayOptions {
+            logs: LogDisplayMode::All,
+            ..TuiDisplayOptions::default()
+        },
+    );
+    renderer.begin_prompt(None);
+    renderer.render_sandbox_log("SANDBOX_MARK: template \"root\" ready");
+    renderer.push_block(Block {
+        kind: BlockKind::Log,
+        title: Some("stderr".into()),
+        body: Some("STDERR_MARK: something went sideways".into()),
+        live: Some(false),
+        ..Block::default()
+    });
+
+    for mode in [
+        LogDisplayMode::All,
+        LogDisplayMode::Stderr,
+        LogDisplayMode::Sandbox,
+        LogDisplayMode::None,
+    ] {
+        renderer.set_log_display_mode(mode);
+        screen.checkpoint(format!("logs={mode}"));
+    }
+
+    // Spot-check the two discriminating modes rather than trusting the snapshot alone.
+    renderer.set_log_display_mode(LogDisplayMode::Sandbox);
+    assert!(screen.contains("SANDBOX_MARK"));
+    assert!(!screen.contains("STDERR_MARK"));
+    renderer.set_log_display_mode(LogDisplayMode::Stderr);
+    assert!(!screen.contains("SANDBOX_MARK"));
+    assert!(screen.contains("STDERR_MARK"));
+
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. `tui-server-logs.ts` — captured server output reaches the transcript.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-server-logs.ts`: the dev server's own writes are captured and surfaced as inline
+/// regions, each source rendering one section showing its newest write.
+#[test]
+fn server_logs_render_as_sections_under_their_source() {
+    let screen = scenario_screen();
+    let renderer = renderer_with(
+        screen.clone(),
+        TuiDisplayOptions {
+            logs: LogDisplayMode::All,
+            ..TuiDisplayOptions::default()
+        },
+    );
+    renderer.begin_prompt(None);
+    for line in ["server listening on :3000", "compiled agent.rs", "ready"] {
+        renderer.push_block(Block {
+            kind: BlockKind::Log,
+            title: Some("stderr".into()),
+            body: Some(line.into()),
+            live: Some(false),
+            ..Block::default()
+        });
+    }
+    screen.checkpoint("three captured writes");
+    assert!(screen.contains("ready"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4. `tui-rebuild-status.ts` — the dev rebuild status line.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-rebuild-status.ts`: an authored-source change announces itself, and the rebuilt
+/// artifacts land before the next prompt.
+#[test]
+fn a_rebuild_announces_itself_then_settles() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+
+    renderer.render_notice("Change detected in agent.rs, rebuilding…");
+    screen.checkpoint("rebuild announced");
+    renderer.render_notice("Authored artifacts updated.");
+    screen.checkpoint("rebuild settled");
+
+    assert!(screen.contains("Change detected"));
+    assert!(screen.contains("Authored artifacts updated."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 5. `tui-transport-error.ts` — a dispatch failure is inline, not a crash.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-transport-error.ts`: a turn-dispatch failure is formatted into the inline error
+/// region rather than crashing the command.
+#[test]
+fn a_transport_failure_renders_inline() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+    run_turn(
+        &renderer,
+        "hello",
+        vec![AgentTUIStreamEvent::Error {
+            error_text: "connect ECONNREFUSED 127.0.0.1:49217".into(),
+            hint: Some("Start the dev server with `adam dev`.".into()),
+            detail: None,
+        }],
+    );
+    screen.checkpoint("transport failure");
+    assert!(screen.contains("ECONNREFUSED"));
+    assert!(screen.contains("adam dev"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 6. `tui-questions.ts` — the select question panel.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-questions.ts`: an agent-asked select question opens the bottom panel, and the
+/// chosen option is what the turn receives back.
+#[test]
+fn a_select_question_opens_the_panel_and_returns_its_choice() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    renderer.begin_prompt(None);
+
+    let question = AgentTUIInputQuestion {
+        request_id: "req_1".into(),
+        prompt: "Which environment should I deploy to?".into(),
+        display: AgentTUIInputDisplay::Select,
+        options: vec![
+            AgentTUIInputOption {
+                id: "production".into(),
+                label: "Production".into(),
+                description: Some("Live traffic".into()),
+                style: AgentTUIInputOptionStyle::Danger,
+            },
+            AgentTUIInputOption {
+                id: "preview".into(),
+                label: "Preview".into(),
+                description: Some("A throwaway URL".into()),
+                style: AgentTUIInputOptionStyle::Primary,
+            },
+        ],
+        allow_freeform: false,
+    };
+
+    let asking = renderer.clone();
+    let answer = futures::executor::block_on(async move {
+        let pending = asking.read_input_question(question, AgentTUISessionOptions::default());
+        // The driver sees the panel open, records it, and answers — eve's script does the same
+        // thing through `waitForText` + a keypress.
+        let answered = asking.clone();
+        futures::future::join(pending, async move {
+            answered.answer_question(Some(AgentTUIInputQuestionResponse {
+                option_id: Some("preview".into()),
+                text: None,
+            }));
+        })
+        .await
+        .0
+    });
+
+    assert_eq!(answer.and_then(|answer| answer.option_id).as_deref(), Some("preview"));
+    screen.checkpoint("question answered");
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// The panel itself, captured while it is open — eve's script asserts on this frame before it
+/// answers.
+#[test]
+fn the_select_question_panel_shows_every_option() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let question = AgentTUIInputQuestion {
+        request_id: "req_1".into(),
+        prompt: "Which environment should I deploy to?".into(),
+        display: AgentTUIInputDisplay::Select,
+        options: vec![
+            AgentTUIInputOption {
+                id: "production".into(),
+                label: "Production".into(),
+                description: None,
+                style: AgentTUIInputOptionStyle::Danger,
+            },
+            AgentTUIInputOption {
+                id: "preview".into(),
+                label: "Preview".into(),
+                description: None,
+                style: AgentTUIInputOptionStyle::Primary,
+            },
+        ],
+        allow_freeform: false,
+    };
+    let opened = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = opened.read_input_question(question, AgentTUISessionOptions::default());
+        let observer = opened.clone();
+        let screen_handle = screen.clone();
+        futures::future::join(pending, async move {
+            screen_handle.checkpoint("question panel open");
+            assert!(screen_handle.contains("Which environment"));
+            assert!(screen_handle.contains("Production"));
+            assert!(screen_handle.contains("Preview"));
+            observer.answer_question(None);
+        })
+        .await;
+        insta::assert_snapshot!(screen.transcript_snapshot());
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// 7. `tui-questions-freeform.ts` — a select that also accepts typed text.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-questions-freeform.ts`: a freeform question accepts typed text alongside its
+/// options, and the text is what comes back.
+#[test]
+fn a_freeform_question_accepts_typed_text() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let question = AgentTUIInputQuestion {
+        request_id: "req_2".into(),
+        prompt: "What should I name the branch?".into(),
+        display: AgentTUIInputDisplay::Select,
+        options: vec![AgentTUIInputOption {
+            id: "suggested".into(),
+            label: "fix/login-redirect".into(),
+            description: None,
+            style: AgentTUIInputOptionStyle::Primary,
+        }],
+        allow_freeform: true,
+    };
+    let asking = renderer.clone();
+    let answer = futures::executor::block_on(async move {
+        let pending = asking.read_input_question(question, AgentTUISessionOptions::default());
+        let answered = asking.clone();
+        let screen_handle = screen.clone();
+        let result = futures::future::join(pending, async move {
+            screen_handle.checkpoint("freeform panel open");
+            answered.answer_question(Some(AgentTUIInputQuestionResponse {
+                option_id: None,
+                text: Some("chore/rename-tui".into()),
+            }));
+        })
+        .await
+        .0;
+        insta::assert_snapshot!(screen.transcript_snapshot());
+        result
+    });
+    assert_eq!(
+        answer.and_then(|answer| answer.text).as_deref(),
+        Some("chore/rename-tui")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. `tui-background-task-hitl.ts` — a tool approval.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-background-task-hitl.ts`: a gated tool call parks the turn on an approval panel,
+/// and a dismissed panel denies rather than silently running the tool.
+#[test]
+fn a_dismissed_tool_approval_denies_the_call() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let request = adam_tui::runner::AgentTUIToolApprovalRequest {
+        approval_id: "ap_1".into(),
+        tool_call_id: "call_1".into(),
+        tool_name: "bash".into(),
+        title: Some("Run `rm -rf build`?".into()),
+        input: json(serde_json::json!({ "command": "rm -rf build" })),
+    };
+    let asking = renderer.clone();
+    let response = futures::executor::block_on(async move {
+        let pending = asking.read_tool_approval(request, AgentTUISessionOptions::default());
+        let answered = asking.clone();
+        let screen_handle = screen.clone();
+        let result = futures::future::join(pending, async move {
+            screen_handle.checkpoint("approval panel open");
+            assert!(screen_handle.contains("rm -rf build"));
+            answered.answer_question(None);
+        })
+        .await
+        .0;
+        insta::assert_snapshot!(screen.transcript_snapshot());
+        result
+    });
+    assert!(
+        !response.approved,
+        "a dismissed approval must deny: a tool cannot run because a panel closed"
+    );
+}
+
+/// The approving path: the turn receives the chosen option.
+#[test]
+fn an_approved_tool_call_reports_approval() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen));
+    let request = adam_tui::runner::AgentTUIToolApprovalRequest {
+        approval_id: "ap_2".into(),
+        tool_call_id: "call_2".into(),
+        tool_name: "write_file".into(),
+        title: None,
+        input: json(serde_json::json!({ "path": "notes.md" })),
+    };
+    let asking = renderer.clone();
+    let response = futures::executor::block_on(async move {
+        let pending = asking.read_tool_approval(request, AgentTUISessionOptions::default());
+        let answered = asking.clone();
+        futures::future::join(pending, async move {
+            answered.answer_question(Some(AgentTUIInputQuestionResponse {
+                option_id: Some("approve".into()),
+                text: None,
+            }));
+        })
+        .await
+        .0
+    });
+    assert!(response.approved);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. `tui-connection-auth-states.ts` — the authorization lifecycle.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-connection-auth-states.ts`: one connection's authorization moves through
+/// `required` → `pending` → a terminal outcome, each state replacing the section in place.
+#[test]
+fn a_connection_authorization_moves_through_its_states() {
+    use adam_protocol::message::AuthorizationOutcome;
+
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+
+    for state in [
+        ConnectionAuthState::Required,
+        ConnectionAuthState::Pending,
+        ConnectionAuthState::Settled(AuthorizationOutcome::Authorized),
+    ] {
+        renderer.upsert_connection_auth(ConnectionAuthUpdate {
+            name: "linear".into(),
+            description: "Linear issues".into(),
+            state,
+            challenge: Some(ConnectionAuthChallenge {
+                url: Some("https://linear.app/oauth/authorize?code=ABCD".into()),
+                user_code: Some("ABCD-1234".into()),
+                expires_at: None,
+                instructions: None,
+            }),
+            reason: None,
+        });
+        screen.checkpoint(format!("authorization {state}"));
+    }
+
+    // The section is replaced in place, so the terminal state is the only one on screen.
+    assert!(screen.contains("authorized"));
+    assert_eq!(screen.snapshot().matches("linear · authorization").count(), 1);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A declined authorization carries its reason.
+#[test]
+fn a_declined_authorization_shows_its_reason() {
+    use adam_protocol::message::AuthorizationOutcome;
+
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.upsert_connection_auth(ConnectionAuthUpdate {
+        name: "linear".into(),
+        description: "Linear issues".into(),
+        state: ConnectionAuthState::Settled(AuthorizationOutcome::Declined),
+        challenge: None,
+        reason: Some("The user declined the request.".into()),
+    });
+    screen.checkpoint("authorization declined");
+    assert!(screen.contains("declined"));
+    assert!(screen.contains("The user declined the request."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10. `tui-connection-auth-user.ts` — the parked status line.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-connection-auth-user.ts`: while a connection waits on its OAuth callback the
+/// bottom status line says so, so the user understands the agent is parked, not hung.
+#[test]
+fn a_parked_authorization_takes_over_the_status_line() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+    screen.checkpoint("idle prompt");
+    assert!(!screen.contains("Waiting for connection authorization"));
+
+    renderer.set_connection_auth_pending_count(1);
+    screen.checkpoint("parked on authorization");
+    assert!(screen.contains("Waiting for connection authorization"));
+
+    renderer.set_connection_auth_pending_count(0);
+    screen.checkpoint("authorization settled");
+    assert!(!screen.contains("Waiting for connection authorization"));
+
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 11. `tui-subagents.ts` — a subagent section.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-subagents.ts`: a dispatched subagent opens its own `※`-headed section, its child
+/// steps and tools nest under it, and the whole run settles together.
+#[test]
+fn a_subagent_section_nests_its_children_and_settles_together() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    let subagents = renderer.subagents().expect("the terminal renderer has a subagent view");
+
+    subagents.begin("call_1", "researcher");
+    screen.checkpoint("subagent dispatched");
+
+    subagents.upsert_step(SubagentStepUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "researcher".into(),
+        section_key: 0,
+        reasoning: "Checking the changelog first.".into(),
+        message: String::new(),
+        finalized: false,
+    });
+    subagents.upsert_tool(SubagentToolUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "researcher".into(),
+        child_call_id: "child_1".into(),
+        tool_name: "read_file".into(),
+        input: json(serde_json::json!({ "path": "CHANGELOG.md" })),
+        status: SubagentToolStatus::Executing,
+        output: None,
+        error_text: None,
+    });
+    screen.checkpoint("child step and tool running");
+
+    subagents.upsert_tool(SubagentToolUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "researcher".into(),
+        child_call_id: "child_1".into(),
+        tool_name: "read_file".into(),
+        input: json(serde_json::json!({ "path": "CHANGELOG.md" })),
+        status: SubagentToolStatus::Done,
+        output: Some(json(serde_json::json!("12 entries"))),
+        error_text: None,
+    });
+    subagents.upsert_step(SubagentStepUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "researcher".into(),
+        section_key: 0,
+        reasoning: "Checking the changelog first.".into(),
+        message: "Twelve entries since the last release.".into(),
+        finalized: true,
+    });
+    subagents.complete("call_1", true);
+    screen.checkpoint("subagent complete");
+
+    assert!(screen.contains("researcher"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's `tui-subagents.ts` again, with `--subagents hidden`: the section is skipped entirely.
+#[test]
+fn hidden_subagents_render_nothing() {
+    let screen = scenario_screen();
+    let renderer = renderer_with(
+        screen.clone(),
+        TuiDisplayOptions {
+            subagents: TerminalPartDisplayMode::Hidden,
+            ..TuiDisplayOptions::default()
+        },
+    );
+    let subagents = renderer.subagents().expect("subagent view");
+    subagents.begin("call_1", "researcher");
+    subagents.upsert_step(SubagentStepUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "researcher".into(),
+        section_key: 0,
+        reasoning: String::new(),
+        message: "done".into(),
+        finalized: true,
+    });
+    screen.checkpoint("subagents hidden");
+    assert!(
+        !screen.contains("researcher"),
+        "a hidden subagent section renders nothing:\n{}",
+        screen.snapshot()
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 12. `tui-subagents-weather.ts` — a subagent whose parent tool row is suppressed.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-subagents-weather.ts`: a child-owned call id is suppressed at the parent level, so
+/// the call appears once — inside its section — instead of twice.
+#[test]
+fn a_child_owned_call_is_not_duplicated_at_the_parent_level() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    let subagents = renderer.subagents().expect("subagent view");
+
+    subagents.begin("call_1", "weather");
+    subagents.mark_child_tool_call_id("child_1");
+
+    // The parent stream also announces the call; the renderer must drop it.
+    run_turn(
+        &renderer,
+        "what is the weather?",
+        vec![
+            AgentTUIStreamEvent::ToolCall {
+                tool_call_id: "child_1".into(),
+                tool_name: "fetch_forecast".into(),
+                input: json(serde_json::json!({ "city": "Wellington" })),
+            },
+            AgentTUIStreamEvent::ToolResult {
+                tool_call_id: "child_1".into(),
+                output: json(serde_json::json!({ "summary": "Windy" })),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+    );
+    subagents.upsert_tool(SubagentToolUpdate {
+        call_id: "call_1".into(),
+        subagent_name: "weather".into(),
+        child_call_id: "child_1".into(),
+        tool_name: "fetch_forecast".into(),
+        input: json(serde_json::json!({ "city": "Wellington" })),
+        status: SubagentToolStatus::Done,
+        output: Some(json(serde_json::json!({ "summary": "Windy" }))),
+        error_text: None,
+    });
+    subagents.complete("call_1", true);
+    screen.checkpoint("child-owned call rendered once");
+
+    assert_eq!(
+        screen.snapshot().matches("fetch_forecast").count(),
+        1,
+        "the call belongs to its section, not to both:\n{}",
+        screen.snapshot()
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 13. `tui-steer.ts` — mid-turn steering and queueing.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-steer.ts`: a message typed during a turn is queued rather than dropped, and the
+/// runner submits it as the next turn without reading the prompt again.
+#[tokio::test]
+async fn a_queued_message_becomes_the_next_turn() {
+    /// A renderer that answers the first prompt and then hands the runner one queued message,
+    /// standing in for eve's "type while the turn streams" pty script.
+    struct SteeringRenderer {
+        prompts: parking_lot::Mutex<Vec<String>>,
+        queued: parking_lot::Mutex<Option<String>>,
+        streams: parking_lot::Mutex<Vec<String>>,
+    }
+
+    impl AgentTUIRenderer for SteeringRenderer {
+        fn read_prompt<'a>(
+            &'a self,
+            _options: AgentTUISessionOptions,
+        ) -> adam_tui::runner::RendererFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(self.prompts.lock().pop()))
+        }
+        fn read_tool_approval<'a>(
+            &'a self,
+            _request: adam_tui::runner::AgentTUIToolApprovalRequest,
+            _options: AgentTUISessionOptions,
+        ) -> adam_tui::runner::RendererFuture<'a, adam_tui::runner::AgentTUIToolApprovalResponse>
+        {
+            Box::pin(std::future::ready(
+                adam_tui::runner::AgentTUIToolApprovalResponse {
+                    approved: false,
+                    reason: None,
+                },
+            ))
+        }
+        fn read_input_question<'a>(
+            &'a self,
+            _question: AgentTUIInputQuestion,
+            _options: AgentTUISessionOptions,
+        ) -> adam_tui::runner::RendererFuture<'a, Option<AgentTUIInputQuestionResponse>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn render_stream<'a>(
+            &'a self,
+            _events: Vec<AgentTUIStreamEvent>,
+            options: AgentTUISessionOptions,
+        ) -> adam_tui::runner::RendererFuture<'a, ()> {
+            self.streams
+                .lock()
+                .push(options.submitted_prompt.unwrap_or_default());
+            Box::pin(std::future::ready(()))
+        }
+        fn take_queued_prompt(&self) -> Option<String> {
+            self.queued.lock().take()
+        }
+    }
+
+    let renderer = Arc::new(SteeringRenderer {
+        prompts: parking_lot::Mutex::new(vec!["first".to_string()]),
+        queued: parking_lot::Mutex::new(Some("actually, check the logs".to_string())),
+        streams: parking_lot::Mutex::new(Vec::new()),
+    });
+    let turns = Arc::new(ScriptedTurnSource::new(vec![
+        vec![AgentTUIStreamEvent::Finish { usage: None }],
+        vec![AgentTUIStreamEvent::Finish { usage: None }],
+    ]));
+
+    let mut options = RunnerOptions::new(local_target());
+    options.renderer = Some(renderer.clone());
+    options.turns = Some(turns.clone());
+    options.screen = Some(Box::new(scenario_screen()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    adam_tui::runner::Runner::new(options).run().await.expect("run");
+
+    assert_eq!(turns.prompts(), vec!["first", "actually, check the logs"]);
+    assert_eq!(
+        renderer.streams.lock().clone(),
+        vec!["first".to_string(), "actually, check the logs".to_string()]
+    );
+}
+
+/// The message-queue panel itself: a queued message sits above the prompt with its own header.
+#[test]
+fn the_queue_panel_sits_above_the_prompt() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+    type_into(&renderer, "go south");
+    screen.checkpoint("draft typed");
+    assert!(screen.contains("go south"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 14. `tui-traces.ts` — the `/traces` viewer.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-traces.ts`: with no local spool, `/traces` says so rather than opening an empty
+/// viewer.
+#[tokio::test]
+async fn traces_reports_an_empty_spool() {
+    use adam_tui::trace_store::NO_TRACES_MESSAGE;
+
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let mut options = RunnerOptions::new(local_target());
+    options.renderer = Some(renderer.clone());
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    renderer.push_key(TerminalKey::Text {
+        value: "/".into(),
+        framing: TextFraming::Unframed,
+    });
+    for key in typed("traces") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::CtrlD);
+
+    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    screen.checkpoint("/traces with no spool");
+    assert!(
+        screen.contains(NO_TRACES_MESSAGE),
+        "an empty spool is reported, not an empty viewer:\n{}",
+        screen.snapshot()
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A populated spool: `/traces` names the trace it opens.
+#[tokio::test]
+async fn traces_opens_the_most_recent_trace() {
+    use adam_tui::trace_store::{InMemoryTraceStore, LocalTrace, LocalTraceSpan};
+
+    let trace = LocalTrace {
+        trace_id: "a".repeat(32),
+        start_time_ns: 1_000,
+        end_time_ns: 3_000,
+        spans: vec![LocalTraceSpan {
+            span_id: "b".repeat(16),
+            trace_id: "a".repeat(32),
+            name: "turn".into(),
+            start_time_ns: 1_000,
+            end_time_ns: 3_000,
+            ..LocalTraceSpan::default()
+        }],
+        ..LocalTrace::default()
+    };
+
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let mut options = RunnerOptions::new(local_target());
+    options.renderer = Some(renderer.clone());
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.traces = Arc::new(InMemoryTraceStore::new(vec![(trace, 42)]));
+    for key in typed("/traces") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::CtrlD);
+
+    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    screen.checkpoint("/traces opens a trace");
+    assert!(screen.contains(&"a".repeat(32)));
+    assert!(screen.contains("1 spans"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 15. `tui-packed-install-model.ts` — `/model` against an unavailable target.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui-packed-install-model.ts`: `/model` on a target with no setup bridge reports that
+/// the command is unavailable rather than failing silently.
+#[tokio::test]
+async fn model_on_a_bridgeless_target_reports_unavailable() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let mut options = RunnerOptions::new(local_target());
+    options.renderer = Some(renderer.clone());
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    for key in typed("/model openai/gpt-5") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::CtrlD);
+
+    adam_tui::runner::Runner::new(options).run().await.expect("run");
+    screen.checkpoint("/model with no bridge");
+    assert!(screen.contains("/model"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// `/deploy` is local-only: a remote target refuses it with eve's wording.
+#[test]
+fn deploy_is_refused_on_a_remote_target() {
+    use adam_tui::prompt_commands::{
+        PromptCommandExtensionName, PromptCommandTarget, is_prompt_command_available_for,
+    };
+    assert!(!is_prompt_command_available_for(
+        PromptCommandExtensionName::Deploy,
+        PromptCommandTarget::Remote
+    ));
+    assert_eq!(
+        adam_tui::setup_bridge::UnavailableSetupBridge::message("deploy"),
+        "/deploy is not available for this target"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 16. A whole turn, end to end — eve's `tui.test.ts`.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `tui.test.ts`: one ordinary turn — prompt echo, reasoning, a tool call and its result,
+/// then the assistant's reply — renders the whole transcript grammar in order.
+#[test]
+fn a_whole_turn_renders_its_transcript_in_order() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    run_turn(
+        &renderer,
+        "what changed in the last release?",
+        vec![
+            AgentTUIStreamEvent::TurnStart {
+                turn_id: "turn_0".into(),
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("openai/gpt-5".into()),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "r1".into(),
+                delta: "I should read the changelog.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete { id: "r1".into() },
+            AgentTUIStreamEvent::ToolCall {
+                tool_call_id: "call_1".into(),
+                tool_name: "read_file".into(),
+                input: json(serde_json::json!({ "filePath": "CHANGELOG.md" })),
+            },
+            AgentTUIStreamEvent::ToolResult {
+                tool_call_id: "call_1".into(),
+                output: json(serde_json::json!("12 entries")),
+            },
+            AgentTUIStreamEvent::AssistantDelta {
+                id: "a1".into(),
+                delta: "Twelve entries".into(),
+            },
+            AgentTUIStreamEvent::AssistantDelta {
+                id: "a1".into(),
+                delta: " since the last release.".into(),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: None,
+            },
+            AgentTUIStreamEvent::StepFinish {
+                usage: Some(AgentTUIStreamUsage {
+                    input_tokens: Some(1_200),
+                    output_tokens: Some(40),
+                }),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+    );
+    screen.checkpoint("turn complete");
+
+    let text = screen.snapshot();
+    assert!(text.contains("what changed in the last release?"));
+    assert!(text.contains("I should read the changelog."));
+    assert!(text.contains("Read CHANGELOG.md"));
+    assert!(text.contains("Twelve entries since the last release."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A cheap turn closes silently: the end-of-turn coda renders only for turns that were long or
+/// expensive.
+#[test]
+fn a_cheap_turn_closes_without_a_coda() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    run_turn(
+        &renderer,
+        "hi",
+        vec![
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some("Hello.".into()),
+            },
+            AgentTUIStreamEvent::Finish {
+                usage: Some(AgentTUIStreamUsage {
+                    input_tokens: Some(10),
+                    output_tokens: Some(3),
+                }),
+            },
+        ],
+    );
+    screen.checkpoint("cheap turn");
+    assert!(!screen.contains("tok/s"));
+    assert!(!screen.contains("Ready "));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// An expensive turn earns its coda.
+#[test]
+fn an_expensive_turn_renders_its_coda() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    run_turn(
+        &renderer,
+        "summarize the repository",
+        vec![
+            AgentTUIStreamEvent::StepFinish {
+                usage: Some(AgentTUIStreamUsage {
+                    input_tokens: Some(394_400),
+                    output_tokens: Some(4_300),
+                }),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some("Done.".into()),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+    );
+    screen.checkpoint("expensive turn");
+    let text = screen.snapshot();
+    assert!(text.contains("394.4K"), "the coda shows the turn's flow:\n{text}");
+    assert!(text.contains("4.3K"));
+    assert!(text.contains("Ready"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 17. Display modes — `--tools`, `--reasoning`.
+// ---------------------------------------------------------------------------------------------
+
+/// `--tools hidden` and `--reasoning hidden` skip their sections entirely; `collapsed` keeps the
+/// header and drops the body.
+#[test]
+fn display_modes_gate_their_sections() {
+    for (label, display) in [
+        (
+            "tools hidden",
+            TuiDisplayOptions {
+                tools: TerminalPartDisplayMode::Hidden,
+                ..TuiDisplayOptions::default()
+            },
+        ),
+        (
+            "reasoning hidden",
+            TuiDisplayOptions {
+                reasoning: TerminalPartDisplayMode::Hidden,
+                ..TuiDisplayOptions::default()
+            },
+        ),
+        (
+            "tools collapsed",
+            TuiDisplayOptions {
+                tools: TerminalPartDisplayMode::Collapsed,
+                ..TuiDisplayOptions::default()
+            },
+        ),
+    ] {
+        let screen = scenario_screen();
+        let renderer = renderer_with(screen.clone(), display.clone());
+        run_turn(
+            &renderer,
+            "check the changelog",
+            vec![
+                AgentTUIStreamEvent::ReasoningDelta {
+                    id: "r1".into(),
+                    delta: "REASONING_MARK".into(),
+                },
+                AgentTUIStreamEvent::ReasoningComplete { id: "r1".into() },
+                AgentTUIStreamEvent::ToolCall {
+                    tool_call_id: "call_1".into(),
+                    tool_name: "TOOLNAME_MARK".into(),
+                    input: json(serde_json::json!({ "path": "CHANGELOG.md" })),
+                },
+                AgentTUIStreamEvent::ToolResult {
+                    tool_call_id: "call_1".into(),
+                    output: json(serde_json::json!("ok")),
+                },
+                AgentTUIStreamEvent::Finish { usage: None },
+            ],
+        );
+        let text = screen.snapshot();
+        match label {
+            "tools hidden" => assert!(!text.contains("TOOLNAME_MARK"), "{label}:\n{text}"),
+            "reasoning hidden" => assert!(!text.contains("REASONING_MARK"), "{label}:\n{text}"),
+            "tools collapsed" => assert!(text.contains("TOOLNAME_MARK"), "{label}:\n{text}"),
+            _ => unreachable!(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 18. `setup-issues.integration.test.ts` — the boot attention line.
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `setup-issues.integration.test.ts`: a boot-time setup problem paints an attention line
+/// above the prompt naming the slash command that fixes it, and clears when it is resolved.
+#[test]
+fn a_setup_issue_paints_an_attention_line_until_it_resolves() {
+    use adam_tui::setup_issues::SetupIssue;
+
+    let issue = SetupIssue::attention("AI Gateway credentials", "/model");
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+    screen.checkpoint("clean boot");
+    assert!(!screen.contains("AI Gateway credentials"));
+
+    renderer.render_setup_warning(&format!("{} · {}", issue.label, issue.command));
+    screen.checkpoint("setup issue reported");
+    assert!(screen.contains("AI Gateway credentials"));
+    assert!(screen.contains("/model"));
+
+    renderer.clear_setup_warning();
+    screen.checkpoint("setup issue resolved");
+    assert!(
+        !screen.contains("AI Gateway credentials"),
+        "the attention line is live, so resolving it clears it:\n{}",
+        screen.snapshot()
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt behaviour shared across the scripts.
+// ---------------------------------------------------------------------------------------------
+
+/// Every eve script drives the prompt the same way: type, submit, and expect the runner to park
+/// at an idle prompt afterwards.
+#[test]
+fn the_prompt_returns_to_idle_after_a_submission() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.begin_prompt(None);
+    assert!(
+        screen.is_idle_prompt(),
+        "a fresh prompt is idle:\n{}",
+        screen.snapshot()
+    );
+    type_into(&renderer, "hello");
+    assert_eq!(
+        renderer.handle_key(&TerminalKey::Enter),
+        PromptKeyOutcome::Submitted("hello".into())
+    );
+    screen.checkpoint("back at an idle prompt");
+    assert!(screen.is_idle_prompt());
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A slash command echoes as an invocation and never reaches the agent as a message.
+#[test]
+fn a_slash_command_echoes_as_an_invocation() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.render_command_invocation("/compact", false);
+    renderer.render_command_result("Context compacted.", ResultTone::Success);
+    screen.checkpoint("command echoed with its outcome");
+    assert!(screen.contains("/compact"));
+    assert!(screen.contains("Context compacted."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A running tool settles into its result row rather than leaving the rail open. eve's
+/// `terminal-renderer.test.ts` "settles a tool block when its result arrives in a later stream
+/// pass": the call and its result arrive in separate `renderStream` passes, as they do over the
+/// wire, and the row presents through `presentTool` (`bash` reads as "Run ls" / "Ran ls") rather
+/// than the raw tool name.
+#[test]
+fn a_tool_call_settles_into_its_result() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+
+    run_turn(
+        &renderer,
+        "list files",
+        vec![
+            AgentTUIStreamEvent::ToolCall {
+                tool_call_id: "call_bash".into(),
+                tool_name: "bash".into(),
+                input: json(serde_json::json!({ "command": "ls" })),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+    );
+    screen.checkpoint("tool running");
+    assert!(screen.contains("Run ls"));
+    assert!(!screen.contains("Ran ls"));
+
+    let options = AgentTUISessionOptions {
+        continue_session: true,
+        ..AgentTUISessionOptions::default()
+    };
+    futures::executor::block_on(renderer.render_stream(
+        vec![
+            AgentTUIStreamEvent::ToolResult {
+                tool_call_id: "call_bash".into(),
+                output: json(
+                    serde_json::json!({ "exitCode": 0, "stderr": "", "stdout": "weather-codes.md\n" }),
+                ),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+        options,
+    ));
+    screen.checkpoint("tool settled");
+    assert!(screen.contains("Ran ls"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}

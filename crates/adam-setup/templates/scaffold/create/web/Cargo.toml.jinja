@@ -1,0 +1,17 @@
+# The Web Chat client: a minimal Rust/WASM front end for {{ app_name }},
+# talking to the agent's `/eve/v1` HTTP surface through `adam-client`.
+[package]
+name = "{{ app_name }}-web"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+adam-client = "{{ adam_version }}"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "Window", "console"] }
+serde_json = "1"

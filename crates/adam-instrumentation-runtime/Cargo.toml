@@ -1,0 +1,38 @@
+[package]
+name = "adam-instrumentation-runtime"
+description = "The process instrumentation runtime: eve's instrumentation/runtime.ts plus the tracing composition files that need harness/runtime/session types -- the durable agent-trace context store, the subagent invocation coordinator/terminal, create_agent_otel_instrumentation, and install/local instrumentation runtime installation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-context.workspace = true
+adam-tasks.workspace = true
+adam-model.workspace = true
+adam-harness.workspace = true
+adam-runtime.workspace = true
+adam-session.workspace = true
+adam-workflow.workspace = true
+adam-instrumentation.workspace = true
+adam-tracing.workspace = true
+adam-channel.workspace = true
+adam-memory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["rt-tokio"] }
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile = "3"
+opentelemetry_sdk = { version = "0.31", features = ["testing"] }
+tokio = { version = "1", features = ["full", "test-util"] }

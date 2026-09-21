@@ -47,6 +47,12 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
         .engine
         .as_ref()
         .map(|engine| engine.spawn_worker());
+    let sweeper = state.config.engine.as_ref().and_then(|engine| {
+        state
+            .config
+            .sweeper_interval
+            .map(|interval| engine.run_sweeper(interval, state.config.sweeper_batch_limit))
+    });
     let cron = match CronScheduler::start(state.clone()) {
         Ok(cron) => Some(cron),
         Err(error) => {
@@ -66,6 +72,6 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
             tracing::error!(%error, "server error");
         }
     };
-    drain_after(state, cron, worker, serve_future).await;
+    drain_after(state, cron, worker, sweeper, serve_future).await;
     Ok(())
 }

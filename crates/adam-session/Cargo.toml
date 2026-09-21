@@ -15,6 +15,7 @@ adam-context.workspace = true
 adam-tasks.workspace = true
 adam-model.workspace = true
 adam-channel.workspace = true
+adam-connections.workspace = true
 adam-harness.workspace = true
 adam-runtime.workspace = true
 adam-sandbox.workspace = true

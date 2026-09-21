@@ -59,6 +59,7 @@ pub mod home;
 pub mod path_pattern;
 pub mod serve;
 pub mod state;
+pub mod static_bundle;
 pub mod websocket;
 
 pub use config::*;

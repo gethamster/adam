@@ -1,0 +1,52 @@
+[package]
+name = "adam-web"
+description = "Leptos CSR chat UI (client/{react,vue,svelte}'s useAgent hooks + the web channel template, packages/eve/src/{react,vue,svelte}, apps/docs/registry/channel/web), compiled to WASM by trunk and embedded via rust-embed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+adam-protocol.workspace = true
+adam-client.workspace = true
+futures.workspace = true
+log.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# Embeds `dist/` (trunk's build output) into whatever binary depends on this crate (typically
+# adam-host, over `assets::Assets`) — works on every target, no browser/wasm needed to embed.
+rust-embed = { workspace = true, features = ["mime-guess", "debug-embed"] }
+
+# The UI itself only exists for wasm32 (decision 12: Leptos CSR, no server rendering). Declaring
+# these as target-specific dependencies (rather than gating only the *code* that uses them) means
+# a native `cargo build`/`cargo test`/`cargo clippy -p adam-web` never even compiles Leptos or any
+# wasm-bindgen crate — see `src/app.rs` and friends, all under `#[cfg(target_arch = "wasm32")]`.
+# `adam-client`'s own wasm32-conditional `wasm` feature (gloo-net transport, gloo-timers sleeper)
+# is unioned in the same way; native behavior of both crates is unchanged.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+adam-client = { workspace = true, features = ["wasm"] }
+leptos = { workspace = true, features = ["csr"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "HtmlElement",
+    "Element",
+    "Window",
+    "History",
+    "Location",
+] }
+console_error_panic_hook.workspace = true
+console_log.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

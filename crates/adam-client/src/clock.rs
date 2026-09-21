@@ -24,10 +24,13 @@ pub trait Sleeper: Send + Sync {
     fn now_millis(&self) -> u64;
 }
 
-/// Real wall-clock sleeper backed by the tokio runtime.
+/// Real wall-clock sleeper backed by the tokio runtime. Native only — wasm32 has no tokio time
+/// driver (no reactor); use [`GlooSleeper`] there instead.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioSleeper;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
 impl Sleeper for TokioSleeper {
     #[allow(clippy::disallowed_methods)]
@@ -41,6 +44,28 @@ impl Sleeper for TokioSleeper {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+}
+
+/// Real wall-clock sleeper for wasm32 builds of this crate, backed by `gloo-timers` (a JS
+/// `setTimeout`) and `Date.now()` — the browser equivalents of [`TokioSleeper`]'s
+/// `tokio::time::sleep`/`SystemTime::now`.
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GlooSleeper;
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[async_trait::async_trait]
+impl Sleeper for GlooSleeper {
+    async fn sleep(&self, duration: Duration) {
+        // `gloo_timers::future::TimeoutFuture` is `!Send` (it holds a JS closure); the
+        // `#[async_trait]`-generated `sleep` must return a `Send` future (the trait's supertrait,
+        // kept as-is for native). See `transport.rs`'s `GlooTransport` for the same pattern.
+        send_wrapper::SendWrapper::new(gloo_timers::future::sleep(duration)).await;
+    }
+
+    fn now_millis(&self) -> u64 {
+        js_sys::Date::now() as u64
     }
 }
 

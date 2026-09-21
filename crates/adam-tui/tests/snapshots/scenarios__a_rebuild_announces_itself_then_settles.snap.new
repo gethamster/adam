@@ -1,0 +1,28 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 263
+expression: screen.transcript_snapshot()
+---
+=== rebuild announced ===
+
+· Change detected in agent.rs, rebuilding…
+
+❯ Send a message…
+
+
+=== rebuild settled ===
+
+· Change detected in agent.rs, rebuilding…
+
+· Authored artifacts updated.
+
+❯ Send a message…
+
+
+=== final ===
+
+· Change detected in agent.rs, rebuilding…
+
+· Authored artifacts updated.
+
+❯ Send a message…

@@ -31,6 +31,9 @@ percent-encoding = "2"
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["timeout", "trace"] }
 croner = "2"
+# `static_bundle`: an additive, generic helper serving any `rust-embed` bundle (typically
+# `adam-web`'s trunk-built chat UI) at a mount path — see that module's docs.
+rust-embed = { workspace = true, features = ["mime-guess"] }
 
 [dev-dependencies]
 adam-discover.workspace = true

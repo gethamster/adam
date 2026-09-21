@@ -1,0 +1,22 @@
+[package]
+name = "{{ app_name }}"
+version = "0.0.0"
+edition = "2024"
+{%- if root_only %}
+rust-version = "{{ rust_version }}"
+{%- endif %}
+publish = false
+# Required so this crate's build script can publish `cargo:root=`/`cargo:crate=` for consuming
+# agents to resolve `extensions/<ns>.rs` mounts (see `adam-build`'s doc comment).
+links = "{{ app_name }}"
+
+[build-dependencies]
+adam-build = "{{ adam_version }}"
+
+[dependencies]
+adam = "{{ adam_version }}"
+adam-macros = "{{ adam_version }}"
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"

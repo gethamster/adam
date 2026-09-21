@@ -1,0 +1,140 @@
+//! Slack-derived session auth (`public/channels/slack/auth.ts`).
+
+use std::collections::BTreeMap;
+
+use adam_protocol::{AuthAttributeValue, AuthAttributes, SessionAuthContext};
+
+/// The authenticator name stamped on every Slack-derived auth context.
+pub const SLACK_WEBHOOK_AUTHENTICATOR: &str = "slack-webhook";
+
+/// Inputs for [`build_slack_auth_context`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlackAuthContextInput {
+    /// Slack channel id.
+    pub channel_id: String,
+    /// Author display name.
+    pub full_name: Option<String>,
+    /// Whether the author is a bot.
+    pub is_bot: bool,
+    /// Slack team id, when the inbound event carried one.
+    pub team_id: Option<String>,
+    /// Thread root ts.
+    pub thread_ts: String,
+    /// Slack user id.
+    pub user_id: String,
+    /// Slack user handle.
+    pub user_name: Option<String>,
+}
+
+fn attribute(value: impl Into<String>) -> AuthAttributeValue {
+    AuthAttributeValue::One(value.into())
+}
+
+/// Returns the Slack user id carried by a Slack-derived auth context.
+pub fn slack_user_id_from_auth_context(auth: Option<&SessionAuthContext>) -> Option<String> {
+    let auth = auth?;
+    if auth.authenticator != SLACK_WEBHOOK_AUTHENTICATOR {
+        return None;
+    }
+    match auth.attributes.get("user_id") {
+        Some(AuthAttributeValue::One(value)) if !value.is_empty() => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// Builds the Slack-derived session auth context used by inbound messages and signed
+/// interactivity callbacks.
+pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthContext {
+    let team_id = input.team_id.as_deref().filter(|team| !team.is_empty());
+    let principal_id = match (team_id, input.is_bot) {
+        (Some(team), true) => format!("slack:{team}:bot:{}", input.user_id),
+        (Some(team), false) => format!("slack:{team}:{}", input.user_id),
+        (None, true) => format!("slack:bot:{}", input.user_id),
+        (None, false) => format!("slack:{}", input.user_id),
+    };
+
+    let mut attributes: AuthAttributes = BTreeMap::new();
+    attributes.insert(
+        "author_type".to_string(),
+        attribute(if input.is_bot { "bot" } else { "user" }),
+    );
+    attributes.insert("channel_id".to_string(), attribute(input.channel_id));
+    attributes.insert("thread_ts".to_string(), attribute(input.thread_ts));
+    attributes.insert("user_id".to_string(), attribute(input.user_id));
+    if let Some(user_name) = input.user_name.filter(|value| !value.is_empty()) {
+        attributes.insert("user_name".to_string(), attribute(user_name));
+    }
+    if let Some(full_name) = input.full_name.filter(|value| !value.is_empty()) {
+        attributes.insert("full_name".to_string(), attribute(full_name));
+    }
+    if let Some(team) = team_id {
+        attributes.insert("team_id".to_string(), attribute(team));
+    }
+
+    SessionAuthContext {
+        attributes,
+        authenticator: SLACK_WEBHOOK_AUTHENTICATOR.to_string(),
+        issuer: Some(match team_id {
+            Some(team) => format!("slack:{team}"),
+            None => "slack".to_string(),
+        }),
+        principal_id,
+        principal_type: if input.is_bot { "service" } else { "user" }.to_string(),
+        subject: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn builds_workspace_scoped_principals() {
+        let auth = build_slack_auth_context(SlackAuthContextInput {
+            channel_id: "C01".into(),
+            team_id: Some("T01".into()),
+            thread_ts: "1.0".into(),
+            user_id: "U01".into(),
+            user_name: Some("alice".into()),
+            ..Default::default()
+        });
+        assert_eq!(auth.principal_id, "slack:T01:U01");
+        assert_eq!(auth.principal_type, "user");
+        assert_eq!(auth.issuer.as_deref(), Some("slack:T01"));
+        assert_eq!(auth.attributes["author_type"], attribute("user"));
+        assert_eq!(auth.attributes["user_name"], attribute("alice"));
+        assert_eq!(
+            slack_user_id_from_auth_context(Some(&auth)).as_deref(),
+            Some("U01")
+        );
+    }
+
+    #[test]
+    fn marks_bot_authors_as_services() {
+        let auth = build_slack_auth_context(SlackAuthContextInput {
+            channel_id: "C01".into(),
+            is_bot: true,
+            thread_ts: "1.0".into(),
+            user_id: "U02".into(),
+            ..Default::default()
+        });
+        assert_eq!(auth.principal_id, "slack:bot:U02");
+        assert_eq!(auth.principal_type, "service");
+        assert_eq!(auth.issuer.as_deref(), Some("slack"));
+        assert_eq!(auth.attributes["author_type"], attribute("bot"));
+    }
+
+    #[test]
+    fn ignores_auth_contexts_from_other_authenticators() {
+        let mut auth = build_slack_auth_context(SlackAuthContextInput {
+            channel_id: "C01".into(),
+            thread_ts: "1.0".into(),
+            user_id: "U01".into(),
+            ..Default::default()
+        });
+        auth.authenticator = "other".into();
+        assert_eq!(slack_user_id_from_auth_context(Some(&auth)), None);
+        assert_eq!(slack_user_id_from_auth_context(None), None);
+    }
+}

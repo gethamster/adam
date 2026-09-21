@@ -1,0 +1,22 @@
+[package]
+name = "{{ app_name }}"
+version = "0.0.0"
+edition = "2024"
+{%- if root_only %}
+rust-version = "{{ rust_version }}"
+{%- endif %}
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam = "{{ adam_version }}"
+anyhow = "1"
+schemars = { version = "1", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+
+[build-dependencies]
+adam-build = "{{ adam_version }}"
+

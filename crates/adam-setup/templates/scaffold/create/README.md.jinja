@@ -1,0 +1,27 @@
+# {{ app_name }}
+
+This is an [adam](https://github.com/andrewsomervell/adam) agent bootstrapped with `adam init`.
+
+## Getting started
+
+First, run the development server:
+
+```bash
+adam dev
+```
+
+The development TUI opens an interactive session where you can send messages to your agent.
+
+Start by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.rs`.
+
+Add capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules. adam recompiles your changes as you work.
+
+## Deploy
+
+Deploy your agent from the project root:
+
+```bash
+adam deploy
+```
+
+`adam deploy` links a deploy target (docker, systemd, fly, or ssh) if needed and deploys the agent to production. See `adam deploy --help` for authentication, environment variables, and deployment options.

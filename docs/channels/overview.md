@@ -1,0 +1,158 @@
+---
+title: "Overview"
+description: "How users reach your agent: the channel contract, the base adam HTTP channel, and authoring custom channels."
+---
+
+A channel is the edge adapter between a platform and your agent. It does three things:
+
+- Normalizes platform input into a user message.
+- Owns the channel-local address that maps a platform conversation to its current durable session.
+- Decides delivery, meaning how, where, and whether a response goes back.
+
+adam ships a base HTTP channel plus first-class platform channels, and you can author your own.
+
+After a channel normalizes input, adam runs the same agent runtime regardless of where the message
+came from. Tools and instructions do not need channel-specific logic.
+
+## Audience
+
+When a channel creates a session, it assigns an observability audience: `public`, `private`, or
+`unknown`. The audience controls trace content capture, not who may call the channel. Each channel
+uses the visibility information it has; `unknown` is the safe default when it cannot classify a
+conversation.
+
+Route auth controls access and supplies the session principal. See
+[Auth & route protection](../guides/auth-and-route-protection) for principal types and
+authorization. See the [default adam HTTP channel](./eve#audience) for its mapping, or
+[custom channels](./custom#conversation-audience) to classify your own.
+
+## Overlapping messages
+
+Channels default to `TurnPolicy::Steer`. Before assistant answer output or local tool execution
+begins, a message can interrupt pending model generation and continue the same turn with the
+correction. Executing tools finish and checkpoint their results before steering reaches the next
+model call. After answer output starts, steering waits for the next committed workflow boundary.
+The turn ID stays the same.
+
+Reasoning and search progress do not count as answer output. Interrupted provider-managed search
+may run again; completed local tools are preserved.
+
+Request `TurnPolicy::Queue` on any built-in or custom channel when each turn must finish before
+the next message starts — on the framework eve channel, pass it to
+`EveChannelInput::new(auth).turn_policy(TurnPolicy::Queue)` (see
+[the eve channel](./eve#customization)); a custom `ChannelDefinition` accepts the same policy
+through its own turn-policy option (see [Custom channels](./custom)).
+
+Adjacent queued messages can combine into one turn only when their full auth contexts match,
+including identity, issuer, authenticator, and authorization attributes. Their attachments and
+context stay in payload order. A different auth context ends the batch; adam does not regroup
+messages across intervening senders. Anonymous deliveries stay separate. Turns still share the
+session's conversation history.
+
+Cross-channel sends and pure `inputResponses`-style deliveries also accept a per-send turn-policy
+override. Pure input-response deliveries answer their pending request without steering. Explicit
+cancellation remains the stop-without-replacement operation.
+
+Events rejected before dispatch, such as invalid signatures or filtered mentions, never reach the
+active turn. A delivery already sent to the session can interrupt pending generation before the
+channel's deliver hook processes it. If that hook ignores the correction, adam resumes the
+original request with its original auth, delivery provenance, and channel state.
+
+Each channel has its own provider terms, data flow, auth model, and user-consent expectations.
+Before sending non-public, sensitive, regulated, or production data through a channel, confirm
+that the channel provider and your configured scopes, signature checks, route auth, and delivery
+behavior are appropriate for your use case.
+
+## Where channels live
+
+Channel files live under `agent/channels/` in the root agent or come from an
+[extension](../extensions) mounted there. The file stem is the channel id: `agent/channels/intake.rs`
+is addressed as `intake`. An extension mount prefixes its contributed channel IDs but does not
+change their route paths. Local subagents do not declare channels.
+
+```text
+agent/
+  agent.rs
+  channels/
+    eve.rs
+    slack.rs
+    intake.rs
+```
+
+Author the file by hand (there is no `adam add channel/<name>` registry command yet — see the
+[CLI reference](../reference/cli)).
+
+## The eve HTTP channel (default)
+
+The eve channel is the framework's default HTTP session API — the routes `curl` and any client
+SDK talk to. Its selected `channels/eve.rs` source owns health, inspection, callbacks, task input,
+and the session protocol as one replaceable surface. adam supplies the source when no
+`agent/channels/eve.rs` file exists; author that file to replace it, most often to change route
+auth. See [HTTP channel](./eve) for routes, auth, replacement, and disablement.
+
+## Custom channels
+
+When adam doesn't ship a channel for your surface, build one with
+`adam::channel::define_channel::define_channel` (adam has no `channel!` macro yet — see
+[Reference: Rust API](../reference/rust-api)). A custom channel declares route handlers (`GET`,
+`POST`, `PUT`, `PATCH`, `DELETE`, `WS`), an events map, and uses `send(address, input)` to start or
+resume a session. See [Custom channels](./custom) for the full walkthrough, including WebSocket
+routes, cross-channel agent hand-off, channel metadata, address tokens, and file uploads.
+
+A cross-channel send supplies input to the agent and invokes the model on the destination channel.
+adam does not currently provide a direct cross-channel provider-message queue. To post without
+starting a turn, use the provider API. See
+[Durable cross-channel notifications](../patterns/durable-cross-channel-notifications) when
+delivery also needs application-managed retries and deduplication.
+
+## Relationship to the Chat SDK
+
+eve used a TypeScript "Chat SDK" card-builder library for composing rich Slack messages and as an
+adapter layer for other chat platforms (WhatsApp, Messenger, Google Chat, X). adam's equivalent is
+the `adam-chat-adapter` crate plus platform-specific adapters (`adam-chat-adapter-linq`,
+`adam-chat-adapter-imessage`); see [Chat SDK adapters](./chat-sdk). adam's first-class channels
+(Slack, Discord, Teams, Telegram, Twilio, GitHub, Linear) use adam-owned runtimes for webhook
+handling, verification, event parsing, and thread management directly — the chat-adapter crates
+are the exception, for platforms with no first-class adam channel.
+
+## Which channel?
+
+| You want… | Use |
+| --- | --- |
+| Local tooling, SDK clients, `curl` | [eve HTTP channel](./eve) (default) |
+| MCP clients delegating durable work | [MCP](./mcp) |
+| Slack mentions, DMs, buttons | [Slack](./slack) |
+| iMessage and SMS | [Linq](./linq) |
+| iMessage | [Photon](./photon) |
+| Discord slash commands, components | [Discord](./discord) |
+| Microsoft Teams messages + Adaptive Cards | [Teams](./teams) |
+| Telegram bot messages | [Telegram](./telegram) |
+| SMS or speech-transcribed phone calls | [Twilio](./twilio) |
+| GitHub @mentions, PR review with checkout | [GitHub](./github) |
+| Linear issue delegation and Agent Sessions | [Linear](./linear) |
+| Another Chat SDK-supported service | [Chat SDK adapters](./chat-sdk) |
+| Anything else (internal webhook, WebSocket) | [Custom channel](./custom) (`define_channel`, above) |
+
+A web app / browser chat UI is not yet in this table: eve's `useEveAgent` React/Vue/Svelte hooks
+have no adam equivalent, and `adam-web` (a Leptos CSR chat UI) does not exist as a crate in this
+workspace yet. Drive the eve channel from Rust with the [Client SDK](../guides/client/overview)
+today, or mount adam inside an existing web app with [`adam-axum`](../guides/frontend/overview).
+
+## Disclaimer
+
+As the deployer, it is your responsibility to ensure your agent complies with applicable laws.
+
+Where an adam agent communicates with people, you may be required to disclose that they are
+interacting with an automated AI system where law requires it. adam does not add this disclosure
+automatically; configure it in your instructions and/or channel responses. See
+[Responsible use](../responsible-use) for the full deployer responsibilities.
+
+## What to read next
+
+- [eve HTTP channel](./eve): the default session API behind SDK clients and `curl`
+- [Slack](./slack): the most common platform channel, end to end
+- [MCP](./mcp): expose the agent as a durable invocation service
+- [Linq](./linq), [Photon](./photon), [Discord](./discord), [Teams](./teams), [Telegram](./telegram), [Twilio](./twilio), [GitHub](./github), and [Linear](./linear): the other first-class platform channels
+- [Chat SDK adapters](./chat-sdk): reach services adam has no first-class channel for
+- [Custom channels](./custom): build a channel for any surface with `define_channel`
+- [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications): post to another platform without starting an agent turn

@@ -1,0 +1,23 @@
+# `trunk build` (from this directory) compiles `index.html` + `src/` to `wasm32-unknown-unknown`
+# and writes the static bundle to `dist/` — the only JS it produces is the wasm-bindgen glue file
+# `index.html`'s one `<script type="module">` loads (decision 12). `adam-web`'s own `assets::Assets`
+# (`rust-embed`) reads this same `dist/` directory back into whatever binary embeds it.
+
+[build]
+target = "index.html"
+dist = "dist"
+# Cargo.toml already scopes Leptos/wasm-bindgen/web-sys to `cfg(target_arch = "wasm32")`, so a
+# plain `cargo build --target wasm32-unknown-unknown` (what trunk invokes) already picks up the
+# UI half; no extra `--features` flag is required here.
+release = false
+
+[watch]
+watch = ["src", "index.html"]
+ignore = ["dist"]
+
+[serve]
+# `adam dev`'s own supervisor (a later crate) proxies to a running host; trunk's own dev server
+# is for standalone iteration on the chat UI (`trunk serve`) against a real or mocked `/eve/v1`
+# backend reachable from the browser.
+port = 8081
+open = false

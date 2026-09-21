@@ -1,0 +1,24 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 582
+expression: screen.transcript_snapshot()
+---
+=== idle prompt ===
+
+❯ Send a message…
+
+
+=== parked on authorization ===
+
+❯ Send a message…
+
+  Waiting for connection authorization…
+
+=== authorization settled ===
+
+❯ Send a message…
+
+
+=== final ===
+
+❯ Send a message…

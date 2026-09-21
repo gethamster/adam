@@ -1,0 +1,24 @@
+adam::agent! {
+    model: "{{ model }}",
+{%- if reasoning %}
+    reasoning: "{{ reasoning }}",
+{%- endif %}
+{%- if byok %}
+    // The agent reaches the model through a provider key read from the
+    // process environment, not through the gateway's managed credential.
+    // The provider and env var are derived from the chosen model's provider
+    // prefix; the key is a `json!` value (not a Rust struct literal) because
+    // `model_options.provider_options` is emitted as JSON by `adam::agent!`.
+    model_options: {
+        provider_options: {
+            gateway: {
+                byok: {
+                    "{{ byok_provider }}": adam::__private::json!([
+                        { "apiKey": std::env::var("{{ byok_env_var }}").unwrap_or_default() }
+                    ]),
+                },
+            },
+        },
+    },
+{%- endif %}
+}

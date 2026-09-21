@@ -234,4 +234,39 @@ mod tests {
         let wrapped = cancel_stream_on_drop(response, abort.clone());
         assert!(matches!(wrapped.body, ResponseBody::Bytes(_)));
     }
+
+    fn post_with_body(body: Vec<u8>) -> AxumRequest {
+        http::Request::builder()
+            .method(http::Method::POST)
+            .uri("http://localhost/x")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected_with_413() {
+        let request = post_with_body(vec![0u8; 11]);
+        let error = to_channel_request(request, 10)
+            .await
+            .expect_err("a body over the cap must be rejected");
+        assert_eq!(error.status, Status::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn body_exactly_at_the_cap_is_accepted() {
+        let request = post_with_body(vec![0u8; 10]);
+        let channel_request = to_channel_request(request, 10)
+            .await
+            .expect("a body at the cap must be accepted");
+        assert_eq!(channel_request.body.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn default_max_body_bytes_rejects_a_body_one_byte_over() {
+        let request = post_with_body(vec![0u8; MAX_BODY_BYTES + 1]);
+        let error = to_channel_request(request, MAX_BODY_BYTES)
+            .await
+            .expect_err("a body one byte over the real production cap must be rejected");
+        assert_eq!(error.status, Status::PAYLOAD_TOO_LARGE);
+    }
 }

@@ -1,0 +1,134 @@
+---
+title: "Execution Model and Durability"
+description: "How an adam session runs. Durable conversations, turns that checkpoint at steps, and parked work that resumes later."
+---
+
+An adam session is a durable conversation. It can run for days and survives process restarts and redeploys without any work on your part. You write the capabilities (tools, instructions, channels) and adam runs the loop.
+
+## Sessions, turns, and steps
+
+Work nests in three levels:
+
+- **session**: the whole durable conversation or task. It's long-lived and can span many requests over days or weeks without losing context.
+- **turn**: one user message and all the work it triggers (model calls, tool calls, reasoning) until the agent produces its response.
+- **step**: a durable checkpoint inside a turn. By default, it contains one model call and the inline tool calls that follow it.
+
+Every session runs as one durable workflow, built on adam's own Rust-native durable workflow engine, `adam-workflow` (adam's replacement for eve's `@workflow/*` World, keeping the same durable model — see its crate doc comment for the full design). The session workflow executes each turn and checkpoints progress at step boundaries. Your code runs inside a managed step, so tools, the sandbox, and subagents feel synchronous even though the session underneath them is durable.
+
+The experimental
+[`experimental.workflow.model_calls_per_step`](../agent-config#workflow-checkpoint-batching)
+agent setting can group several sequential model-and-tool cycles into one
+durable step. This reduces checkpoint overhead but makes the entire group one
+replay unit.
+
+`adam-workflow` is not tied to any hosting platform. Every run owns an append-only, slot-addressed event log (`run_*`, `step_*`, `hook_*`, `wait_*`, `attr_set`) and named per-run byte streams; a workflow body is an ordinary `async fn` over a `WorkflowCtx`, and every effect it performs (steps, hooks, sleeps, attributes, streams) is journaled. Steps run at least once and are memoized by correlation id, so a body replayed from its log observes exactly the sequence it observed live. Stores implement a common `WorldStore` trait: `MemoryStore` serves tests and development, `SqliteStore` is the durable single-binary default (`adam dev`/`adam start`), and `PostgresStore` is the multi-worker deployment store. Select the store with `experimental.workflow.world` in `agent.rs`:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: "anthropic/claude-opus-4.8",
+    experimental: {
+        workflow: {
+            world: "postgres",
+        },
+    },
+}
+```
+
+(Compiled version: `docs/snippets/src/concepts/execution_model_and_durability.rs`, module `select_postgres_world`.)
+
+Keep secrets and deployment-specific options (connection strings, credentials) in runtime environment variables, not in `agent.rs`.
+
+adam is designed to be self-hosted: a single static binary plus SQLite or Postgres, with no dependency on a specific hosting platform, and it drops eve's deployment-handoff machinery outright rather than reimplementing it: `adam-workflow`'s streams outlive the run that wrote them, so a session never has to move its event stream to a successor the way eve moves a session between Vercel deployments. A worker process owns a session for as long as it runs; on restart, durability comes from the selected `WorldStore` (`sqlite` or `postgres`), and the session simply resumes wherever a process picks its journal back up. With the `postgres` world backing several `adam-worker` processes, any worker can pick up a session whose lease has lapsed — but that is ordinary lease contention over a shared durable store, not a handoff protocol with its own configuration or events.
+
+## Agent loop and sandbox
+
+An adam agent spans two execution environments with different responsibilities:
+
+- **App runtime**: the agent loop runs as a durable workflow here. Model calls, tool executors, hooks, instrumentation, and connection clients also run here with full access to the process environment.
+- **Sandbox**: the isolated side. The model runs shell commands and accesses files here through the default `bash`, `read_file`, and `write_file` tools and any opt-in sandbox tools such as `glob` and `grep`.
+
+App-side code reaches the sandbox through `ctx.get_sandbox()`. The default `bash`, `read_file`, and `write_file` tools use it, as do opt-in framework tools such as `glob` and `grep`. Authored tools can use it when they need isolated filesystem or process access.
+
+The [sandbox](../sandbox) owns the per-session filesystem and processes. Authored skills are materialized under `$HOME/.agents/skills`, and `agent/sandbox/workspace/**` seeds `/workspace`. The loop and sandbox have decoupled lifetimes: the durable workflow can park or restart independently, while the app runtime opens or reuses sandbox compute only when code needs it.
+
+This split gives the agent a real filesystem and process environment without putting credentials or trusted integration code in model-controlled compute. The workflow can park without holding sandbox compute, while sandbox capacity and backends can change independently of durable orchestration. Because access flows through app-side tools, sandbox work gets the same approval and instrumentation path as any other tool call.
+
+Provider keys, tool secrets, and MCP, OpenAPI, and connection credentials stay in the app runtime. When a sandbox process needs authenticated network access, [credential brokering](./security-model#credential-brokering) is designed to handle the request without exposing the credential to the process; see [Sandbox](../sandbox) for exactly how far that wiring has landed in this workspace today.
+
+## Resuming after a crash
+
+Crash the process, hit a timeout, or restart mid-turn, and the run picks up from the last completed step rather than replaying the whole turn. Completed steps never re-run; adam replays the recorded result. A step interrupted mid-execution re-runs, so make non-idempotent side effects like charges or emails idempotent, or gate them with approval. Whatever that step already wrote to the session stream stays there, and the re-run emits its events again under new ids, so a stream consumer sees both attempts — see [the event envelope](./sessions-runs-and-streaming#the-event-envelope).
+
+With `experimental.workflow.model_calls_per_step` greater than `1`, an
+interrupted durable step can also repeat earlier model calls and inline tool
+executions from the same batch. Approval, input, blocking coordination, and
+background-task boundaries still force a checkpoint before adam waits or
+acknowledges the work.
+
+Steering can interrupt pending model generation before assistant output begins.
+An executing tool finishes safely, then the batch yields before another model
+call so the owner can apply accepted steering within the same turn.
+
+Durability itself needs no configuration. adam owns the workflow lifecycle, and
+sessions are durable by default; checkpoint batching is an explicit
+experimental opt-in.
+
+For ordinary tools, adam manages the workflow around your executor. Use [`#[adam::workflow_tool]`](../tools/workflows) when your own tool body needs durable waits, such as a timer, webhook, or human answer. Two surfaces give your own code session data: tools read the current session's metadata (id, turn, auth, parent lineage) via `ctx.session()`, and [`adam_context::context_key!`](./state) reads or writes session-scoped durable state. See [State](./state) for the read/write model.
+
+## Parked work
+
+Some work has to wait, including a human approving a [tool](../tools) or an interactive OAuth sign-in for a [connection](../connections). At those points the turn parks durably. The workflow suspends and holds no compute until the input it's waiting on arrives, even if that's much later. When it does, the conversation picks up exactly where it left off.
+
+Background execution is a separate choice about result delivery. A background workflow tool
+returns a task receipt so the parent turn can continue; the tool's workflow may then run or
+suspend independently. A default workflow tool can suspend too, with its original tool call
+still pending. Declare background work with `#[adam::workflow_tool(background)]`; `#[adam::tool]` always executes
+inside its initiating step.
+
+An awaited workflow operation provides the durable wait. See [background execution](../tools#background-execution) and
+[workflow suspension](../tools/workflows#how-suspension-works) for the execution and result rules.
+
+## Message delivery and steering
+
+adam does not maintain a durable FIFO queue of user messages for a session. An
+ID-addressed HTTP delivery and a channel-address delivery both target the
+session's current command inbox; neither is a general message queue.
+
+Only one active session can own a channel continuation token. A channel-created
+session claims both its stable session-ID inbox and its initial channel address
+before processing the first turn, and fails creation if another run already
+owns the channel address. Aliasing adds another continuation address to the
+same session; every previously claimed address remains active until the session
+ends or resets. An ID-only HTTP session has the stable inbox and no channel
+continuation address. When cold starts race for the same address, the losing
+candidate forwards its accepted message to the owner and exits.
+
+Channel delivery attempts to resume the address before creating a session.
+After the workflow accepts the delivery, adam resolves the stable session ID for
+the returned handle. That identity lookup does not block workflow resumption.
+ID-addressed delivery already knows the session ID and needs no hook metadata
+lookup. An ambiguous delivery failure does not trigger session creation.
+
+When a session is waiting, a delivery through its ID or any claimed channel address wakes it and starts the next turn. Message sends default to `TurnPolicy::Steer`. Before assistant output begins, the session owner signals pending model generation to stop, then applies the correction within the same turn and with the same turn ID. This includes model requests that perform provider-managed search before answering; interrupted search work may run again. Reasoning and search progress do not count as assistant output.
+
+An executing adam tool finishes and commits its result before steering reaches the next model request. Steering does not cancel the turn or its background tasks. After assistant output starts, steering applies at the next committed workflow boundary and preserves streamed text. A message that reaches the boundary after the turn has settled starts another turn.
+
+Once adam publishes an input request or begins publishing turn completion or failure, adam finishes committing that boundary before applying new messages.
+
+`TurnPolicy::Queue` preserves the message until the active turn settles. If several deliveries are ready when the owner checks, adam may fold adjacent messages into the next turn while preserving their arrival order. Pure `inputResponses` deliveries do not steer; they remain available to the pending request they address.
+
+Every built-in and custom channel accepts a default turn policy, and imperative message sends can override it. The policy is part of the same durable delivery command as the message, so concurrent senders cannot separate replacement ownership from cancellation intent. Separate sessions still run independently.
+
+## Subagents
+
+A turn can hand work off to a [subagent](../subagents). Each subagent gets its own context and its own durable session; a declared subagent also gets its own sandbox, skills, and state. Nothing crosses the boundary implicitly.
+
+## How adam orders session history
+
+Conversation history within a session is append-only. Static user-role instructions lead fresh-session history. Dynamic user-role instructions land at their session or turn boundary before the current delivery. Turns follow in order, and the tool calls inside a turn (plus their results) keep their order too. Read a session back and you see messages in the order they happened.
+
+## What to read next
+
+- [Sessions and streaming](./sessions-runs-and-streaming): the handles you hold and the event stream you watch.
+- [Security model](./security-model): the trust boundaries the runtime enforces.
+- [State](./state): durable per-session memory that persists across step boundaries.

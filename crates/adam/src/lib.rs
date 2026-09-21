@@ -13,10 +13,13 @@ pub mod __private;
 pub mod approval;
 pub mod channels;
 pub mod compile;
+pub mod connections;
 pub mod entry;
 pub mod link;
 pub mod models;
+pub mod self_modification;
 pub mod serve;
+pub mod subagents;
 
 pub use adam_channel as channel;
 pub use adam_context as context;

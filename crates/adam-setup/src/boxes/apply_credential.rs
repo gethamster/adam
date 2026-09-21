@@ -1,0 +1,267 @@
+//! THE CREDENTIAL BOX. Executes the resolved [`ResolvedCredential`] after the
+//! resolve-provisioning box has decided it (eve
+//! `setup/boxes/apply-ai-gateway-credential.ts`).
+//!
+//! It carries nothing about that decision itself — `Byok` always re-asserts a
+//! pasted key, `Inherit` reuses whatever the environment already provides,
+//! and `Byop` leaves provider credentials to the scaffolded provider block —
+//! it only executes it. eve's `inherit` pulls a linked Vercel project's OIDC
+//! token; adam has no linked-project gate on a model credential, so `Inherit`
+//! here walks the same three-rung ladder [`crate::boxes::detect_credential`]
+//! reads: a dotenv file, then the OS keychain. A brokered OAuth token
+//! (ChatGPT / Claude subscription) is not inherited here — it is established
+//! by [`crate::flows::model_login`], which runs the sign-in interactively;
+//! this box only ever *reuses* what local files or the keychain already hold.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::SetupResult;
+use crate::boxes::detect_credential::detect_credential_resolution;
+use crate::credentials::{
+    CredentialKeyring, write_gateway_api_key_to_env, write_gateway_api_key_to_keyring,
+};
+use crate::prompter::Prompter;
+use crate::state::{ResolvedCredential, ResolvedCredentialStore, SetupState, require_project_path};
+use crate::step::{GatherCtx, PerformCtx, SetupBox};
+
+/// THE CREDENTIAL BOX.
+pub struct ApplyCredential {
+    prompter: Arc<dyn Prompter>,
+    keyring: Arc<dyn CredentialKeyring>,
+}
+
+impl ApplyCredential {
+    pub fn new(prompter: Arc<dyn Prompter>, keyring: Arc<dyn CredentialKeyring>) -> Self {
+        Self { prompter, keyring }
+    }
+}
+
+#[async_trait]
+impl SetupBox<SetupState, (), ResolvedCredentialStore> for ApplyCredential {
+    fn id(&self) -> &str {
+        "apply-credential"
+    }
+
+    fn should_run(&self, state: &SetupState) -> bool {
+        !matches!(state.credential, ResolvedCredential::Byop)
+    }
+
+    async fn gather(&self, ctx: GatherCtx<'_, SetupState, ()>) -> SetupResult<()> {
+        let _ = ctx;
+        Ok(())
+    }
+
+    async fn perform(
+        &self,
+        ctx: PerformCtx<'_, SetupState, ()>,
+    ) -> SetupResult<ResolvedCredentialStore> {
+        let project_root = require_project_path(ctx.state)?;
+        let path = Path::new(project_root);
+        match &ctx.state.credential {
+            ResolvedCredential::Byop => Ok(ResolvedCredentialStore::Unresolved),
+            ResolvedCredential::Byok { api_key } => {
+                // The OS keychain is adam's default rung; a dotenv file is the
+                // fallback for a keychain the host has no access to (headless
+                // CI, a container with no Secret Service).
+                if let Ok(account) =
+                    write_gateway_api_key_to_keyring(self.keyring.as_ref(), path, api_key)
+                {
+                    self.prompter
+                        .log()
+                        .success("Saved the model credential to the OS keychain.");
+                    return Ok(ResolvedCredentialStore::Keyring { account });
+                }
+                let location = write_gateway_api_key_to_env(path, api_key).await?;
+                self.prompter.log().success(&format!(
+                    "Wrote {} to {}",
+                    location.env_key, location.env_path
+                ));
+                Ok(ResolvedCredentialStore::ApiKey {
+                    env_file: crate::state::EnvFile::Local,
+                })
+            }
+            ResolvedCredential::Inherit => {
+                let resolution = detect_credential_resolution(self.keyring.as_ref(), path).await;
+                if resolution == ResolvedCredentialStore::Unresolved {
+                    self.prompter.log().warning(&format!(
+                        "No {} found in the OS keychain or a dotenv file. The agent will not \
+                         reach a model until you connect one with `/login` or set \
+                         {} in .env.local.",
+                        crate::credentials::GATEWAY_API_KEY_ENV_VAR,
+                        crate::credentials::GATEWAY_API_KEY_ENV_VAR,
+                    ));
+                }
+                Ok(resolution)
+            }
+        }
+    }
+
+    fn apply(&self, mut state: SetupState, payload: ResolvedCredentialStore) -> SetupState {
+        state.credential_store = payload;
+        state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::FakeKeyring;
+    use crate::prompter::PlainPrompter;
+    use crate::runner::{RunnerOptions, run_headless};
+    use crate::state::EnvFile;
+    use crate::step::{NullSink, PerformCtx, Signal, erase};
+
+    fn state_with(credential: ResolvedCredential, project_root: &str) -> SetupState {
+        SetupState {
+            credential,
+            project_path: crate::state::ResolvedProjectPath::Resolved {
+                in_place: false,
+                path: project_root.to_string(),
+            },
+            ..SetupState::default()
+        }
+    }
+
+    fn prompter() -> Arc<dyn Prompter> {
+        let (prompter, _out) = PlainPrompter::scripted(Vec::<String>::new());
+        Arc::new(prompter)
+    }
+
+    #[tokio::test]
+    async fn writes_a_pasted_key_to_the_keychain_byok() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keyring: Arc<dyn CredentialKeyring> = Arc::new(FakeKeyring::new());
+        let box_ = ApplyCredential::new(prompter(), Arc::clone(&keyring));
+        let state = state_with(
+            ResolvedCredential::Byok {
+                api_key: "sk-test".to_string(),
+            },
+            &dir.path().display().to_string(),
+        );
+
+        let payload = box_
+            .perform(PerformCtx {
+                state: &state,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform");
+        assert_eq!(
+            payload,
+            ResolvedCredentialStore::Keyring {
+                account: crate::credentials::keyring_account(dir.path())
+            }
+        );
+        assert_eq!(
+            crate::credentials::read_gateway_api_key_from_keyring(keyring.as_ref(), dir.path())
+                .expect("read"),
+            Some("sk-test".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn pulls_a_dotenv_key_for_inherit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        tokio::fs::write(
+            dir.path().join(".env.local"),
+            "AI_GATEWAY_API_KEY=inherited\n",
+        )
+        .await
+        .expect("write");
+        let box_ = ApplyCredential::new(prompter(), Arc::new(FakeKeyring::new()));
+        let state = state_with(
+            ResolvedCredential::Inherit,
+            &dir.path().display().to_string(),
+        );
+
+        let payload = box_
+            .perform(PerformCtx {
+                state: &state,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform");
+        assert_eq!(
+            payload,
+            ResolvedCredentialStore::ApiKey {
+                env_file: EnvFile::Local
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn warns_and_stays_unresolved_when_inheriting_with_nothing_to_reuse() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let box_ = ApplyCredential::new(prompter(), Arc::new(FakeKeyring::new()));
+        let state = state_with(
+            ResolvedCredential::Inherit,
+            &dir.path().display().to_string(),
+        );
+
+        let payload = box_
+            .perform(PerformCtx {
+                state: &state,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform");
+        assert_eq!(payload, ResolvedCredentialStore::Unresolved);
+    }
+
+    #[tokio::test]
+    async fn leaves_provider_owned_credentials_alone_for_byop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keyring: Arc<dyn CredentialKeyring> = Arc::new(FakeKeyring::new());
+        let box_ = ApplyCredential::new(prompter(), Arc::clone(&keyring));
+        let state = state_with(ResolvedCredential::Byop, &dir.path().display().to_string());
+
+        assert!(!box_.should_run(&state));
+        let payload = box_
+            .perform(PerformCtx {
+                state: &state,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform");
+        assert_eq!(payload, ResolvedCredentialStore::Unresolved);
+        assert_eq!(
+            crate::credentials::read_gateway_api_key_from_keyring(keyring.as_ref(), dir.path())
+                .expect("read"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_end_to_end_through_the_headless_runner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let boxed = erase(ApplyCredential::new(
+            prompter(),
+            Arc::new(FakeKeyring::new()),
+        ));
+        let state = state_with(
+            ResolvedCredential::Byok {
+                api_key: "sk-new".to_string(),
+            },
+            &dir.path().display().to_string(),
+        );
+
+        let next = run_headless(&[boxed], state, &NullSink, &RunnerOptions::new())
+            .await
+            .expect("headless run");
+        assert!(matches!(
+            next.credential_store,
+            ResolvedCredentialStore::Keyring { .. }
+        ));
+    }
+}

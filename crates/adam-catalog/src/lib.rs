@@ -242,6 +242,58 @@ mod tests {
         assert!(catalog.memory().any(|e| e.slug == "file"));
     }
 
+    /// Entry-for-entry parity with `packages/eve-catalog/src/index.ts`'s `INTEGRATIONS` array:
+    /// same total (93) and the same per-kind counts (28 channels, 45 connections, 8 extensions,
+    /// 8 instrumentation providers, 4 memory providers), verified by diffing the two sources
+    /// slug-by-slug when this catalog was transcribed. A count drifting here means an eve
+    /// integration was added, removed, or reclassified upstream without a matching catalog.toml
+    /// update.
+    #[test]
+    fn matches_eve_catalog_counts_per_kind() {
+        let catalog = catalog();
+        assert_eq!(catalog.entries().len(), 93, "total integration count");
+        assert_eq!(catalog.channels().count(), 28, "channel count");
+        assert_eq!(catalog.connections().count(), 45, "connection count");
+        assert_eq!(catalog.extensions().count(), 8, "extension count");
+        assert_eq!(catalog.instrumentation().count(), 8, "instrumentation count");
+        assert_eq!(catalog.memory().count(), 4, "memory count");
+        assert_eq!(
+            catalog.channels().count()
+                + catalog.connections().count()
+                + catalog.extensions().count()
+                + catalog.instrumentation().count()
+                + catalog.memory().count(),
+            catalog.entries().len(),
+            "every entry belongs to exactly one of the five kinds"
+        );
+    }
+
+    /// A handful of specific eve integrations, spot-checked by kind, so a slug typo or a
+    /// dropped entry fails loudly even if the aggregate counts above happen to still add up.
+    #[test]
+    fn known_slugs_resolve_with_expected_kind() {
+        let catalog = catalog();
+        let expect = [
+            ("slack", IntegrationKind::Channel),
+            ("discord", IntegrationKind::Channel),
+            ("github", IntegrationKind::Channel),
+            ("eve", IntegrationKind::Channel),
+            ("linear", IntegrationKind::Connection),
+            ("notion", IntegrationKind::Connection),
+            ("jaeger", IntegrationKind::Instrumentation),
+            ("sentry-instrumentation", IntegrationKind::Instrumentation),
+            ("datadog-instrumentation", IntegrationKind::Instrumentation),
+            ("file", IntegrationKind::Memory),
+            ("github-tools", IntegrationKind::Extension),
+        ];
+        for (slug, kind) in expect {
+            let entry = catalog
+                .get(slug)
+                .unwrap_or_else(|| panic!("expected catalog entry {slug:?}"));
+            assert_eq!(entry.kind, kind, "{slug} kind");
+        }
+    }
+
     #[test]
     fn rejects_duplicate_or_malformed_slugs() {
         let dup = "[[integration]]\nslug = \"a\"\nname = \"A\"\nkind = \"channel\"\ntagline = \"t\"\nsurfaces = { scaffoldable = false, registry = false, gallery = false }\n\n[[integration]]\nslug = \"a\"\nname = \"A\"\nkind = \"channel\"\ntagline = \"t\"\nsurfaces = { scaffoldable = false, registry = false, gallery = false }\n";

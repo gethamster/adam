@@ -1,0 +1,13 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 820
+expression: screen.transcript_snapshot()
+---
+=== draft typed ===
+
+❯ go south
+
+
+=== final ===
+
+❯ go south

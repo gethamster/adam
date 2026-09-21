@@ -1,0 +1,14 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 898
+expression: screen.transcript_snapshot()
+---
+=== /traces opens a trace ===
+
+│ /traces
+   ⎿  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa · 1 spans
+
+=== final ===
+
+│ /traces
+   ⎿  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa · 1 spans

@@ -43,6 +43,7 @@ pub mod session_controls;
 pub mod session_event_stream;
 pub mod session_utils;
 pub mod sessions;
+pub mod spawn_compat;
 pub mod subagent_stream;
 pub mod transport;
 pub mod types;

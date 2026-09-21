@@ -1,0 +1,19 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 557
+expression: screen.transcript_snapshot()
+---
+=== authorization declined ===
+
+● linear · authorization · declined
+  The user declined the request.
+
+⠋ Thinking
+
+
+=== final ===
+
+● linear · authorization · declined
+  The user declined the request.
+
+⠋ Thinking

@@ -22,6 +22,7 @@ pub enum Method {
     Post,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Method {
     fn as_reqwest(self) -> reqwest::Method {
         match self {
@@ -154,23 +155,28 @@ pub trait HttpTransport: Send + Sync {
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError>;
 }
 
-/// Production transport backed by `reqwest`.
+/// Production transport backed by `reqwest`. Native only — wasm32 has no `reqwest` dependency at
+/// all (see the crate's `wasm` feature); use [`GlooTransport`] there instead.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ReqwestTransport {
     client: reqwest::Client,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ReqwestTransport {
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for ReqwestTransport {
     fn default() -> Self {
         Self::new(reqwest::Client::new())
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
 impl HttpTransport for ReqwestTransport {
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
@@ -234,6 +240,7 @@ impl HttpTransport for ReqwestTransport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn classify_reqwest_error(error: reqwest::Error) -> TransportError {
     if error.is_timeout() || error.is_connect() || error.is_request() {
         TransportError::Disconnected(error.to_string())
@@ -242,6 +249,10 @@ fn classify_reqwest_error(error: reqwest::Error) -> TransportError {
     }
 }
 
+// Unused when compiled for wasm32 without this crate's `wasm` feature (its only wasm32 caller,
+// `GlooTransport`, is gated behind that feature too); still used unconditionally by
+// `ReqwestTransport` on native.
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "wasm")), allow(dead_code))]
 fn abortable<S>(
     stream: S,
     signal: CancelSignal,
@@ -262,6 +273,141 @@ where
             }
         },
     )
+}
+
+/// Production transport backed by the browser `fetch()` API via `gloo-net`, for wasm32 builds of
+/// this crate (`adam-web`'s `use_agent` hook wires it in — see the crate's `wasm` feature).
+///
+/// `gloo-net`'s request/response types wrap a `web_sys::Request`/`Response`, which hold a
+/// `JsValue` and so are `!Send` — meaningless on wasm32's single JS thread, but incompatible with
+/// [`HttpTransport`]'s `Send` supertrait bound (kept as-is so native code, which does share
+/// `Arc<dyn HttpTransport>` across real `tokio::spawn`ed tasks, is unaffected). Every `!Send`
+/// future/stream here is wrapped in a [`SendWrapper`](send_wrapper::SendWrapper), which asserts
+/// `Send` and enforces at runtime that it is only ever polled from the thread that created it —
+/// always true on wasm32-unknown-unknown, which has no real threads. `reqwest`'s own wasm32
+/// backend uses the same technique.
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[derive(Clone, Copy, Default)]
+pub struct GlooTransport;
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+impl Method {
+    fn as_gloo(self) -> gloo_net::http::Method {
+        match self {
+            Method::Get => gloo_net::http::Method::GET,
+            Method::Post => gloo_net::http::Method::POST,
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[async_trait::async_trait]
+impl HttpTransport for GlooTransport {
+    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
+        // The `async fn` this expands to must itself be `Send` (the trait's supertrait, needed
+        // by native's `ReqwestTransport`): the only thing it holds across an await point is this
+        // `SendWrapper`, which is unconditionally `Send`, so the wrapped `!Send` body inside
+        // never has to be.
+        send_wrapper::SendWrapper::new(gloo_send(request)).await
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+async fn gloo_send(request: TransportRequest) -> Result<TransportResponse, TransportError> {
+    if request
+        .signal
+        .as_ref()
+        .is_some_and(CancelSignal::is_cancelled)
+    {
+        return Err(TransportError::Aborted);
+    }
+
+    let mut builder =
+        gloo_net::http::RequestBuilder::new(&request.url).method(request.method.as_gloo());
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    // `request.redirect` has no gloo-net equivalent worth wiring up yet (same scope note as
+    // `ReqwestTransport`: credential-bearing callers should interpret 3xx themselves).
+    let _ = request.redirect;
+
+    let controller = web_sys::AbortController::new().ok();
+    if let Some(controller) = &controller {
+        builder = builder.abort_signal(Some(&controller.signal()));
+    }
+
+    let built = match request.body {
+        Some(body) => builder
+            .body(js_sys::Uint8Array::from(body.as_ref()))
+            .map_err(|error| TransportError::Other(error.to_string()))?,
+        None => builder
+            .build()
+            .map_err(|error| TransportError::Other(error.to_string()))?,
+    };
+
+    let result = match request.signal.clone() {
+        Some(signal) => {
+            let send_fut = std::pin::pin!(built.send());
+            let cancel_fut = std::pin::pin!(signal.cancelled());
+            match futures::future::select(send_fut, cancel_fut).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(((), _)) => {
+                    if let Some(controller) = &controller {
+                        controller.abort();
+                    }
+                    return Err(TransportError::Aborted);
+                }
+            }
+        }
+        None => built.send().await,
+    };
+    let response = result.map_err(classify_gloo_error)?;
+
+    let status = response.status();
+    let headers = response.headers().entries().collect();
+
+    let body: ByteStream = match response.body() {
+        Some(raw) => {
+            let byte_stream = wasm_streams::ReadableStream::from_raw(raw)
+                .into_stream()
+                .map(|item| {
+                    item.map(|chunk| Bytes::from(js_sys::Uint8Array::new(&chunk).to_vec()))
+                        .map_err(|_| TransportError::Other("readable stream error".into()))
+                });
+            let sendable = send_wrapper::SendWrapper::new(byte_stream);
+            if let Some(signal) = request.signal {
+                Box::pin(abortable(sendable, signal))
+            } else {
+                Box::pin(sendable)
+            }
+        }
+        // No body (e.g. an empty 204, or a browser that streams eagerly into `.binary()`
+        // instead of exposing `ReadableStream`): buffer it as a single chunk.
+        None => {
+            let bytes = response
+                .binary()
+                .await
+                .map(Bytes::from)
+                .map_err(classify_gloo_error);
+            Box::pin(send_wrapper::SendWrapper::new(stream::once(async move {
+                bytes
+            })))
+        }
+    };
+
+    Ok(TransportResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+fn classify_gloo_error(error: gloo_net::Error) -> TransportError {
+    // gloo-net folds network failures, aborts, and JS-thrown fetch errors into one `JsError`
+    // variant; all are safe to treat as retryable disconnects, matching
+    // `isStreamDisconnectError`'s intent for the transport-failure half of its checks.
+    TransportError::Disconnected(error.to_string())
 }
 
 /// A scripted, in-memory transport for tests: replays a queue of canned responses (or invokes a

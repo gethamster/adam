@@ -1,0 +1,31 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 241
+expression: screen.transcript_snapshot()
+---
+=== three captured writes ===
+
+○ stderr
+│ server listening on :3000
+
+○ stderr
+│ compiled agent.rs
+
+○ stderr
+│ ready
+
+❯ Send a message…
+
+
+=== final ===
+
+○ stderr
+│ server listening on :3000
+
+○ stderr
+│ compiled agent.rs
+
+○ stderr
+│ ready
+
+❯ Send a message…

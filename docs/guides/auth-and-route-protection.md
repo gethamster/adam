@@ -1,0 +1,298 @@
+---
+title: "Auth & Route Protection"
+description: "The ordered auth walk, built-in verifiers, network policy, and what reaches ctx.session.auth."
+---
+
+Every channel route runs an ordered list of `AuthFn` verifiers (`adam-channel-auth`,
+`crates/adam-channel-auth/src/auth.rs`) before the request reaches your agent. Each entry either
+resolves a caller, defers to the next entry, or rejects outright.
+
+## Route auth
+
+An `AuthFn` is `Fn(ChannelRequest) -> Future<Output = Result<Option<SessionAuthContext>, AuthError>>`.
+Returning `Ok(Some(auth))` accepts the request with that identity; `Ok(None)` defers to the next
+entry in the list; `Err(AuthError)` rejects immediately with a specific status (a forbidden guard,
+for instance, rather than a generic fall-through):
+
+```rust
+use adam_channel::http::ChannelRequest;
+use adam_channel_auth::{AuthError, AuthErrorOptions, AuthFn};
+use adam_protocol::SessionAuthContext;
+
+/// Resolves the caller from an application session header, falling through when unset — put
+/// this ahead of `local_dev()`/`placeholder_auth()` in a self-hosted deployment with its own
+/// user/session system.
+pub fn app_session_auth() -> AuthFn {
+    AuthFn::new(|request: ChannelRequest| async move {
+        let Some(session_id) = request.header("x-app-session") else {
+            return Ok(None);
+        };
+        if session_id.is_empty() {
+            return Ok(None);
+        }
+        // A real implementation looks the session up in the application's own store.
+        Ok(Some(SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "app".to_string(),
+            issuer: None,
+            principal_id: session_id.to_string(),
+            principal_type: "user".to_string(),
+            subject: None,
+        }))
+    })
+}
+
+/// Rejects with a precise status instead of skipping.
+pub fn reject_unless_workspace_member(is_member: bool) -> AuthFn {
+    AuthFn::new(move |_request| async move {
+        if is_member {
+            Ok(None) // still defers to the next entry; this guard only ever forbids.
+        } else {
+            Err(AuthError::forbidden(AuthErrorOptions {
+                message: Some("Not allowed on this workspace.".to_string()),
+                ..Default::default()
+            }))
+        }
+    })
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, functions
+`app_session_auth` and `reject_unless_workspace_member`.)
+
+## The ordered auth walk
+
+`route_auth(request, &auth_list)` (`crates/adam-channel-auth/src/auth.rs`) walks the list in
+order, accepting on the first resolved `SessionAuthContext`. If every entry defers, it returns a
+`401` with the collected `WWW-Authenticate` challenges:
+
+```rust
+use adam_channel::http::{ChannelRequest, Outcome};
+use adam_channel_auth::{local_dev, route_auth};
+use adam_protocol::SessionAuthContext;
+
+pub async fn ordered_walk_example(request: &ChannelRequest) -> Outcome<SessionAuthContext> {
+    let auth = vec![app_session_auth(), local_dev()];
+    route_auth(request, &auth).await.unwrap_or_else(|_error| {
+        Outcome::Response(adam_channel_auth::create_unauthorized_response(Default::default()))
+    })
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`ordered_walk_example`.)
+
+Put app-specific authenticators ahead of `local_dev()`, the final fallback that only ever matches
+inside an `adam dev`/`serve --dev` process. This same ordered list is what
+`EveChannelInput::new(auth)` (`adam-channel-eve`) and `McpChannelInput { auth, .. }`
+(`adam-channel-mcp`) both accept — see [the eve channel](../channels/eve#authentication) and
+[the MCP channel](../channels/mcp).
+
+## Verifier helpers
+
+`adam-channel-auth` ships these strategy constructors:
+
+### `local_dev()`
+
+Accepts requests during local development — see the note on `dev_server_auth()` in
+[the eve channel](../channels/eve#authentication) for how adam's framework default composes it
+with a dev-server-flag check instead of eve's Vercel-OIDC-first chain.
+
+### Custom verifiers
+
+Build a verifier from the lower-level pieces when a shipped strategy isn't a straight fit —
+extract the bearer token, then verify it yourself (useful when the route needs more than the
+helper alone, such as looking the subject up in an application table before accepting it):
+
+```rust
+use adam_channel_auth::{
+    HmacAlgorithm, UnauthorizedChallenge, VerifyJwtHmacConfig, extract_bearer_token,
+    verify_jwt_hmac, with_auth_challenges,
+};
+
+pub fn hmac_auth(secret: String) -> AuthFn {
+    with_auth_challenges(
+        AuthFn::new(move |request: ChannelRequest| {
+            let secret = secret.clone();
+            async move {
+                let token = extract_bearer_token(request.header("authorization"));
+                let result = verify_jwt_hmac(
+                    token.as_deref(),
+                    &VerifyJwtHmacConfig {
+                        algorithm: HmacAlgorithm::HS256,
+                        audiences: vec!["agent".to_string()],
+                        issuer: "https://auth.example.com".to_string(),
+                        secret,
+                        clock_skew_seconds: None,
+                        subjects: None,
+                        claims: None,
+                    },
+                );
+                Ok(result.into_session_auth())
+            }
+        }),
+        vec![UnauthorizedChallenge::bearer()],
+    )
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`hmac_auth`.)
+
+The shipped `jwt_hmac(config)` strategy does the same thing in one call:
+
+```rust
+use adam_channel_auth::jwt_hmac;
+
+pub fn hmac_auth_via_helper(secret: String) -> AuthFn {
+    jwt_hmac(VerifyJwtHmacConfig {
+        algorithm: HmacAlgorithm::HS256,
+        audiences: vec!["agent".to_string()],
+        issuer: "https://auth.example.com".to_string(),
+        secret,
+        clock_skew_seconds: None,
+        subjects: None,
+        claims: None,
+    })
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`hmac_auth_via_helper`.)
+
+HTTP Basic, for operator/service access, with a custom realm:
+
+```rust
+use adam_channel_auth::{HttpBasicAuthOptions, HttpBasicCredentials, http_basic};
+
+pub fn basic_auth() -> AuthFn {
+    http_basic(
+        HttpBasicCredentials {
+            username: "operator".to_string(),
+            password: std::env::var("ROUTE_AUTH_BASIC_PASSWORD").unwrap_or_default(),
+        },
+        HttpBasicAuthOptions { realm: Some("agent".to_string()) },
+    )
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`basic_auth`.)
+
+adam also ports `oidc(config)` for generic OpenID Connect verification (discovery-URL-driven JWT
+verification — `crates/adam-channel-auth/src/auth.rs`'s `verify_oidc`/`oidc`), and `none()` for
+explicit anonymous access:
+
+```rust
+use adam_channel_auth::none;
+
+pub fn anonymous_auth() -> AuthFn {
+    none()
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`anonymous_auth`.)
+
+adam has no `vercel_oidc()` helper — there is no Vercel dependency, by design (see the project
+plan). Where eve documents `vercelOidc()`'s internal-deployment trust model, adam's framework
+default drops that entry entirely rather than replacing it with a substitute; author your own
+verifier for cross-deployment trust if you need it.
+
+### Failure responses in custom channels
+
+A verifier that returns `Err(AuthError)` short-circuits the walk with a specific status; a route
+handler that itself needs to reject can construct the same response type
+(`adam_channel_auth::create_unauthorized_response`/`AuthError::forbidden`) rather than returning
+an ad hoc error.
+
+## Declare OAuth protected-resource metadata
+
+Wrap an existing auth list with `oauth_resource(auth, options)` to advertise RFC 9728
+protected-resource metadata on top of it — see [the MCP channel](../channels/mcp#interactive-oauth)
+for the full worked example:
+
+```rust
+use adam_channel_auth::{OAuthResourceOptions, oauth_resource};
+
+pub fn with_oauth_resource_metadata(auth: Vec<AuthFn>) -> Result<AuthFn, adam_channel_auth::BoxError> {
+    oauth_resource(auth, OAuthResourceOptions::issuer("https://auth.example.com"))
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`with_oauth_resource_metadata`.)
+
+## Network policy
+
+### IP allow lists
+
+Parse a CIDR/exact-IP allow list once and check a caller IP against it, cutting a request off
+before auth or model work starts:
+
+```rust
+pub fn ip_allow_list_check(caller_ip: Option<&str>) -> Result<bool, adam_channel_auth::BoxError> {
+    let allow_list = adam_channel_auth::create_ip_allow_list(&[
+        "10.0.0.0/8".to_string(),
+        "203.0.113.7".to_string(),
+    ])?;
+    Ok(adam_channel_auth::is_ip_allowed(caller_ip, &allow_list))
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`ip_allow_list_check`.)
+
+## Replace `placeholder_auth()` before production
+
+The scaffold's `placeholder_auth()` (`crates/adam-channel-auth/src/auth.rs`) keeps a
+half-configured app closed in production until you replace it with a real verifier. Deleting
+`agent/channels/eve.rs` entirely selects the framework default
+(`[local_dev(), dev_server_auth(), placeholder_auth()]` — see
+[the eve channel](../channels/eve#authentication)), which also rejects all non-dev-server
+production traffic. Either way, verify an unauthenticated production request gets `401` before
+going live — see the [pre-production checklist](../concepts/security-model#pre-production-checklist).
+
+## Accepting forwarded identity from another deployment
+
+Only trust forwarded principals asserted by a specific named deployment. The predicate receives
+the *verified* route-auth principal of the forwarder itself, never the forwarded identity it is
+vouching for:
+
+```rust
+use adam_channel::forwarded_principal::{TrustedForwarders, trusted_forwarders};
+
+pub fn trust_only_router_deployment() -> TrustedForwarders {
+    trusted_forwarders(|forwarder: SessionAuthContext| async move {
+        Ok(forwarder.principal_id == "router-deployment")
+    })
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/auth_and_route_protection.rs`, function
+`trust_only_router_deployment`.)
+
+Configure this on `EveChannelInput::trusted_forwarders(..)`
+(`crates/adam-channel-eve/src/types.rs`). Omitting it rejects every forwarded principal with `403`.
+
+## What reaches `ctx.session().auth`
+
+Once route auth resolves a `SessionAuthContext`, it becomes the session's `auth.current` (and, at
+session creation, `auth.initiator` too — see [Session context](./session-context)). Unprotected
+routes expose both as `None`. See [Session context](./session-context#ctxsession) for the full
+field list and [State](../concepts/state) for durable values scoped alongside it.
+
+## Tool and connection auth
+
+Route auth establishes *who is calling the agent*. It is separate from **connection auth**, which
+establishes what credential a tool or connection uses to call an *external* service — see
+[Connections](../connections/overview#choose-app-vs-user-auth) for `CredentialOwner::App` vs.
+`CredentialOwner::User`, and [Human-in-the-loop](../tools/human-in-the-loop) for gating a tool
+itself on human approval, which is a third, independent axis from both of these.
+
+## What to read next
+
+- [Connections](../connections/overview): app vs. user connection credentials, interactive OAuth.
+- [Security model](../concepts/security-model): the full trust-boundary and pre-production picture.
+- [Session context](./session-context): the `ctx.session()` accessor this page's identity flows into.
+- [The eve channel](../channels/eve#authentication): the framework default auth chain.
