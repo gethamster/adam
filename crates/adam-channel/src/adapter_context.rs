@@ -55,10 +55,12 @@ impl AdapterContext {
 
     /// Shallow-merges an adapter-state patch onto the live state: `{ ...state, ...patch }`.
     ///
-    /// `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
-    /// session (a `DeliverPayload.state` on the inbox `deliver` payload) apply here, with the
-    /// same semantics [`crate::adapter::ChannelAdapter::merge_state`] applies when the same patch
-    /// instead creates a new session.
+    /// A convenience for a channel's `deliver` hook that wants the same semantics
+    /// [`crate::adapter::ChannelAdapter::merge_state`] applies when a patch creates a new
+    /// session. The runtime never calls it on its own: `DeliverPayload.state` reaching an
+    /// already-running session is consumed only by the channel's `deliver` hook, exactly as in
+    /// eve, so a hook with its own precedence rules (Teams keeps existing
+    /// `pendingApprovalCards` entries over the patch's) sees the live state untouched.
     pub fn merge_state(&self, patch: &JsonObject) {
         let mut state = self.state.lock();
         for (key, value) in patch {

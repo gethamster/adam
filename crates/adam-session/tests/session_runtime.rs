@@ -4,23 +4,26 @@
 //! One session on a `MemoryStore` with a `MockModel`: create it, read its event stream, and
 //! exercise every session command plus a worker crash inside the turn step.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use adam_channel::adapter::ChannelAdapter;
+use adam_channel::define_channel::{ChannelContext, ChannelDefinition, define_channel};
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use adam_compiler::manifest::{
-    CompiledAgentCompactionDefinition, CompiledAgentDefinition, CompiledRuntimeModelReference,
+    ChannelEntryKind, CompiledAgentCompactionDefinition, CompiledAgentDefinition,
+    CompiledChannelDefinition, CompiledChannelRoutePlan, CompiledRuntimeModelReference,
     CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
 };
 use adam_compiler::module_map::{CompiledModuleMap, CompiledModuleNodeScope};
 use adam_definitions::agent::{ModelInstance, ModelRouting};
+use adam_definitions::channel::ChannelRouteMethod;
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_model::mock::MockModel;
 use adam_model::resolve::ModelResolver;
 use adam_protocol::{
-    CancelCommand, DeliverPayload, GetEventStreamOptions, ResetSessionResult, RunMode, SendCommand,
-    SessionCommand, SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult,
-    StreamEvent, UserContent,
+    CancelCommand, DeliverPayload, GetEventStreamOptions, JsonObject, ResetSessionResult, RunMode,
+    SendCommand, SessionCommand, SessionCommandResult, SessionMaintenanceResult,
+    SessionSendCommandResult, StreamEvent, UserContent,
 };
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::BundledCompiledArtifacts;
@@ -29,6 +32,7 @@ use adam_session::workflow_registry::register_session_workflows;
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry};
 use futures::StreamExt;
+use serde_json::json;
 
 /// A resolver that always answers with one mock model.
 struct MockResolver(MockModel);
@@ -63,6 +67,55 @@ fn model_reference() -> CompiledRuntimeModelReference {
         provider_options: None,
         source: None,
     }
+}
+
+/// The adapter kind the bundle's `channels/approvals` channel resolves to (`channel:<name>`).
+const APPROVALS_ADAPTER_KIND: &str = "channel:approvals";
+
+/// Every adapter state the approvals channel's `deliver` hook found on entry when the payload
+/// carried a `state` patch, in delivery order.
+static APPROVALS_DELIVER_STATES: Mutex<Vec<JsonObject>> = Mutex::new(Vec::new());
+
+fn approvals_deliver_states() -> Vec<JsonObject> {
+    APPROVALS_DELIVER_STATES.lock().unwrap().clone()
+}
+
+/// A stateful channel whose `deliver` hook mirrors the Teams channel
+/// (`public/channels/teams/teamsChannel.ts` `deliver`): a `payload.state.pendingApprovalCards`
+/// patch merges onto the live state with the *existing* entries winning. The hook records the
+/// state it was handed so a test can prove the runtime did not pre-merge the patch.
+fn approvals_channel() -> adam_channel::compiled_channel::Channel {
+    define_channel(
+        ChannelDefinition::<()>::new(Vec::new())
+            .kind_hint("approvals")
+            .state(json!({ "pendingApprovalCards": {} }))
+            .deliver(
+                |payload: DeliverPayload, ctx: ChannelContext<()>| async move {
+                    if let Some(patch) = &payload.state {
+                        APPROVALS_DELIVER_STATES
+                            .lock()
+                            .unwrap()
+                            .push(ctx.state_snapshot());
+                        if let Some(serde_json::Value::Object(cards)) =
+                            patch.get("pendingApprovalCards")
+                        {
+                            let mut state = ctx.state.lock();
+                            let mut merged = cards.clone();
+                            if let Some(serde_json::Value::Object(existing)) =
+                                state.get("pendingApprovalCards")
+                            {
+                                merged.extend(existing.clone());
+                            }
+                            state.insert(
+                                "pendingApprovalCards".into(),
+                                serde_json::Value::Object(merged),
+                            );
+                        }
+                    }
+                    Ok(adam_channel::adapter::default_deliver_result(&payload))
+                },
+            ),
+    )
 }
 
 /// Installs a single-agent compiled bundle on the process-default runtime session.
@@ -106,11 +159,30 @@ fn install_bundle() {
     let mut bindings = indexmap::IndexMap::new();
     bindings.insert("agent".to_string(), binding("agent.rs", false));
     bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    bindings.insert(
+        "channels/approvals".to_string(),
+        binding("channels/approvals.rs", true),
+    );
     let manifest = create_compiled_agent_manifest(
         CreateCompiledAgentResourcesInput {
             agent_root: "/app/agent".into(),
             app_root: "/app".into(),
             bindings,
+            channel_routes: CompiledChannelRoutePlan {
+                effective: vec![CompiledChannelDefinition {
+                    kind: ChannelEntryKind,
+                    name: "approvals".into(),
+                    logical_path: "channels/approvals.rs".into(),
+                    method: ChannelRouteMethod::Post,
+                    url_path: "/approvals".into(),
+                    source_id: "channels/approvals".into(),
+                    source_kind: Default::default(),
+                    export_name: None,
+                    adapter_kind: Some("approvals".into()),
+                    cors: None,
+                }],
+                ..Default::default()
+            },
             sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                 backend_name: None,
                 description: None,
@@ -143,6 +215,12 @@ fn install_bundle() {
                     },
                 ),
             )),
+        ),
+    );
+    modules.insert(
+        "channels/approvals".to_string(),
+        adam_compiler::namespace::ModuleNamespace::default_export(
+            approvals_channel().into_export(),
         ),
     );
     let mut nodes = indexmap::IndexMap::new();
@@ -536,8 +614,8 @@ async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
     // `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
     // session rides the inbox `deliver` payload's `state` field end to end through the real
     // `SessionRuntime` (dispatch, inbox admission, turn selection) without being rejected or
-    // dropped before it ever reaches the channel adapter. `deliver_payloads::apply_state_patch`
-    // below is the unit test for the merge itself, exercised the same way `turn_step.rs` calls it.
+    // dropped before it ever reaches the channel adapter. The next test proves the channel's own
+    // `deliver` hook is the only consumer of that patch.
     install_bundle();
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
@@ -580,6 +658,105 @@ async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
         2,
         "both the initial turn and the state-carrying delivery ran to completion"
     );
+}
+
+#[tokio::test]
+async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch() {
+    // eve applies `{ ...adapter.state, ...state }` only when the patch creates a *new* session
+    // (`channel/channel-address.ts`); a running session's `payload.state` is consumed solely by
+    // the channel's `deliver` hook (`execution/session/turn-step.ts`). Teams relies on that: it
+    // merges `pendingApprovalCards` with the existing entries winning, so a tool-approval
+    // response that re-anchors a card must not overwrite the recorded activity id. A generic
+    // runtime-side merge before the hook would have replaced the whole value already.
+    install_bundle();
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let live_card = json!({ "activityId": "live-activity", "prompt": "live prompt" });
+    let adapter = ChannelAdapter::bare(APPROVALS_ADAPTER_KIND).with_state(
+        serde_json::from_value(json!({ "pendingApprovalCards": { "req-1": live_card } })).unwrap(),
+    );
+    let handle = harness
+        .runtime
+        .create_session(RunInput {
+            continuation_token: Some("approvals:conversation-1".into()),
+            ..RunInput::new(
+                adapter,
+                None,
+                RunInputMessage {
+                    message: Some(UserContent::text("hi")),
+                    ..Default::default()
+                },
+                RunMode::Conversation,
+            )
+        })
+        .await
+        .expect("create session");
+    drive(&harness.engine, &handle.session_id).await;
+    let recorded_before = approvals_deliver_states().len();
+
+    // A patch repeating `req-1` with stale data and introducing `req-2`.
+    let stale_card = json!({ "activityId": "stale-activity", "prompt": "stale prompt" });
+    let new_card = json!({ "activityId": "new-activity", "prompt": "new prompt" });
+    let send = |patch: serde_json::Value| {
+        SessionCommand::Send(SendCommand {
+            payload: DeliverPayload {
+                message: Some(UserContent::text("approved")),
+                state: Some(serde_json::from_value(patch).unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let result = harness
+        .runtime
+        .dispatch_continuation(
+            "approvals:conversation-1",
+            send(json!({ "pendingApprovalCards": { "req-1": stale_card, "req-2": new_card } })),
+        )
+        .await
+        .expect("send");
+    assert!(matches!(
+        result,
+        SessionCommandResult::Send(SessionSendCommandResult::Accepted { ref session_id, .. })
+            if *session_id == handle.session_id
+    ));
+    drive(&harness.engine, &handle.session_id).await;
+
+    let states = approvals_deliver_states();
+    assert_eq!(
+        states.len(),
+        recorded_before + 1,
+        "the deliver hook ran once for the state-carrying delivery"
+    );
+    assert_eq!(
+        states[recorded_before]["pendingApprovalCards"]["req-1"], live_card,
+        "the hook was handed the live adapter state, not the patch pre-merged over it"
+    );
+    assert!(
+        states[recorded_before]["pendingApprovalCards"]
+            .get("req-2")
+            .is_none(),
+        "the patch reaches the hook only through payload.state"
+    );
+
+    // The hook's own merge (existing entries win) is what persists: a later delivery finds the
+    // live card intact alongside the new one.
+    harness
+        .runtime
+        .dispatch_continuation(
+            "approvals:conversation-1",
+            send(json!({ "pendingApprovalCards": {} })),
+        )
+        .await
+        .expect("send");
+    drive(&harness.engine, &handle.session_id).await;
+    let states = approvals_deliver_states();
+    assert_eq!(states.len(), recorded_before + 2);
+    let persisted = &states[recorded_before + 1]["pendingApprovalCards"];
+    assert_eq!(
+        persisted["req-1"], live_card,
+        "the existing card survived the patch"
+    );
+    assert_eq!(persisted["req-2"], new_card, "the new card was added");
 }
 
 #[tokio::test]
