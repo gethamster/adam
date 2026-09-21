@@ -100,6 +100,7 @@ mod tests {
             step_index: 1,
             tool_name: "deploy".into(),
             turn_id: "turn_0".into(),
+            task_id: None,
         }
     }
 

@@ -346,7 +346,12 @@ async fn run_loop_body(
                 .await?;
             }
             NextTurnInstruction::Workflow(message) => {
-                execution.handle_workflow_message(cursor, &message).await?;
+                if let crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
+                    delivery,
+                ) = execution.handle_workflow_message(cursor, &message).await?
+                {
+                    queue.enqueue_delivery(delivery);
+                }
             }
         }
     }
@@ -376,7 +381,12 @@ async fn next_parked_activity(
         .await?;
         match next {
             NextTurnInstruction::Workflow(message) => {
-                execution.handle_workflow_message(cursor, &message).await?;
+                if let crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
+                    delivery,
+                ) = execution.handle_workflow_message(cursor, &message).await?
+                {
+                    queue.enqueue_delivery(delivery);
+                }
             }
             other => return Ok(other),
         }

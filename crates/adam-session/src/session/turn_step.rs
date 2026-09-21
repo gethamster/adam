@@ -71,6 +71,7 @@ impl TurnStepDependencies {
 pub async fn run_session_step(
     input: &TurnStepInput,
     deps: &TurnStepDependencies,
+    workflow_ctx: &adam_workflow::WorkflowCtx,
 ) -> SessionResult<DurableStepResult> {
     // The delivery as accepted, before authorization callbacks are matched out of it.
     let raw_delivery = input
@@ -144,6 +145,10 @@ pub async fn run_session_step(
     }
 
     let ctx = share(container);
+    let background_tool_execution_provider =
+        crate::tasks::parent::tool_execution::BackgroundToolExecutionProvider {
+            workflow_ctx: workflow_ctx.clone(),
+        };
     // The host-installed instrumentation runtime binds itself to this step: it supplies the
     // harness's instrumentation hooks and the event-sink observer, and parks the turn span's
     // identity on session state so a worker retry re-parents onto the same span.
@@ -422,6 +427,7 @@ pub async fn run_session_step(
                 let completed_auths = completed_auths.clone();
                 let emit = emit.clone();
                 let completed_model_call = completed_model_call.clone();
+                let background_tool_execution_provider = background_tool_execution_provider.clone();
                 async move {
                     let session = if batch.first_call {
                         resolve_effective_output_schema(
@@ -448,7 +454,10 @@ pub async fn run_session_step(
                         adam_runtime::lifecycles::run_step::run_harness_step(
                             ctx.clone(),
                             session,
-                            &[&crate::sandbox_provider::SandboxProvider],
+                            &[
+                                &crate::sandbox_provider::SandboxProvider,
+                                &background_tool_execution_provider,
+                            ],
                             move |session| {
                                 Box::pin(async move {
                                     harness_for_step
