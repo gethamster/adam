@@ -23,8 +23,7 @@ use crate::scaffold::version_tokens::{
     ADAM_RUST_VERSION_TOKEN, ADAM_VERSION_TOKEN, resolve_version_token,
 };
 use crate::scaffold::workspace_root::{
-    WorkspaceRootMutation, apply_workspace_configuration, is_workspace_member,
-    patch_workspace_root_manifest,
+    WorkspaceRootMutation, apply_workspace_configuration, patch_workspace_root_manifest,
 };
 use crate::{SetupError, SetupResult};
 
@@ -297,7 +296,14 @@ pub async fn scaffold_base_project(
         .workspace_probe_directory
         .map(Path::to_path_buf)
         .unwrap_or_else(|| target_root.clone());
-    let workspace_member = is_workspace_member(&workspace_probe_root);
+    // Not `is_workspace_member` (which only asks whether an ancestor workspace's *existing*
+    // `members` glob already claims this path): `apply_workspace_configuration` below
+    // unconditionally patches any ancestor workspace it finds to add one that does, so by the
+    // time this Cargo.toml is on disk it will always be a member of one whenever it has an
+    // ancestor workspace at all. `root_only`'s `rust-version` decision needs that eventual
+    // state, not the pre-scaffold one, or a project under an ancestor workspace whose globs
+    // simply hadn't caught up yet would wrongly get a root-only `rust-version`.
+    let workspace_member = crate::primitives::cargo::has_ancestor_workspace(&workspace_probe_root);
 
     if create_in_place {
         assert_can_create_in_place(&target_root, options.overwrite_existing).await?;

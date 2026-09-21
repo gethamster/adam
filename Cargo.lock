@@ -1818,6 +1818,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-definitions",
  "adam-model",
  "adam-protocol",
  "anyhow",
