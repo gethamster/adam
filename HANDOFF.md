@@ -75,16 +75,34 @@ them carry a justified crate-level `#![allow(clippy::disallowed_methods)]`.
 3. **IPv4-mapped loopback literals** (`crates/adam-protocol/src/network_address.rs` +
    `crates/adam-harness/src/proxy_input_requests.rs`): hex-form IPv4-mapped IPv6 addresses like
    `[::ffff:7f00:1]` (used in child-response callback URLs) are now recognized as loopback/IPv4, matching eve.
-4. **Subagent dispatch checkpoint** (`crates/adam-session/src/{child_session_runtime.rs,session_workflow_tool_run.rs}`,
-   `crates/adam-subagents/src/{agent_handle_errors.rs,runtime.rs}`, new
-   `crates/adam-subagents/tests/workflow_agent_invocation.rs`, `e2e/fixtures/subagent/**`): the `agent-invoke`/
-   `agent-settled` stub in `session_workflow_tool_run.rs` now delegates to new `ChildSessionRuntime` methods
-   (`apply_workflow_agent_request` / `release_workflow_agent_owner`) implemented in `adam-subagents`, emitting
-   `subagent.called` on dispatch and `subagent.completed` on settlement, and resuming the run's reply hook. A new
-   engine-driven test proves this. **This was a labeled "WIP, to be squashed" commit from a session that hit the
-   Sonnet monthly spend limit mid-task — it compiles (`cargo check -p adam-subagents -p adam-session -p
-   subagent-agent` is clean) but was not re-run through the full test suite before merging.** See "Still broken"
-   below for what it does *not* do yet.
+4. **Subagent dispatch checkpoint, two rounds** (`crates/adam-session/src/{child_session_runtime.rs,node_step.rs,
+   session_workflow_tool_run.rs,session/turn_step.rs,tasks/parent/tool_execution.rs}`,
+   `crates/adam-subagents/src/{agent_handle_errors.rs,runtime.rs}`,
+   `crates/adam-subagents/tests/workflow_agent_invocation.rs`, `crates/adam-harness/...` (background-execute
+   placeholder), `e2e/fixtures/subagent/**`): first a "WIP, to be squashed" checkpoint (merge commit `20fa15e`),
+   then — after this handoff doc was first written — the same peer session sent a **second, completed** round
+   (commit `1cdb139`, merged as `add2b52`) implementing `ChildSessionRuntime::apply_workflow_agent_request` /
+   `apply_task_agent_request` / `release_workflow_agent_owner`, the `BackgroundToolExecutionScope` provider
+   (`adam-session/src/tasks/parent/tool_execution.rs`), the background owner run (ready/reject-dispatch handshake,
+   owner channel, task-envelope `notifyTaskParent`) in `tools/workflow/workflow.rs`,
+   `acknowledgeDelegatedTasksStep` in `session/turn.rs`, and task-envelope routing on deliveries. The peer reported
+   this as gate-green with the `e2e/fixtures/subagent` HTTP test passing end to end.
+   **I merged it (real conflicts resolved by taking the peer's side throughout, since it supersedes round one) and
+   it compiles clean** (`cargo check -p adam-session -p adam-subagents -p adam-harness -p adam-tasks -p
+   adam-protocol -p subagent-agent -p hello-agent -p memory-agent`), and every crate-level unit/integration test
+   passes (adam-subagents 85, adam-session 102, the new `workflow_agent_invocation` test, etc.) — **but I re-ran
+   the fixture's own HTTP proof test on this machine and it still fails**:
+   `local_subagent_call_reaches_the_parent_stream` panics with `no subagent.called event`; the captured stream shows
+   the `helper` tool call resolving synchronously (`actions.requested` → `action.result` in the same step) instead
+   of going through the async subagent-coordination path. **Root cause confirmed:** `grep -n
+   "install_subagent_runtime" crates/adam/src/serve.rs` returns nothing — the facade never calls
+   `adam_subagents::runtime::install_subagent_runtime(...)` at boot, so no `ChildSessionRuntime` is ever installed
+   and the harness's default (synchronous, non-coordinating) tool path runs instead. The peer's own caveat matches
+   this exactly: *"my commit only adds the facade Cargo.toml dependency lines"* — they verified locally against
+   someone else's uncommitted `serve.rs` changes that were never actually committed anywhere. **This is now the
+   single highest-value next step**: add the `install_subagent_runtime` call (and the `dynamic_subagent_tools_fn` /
+   route-mounting the rest of that report already describes) to `crates/adam/src/serve.rs`, then re-run this exact
+   test — it should be very close.
 
 All four are on `main` (commits after `a65ab01`, through the final merge commit `20fa15e`). A duplicate,
 independently-authored fix for item 2 (branch `claude/clever-brattain-1d34c8`) was found and deliberately **not**
