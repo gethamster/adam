@@ -1,0 +1,4 @@
+# trunk build output; run `trunk build` in crates/adam-web to populate. Only the shell is tracked.
+*
+!.gitignore
+!index.html
