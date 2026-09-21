@@ -122,7 +122,7 @@ outcome handling in `session_workflow_tool_run.rs`, but it does not compile-to-f
 background run + ready handshake, parent notification → `subagent.completed` with `backgroundTask`, task
 control/HITL proxy steps, and the corresponding eve tests all remain to port.
 
-## Dynamic-resolver boot gaps — FIXED and merged with `main` on the branch (fast-forward `main` first)
+## Dynamic-resolver boot gaps — FIXED, merged into `main` (commit `38d0dd8`)
 
 A peer session (worktree `sleepy-chandrasekhar-fa93eb`) chased down and fixed all three gaps below on
 `claude/sleepy-chandrasekhar-fa93eb` (commit `ce96520`). That commit branched from `a65ab01`, before the
@@ -134,9 +134,10 @@ subagent-dispatch `run_background_owner`/`BackgroundOwner` and this fix's `resum
 `WorkflowCtx` argument; the `WorkflowToolRequest::Agent` arm is main's (admission + `apply_workflow_agent_request`)
 and the `Authorization` arm proxies the event *and* acknowledges the run's reply hook; the step providers run in
 eve's order (`ConnectionProvider`, `SandboxProvider`, then the background tool-execution scope). Verified on the
-merged branch: both fixtures' evals, `subagent-agent --test http_session`, the session/subagents/runtime/harness/
-connections/tools/adam suites, clippy. **Next step: `git merge --ff-only claude/sleepy-chandrasekhar-fa93eb` on
-`main`.**
+merged branch by the peer: both fixtures' evals, `subagent-agent --test http_session`, the
+session/subagents/runtime/harness/connections/tools/adam suites, clippy. **I fast-forwarded `main` onto that
+branch (`git merge --ff-only`, commit `38d0dd8`), pushed it, and confirmed `cargo check -p adam-session -p
+adam-subagents -p adam-connections -p adam` is clean on the result.** This item is done.
 
 Their report, in full: root causes were (1) `with_context_scope` wiping virtual context, so the connection
 registry (now a `ConnectionProvider`) and sign-in callback results (now a durable `ctx.set`) were lost; (2) the
@@ -158,14 +159,9 @@ For reference, the original three gaps this closes:
 3. `WorkflowBodyContext::get_token`/`require_auth` were stubs that always errored (eve's nested `"use step"` inside
    `"use workflow"`).
 
-Also still owed from the facade-integration slice (nobody confirmed finishing these):
-- **The session send route doesn't return a delivery id** — `adam-client` fails a second `send()` in the same
-  session with "Message route did not return a delivery id. Update the server before sending with this client."
-  eve's `POST /eve/v1/session/:id` response carries this; find where adam-channel-eve's send route builds its JSON
-  response and thread it through from `SessionSendCommandResult::Accepted`.
-- **`register_workflow_tools` (`crates/adam-session/src/tools/registry.rs`) is never called from any boot path** —
-  grep confirms its only callers are its own definition and its own unit test. Every `#[adam::workflow_tool]` call
-  therefore fails "not registered as a workflow in this deployment." Wire it at boot in `crates/adam/src/serve.rs`.
+Both other items previously listed here from the facade-integration slice are also now confirmed done on `main`:
+`adam-channel-eve`'s `accepted_response` sets `deliveryId` in the send response, and
+`crates/adam/src/serve.rs:398` calls `adam_session::register_workflow_tools(definitions)` at boot.
 
 ## e2e fixtures
 
