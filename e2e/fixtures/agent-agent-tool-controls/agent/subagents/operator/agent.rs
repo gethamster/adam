@@ -1,6 +1,6 @@
-// Hidden from the model (`tool: false`), but still callable by name and, once
-// `WorkflowToolContext::agents()` surfaces declared subagents (see the fixture's
-// `workflow-agent-metadata` eval, currently skipped), advertised through workflow-tool metadata.
+// Hidden from the model (`tool: false`), but still callable by name and advertised through
+// workflow-tool metadata (`WorkflowToolContext::agents()`; the fixture's
+// `workflow-agent-metadata` eval).
 adam::agent! {
     description: "Execute operational changes to systems and deployments.",
     model: adam::models::mock("agent-tool-controls-operator"),

@@ -32,6 +32,13 @@ pub fn create_workflow_callback_url(base_url: &str, callback_path: &str) -> Stri
     format!("{base}/{path}")
 }
 
+/// The parent-derived callback URL a remote task child answers input through
+/// (`createRemoteTaskInputCallbackUrl`). adam has no Vercel protection-bypass secret to fold in,
+/// so this is [`create_workflow_callback_url`] under eve's name.
+pub fn create_remote_task_input_callback_url(base_url: &str, callback_path: &str) -> String {
+    create_workflow_callback_url(base_url, callback_path)
+}
+
 /// Normalizes a configured mount prefix into `/prefix` form, or `None` when unset.
 pub fn normalize_public_route_prefix(value: Option<&str>) -> Option<String> {
     let value = value?.trim().trim_end_matches('/');

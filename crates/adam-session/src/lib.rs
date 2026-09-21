@@ -24,6 +24,7 @@
 )]
 
 pub mod activity_collector;
+pub mod agent_handle_errors;
 pub mod authorization_callback_match;
 pub mod cancelled_model_call_batch;
 pub mod cancelled_turn_message;
@@ -55,6 +56,7 @@ pub mod session;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
+pub mod task_input_capability;
 pub mod tasks;
 pub mod terminal_session_event;
 pub mod tools;

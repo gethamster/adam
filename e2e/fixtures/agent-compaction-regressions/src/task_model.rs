@@ -144,7 +144,10 @@ impl RegressionCase {
     fn from_text(text: &str) -> Option<Self> {
         if text.contains("[case: content-output-file-stub]") {
             Some(Self::ContentOutputFileStub)
-        } else if text.to_lowercase().contains("review the storefront repository") {
+        } else if text
+            .to_lowercase()
+            .contains("review the storefront repository")
+        {
             Some(Self::RedundantToolCalls)
         } else if text
             .to_lowercase()
@@ -195,9 +198,9 @@ pub fn build() -> MockModel {
                     Ok(respond_content_output_file_stub(&request, &counts))
                 }
                 RegressionCase::TaskSurvival => Ok(respond_task_survival(&request, &counts)),
-                RegressionCase::RedundantToolCalls | RegressionCase::StaleTodoWork => {
-                    Ok(respond_review_and_handoff(regression_case, &request, &counts))
-                }
+                RegressionCase::RedundantToolCalls | RegressionCase::StaleTodoWork => Ok(
+                    respond_review_and_handoff(regression_case, &request, &counts),
+                ),
             }
         })
     })
@@ -239,7 +242,9 @@ fn respond_content_output_file_stub(
     let case = RegressionCase::ContentOutputFileStub;
     let calls = *guard.tool.get(&case).unwrap_or(&0);
     if calls >= 1 {
-        return MockModelResponse::from("Hard stop without a compaction: CONTENT_OUTPUT_NO_COMPACTION");
+        return MockModelResponse::from(
+            "Hard stop without a compaction: CONTENT_OUTPUT_NO_COMPACTION",
+        );
     }
     guard.tool.insert(case, calls + 1);
     MockModelResponse {
@@ -281,7 +286,9 @@ fn respond_task_survival(
     let case = RegressionCase::TaskSurvival;
     let calls = *guard.tool.get(&case).unwrap_or(&0);
     if calls >= MAX_TOOL_CALLS {
-        return MockModelResponse::from("Hard stop without a compaction: TASK_SURVIVAL_NO_COMPACTION");
+        return MockModelResponse::from(
+            "Hard stop without a compaction: TASK_SURVIVAL_NO_COMPACTION",
+        );
     }
     guard.tool.insert(case, calls + 1);
     MockModelResponse {

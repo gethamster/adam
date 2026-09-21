@@ -94,6 +94,12 @@ impl From<&TurnStepInput> for TurnStepJournalInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DurableStepResultFields {
+    /// Callable agent metadata resolved from this step's live context
+    /// (`resolveWorkflowAgentMetadata`, which eve calls from `coordination-dispatch-shared.ts`
+    /// with the same context). The owner dispatches this step's coordination batch after the
+    /// step returned, so the snapshot rides out with the result.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflow_agents: BTreeMap<String, adam_definitions::tool::WorkflowAgentMetadata>,
     /// Pre-step context plus the observability state owned by committed background tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_task_context: Option<JsonObject>,
@@ -224,6 +230,7 @@ mod tests {
                 settled: None,
             },
             fields: DurableStepResultFields {
+                workflow_agents: Default::default(),
                 background_task_context: None,
                 background_task_state: None,
                 background_tasks: None,

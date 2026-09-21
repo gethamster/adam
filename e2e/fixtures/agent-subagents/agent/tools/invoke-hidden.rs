@@ -28,10 +28,6 @@ pub async fn invoke_hidden(
         Target::ToolHidden => "tool-hidden",
         Target::DisabledHidden => "disabled-hidden",
     };
-    // TODO(adam-session): WorkflowToolContext::agents() (crates/adam-session/src/tools/workflow/
-    // body.rs, WorkflowBodyContext::agents()) is hardcoded to an empty BTreeMap, so this lookup
-    // never finds the target's description end to end yet; see hidden-subagents.eval.rs and
-    // disabled-subagent-tool.eval.rs for the matching `t.skip`.
     let description = ctx
         .agents()
         .get(target)

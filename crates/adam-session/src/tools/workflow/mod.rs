@@ -5,6 +5,7 @@
 pub mod workflow;
 
 pub mod agent_delegate;
+pub mod agent_metadata;
 pub mod body;
 pub mod cancel;
 pub mod messages;

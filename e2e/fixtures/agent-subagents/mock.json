@@ -2,38 +2,105 @@
   "agent-subagents-root": [
     {
       "toolCalls": [
-        { "name": "conditional-marker", "input": { "message": "ping" } }
+        {
+          "name": "conditional-marker",
+          "input": {
+            "message": "ping"
+          }
+        }
+      ],
+      "whenUserMessageIncludes": "conditional-marker"
+    },
+    {
+      "text": "conditional-marker replied DYNAMIC_SUBAGENT_ENABLED.",
+      "whenUserMessageIncludes": "conditional-marker"
+    },
+    {
+      "text": "I don't have an omitted-marker subagent available.",
+      "whenUserMessageIncludes": "conditional-marker"
+    },
+    {
+      "whenUserMessageIncludes": "E2E_TOOL_FALSE_SUBAGENT",
+      "toolCalls": [
+        {
+          "name": "invoke-hidden",
+          "input": {
+            "target": "tool-hidden"
+          }
+        }
       ]
     },
-    { "text": "conditional-marker replied DYNAMIC_SUBAGENT_ENABLED." },
-    { "text": "I don't have an omitted-marker subagent available." }
+    {
+      "whenUserMessageIncludes": "E2E_TOOL_FALSE_SUBAGENT",
+      "text": "TOOL-FALSE-SUBAGENT-OK Internal specialist hidden by its agent definition."
+    },
+    {
+      "whenUserMessageIncludes": "E2E_DISABLED_SUBAGENT",
+      "toolCalls": [
+        {
+          "name": "invoke-hidden",
+          "input": {
+            "target": "disabled-hidden"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "E2E_DISABLED_SUBAGENT",
+      "text": "DISABLED-SUBAGENT-OK"
+    }
   ],
   "agent-subagents-conditional-marker": [
-    { "text": "DYNAMIC_SUBAGENT_ENABLED" }
+    {
+      "text": "DYNAMIC_SUBAGENT_ENABLED"
+    }
   ],
   "agent-subagents-echo-marker": [
-    { "text": "SUBAGENT_TOKEN=echo-marker-9F2X" }
+    {
+      "text": "SUBAGENT_TOKEN=echo-marker-9F2X"
+    }
   ],
   "agent-subagents-disabled-hidden": [
-    { "text": "DISABLED-SUBAGENT-OK" }
+    {
+      "text": "DISABLED-SUBAGENT-OK"
+    }
   ],
   "agent-subagents-limited-worker": [
-    { "toolCalls": [{ "name": "complete-step", "input": {} }] },
-    { "text": "CHILD_LIMIT_CONTINUED" }
+    {
+      "toolCalls": [
+        {
+          "name": "complete-step",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "CHILD_LIMIT_CONTINUED"
+    }
   ],
   "agent-subagents-self-modification": [
-    { "text": "SELF_MODIFICATION_ACTION_REQUEST_ACCEPTED" }
+    {
+      "text": "SELF_MODIFICATION_ACTION_REQUEST_ACCEPTED"
+    }
   ],
   "agent-subagents-ticket-reproducer": [
-    { "text": "{}" }
+    {
+      "text": "{}"
+    }
   ],
   "agent-subagents-ticket-review": [
-    { "text": "{}" }
+    {
+      "text": "{}"
+    }
   ],
   "agent-subagents-ticket-triage": [
-    { "text": "{}" }
+    {
+      "text": "{}"
+    }
   ],
   "agent-subagents-tool-hidden": [
-    { "text": "TOOL-FALSE-SUBAGENT-OK" }
+    {
+      "text": "TOOL-FALSE-SUBAGENT-OK"
+    }
   ]
 }

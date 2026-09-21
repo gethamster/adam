@@ -107,3 +107,44 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
 pub fn install_workflow_agent_delegate() {
     set_workflow_agent_delegate(Arc::new(SubagentWorkflowDelegate));
 }
+
+/// The subagent-tier [`adam_session::tasks::parent::steer_seam::BackgroundAgentSteerer`].
+struct SubagentBackgroundAgentSteerer;
+
+impl adam_session::tasks::parent::steer_seam::BackgroundAgentSteerer
+    for SubagentBackgroundAgentSteerer
+{
+    fn steer<'a>(
+        &'a self,
+        ctx: &'a adam_context::SharedContext,
+        handle: &'a adam_harness::handles::store::AgentHandle,
+        call_id: &'a str,
+        input: &'a adam_protocol::JsonObject,
+        session: &'a adam_harness::types::HarnessSession,
+    ) -> adam_definitions::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            use crate::child_runtime::ChildRuntimeFactory as _;
+            let Some(config) = crate::runtime::installed_subagent_tier_config() else {
+                return Err("The subagent runtime is not installed.".into());
+            };
+            crate::tools::steer::steer_background_agent(
+                ctx,
+                handle,
+                call_id,
+                input,
+                session,
+                config.child_runtime(None, None),
+                config.http.as_ref(),
+                None,
+            )
+            .await
+        })
+    }
+}
+
+/// Registers the process-wide background-agent steerer. Called once at boot.
+pub fn install_background_agent_steerer() {
+    adam_session::tasks::parent::steer_seam::set_background_agent_steerer(std::sync::Arc::new(
+        SubagentBackgroundAgentSteerer,
+    ));
+}

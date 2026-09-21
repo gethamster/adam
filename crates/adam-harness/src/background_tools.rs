@@ -167,6 +167,22 @@ pub trait BackgroundToolExecutor: Send + Sync {
         Box::pin(async {})
     }
 
+    /// [`BackgroundToolExecutor::rollback`] with the harness's own verdict on whether the cause
+    /// is a turn cancellation (`isTurnCancellation(cause)`), which decides whether settled tasks
+    /// are compensated (their runs killed) or retained (they are already running).
+    fn rollback_cause<'a>(&'a self, cause: &'a str, turn_cancellation: bool) -> BoxFuture<'a, ()> {
+        let _ = turn_cancellation;
+        self.rollback(cause)
+    }
+
+    /// What a successful commit would have produced when turn cancellation raced a successfully
+    /// delegated task (`readRetainedBackgroundToolResult`); `None` when nothing was retained.
+    fn retained_background_tool_result(
+        &self,
+    ) -> Option<(HarnessSession, Vec<crate::types::StartedBackgroundTask>)> {
+        None
+    }
+
     /// Attaches `backgroundTasks` / `backgroundTaskSession` to the step result
     /// (`BackgroundToolExecutionScope.decorate`).
     fn decorate(&self, result: crate::types::StepResult) -> crate::types::StepResult {

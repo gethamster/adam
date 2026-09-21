@@ -25,6 +25,9 @@ pub fn workflow_tool_run_workflow_id() -> String {
 
 /// Inputs for [`start_workflow_task`].
 pub struct StartWorkflowTaskInput {
+    /// `resolveWorkflowAgentMetadata(ctx)` as the dispatching step saw it; the body reads it
+    /// back as `ctx.agents()`.
+    pub agents: std::collections::BTreeMap<String, adam_definitions::tool::WorkflowAgentMetadata>,
     pub owner: WorkflowToolRunOwner,
     pub task: WorkflowTaskRequest,
     pub event: PendingCoordinationEventMetadata,
@@ -45,6 +48,7 @@ pub async fn start_workflow_task(
     // durable context: a body's `ctx.get_token` resolves the requester principal from them.
     let serialized = cursor.serialized_context();
     let run_input = WorkflowToolRunInput {
+        agents: input.agents.clone(),
         call_id: input.task.call_id.clone(),
         execute_input: input.task.execute_input.clone(),
         hook_token: hook_token.clone(),

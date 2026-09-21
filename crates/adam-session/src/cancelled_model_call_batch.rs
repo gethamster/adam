@@ -69,12 +69,25 @@ pub async fn create_cancelled_model_call_batch_result(
             }
         }
     }
+    // `readRetainedBackgroundToolResult`: a task successfully delegated inside the cancelled
+    // batch is already running, so the epilogue keeps it tracked in durable state rather than
+    // orphaning it.
+    let retained = crate::tasks::parent::tool_execution::read_retained_background_tool_result(ctx);
+    let (background_task_context, background_task_state, background_tasks) = match retained {
+        None => (None, None, None),
+        Some((session, tasks)) => (
+            Some(checkpoint_context.clone()),
+            Some(create_durable_session_state(&session)),
+            Some(tasks),
+        ),
+    };
     Ok(DurableStepResult {
         action: DurableStepAction::Cancelled,
         fields: DurableStepResultFields {
-            background_task_context: None,
-            background_task_state: None,
-            background_tasks: None,
+            workflow_agents: Default::default(),
+            background_task_context,
+            background_task_state,
+            background_tasks,
             serialized_context: checkpoint_context,
             session_state: create_durable_session_state(&cancelled_session),
         },

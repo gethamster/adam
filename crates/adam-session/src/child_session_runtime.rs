@@ -230,6 +230,43 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
 
+    /// Emits one already-recorded task input request on the parent's stream
+    /// (`emitRecordedTaskInputRequestStep`). The routes were committed by
+    /// [`crate::tasks::parent::hitl_proxy_steps::record_task_input_request`], so the emission
+    /// never records them again.
+    fn emit_task_input_request<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _request: &'a adam_protocol::TaskInputRequestDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Accepts one authorization event a background task (or an agent it owns) delivered through
+    /// the task envelope and re-emits it on the parent's stream
+    /// (`acceptTaskAuthorizationEventStep` + `runProxySubagentEventStep`). Authorization is
+    /// display-only: the callback completes against the child, so nothing is recorded.
+    fn apply_task_authorization_event<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _delivery: &'a adam_protocol::TaskAuthorizationEventDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Cancels every child turn a background task still owns (`TaskExecutorCancel`, supplied to
+    /// `cancelTaskOwnedWork`).
+    fn cancel_task_owned_work<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _task_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Releases any child lease a completed or cancelled workflow tool run still owns
     /// (`cancelAgentInvocationOwnerStep` + `releaseAgentInvocationOwnerStep`).
     fn release_workflow_agent_owner<'a>(

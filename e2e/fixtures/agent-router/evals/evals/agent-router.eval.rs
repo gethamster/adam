@@ -12,9 +12,6 @@ use adam_evals::EvalAssertions;
 #[allow(unreachable_code)]
 #[adam::eval(description: "agentRouter invokes the root-copy agent when it is the sole available target.")]
 async fn agent_router(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    return Err(t.skip(
-        "adam-session `WorkflowBodyContext::agents()` (crates/adam-session/src/tools/workflow/body.rs) is a stub returning an empty map, so `agent_router` cannot see the reserved \"agent\" root-copy target; `adam_subagents::tools::metadata::resolve_workflow_agent_metadata` is the ported resolver but is never wired into the workflow tool run (no `agents` snapshot/hook on `WorkflowAgentDelegate`)",
-    ));
 
     let turn = t.send_text("Route this task.").await?;
 

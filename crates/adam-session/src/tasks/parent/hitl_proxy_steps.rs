@@ -1,0 +1,195 @@
+//! Recording task-owned HITL requests and terminal task views on the parent
+//! (`execution/tasks/parent/hitl-proxy-steps.ts`).
+
+use adam_harness::handles::store::{AgentAddress, AgentHandle, get_agent_handle_store};
+use adam_harness::proxy_input_requests::{
+    ProxyInputRequest, clear_proxy_input_requests_for_task, create_task_input_request_id,
+    upsert_proxy_input_request_state,
+};
+use adam_protocol::{InputRequest, TaskInputRequestDelivery, TaskView};
+use adam_tasks::workflow_tool_runs::{find_background_workflow_tool_run, read_workflow_task_view};
+
+use crate::child_session_runtime::{ChildSessionRuntime, SessionStateTransition};
+use crate::durable_session_store::{
+    DurableSessionState, read_durable_session, replace_durable_session_snapshot,
+};
+use crate::error::{SessionError, SessionResult};
+use crate::session::state_cursor::SessionStateCursor;
+use crate::task_input_capability::create_task_input_capability_token;
+use crate::workflow_callback_url::create_remote_task_input_callback_url;
+
+/// What [`record_task_input_request`] decided.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecordedTaskInputRequest {
+    /// The delivery is stale or malformed; nothing was recorded.
+    Rejected,
+    /// The request was recorded; `request` carries the parent-namespaced request ids to emit.
+    Accepted {
+        request: TaskInputRequestDelivery,
+        session_state: DurableSessionState,
+    },
+}
+
+/// Validates and records one task-owned workflow request (`recordTaskInputRequestStep`).
+///
+/// The parent records a proxy route per child-local request under a namespaced parent id, so an
+/// answer given on the parent's stream can be routed back down to the blocked child.
+pub fn record_task_input_request(
+    request: &TaskInputRequestDelivery,
+    session_state: &DurableSessionState,
+) -> SessionResult<RecordedTaskInputRequest> {
+    let durable = read_durable_session(session_state)
+        .map_err(|error| SessionError::message(error.to_string()))?;
+    let entry = find_background_workflow_tool_run(durable.state.as_ref(), &request.task_id)
+        .map_err(|error| SessionError::message(error.to_string()))?;
+    let raw = request.requests();
+    let parsed: Vec<InputRequest> = raw
+        .iter()
+        .filter_map(|value| serde_json::from_value((*value).clone()).ok())
+        .collect();
+    let Some(entry) = entry else {
+        return Ok(RecordedTaskInputRequest::Rejected);
+    };
+    if parsed.is_empty() || parsed.len() != raw.len() {
+        return Ok(RecordedTaskInputRequest::Rejected);
+    }
+    if read_workflow_task_view(&entry.task)
+        .map_err(|error| SessionError::message(error.to_string()))?
+        .is_some()
+    {
+        return Ok(RecordedTaskInputRequest::Rejected);
+    }
+
+    // A claimed remote child is answered through the parent-derived capability URL rather than
+    // its continuation hook.
+    let remote_response_url = get_agent_handle_store(durable.state.as_ref())
+        .map_err(|error| SessionError::message(error.to_string()))?
+        .map(|store| store.handles)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|handle| {
+            matches!(handle, AgentHandle::Claimed { owner_id, .. } if owner_id == &request.task_id)
+        })
+        .and_then(|handle| match handle {
+            AgentHandle::Claimed {
+                address: AgentAddress::Remote { url, .. },
+                ..
+            } => Some(url),
+            _ => None,
+        })
+        .and_then(|url| {
+            let token = create_task_input_capability_token(&request.reply_to).ok()?;
+            Some(create_remote_task_input_callback_url(
+                &url,
+                &adam_protocol::routes::create_eve_task_input_route_path(&token),
+            ))
+        });
+
+    let mut entries: Vec<(String, ProxyInputRequest)> = Vec::with_capacity(parsed.len());
+    let mut parent_requests = Vec::with_capacity(parsed.len());
+    for request_value in &parsed {
+        let child_request_id = request_value.request_id.to_string();
+        let parent_request_id = create_task_input_request_id(&request.task_id, &child_request_id);
+        entries.push((
+            parent_request_id.clone(),
+            ProxyInputRequest {
+                answer_hook: None,
+                batch: None,
+                child_continuation_token: request.reply_to.clone(),
+                child_session_inbox: None,
+                child_request_id: Some(child_request_id),
+                child_response_url: remote_response_url.clone(),
+                kind: request_value.kind,
+                task_id: Some(request.task_id.clone()),
+            },
+        ));
+        let mut renamed = serde_json::to_value(request_value)
+            .map_err(|error| SessionError::message(error.to_string()))?;
+        if let Some(object) = renamed.as_object_mut() {
+            object.insert(
+                "requestId".into(),
+                adam_protocol::JsonValue::String(parent_request_id),
+            );
+        }
+        parent_requests.push(renamed);
+    }
+
+    let state =
+        upsert_proxy_input_request_state(&entries, &request.reply_to, durable.state.as_ref());
+    let mut next_durable = durable;
+    next_durable.state = state;
+    let next_state = replace_durable_session_snapshot(session_state, &next_durable);
+
+    let recorded = if request.requests.is_none() {
+        TaskInputRequestDelivery {
+            request: parent_requests.first().cloned(),
+            requests: None,
+            ..request.clone()
+        }
+    } else {
+        TaskInputRequestDelivery {
+            request: None,
+            requests: Some(parent_requests),
+            ..request.clone()
+        }
+    };
+    Ok(RecordedTaskInputRequest::Accepted {
+        request: recorded,
+        session_state: next_state,
+    })
+}
+
+/// Records child outcomes in the parent; its first terminal decision wins
+/// (`recordTerminalTaskViewsStep`).
+///
+/// Every accepted view releases the task's child lease and its proxy input routes, records the
+/// view on the task registry, and emits `subagent.completed` for a completed subagent task.
+pub async fn record_terminal_task_views(
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    views: &[TaskView],
+) -> SessionResult<Vec<TaskView>> {
+    let mut accepted = Vec::new();
+    for view in views {
+        if let Some(view) = crate::session_workflow_tool_run::record_terminal_task_view(
+            cursor,
+            children,
+            view.clone(),
+        )
+        .await?
+        {
+            clear_task_proxy_input_requests(cursor, &view.task_id).await?;
+            accepted.push(view);
+        }
+    }
+    Ok(accepted)
+}
+
+/// Drops every proxy input route a settled task owned (`clearProxyInputRequestsForTask`).
+async fn clear_task_proxy_input_requests(
+    cursor: &mut SessionStateCursor,
+    task_id: &str,
+) -> SessionResult<()> {
+    let session = cursor.session_state().session().clone();
+    let harness = adam_harness::types::HarnessSession {
+        session_id: session.session_id.clone(),
+        continuation_token: session.continuation_token.clone(),
+        state: session.state.clone(),
+        ..Default::default()
+    };
+    let cleared = clear_proxy_input_requests_for_task(&harness, task_id);
+    if cleared.state == session.state {
+        return Ok(());
+    }
+    let next_session = crate::durable_session_store::DurableSession {
+        state: cleared.state,
+        ..session
+    };
+    let next = replace_durable_session_snapshot(cursor.session_state(), &next_session);
+    cursor
+        .apply(&SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(next),
+        })
+        .await
+}

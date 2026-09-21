@@ -17,10 +17,7 @@ fn main() {
 }
 
 fn register_task_mock_model() {
-    adam::model::register_mock_model(
-        "compaction-regression-task",
-        crate::task_model::build(),
-    );
+    adam::model::register_mock_model("compaction-regression-task", crate::task_model::build());
 }
 
 mod task_model;

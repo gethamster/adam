@@ -23,8 +23,7 @@ fn register_envelope_mock_model() {
     let model = MockModel::respond_async(|request| {
         Box::pin(async move {
             let compaction_checkpoint = request.messages.iter().any(|message| {
-                message.role == "system"
-                    && message.text.contains("CONTEXT CHECKPOINT COMPACTION")
+                message.role == "system" && message.text.contains("CONTEXT CHECKPOINT COMPACTION")
             });
             if compaction_checkpoint {
                 return Ok(MockModelResponse::from(
@@ -44,7 +43,10 @@ fn register_envelope_mock_model() {
                 let instructions_grew = request.messages.iter().any(|message| {
                     message.role == "system" && message.text.contains("EXPANDED_POLICY")
                 });
-                let tools_grew = request.tools.iter().any(|tool| tool.name == "catalog_probe");
+                let tools_grew = request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "catalog_probe");
                 if !compacted || !instructions_grew || !tools_grew {
                     return Err(format!(
                         "expanded request was not compacted: compacted={compacted} \

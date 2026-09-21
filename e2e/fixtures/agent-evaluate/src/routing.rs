@@ -64,8 +64,10 @@ fn routing_evaluation_model() -> MockModel {
 
 /// Builds the dynamic, evaluation-model-routed chat model both agents use.
 pub fn dynamic_model() -> AgentModel {
-    let mut events: BTreeMap<DynamicEvent, adam_definitions::dynamic::DynamicResolver<DynamicModelResult>> =
-        BTreeMap::new();
+    let mut events: BTreeMap<
+        DynamicEvent,
+        adam_definitions::dynamic::DynamicResolver<DynamicModelResult>,
+    > = BTreeMap::new();
     events.insert(DynamicEvent::StepStarted, resolver());
     AgentModel::Dynamic(Arc::new(DynamicDefinition::new(events)))
 }

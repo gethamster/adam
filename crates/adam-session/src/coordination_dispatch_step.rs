@@ -25,6 +25,10 @@ pub async fn dispatch_coordination(
     children: &dyn ChildSessionRuntime,
     owner: &WorkflowToolRunOwner,
     _deps: &TurnStepDependencies,
+    workflow_agents: &std::collections::BTreeMap<
+        String,
+        adam_definitions::tool::WorkflowAgentMetadata,
+    >,
 ) -> SessionResult<Vec<RuntimeActionResult>> {
     let Some(batch) = get_pending_coordination_batch(cursor.session_state().session_state()) else {
         return Ok(Vec::new());
@@ -39,6 +43,28 @@ pub async fn dispatch_coordination(
         .map(RuntimeActionRequest::from)
         .collect();
     if !runtime_actions.is_empty() {
+        let cancel = crate::tasks::parent::dispatch::ChildRuntimeTaskCancel { children };
+        for action in &batch.runtime_actions {
+            if !crate::tasks::parent::dispatch::is_task_control_action(action) {
+                results.push(RuntimeActionResult::ToolResult(
+                    crate::tasks::parent::control_shared::create_task_control_error(
+                        action,
+                        format!("Unsupported task control \"{}\".", action.tool_name),
+                    ),
+                ));
+                continue;
+            }
+            let result = crate::tasks::parent::dispatch::execute_task_control_action(
+                ctx,
+                cursor,
+                Some(&cancel),
+                action,
+            )
+            .await?;
+            results.push(RuntimeActionResult::ToolResult(result));
+        }
+        // Anything the subagent tier still wants to do with these actions (nothing today; the
+        // default implementation is a no-op) runs after the controls settled.
         let (transition, dispatched) = children
             .dispatch_agent_coordination(
                 cursor.serialized_context(),
@@ -59,6 +85,7 @@ pub async fn dispatch_coordination(
                 owner: owner.clone(),
                 task: task.clone(),
                 event: batch.event.clone(),
+                agents: workflow_agents.clone(),
             },
         )
         .await

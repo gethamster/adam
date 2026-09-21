@@ -581,6 +581,83 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
+    fn emit_task_input_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        request: &'a adam_protocol::TaskInputRequestDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let Some(payload) = crate::event_proxy_step::task_input_request_payload(request) else {
+                return Ok(SessionStateTransition::default());
+            };
+            let container = deserialize_context(serialized_context.clone())
+                .await
+                .map_err(SessionError::from)?;
+            let session_id = context_session_id(serialized_context);
+            let writable = self.engine().writable(&session_id, None);
+            // The routes were committed by `recordTaskInputRequestStep`; emitting must not
+            // re-record them under the now-namespaced parent request ids.
+            crate::event_proxy_step::proxy_subagent_event(
+                container,
+                session_state,
+                writable,
+                &HookPayload::SubagentInputRequest(payload),
+                None,
+                Some(&request.task_id),
+                false,
+            )
+            .await
+            .map_err(SessionError::message)
+        })
+    }
+
+    fn apply_task_authorization_event<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        delivery: &'a adam_protocol::TaskAuthorizationEventDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let session = session_from_durable(session_state)?;
+            if !crate::tools::accept_event_step::accept_task_authorization_event(
+                delivery,
+                session.state.as_ref(),
+            ) {
+                return Ok(SessionStateTransition::default());
+            }
+            self.proxy_event(
+                serialized_context,
+                session_state,
+                HookPayload::SubagentAuthorizationEvent(delivery.hook_payload.clone()),
+            )
+            .await
+        })
+    }
+
+    fn cancel_task_owned_work<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        task_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            let container = deserialize_context(serialized_context.clone())
+                .await
+                .map_err(SessionError::from)?;
+            let session = session_from_durable(session_state)?;
+            cancel_agent_invocation_owner(
+                &container,
+                task_id,
+                session.state.as_ref(),
+                self.runtime_for(None),
+                self.http(),
+            )
+            .await
+            .map_err(SessionError::message)
+        })
+    }
+
     fn apply_workflow_agent_request<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
@@ -1199,7 +1276,26 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
     crate::adapter::register_subagent_adapter();
     crate::execute_workflow::register_subagent_tool_execute_workflow();
     crate::workflow_delegate::install_workflow_agent_delegate();
+    crate::workflow_delegate::install_background_agent_steerer();
+    set_installed_subagent_tier_config(runtime.config().clone());
     runtime
+}
+
+static INSTALLED_TIER_CONFIG: std::sync::RwLock<Option<SubagentTierConfig>> =
+    std::sync::RwLock::new(None);
+
+fn set_installed_subagent_tier_config(config: SubagentTierConfig) {
+    *INSTALLED_TIER_CONFIG
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(config);
+}
+
+/// The tier configuration installed at boot, for seams registered below this crate.
+pub fn installed_subagent_tier_config() -> Option<SubagentTierConfig> {
+    INSTALLED_TIER_CONFIG
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 /// Installs the child-session runtime on one context container

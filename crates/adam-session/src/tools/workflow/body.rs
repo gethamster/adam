@@ -93,6 +93,7 @@ pub async fn execute_workflow_body(
         },
         tool_name: input.tool_name.clone(),
         call_id: input.call_id.clone(),
+        agents: input.agents.clone(),
         authorization: authorization.clone(),
     });
     let body_input = input
@@ -190,6 +191,8 @@ struct WorkflowBodyContext {
     session: SessionInfo,
     tool_name: String,
     call_id: String,
+    /// The callable-agent snapshot the owner resolved at dispatch (`ctx.agents`).
+    agents: std::collections::BTreeMap<String, WorkflowAgentMetadata>,
     /// Requester authorization (`ctx.get_token` / `ctx.require_auth`), resolved through the
     /// owning session's stream rather than a live turn context.
     authorization: SharedWorkflowBodyAuthorization,
@@ -275,7 +278,7 @@ impl WorkflowToolContext for WorkflowBodyContext {
         })
     }
     fn agents(&self) -> std::collections::BTreeMap<String, WorkflowAgentMetadata> {
-        std::collections::BTreeMap::new()
+        self.agents.clone()
     }
     fn ask(
         &self,

@@ -352,6 +352,7 @@ pub async fn run_session_step(
                 settled: None,
             },
             fields: DurableStepResultFields {
+                workflow_agents: Default::default(),
                 background_task_context: None,
                 background_task_state: None,
                 background_tasks: None,
@@ -537,12 +538,17 @@ pub async fn run_session_step(
         session: aliased,
         ..step_result
     };
-    let durable = resolve_session_step_result(
+    let mut durable = resolve_session_step_result(
         &step_result,
         next_serialized_context,
         mode,
         &input.serialized_context,
     )?;
+    // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
+    // live step context when it dispatches the coordination batch. The owner dispatches after
+    // this step returns, so the snapshot rides out with the durable result.
+    durable.fields.workflow_agents =
+        crate::tools::workflow::agent_metadata::resolve_workflow_agent_metadata(&ctx.lock());
     if matches!(durable.action, DurableStepAction::Done { .. }) {
         sink.close().await?;
     }

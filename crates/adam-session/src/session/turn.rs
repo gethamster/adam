@@ -169,7 +169,13 @@ impl SessionExecution {
                 DurableStepAction::Park { pending, settled } => {
                     if let Some(pending_call_ids) = pending_call_ids {
                         let runtime_results = self
-                            .dispatch_and_wait(turn, cursor, queue, &pending_call_ids)
+                            .dispatch_and_wait(
+                                turn,
+                                cursor,
+                                queue,
+                                &pending_call_ids,
+                                &result.fields.workflow_agents,
+                            )
                             .await?;
                         let Some(runtime_results) = runtime_results else {
                             return self.finish_cancelled_turn(cursor).await;
@@ -257,47 +263,9 @@ impl SessionExecution {
         &self,
         tasks: &[adam_harness::types::StartedBackgroundTask],
     ) -> SessionResult<()> {
-        const ATTEMPTS: u32 = 20;
-        for task in tasks {
-            let mut attempt = 0u32;
-            loop {
-                let payload = serde_json::json!({
-                    "token": task.task_inbox_token,
-                    "taskId": task.task_id,
-                    "attempt": attempt,
-                });
-                let delivered = self
-                    .ctx
-                    .step(
-                        "acknowledgeDelegatedTask",
-                        payload,
-                        |step, input| async move {
-                            let token = input["token"].as_str().unwrap_or_default().to_string();
-                            let command = serde_json::json!({
-                                "kind": "task-command",
-                                "command": { "kind": "ready" },
-                            });
-                            Ok(adam_protocol::JsonValue::Bool(
-                                step.engine().resume_hook(&token, command).await.is_ok(),
-                            ))
-                        },
-                    )
-                    .await?;
-                if delivered.as_bool() == Some(true) {
-                    break;
-                }
-                attempt += 1;
-                if attempt >= ATTEMPTS {
-                    return Err(SessionError::message(format!(
-                        "Task run \"{}\" did not accept its readiness command.",
-                        task.task_id
-                    )));
-                }
-                // The run creates its inbox hook as its first act; give it a moment.
-                self.ctx.sleep(chrono::Duration::milliseconds(250)).await?;
-            }
-        }
-        Ok(())
+        crate::tasks::parent::delegate::acknowledge_delegated_tasks_step(&self.ctx, tasks)
+            .await
+            .map_err(|error| SessionError::message(error.to_string()))
     }
 
     /// Handles one workflow-tool-run message addressed to this session.
@@ -330,6 +298,10 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
         pending_call_ids: &[String],
+        workflow_agents: &std::collections::BTreeMap<
+            String,
+            adam_definitions::tool::WorkflowAgentMetadata,
+        >,
     ) -> SessionResult<Option<RuntimeActionResultStepInput>> {
         let owner = WorkflowToolRunOwner {
             inbox: session_inbox_hook_token(&session_command_hook_token(&self.session_id)),
@@ -340,6 +312,7 @@ impl SessionExecution {
             self.children.as_ref(),
             &owner,
             &self.deps,
+            workflow_agents,
         )
         .await?;
         let mut results = dispatched;

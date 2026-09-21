@@ -323,6 +323,38 @@ pub async fn route_task_envelope(
 
     for payload in &delivery.payloads {
         let Some(task) = &payload.task else { continue };
+        // Task-owned HITL: record the proxy routes, then display the question on this session's
+        // own stream (`recordTaskInputRequestStep` + `emitRecordedTaskInputRequestStep`).
+        for request in task.input_requests.iter().flatten() {
+            if settling.contains(&request.task_id) {
+                continue;
+            }
+            let recorded = crate::tasks::parent::hitl_proxy_steps::record_task_input_request(
+                request,
+                cursor.session_state(),
+            )?;
+            let crate::tasks::parent::hitl_proxy_steps::RecordedTaskInputRequest::Accepted {
+                request,
+                session_state,
+            } = recorded
+            else {
+                continue;
+            };
+            cursor
+                .apply(&crate::child_session_runtime::SessionStateTransition {
+                    serialized_context: None,
+                    session_state: Some(session_state),
+                })
+                .await?;
+            let transition = children
+                .emit_task_input_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    &request,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+        }
         for request in task.agent_requests.iter().flatten() {
             if matches!(
                 request.request,
@@ -351,8 +383,27 @@ pub async fn route_task_envelope(
                 .await?;
             cursor.apply(&transition).await?;
         }
-        for view in task.views.iter().flatten() {
-            record_terminal_task_view(cursor, children, view.clone()).await?;
+        // Authorization is display-only: the callback completes against the child, so the
+        // parent re-emits the event without recording a proxy input request.
+        for event in task.authorization_events.iter().flatten() {
+            if is_authorization_required(&event.hook_payload) && settling.contains(&event.task_id) {
+                continue;
+            }
+            let transition = children
+                .apply_task_authorization_event(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    event,
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+        }
+        let views: Vec<adam_protocol::TaskView> = task.views.iter().flatten().cloned().collect();
+        if !views.is_empty() {
+            crate::tasks::parent::hitl_proxy_steps::record_terminal_task_views(
+                cursor, children, &views,
+            )
+            .await?;
         }
     }
 
@@ -374,6 +425,16 @@ pub async fn route_task_envelope(
         payloads,
         ..delivery
     })
+}
+
+/// Whether one proxied authorization event is a still-open sign-in prompt.
+fn is_authorization_required(
+    payload: &adam_protocol::SubagentAuthorizationEventHookPayload,
+) -> bool {
+    matches!(
+        payload.event,
+        adam_protocol::SubagentAuthorizationEvent::AuthorizationRequired(_)
+    )
 }
 
 async fn handle_workflow_tool_run_request(

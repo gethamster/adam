@@ -18,8 +18,7 @@ fn register_measured_mock_model() {
     let model = MockModel::respond_async(|request| {
         Box::pin(async move {
             let compaction_checkpoint = request.messages.iter().any(|message| {
-                message.role == "system"
-                    && message.text.contains("CONTEXT CHECKPOINT COMPACTION")
+                message.role == "system" && message.text.contains("CONTEXT CHECKPOINT COMPACTION")
             });
             if compaction_checkpoint {
                 return Ok(MockModelResponse::from(

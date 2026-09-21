@@ -13,34 +13,14 @@ use adam_session::session_inbox::resume::{SessionAddress, resume_session_inbox};
 use adam_workflow::Engine;
 use http::StatusCode;
 
+pub use adam_session::task_input_capability::{
+    create_task_input_capability_token, read_task_input_target_token,
+};
+
+#[cfg(test)]
 const OPERATION_TOKEN_PREFIX: &str = "eve:eve:op:";
+#[cfg(test)]
 const TASK_INPUT_TOKEN_PREFIX: &str = "eve:task-input:";
-
-fn is_token_digest(value: &str) -> bool {
-    value.len() == 32
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-fn read_token_digest<'a>(token: &'a str, prefix: &str) -> Option<&'a str> {
-    let digest = token.strip_prefix(prefix)?;
-    is_token_digest(digest).then_some(digest)
-}
-
-/// Narrows one private create-once session token to task-input delivery only.
-pub fn create_task_input_capability_token(operation_token: &str) -> Result<String, String> {
-    let Some(digest) = read_token_digest(operation_token, OPERATION_TOKEN_PREFIX) else {
-        return Err("Remote task input requires an eve create-once session capability.".into());
-    };
-    Ok(format!("{TASK_INPUT_TOKEN_PREFIX}{digest}"))
-}
-
-/// Resolves a task-input capability to the create-once session hook it may address.
-pub fn read_task_input_target_token(capability_token: &str) -> Option<String> {
-    read_token_digest(capability_token, TASK_INPUT_TOKEN_PREFIX)
-        .map(|digest| format!("{OPERATION_TOKEN_PREFIX}{digest}"))
-}
 
 /// Parses the `inputResponses` array of a task-input body, rejecting any malformed entry.
 pub fn read_input_responses(body: &JsonValue) -> Option<Vec<InputResponse>> {

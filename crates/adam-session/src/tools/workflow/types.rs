@@ -1,5 +1,8 @@
 //! The durable input of one workflow tool run (`execution/tools/workflow/types.ts`).
 
+use std::collections::BTreeMap;
+
+use adam_definitions::tool::WorkflowAgentMetadata;
 use adam_protocol::{
     JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn, TaskView,
     WorkflowToolExecution, WorkflowToolRunOwner,
@@ -21,6 +24,11 @@ pub struct WorkflowToolRunSession {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowToolRunInput {
+    /// Callable agent metadata snapshotted at dispatch (`resolveWorkflowAgentMetadata`), which
+    /// the body reads back as `ctx.agents()`. The body runs in its own durable run and cannot
+    /// reach the compiled bundle, so the owner resolves this before starting the run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, WorkflowAgentMetadata>,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execute_input: Option<JsonValue>,

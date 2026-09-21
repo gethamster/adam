@@ -26,6 +26,7 @@ pub fn resolve_session_step_result(
         return Ok(DurableStepResult {
             action: DurableStepAction::Steered,
             fields: DurableStepResultFields {
+                workflow_agents: Default::default(),
                 background_task_context: None,
                 background_task_state: None,
                 background_tasks: None,
@@ -69,6 +70,7 @@ pub fn resolve_session_step_result(
                     usage_delta: Some(delta),
                 },
                 fields: DurableStepResultFields {
+                    workflow_agents: Default::default(),
                     background_task_context,
                     background_task_state,
                     background_tasks,
@@ -96,6 +98,7 @@ pub fn resolve_session_step_result(
                             }),
                         },
                         fields: DurableStepResultFields {
+                            workflow_agents: Default::default(),
                             background_task_context,
                             background_task_state,
                             background_tasks,
@@ -110,6 +113,7 @@ pub fn resolve_session_step_result(
                         settled: None,
                     },
                     fields: DurableStepResultFields {
+                        workflow_agents: Default::default(),
                         background_task_context,
                         background_task_state,
                         background_tasks,
@@ -122,6 +126,7 @@ pub fn resolve_session_step_result(
         StepNext::Continue => Ok(DurableStepResult {
             action: DurableStepAction::Continue,
             fields: DurableStepResultFields {
+                workflow_agents: Default::default(),
                 background_task_context,
                 background_task_state,
                 background_tasks,
