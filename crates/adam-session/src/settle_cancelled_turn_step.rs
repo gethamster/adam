@@ -6,19 +6,26 @@
 
 use std::sync::Arc;
 
+use std::collections::HashSet;
+
 use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
 use adam_harness::cancelled_turn_emission::emit_cancelled_turn;
 use adam_harness::coordination::{
     clear_pending_coordination_batch, get_pending_coordination_batch,
 };
 use adam_harness::emission_state::{is_harness_between_turns, set_harness_emission_state};
+use adam_harness::handles::transitions::{
+    abandon_agent_invocation_owners, abandon_running_agent_turns,
+};
 use adam_harness::input_requests::clear_pending_session_limit_prompt;
 use adam_harness::proxy_input_requests::{
     clear_all_proxy_input_requests, has_proxy_input_requests,
 };
 use adam_harness::turn_tag_state::{get_turn_usage_state, to_usage};
 use adam_protocol::{JsonObject, TokenUsage};
-use adam_tasks::workflow_tool_runs::remove_blocking_workflow_tool_runs;
+use adam_tasks::workflow_tool_runs::{
+    get_blocking_workflow_tool_runs, remove_blocking_workflow_tool_runs,
+};
 use adam_workflow::RunWritable;
 
 use crate::child_session_runtime::SessionStateTransition;
@@ -95,7 +102,24 @@ pub async fn settle_cancelled_turn(
     let owning_turn_id = get_pending_coordination_batch(session.state.as_ref())
         .map(|batch| batch.event.turn_id)
         .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    // Descendant cancellation already ran and the cancelled turn's inbox is gone, so a child
+    // settlement can never reach this store again: this is the last write that can park
+    // turn-owned `running` and workflow-owned `claimed` handles. Without these two calls a
+    // cancelled child's handle is stuck reporting `availability="busy"`/`taskStatus="working"`
+    // forever, so both the `[Agents]` listing and a later `ctx.agent()` resume of the same
+    // agentId see it as still busy instead of `(cancelled)`.
+    let workflow_tool_runs =
+        get_blocking_workflow_tool_runs(session.state.as_ref(), Some(&owning_turn_id))
+            .map_err(|error| SessionError::message(error.to_string()))?;
+    let workflow_tool_run_owner_ids: HashSet<String> = workflow_tool_runs
+        .iter()
+        .map(|run| run.address.run_id.clone())
+        .collect();
+    session = abandon_agent_invocation_owners(&session, &workflow_tool_run_owner_ids)
+        .map_err(|error| SessionError::message(error.to_string()))?;
     session.output_schema = None;
+    session = abandon_running_agent_turns(&session)
+        .map_err(|error| SessionError::message(error.to_string()))?;
     session = clear_pending_coordination_batch(&session);
     session = clear_all_proxy_input_requests(&session);
     session = clear_pending_session_limit_prompt(&session);

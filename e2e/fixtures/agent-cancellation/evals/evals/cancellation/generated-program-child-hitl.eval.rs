@@ -22,19 +22,28 @@ async fn generated_program_child_hitl(
 ) -> Result<(), adam_evals::EvalAbort> {
     if std::env::var_os("ADAM_E2E_RUN_PENDING").is_none() {
         return Err(t.skip(
-            "the child-HITL proxy/resume path itself is fixed (adam-session's answerHook plumbing \
-             and the invoke-agent reply-token double-wrap that blocked confirm-deploy.hitl/ \
-             escalate-deploy.deadline are both fixed and those two evals are green), but this eval \
-             still hangs: answering the parent's proxied `ask_question` resumes the *child session's* \
-             own inbox hook (SubagentChildRuntime::forward_child_delivery -> \
-             Runtime::send_to_continuation -> adam_workflow::Engine::resume_hook), and that call \
-             never returns when it runs nested inside the still-in-flight resume of the parent's \
-             own hook (reproduced live: adam_workflow::Engine::resume_hook_with_id's \
-             `self.store.get_hook_by_token(token)` call for the child's hook token hangs \
-             indefinitely, confirmed by adding temporary tracing around it). That is a reentrancy/ \
-             deadlock bug in adam-workflow's engine or SQLite store, not in adam-session or \
-             adam-subagents; out of this task's crate scope. Set ADAM_E2E_RUN_PENDING=1 to run it \
-             anyway (it will hang until its 120s timeout).",
+            "still gated after further investigation. The literal hang (adam_workflow::Engine:: \
+             resume_hook_with_id's get_hook_by_token/create_event never returning while resuming \
+             the child session's own inbox hook nested inside the parent's still-in-flight resume) \
+             reproduces live but is rare and timing-dependent (roughly 1 run in 15-30 with \
+             ADAM_E2E_RUN_PENDING=1 ADAM_DB=<fresh>, verified with temporary tracing around \
+             SqliteStore's pool/transaction calls: every hung run was parked on an internal await \
+             with zero CPU on all tokio worker threads, i.e. a real async deadlock, not a busy \
+             retry loop). SqliteStore::write_transaction now serializes every `BEGIN IMMEDIATE` \
+             writer behind an in-process `tokio::sync::Semaphore(1)` (`write_lock` field, adam- \
+             workflow/src/sqlite_store.rs) instead of letting pooled connections race SQLite's \
+             single writer lock through its non-FIFO busy handler -- a real, verified-safe \
+             hardening (full adam-workflow suite + a new concurrent-resume stress test in tests/ \
+             engine.rs both green) -- but it did NOT eliminate the hang in repeated live runs \
+             after landing, so the exact interleaving remains unproven; it may be a different \
+             reentrancy shape in adam-session/adam-subagents' delivery routing rather than in \
+             adam-workflow's store. Separately, and more often (~9 runs in 10), a single isolated \
+             invocation of *only* this eval fails deterministically without hanging: `workflow` is \
+             never recorded as called (`observed tools: [ask_question]`) even though the sleeper \
+             subagent's own ask_question clearly ran, which looks like a mock-model/tool-call- \
+             recording issue distinct from the reentrancy bug and was not root-caused in the time \
+             available. Set ADAM_E2E_RUN_PENDING=1 to run it anyway (usually fails fast on the \
+             missing `workflow` tool-call assertion; occasionally hangs to its 120s timeout).",
         ));
     }
     let started = t

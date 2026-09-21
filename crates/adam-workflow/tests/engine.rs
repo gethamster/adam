@@ -1625,3 +1625,96 @@ async fn two_workers_share_one_store_without_double_executing_a_run() {
         }
     }
 }
+
+/// A resume "nested" inside another still-in-flight resume must not deadlock: eve's workflow
+/// runtime lets a hook resume enqueue another resume, and adam's `Engine::resume_hook_with_id`
+/// must tolerate the same shape — a child session's own inbox hook being resumed while a parent's
+/// hook resume for a *different* run is still in flight (`agent-cancellation/generated-program-
+/// child-hitl` hits this: answering the parent's proxied `ask_question` resumes the child
+/// session's inbox hook while the parent's own resume of its proxy hook has not returned yet).
+///
+/// This drives many runs' hooks through concurrent, overlapping `resume_hook` calls on one
+/// engine/store and asserts every resume completes well inside a bound that a genuine deadlock
+/// would blow through. Honesty check on this test: it passes both with and without
+/// `SqliteStore::write_lock` (added alongside this test) in the plain 24-run shape below —
+/// `SqliteStore`'s per-connection `BEGIN IMMEDIATE` racing only misbehaves under a load/timing
+/// window this test does not reliably reproduce (the real eval hang it models reproduced live in
+/// roughly 1 of every 15-30 runs, even after the `write_lock` change). It is kept as a real
+/// concurrency regression guard for `resume_hook`, not as a proven deadlock reproduction.
+#[tokio::test]
+async fn concurrent_hook_resumes_across_many_runs_do_not_deadlock() {
+    const RUN_COUNT: usize = 24;
+
+    for fixture in fixtures().await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "nested-resume"), move |ctx, input| {
+            Box::pin(async move {
+                let token = input
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+                    .to_string();
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(token),
+                    ..Default::default()
+                });
+                let payload = hook.next().await?;
+                Ok(payload)
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+
+        let mut run_ids = Vec::with_capacity(RUN_COUNT);
+        for i in 0..RUN_COUNT {
+            let token = format!("nested-resume-token-{i}");
+            let run = engine
+                .start(
+                    &workflow_id("adam", "nested-resume"),
+                    json!({ "token": token }),
+                    StartOptions::default(),
+                )
+                .await
+                .unwrap();
+            // Park each run on its hook before racing the resumes below.
+            engine.execute_once(run.run_id()).await.unwrap();
+            run_ids.push((run.run_id().to_string(), token));
+        }
+
+        // Fire every resume concurrently: this is the "nested" shape — a resume for run N can
+        // still be in flight (its `create_event` not yet committed) when a resume for run M
+        // starts, exactly as answering a parent's proxied HITL request resumes the child
+        // session's own hook while the parent's own resume of its proxy hook is still pending.
+        let resumes = run_ids.iter().map(|(_, token)| {
+            let engine = engine.clone();
+            let token = token.clone();
+            tokio::spawn(async move { engine.resume_hook(&token, json!("answer")).await })
+        });
+
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(30), futures::future::join_all(resumes)).await;
+        let results = outcome.unwrap_or_else(|_| {
+            panic!(
+                "{}: {RUN_COUNT} concurrent hook resumes did not all complete within 30s (deadlock)",
+                fixture.name
+            )
+        });
+        for (i, result) in results.into_iter().enumerate() {
+            result
+                .unwrap_or_else(|e| panic!("{}: resume task {i} panicked: {e}", fixture.name))
+                .unwrap_or_else(|e| panic!("{}: resume {i} failed: {e}", fixture.name));
+        }
+
+        // Every run must actually have progressed past its hook.
+        for (run_id, _) in &run_ids {
+            engine.execute_once(run_id).await.unwrap();
+            let run = fixture.store.get_run(run_id).await.unwrap();
+            assert_eq!(
+                run.status,
+                RunStatus::Completed,
+                "{} {run_id}: {:?}",
+                fixture.name,
+                run.error
+            );
+        }
+    }
+}

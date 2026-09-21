@@ -13,7 +13,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
 };
 use sqlx::{Row, SqlitePool};
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 
 use crate::clock::{SharedClock, SystemClock};
 use crate::error::{StructuredError, WorldError};
@@ -106,6 +106,23 @@ pub struct SqliteStore {
     notices: broadcast::Sender<StoreNotice>,
     clock: SharedClock,
     retention_ttl: chrono::Duration,
+    /// Serializes every `BEGIN IMMEDIATE` writer in-process instead of letting up to
+    /// `max_connections` pooled connections race SQLite's single OS-level write lock.
+    ///
+    /// SQLite allows only one writer at a time; racing several pooled connections for
+    /// `BEGIN IMMEDIATE` leaves the loser's wait arbitrated by SQLite's busy handler, which is
+    /// not FIFO. Under the nested-resume shape a hook resume (`resume_hook_with_id`) can trigger
+    /// — answering a proxied child's HITL request appends an event to the child's run, which
+    /// notifies the worker, which concurrently drives *another* run's own append — a losing
+    /// writer can keep losing the busy-handler race to newer arrivals indefinitely, which looks
+    /// exactly like a hang from the outside even though every individual `busy_timeout` wait is
+    /// bounded. A single async permit (tokio's semaphore is FIFO) makes every writer queue in
+    /// arrival order and always win the SQLite write lock on its first attempt once it holds the
+    /// permit, so `busy_timeout`/SQLITE_BUSY never has anything left to arbitrate. This does not
+    /// apply to `PostgresStore`: Postgres uses row-level MVCC locking (no single global writer)
+    /// and its own deadlock detector aborts a genuine lock cycle instead of hanging, so it has no
+    /// equivalent hazard.
+    write_lock: Arc<Semaphore>,
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -232,6 +249,7 @@ impl SqliteStore {
             notices,
             clock: Arc::new(SystemClock),
             retention_ttl: DEFAULT_RETENTION_TTL,
+            write_lock: Arc::new(Semaphore::new(1)),
         })
     }
 
@@ -261,11 +279,30 @@ impl SqliteStore {
     /// failing. Without this, a durable step that starts a child run (the session tier's
     /// `startSessionTimeout`) races the parent run's own journal append and dies with
     /// "database is locked".
-    async fn write_transaction(&self) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>, WorldError> {
-        self.pool
+    async fn write_transaction(
+        &self,
+    ) -> Result<
+        (
+            sqlx::Transaction<'_, sqlx::Sqlite>,
+            tokio::sync::OwnedSemaphorePermit,
+        ),
+        WorldError,
+    > {
+        // Held for the whole transaction (released when the returned permit drops, after the
+        // caller commits or rolls back) so no second writer ever races us for SQLite's write
+        // lock — see the `write_lock` field doc for why that race is the reentrancy hazard.
+        let permit = self
+            .write_lock
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("write_lock semaphore is never closed");
+        let tx = self
+            .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(storage)
+            .map_err(storage)?;
+        Ok((tx, permit))
     }
 
     fn notify(&self, notice: StoreNotice) {
@@ -376,7 +413,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             let now = self.clock.now();
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             sqlx::query("SELECT 1")
                 .execute(&mut *tx)
                 .await
@@ -679,7 +716,7 @@ impl WorldStore for SqliteStore {
         allow_reserved: bool,
     ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
         Box::pin(async move {
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             let mut run = Self::load_run(&mut *tx, run_id).await?;
             let mut merged = run.attributes.clone();
             apply_attribute_changes(&mut merged, &changes);
@@ -781,7 +818,7 @@ impl WorldStore for SqliteStore {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             if let Ok(run) = Self::load_run(&mut *tx, run_id).await
                 && run.expired_at.is_some()
             {
@@ -955,7 +992,7 @@ impl WorldStore for SqliteStore {
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
         Box::pin(async move {
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             let now_text = ts(now);
             let rows = sqlx::query(
                 "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
@@ -1002,7 +1039,7 @@ impl WorldStore for SqliteStore {
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
         Box::pin(async move {
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             let run = Self::load_run(&mut *tx, run_id).await?;
             if run.is_terminal() || run.expired_at.is_some() {
                 return Ok(None);
@@ -1067,7 +1104,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
             let now = self.clock.now();
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             let Ok(run) = Self::load_run(&mut *tx, run_id).await else {
                 return Ok(());
             };
@@ -1140,7 +1177,7 @@ impl WorldStore for SqliteStore {
         now: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
-            let mut tx = self.write_transaction().await?;
+            let (mut tx, _write_permit) = self.write_transaction().await?;
             sqlx::query(
                 "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
             )
