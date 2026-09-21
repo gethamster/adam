@@ -31,7 +31,9 @@ pub struct SpawnTargetOptions {
     pub cargo_args: Vec<String>,
     /// An already-built binary to start instead of building one.
     pub binary: Option<PathBuf>,
-    /// The subcommand and flags to start the server with. Defaults to `["serve"]`.
+    /// The subcommand and flags to start the server with. Defaults to `["serve", "--dev"]`:
+    /// eve's runner boots a *development* server (`createDevelopmentServer`), so the local-dev
+    /// auth walk of the framework `channels/eve` route applies exactly as it does under `adam dev`.
     pub serve_args: Vec<String>,
     /// Host to bind. Defaults to `127.0.0.1`.
     pub host: String,
@@ -52,7 +54,7 @@ impl SpawnTargetOptions {
             cargo_package: None,
             cargo_args: Vec::new(),
             binary: None,
-            serve_args: vec!["serve".to_string()],
+            serve_args: vec!["serve".to_string(), "--dev".to_string()],
             host: "127.0.0.1".to_string(),
             port: 0,
             env: Vec::new(),
