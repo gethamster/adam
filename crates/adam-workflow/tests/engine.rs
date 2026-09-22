@@ -505,10 +505,13 @@ async fn sleeps_durably_and_resumes_after_the_deadline() {
         let registry = WorkflowRegistry::new();
         registry.register_fn(workflow_id("adam", "sleeper"), |ctx, _input| {
             Box::pin(async move {
+                // The fixtures run on the system clock and the test asserts the wait is *not*
+                // due right after parking, so the sleep must outlast a slow (CI Postgres)
+                // park + list_waits round trip; 120ms did not.
                 let before = ctx.now();
-                ctx.sleep(chrono::Duration::milliseconds(120)).await?;
+                ctx.sleep(chrono::Duration::milliseconds(1_000)).await?;
                 let after = ctx.now();
-                Ok(json!({"advanced": after >= before + chrono::Duration::milliseconds(120)}))
+                Ok(json!({"advanced": after >= before + chrono::Duration::milliseconds(1_000)}))
             })
         });
         let engine = engine(fixture.store.clone(), registry);
