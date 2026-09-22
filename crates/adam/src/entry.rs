@@ -20,8 +20,25 @@ pub fn main(manifest: &'static LinkedManifest) {
     }
 }
 
+/// The agent binary's usage text, printed by `--help`/`-h`/`help` (stdout, exit 0) and when no
+/// subcommand is given (stderr, exit 2).
+pub const USAGE: &str =
+    "usage: <agent> serve [--dev] [--port N] [--host HOST] [--bind HOST:PORT] [--app-root DIR]
+       <agent> adam-worker [--app-root DIR]
+       <agent> adam-compile [START_PATH]
+       <agent> adam-info
+       <agent> adam-invoke MESSAGE";
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--help" || arg == "-h")
+}
+
 /// Runs one invocation and returns the exit code.
 pub fn run(manifest: &'static LinkedManifest, args: &[String]) -> i32 {
+    if matches!(args.first().map(String::as_str), Some("help")) || wants_help(args) {
+        println!("{USAGE}");
+        return 0;
+    }
     match args.first().map(String::as_str) {
         Some("adam-compile") => {
             let start_path = args.get(1).cloned().unwrap_or_else(|| {
@@ -100,9 +117,7 @@ pub fn run(manifest: &'static LinkedManifest, args: &[String]) -> i32 {
             2
         }
         None => {
-            eprintln!(
-                "usage: <agent> serve [--dev] [--port N] [--bind HOST:PORT] [--app-root DIR]\n       <agent> adam-compile [START_PATH] | adam-worker | adam-info | adam-invoke MESSAGE"
-            );
+            eprintln!("{USAGE}");
             2
         }
     }
