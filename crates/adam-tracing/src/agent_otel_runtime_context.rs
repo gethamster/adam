@@ -345,3 +345,190 @@ mod tests {
         assert!(runtime_context_attributes(None).is_empty());
     }
 }
+
+/// 1:1 ports of eve's `tracing/agent-otel-runtime-context.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::agent_trace_state::AgentTurnChannelDeliveryTraceState;
+    use adam_instrumentation::lifecycle::InstrumentationParentLineage;
+    use adam_protocol::ChannelAudience;
+    use adam_protocol::instrumentation::InstrumentationDecision;
+    use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+
+    fn context() -> SpanContext {
+        SpanContext::new(
+            TraceId::from_hex(&"2".repeat(32)).unwrap(),
+            SpanId::from_hex(&"1".repeat(16)).unwrap(),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::default(),
+        )
+    }
+
+    fn turn() -> AgentTurnTraceState {
+        AgentTurnTraceState {
+            caller: None,
+            channel_delivery: None,
+            context: context(),
+            current_principal: None,
+            initiator_principal: None,
+            parent_lineage: None,
+            model_usage: None,
+            root_session_id: "root-session".into(),
+            sequence: 0,
+            start_time_ms: 1.0,
+            subagent_name: None,
+            terminal: None,
+        }
+    }
+
+    fn session() -> AgentSessionTraceState {
+        AgentSessionTraceState {
+            channel_audience: Some(ChannelAudience::Public),
+            agent_name: Some("general".into()),
+            channel_kind: Some("slack".into()),
+            channel_type: None,
+            context: context(),
+            decision: Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: true,
+            }),
+            parent_lineage: None,
+            root_session_id: "root-session".into(),
+            schedule_id: None,
+            title: Some("Call the general agent".into()),
+        }
+    }
+
+    fn lineage() -> InstrumentationParentLineage {
+        InstrumentationParentLineage {
+            call_id: "call-1".into(),
+            session_id: "parent-session".into(),
+            subagent_name: Some("general".into()),
+            turn_id: "turn_0".into(),
+        }
+    }
+
+    fn attributes(
+        session: &AgentSessionTraceState,
+        session_id: &str,
+        turn: &AgentTurnTraceState,
+        turn_id: &str,
+    ) -> BTreeMap<String, SpanAttributeValue> {
+        agent_activation_attributes(AgentActivationAttributesInput {
+            agent_name: Some("general"),
+            framework_version: "test",
+            session: Some(session),
+            session_id,
+            turn_id,
+            turn,
+        })
+    }
+
+    fn assert_attr(
+        attributes: &BTreeMap<String, SpanAttributeValue>,
+        key: &str,
+        expected: SpanAttributeValue,
+    ) {
+        assert_eq!(attributes.get(key), Some(&expected), "{key}");
+    }
+
+    fn s(value: &str) -> SpanAttributeValue {
+        SpanAttributeValue::String(value.into())
+    }
+
+    #[test]
+    fn emits_root_session_inventory_and_trace_policy_metadata() {
+        let attributes = attributes(&session(), "root-session", &turn(), "turn_0");
+        assert_attr(&attributes, "agent.channel.audience", s("public"));
+        assert_attr(&attributes, "agent.channel.kind", s("slack"));
+        assert_attr(&attributes, "agent.run.type", s("session"));
+        assert_attr(&attributes, "agent.session.origin", s("channel"));
+        assert_attr(
+            &attributes,
+            "agent.session.title",
+            s("Call the general agent"),
+        );
+        assert_attr(
+            &attributes,
+            "agent.trace.content.input",
+            SpanAttributeValue::Bool(true),
+        );
+        assert_attr(
+            &attributes,
+            "agent.trace.content.output",
+            SpanAttributeValue::Bool(true),
+        );
+    }
+
+    #[test]
+    fn keeps_root_only_provenance_and_title_off_delegated_activations() {
+        let session = AgentSessionTraceState {
+            channel_audience: Some(ChannelAudience::Private),
+            decision: Some(InstrumentationDecision::Record {
+                record_inputs: false,
+                record_outputs: true,
+            }),
+            schedule_id: Some("daily-report".into()),
+            ..session()
+        };
+        let turn = AgentTurnTraceState {
+            parent_lineage: Some(lineage()),
+            ..turn()
+        };
+        let attributes = attributes(&session, "child-session", &turn, "turn_0");
+        assert_attr(&attributes, "agent.channel.audience", s("private"));
+        assert_attr(&attributes, "agent.run.type", s("subagent"));
+        assert_attr(
+            &attributes,
+            "agent.trace.content.input",
+            SpanAttributeValue::Bool(false),
+        );
+        assert_attr(
+            &attributes,
+            "agent.trace.content.output",
+            SpanAttributeValue::Bool(true),
+        );
+        for key in [
+            "agent.channel.kind",
+            "agent.schedule.id",
+            "agent.session.origin",
+            "agent.session.title",
+        ] {
+            assert_eq!(attributes.get(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn normalizes_a_raw_channel_type_when_the_normalized_kind_is_absent() {
+        let session = AgentSessionTraceState {
+            channel_kind: None,
+            channel_type: Some("slack".into()),
+            ..session()
+        };
+        let attributes = attributes(&session, "root-session", &turn(), "turn_0");
+        assert_attr(&attributes, "agent.channel.kind", s("unknown"));
+    }
+
+    #[test]
+    fn keeps_actual_channel_delivery_metadata_on_delegated_activations() {
+        let turn = AgentTurnTraceState {
+            channel_delivery: Some(AgentTurnChannelDeliveryTraceState {
+                channel_kind: "channel:slack".into(),
+                channel_name: "slack".into(),
+                delivery_id: "delivery-1".into(),
+                input_attribute: None,
+                request_id: None,
+                request_trace_context: None,
+            }),
+            parent_lineage: Some(lineage()),
+            ..turn()
+        };
+        let attributes = attributes(&session(), "child-session", &turn, "turn_1");
+        assert_attr(&attributes, "agent.channel.delivery.id", s("delivery-1"));
+        assert_attr(&attributes, "agent.channel.kind", s("channel:slack"));
+        assert_attr(&attributes, "agent.channel.name", s("slack"));
+        assert_attr(&attributes, "agent.run.type", s("subagent"));
+    }
+}
