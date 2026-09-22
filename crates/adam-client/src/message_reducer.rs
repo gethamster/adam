@@ -895,3 +895,7 @@ mod tests {
         assert!(data.messages[0].metadata.optimistic);
     }
 }
+
+#[cfg(test)]
+#[path = "message_reducer_eve_ports.rs"]
+mod eve_ports;
