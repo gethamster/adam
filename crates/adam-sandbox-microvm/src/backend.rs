@@ -103,8 +103,40 @@ impl MicrovmBackend {
             .join(sanitize(session_key))
     }
 
+    /// The directory a template snapshot is stored under. Besides adam's template build version,
+    /// the key covers everything a snapshot restore depends on: the kernel, the base rootfs (path
+    /// and on-disk identity, since it is rebuilt in place), boot args, and the machine shape.
     fn template_dir(&self, template_key: &str) -> PathBuf {
-        self.config.templates_dir.join(sanitize(template_key))
+        let config = &self.config;
+        let rootfs_identity = std::fs::metadata(&config.rootfs_path)
+            .ok()
+            .map(|metadata| {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or_default();
+                format!("{}:{modified}", metadata.len())
+            })
+            .unwrap_or_default();
+        let base = format!(
+            "{}|{}|{rootfs_identity}|{}|{}|{}",
+            config.kernel_image_path.display(),
+            config.rootfs_path.display(),
+            config.boot_args,
+            config.vcpu_count,
+            config.mem_size_mib,
+        );
+        config
+            .templates_dir
+            .join(sanitize(&adam_sandbox::template_build_key(
+                adam_sandbox::TemplateBuildKeyInput {
+                    template_key,
+                    backend_name: BACKEND_NAME,
+                    base: Some(&base),
+                },
+            )))
     }
 }
 

@@ -28,7 +28,7 @@ use crate::session::turn::SessionExecution;
 use crate::session::turn_step::TurnStepDependencies;
 use crate::session::turn_step_types::{TurnOutcome, TurnStepControl, TurnStepPayload};
 use crate::session_inbox::SessionInbox;
-use crate::settle_cancelled_turn_step::settle_cancelled_turn;
+use crate::settle_cancelled_turn_step::settle_cancelled_turn_step;
 
 /// One prepared owner, ready to run its session.
 pub struct SessionBoot {
@@ -231,7 +231,7 @@ async fn run_loop_body(
             return Ok(SessionTerminalOutcome::Done(action));
         }
         if action.is_cancelled() {
-            let settled = settle_cancelled_turn_and_apply(boot, cursor).await?;
+            let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
             let caller = progress.caller.take();
             execution
                 .children
@@ -319,7 +319,7 @@ async fn run_loop_body(
                     .children
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
-                settle_cancelled_turn_and_apply(boot, cursor).await?;
+                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
                 // Re-enter with `settled` cleared: the parked answer was already delivered to its
                 // caller before this wait.
                 action = TurnOutcome::Park {
@@ -467,49 +467,17 @@ async fn run_turn(
 }
 
 async fn settle_cancelled_turn_and_apply(
+    ctx: &WorkflowCtx,
     boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
 ) -> SessionResult<Option<adam_protocol::TokenUsage>> {
-    // `settleCancelledTurnStep`: the settlement writes the session stream, so it runs as a step
-    // rather than in the body (see `crate::child_session_steps` for why the body never awaits
-    // store I/O).
-    let writable = boot.session_writable.clone();
-    let recorded = cursor
-        .workflow_ctx()
-        .step(
-            "settleCancelledTurn",
-            serde_json::json!({
-                "serializedContext": cursor.serialized_context(),
-                "sessionState": cursor.session_state(),
-            }),
-            move |_step, input| {
-                let writable = writable.clone();
-                async move {
-                    let fatal = |error: String| adam_workflow::StepError::fatal(error);
-                    let serialized_context: adam_protocol::JsonObject =
-                        serde_json::from_value(input["serializedContext"].clone())
-                            .map_err(|error| fatal(error.to_string()))?;
-                    let session_state: DurableSessionState =
-                        serde_json::from_value(input["sessionState"].clone())
-                            .map_err(|error| fatal(error.to_string()))?;
-                    let settled =
-                        settle_cancelled_turn(&serialized_context, &session_state, &writable)
-                            .await
-                            .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
-                    Ok(serde_json::json!({
-                        "transition": serde_json::to_value(&settled.transition)
-                            .map_err(|error| fatal(error.to_string()))?,
-                        "usage": serde_json::to_value(&settled.usage)
-                            .map_err(|error| fatal(error.to_string()))?,
-                    }))
-                }
-            },
-        )
-        .await?;
-    let transition: crate::child_session_runtime::SessionStateTransition =
-        serde_json::from_value(recorded["transition"].clone())?;
-    let usage: Option<adam_protocol::TokenUsage> =
-        serde_json::from_value(recorded["usage"].clone())?;
-    cursor.apply(&transition).await?;
-    Ok(usage)
+    let settled = settle_cancelled_turn_step(
+        ctx,
+        cursor.serialized_context(),
+        cursor.session_state(),
+        &boot.session_writable,
+    )
+    .await?;
+    cursor.apply(&settled.transition).await?;
+    Ok(settled.usage)
 }

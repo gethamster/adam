@@ -201,6 +201,17 @@ async fn build_agent(options: &SpawnTargetOptions, package: &str) -> Result<Path
         } else {
             Stdio::null()
         });
+    // The eval runner itself usually runs under `cargo run`, which exports the eval package's
+    // per-package variables. Build scripts that track them (ring's reads CARGO_MANIFEST_DIR)
+    // would see a different value than a plain `cargo build` does, and cargo would rebuild the
+    // agent's dependency tree every time the two alternate or the fixture changes.
+    for (key, _) in std::env::vars_os() {
+        if let Some(key) = key.to_str()
+            && is_package_scoped_cargo_var(key)
+        {
+            command.env_remove(key);
+        }
+    }
     let output = command
         .output()
         .await
@@ -225,6 +236,24 @@ async fn build_agent(options: &SpawnTargetOptions, package: &str) -> Result<Path
             Some(PathBuf::from(executable))
         })
         .ok_or_else(|| format!("cargo build -p {package} produced no executable"))
+}
+
+/// Whether `key` is one of the variables cargo sets for a single package's build or run
+/// (as opposed to cargo configuration such as `CARGO_HOME` or `CARGO_PROFILE_*`).
+fn is_package_scoped_cargo_var(key: &str) -> bool {
+    matches!(
+        key,
+        "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_MANIFEST_LINKS"
+            | "CARGO_CRATE_NAME"
+            | "CARGO_BIN_NAME"
+            | "CARGO_PRIMARY_PACKAGE"
+            | "CARGO_TARGET_TMPDIR"
+            | "CARGO_RUSTC_CURRENT_DIR"
+            | "OUT_DIR"
+    ) || key.starts_with("CARGO_PKG_")
+        || key.starts_with("CARGO_BIN_EXE_")
 }
 
 /// Binds an ephemeral port, reads it, and releases it.
@@ -296,12 +325,44 @@ mod tests {
     }
 
     #[test]
+    fn package_scoped_cargo_vars_are_told_apart_from_cargo_configuration() {
+        for key in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION_MAJOR",
+            "CARGO_CRATE_NAME",
+            "CARGO_BIN_NAME",
+            "CARGO_BIN_EXE_agent",
+            "CARGO_PRIMARY_PACKAGE",
+            "OUT_DIR",
+        ] {
+            assert!(is_package_scoped_cargo_var(key), "{key}");
+        }
+        for key in [
+            "CARGO",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_INCREMENTAL",
+            "CARGO_BUILD_JOBS",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "PATH",
+        ] {
+            assert!(!is_package_scoped_cargo_var(key), "{key}");
+        }
+    }
+
+    #[test]
     fn a_reserved_port_is_usable() {
-        let port = reserve_free_port("127.0.0.1").unwrap();
-        assert!(port > 0);
-        // It is released, so it can be bound again.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-        drop(listener);
+        // It is released, so it can be bound again. Another process on the machine can take an
+        // ephemeral port in the window before the rebind (the same window the spawner has), so
+        // one lost race is not a failure; every attempt losing it would be.
+        let rebound = (0..5).any(|_| {
+            let port = reserve_free_port("127.0.0.1").unwrap();
+            assert!(port > 0);
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+        });
+        assert!(rebound, "no reserved port could be bound again");
     }
 
     #[tokio::test]

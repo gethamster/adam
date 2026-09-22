@@ -259,6 +259,18 @@ fn format_value(value: &JsonValue) -> String {
     }
 }
 
+/// True for a tool message carrying only approval responses. eve's mock sees the provider
+/// prompt, where the AI SDK strips (non-provider-executed) approval responses and drops the
+/// tool messages left empty, so a resumed approval does not read as an extra tool result.
+fn is_approval_response_only(message: &ModelMessage) -> bool {
+    match message {
+        ModelMessage::Tool { content, .. } => content
+            .iter()
+            .all(|part| matches!(part, ToolContentPart::ToolApprovalResponse { .. })),
+        _ => false,
+    }
+}
+
 /// Builds the responder-facing request from a model request.
 pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
     let mut messages: Vec<MockModelMessage> = request
@@ -289,7 +301,7 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
                 !matches!(
                     message.user_kind(),
                     Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-                )
+                ) && !is_approval_response_only(message)
             })
             .map(|message| MockModelMessage {
                 role: message.role().to_string(),
@@ -519,6 +531,36 @@ mod tests {
         assert_eq!(result.response.id.as_deref(), Some("mock-response-2-0"));
         assert_eq!(model.calls().len(), 1);
         assert_eq!(model.calls()[0].user_message_count, 1);
+    }
+
+    #[test]
+    fn omits_approval_response_only_tool_messages_like_the_provider_prompt() {
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("go"),
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolApprovalResponse {
+                    approval_id: "approval_call-1".into(),
+                    approved: true,
+                    reason: None,
+                }],
+                provider_options: None,
+            },
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "echo".into(),
+                    output: ToolResultOutput::Json {
+                        value: serde_json::json!({"ok": true}),
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            },
+        ]);
+        let mock = create_mock_request(&request);
+        let roles: Vec<&str> = mock.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "tool"]);
+        assert_eq!(mock.tool_results.len(), 1);
     }
 
     #[tokio::test]

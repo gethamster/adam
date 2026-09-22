@@ -62,7 +62,8 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    so a body future holding the SQLite writer permit or a pooled connection could be left unpolled while the
    executor waited on the same resource. `adam_session::child_session_steps::StepChildSessionRuntime` (installed by
    the session entry) now runs every child-runtime operation as a journaled step, as eve's `*Step` functions are;
-   `SessionStateCursor::emit_session_event_step` and a `settleCancelledTurn` step cover the rest. The eval also went
+   `SessionStateCursor::emit_session_event_step` covers the workflow-tool-run report / subagent.completed writes
+   (#29 moved the boot and `settleCancelledTurn` into steps). The eval also went
    from ~5.5s to ~1s (the body-level I/O used to stall until the executor's next wake-up). Rule for new code: a
    workflow body must never await `Engine`/store/`RunWritable` I/O outside `ctx.step`.
 2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
@@ -106,17 +107,41 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    active — the prompt editor, or the setup pump while `/login`, `/add`, `/deploy`, `/model` or the `--onboard`
    wizard has a question parked. `next_key` now awaits the next key on a live source (no 10ms idle give-up), and
    the idle pump also wakes when a question parks (`TuiPrompter::question_opened`); covered by
-   `a_live_terminal_drives_model_selection_through_the_setup_pump` (injected event stream, not `push_key`).
-   Still missing vs eve: bare `/model` offers only the currently authored model (no catalog/provider model listing
-   in `adam-model`), no resize-driven reflow beyond repainting the live region, and keys are not read while a turn
-   streams (Esc/Ctrl+C mid-turn, `ask`/tool-approval panels) — those readers still need the same routing.
+   `a_live_terminal_drives_model_selection_through_the_setup_pump` (injected event stream, not `push_key`) (#18).
+   #20 added key input during turns (steer/queue/Esc+Ctrl+C cancel), y/n tool approvals and keyboard question
+   answers, the AI Gateway catalog behind bare `/model`, and transcript reflow on resize.
+   **The TUI is now connected to the running agent**: `crates/adam-tui/src/client_turns.rs` ports eve's runner
+   session plumbing (`#streamTurn`, `#createTUIStreamResult`, `#requestTurnCancellation` with 8×250ms retries,
+   `#recoverFailedSession`, `#resetCurrentSession`) and `eveEventsToTUIStream` as `ClientTurnSource` +
+   `EveStreamTranslator` over an `adam-client` `ClientSession` (create → `send` with `turnPolicy: "queue"` →
+   `respond` for approvals/questions, mid-turn `steer` through `SteeringStream`); `TurnSource::stream_respond`
+   streams resumed turns live. `AdamTuiBridge::tui_options` hands it the supervisor's public proxy URL (fixed
+   across rebuild/swap, so a structural rebuild is invisible to the session), builds a Remote target for a
+   non-loopback `adam dev <url>` (no `/login /add /deploy`), and backs `/traces` with the local spool
+   (`crates/adam-cli/src/tui_trace_store.rs`). `adam init`'s dev handoff now passes the project via cwd/`--cwd`
+   (it used to pass the path as the URL positional). Tests: 18 translator/session tests in
+   `client_turns_tests.rs` (eve's `runner.test.ts` failure-cascade, reused-step-index, replay-guard,
+   rejected-result, gateway-hint cases plus create/queue, session.failed recovery, approval round trip, reset,
+   resume over a scripted transport), and `crates/adam-cli/tests/dev_tui_live.rs` (`#[ignore]`d: real `adam dev`
+   on `hello` asserting the mock reply in the transcript, and on `agent-tools-hitl` approving `guarded-echo`
+   with `y`; `DevOptions::worker_env` passes `ADAM_MOCK_SCRIPT`/`ADAM_DB` to the worker).
+   Still missing vs eve: the subagent child-stream pump (`SubagentPump`, needs a `SubagentView` on
+   `TerminalRenderer`), connection-authorization panels (`authorization.required/completed`), the idle session
+   follow (`#followIdleSession`: server-initiated turns while the prompt is open), registry handoff from
+   tool results, and `/traces` summarizes instead of opening the full-screen viewer. Remote vs local is a
+   loopback heuristic, not eve's `isActiveDevelopmentServerForApp` probe.
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
-8. Extension config never reaches `extension::config()` at runtime (`ctx.extension_config::<C>()` unwired in
-   adam-runtime); `seed_files` is passed empty in `crates/adam-sandbox/src/lazy_backend.rs:128`.
+8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound
+   at hydration (`adam-runtime/src/resolve_agent_graph.rs` → `extension_config::bind_extension_mount_configs`,
+   `commit 321aca0`, #11) and read via `ctx.extension_config::<C>()` (`adam-extension/src/config_access.rs`).
+   `lazy_backend.rs:128`'s `seed_files: vec![]` is the `delegates_prewarm_and_create` unit-test fixture; production
+   prewarm passes real seeds from `adam-session/src/sandbox_provider.rs` `collect_seed_files` (`commit 8515ea4`).
+   Stale templates built before seeding are now rotated by `adam_sandbox::template_build`
+   (`SANDBOX_TEMPLATE_BUILD_VERSION`, base-image identity, docker seed-hash label).
 9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by
    agents this session but left **untracked** (stability unverified) — re-record deliberately with `xtask conformance`.
 10. `docs/PARITY.md` needs the sub-audit evidence folded in (channels, connections, catalog, authoring, runtime core,

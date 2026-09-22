@@ -257,3 +257,65 @@ pub async fn handle_approval_response_policy_error(
     }
     factory()?.handle_authorization_error(error).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capability that recorded one `Required` scope and maps it to a challenge.
+    struct RecordingAuthorization;
+
+    impl ToolAuthorization for RecordingAuthorization {
+        fn get_token(
+            &self,
+            _provider: ToolAuthProvider,
+            _options: Option<ToolAuthOptions>,
+        ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+            Box::pin(async { Err(ConnectionAuthError::required("candidate:fixture-oauth")) })
+        }
+        fn require_auth(
+            &self,
+            _provider: ToolAuthProvider,
+            _options: Option<ToolAuthOptions>,
+        ) -> ConnectionAuthError {
+            ConnectionAuthError::required("candidate:fixture-oauth")
+        }
+        fn handle_error<'a>(
+            &'a self,
+            error: &BoxError,
+        ) -> BoxFuture<'a, Option<AuthorizationSignal>> {
+            let recorded = matches!(
+                error.downcast_ref::<ConnectionAuthError>(),
+                Some(ConnectionAuthError::Required(_))
+            );
+            Box::pin(async move { recorded.then(|| AuthorizationSignal::new(Vec::new())) })
+        }
+    }
+
+    /// eve's approval responder throws the scoped error itself; adam's `get_token` returns a
+    /// plain `ConnectionAuthError`, so the coordinator hands it back to the capability the
+    /// authorizer ran with (agent-evaluate `automatic-approval`, agent-tools-hitl
+    /// `authorized-response-oauth*`). Without a capability, and with no factory installed, the
+    /// error maps to nothing.
+    #[tokio::test]
+    async fn maps_an_approval_authorizers_required_error_through_its_capability() {
+        let auth: Arc<dyn ToolAuthorization> = Arc::new(RecordingAuthorization);
+        let error: BoxError = Box::new(ConnectionAuthError::required("candidate:fixture-oauth"));
+        assert!(
+            handle_approval_response_policy_error(&error, Some(&auth))
+                .await
+                .is_some()
+        );
+        let other: BoxError = "boom".into();
+        assert!(
+            handle_approval_response_policy_error(&other, Some(&auth))
+                .await
+                .is_none()
+        );
+        assert!(
+            handle_approval_response_policy_error(&error, None)
+                .await
+                .is_none()
+        );
+    }
+}

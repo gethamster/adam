@@ -277,4 +277,50 @@ mod route_path_tests {
             "/eve/Billing/v1/x"
         );
     }
+
+    // ---- eve `shared/eve-route-path.test.ts` ----
+
+    #[test]
+    fn maps_an_internal_route_onto_a_compact_named_agent_mount() {
+        assert_eq!(
+            join_eve_route_path("/eve/support", "/eve/v1/session"),
+            "/eve/support/v1/session"
+        );
+    }
+
+    #[test]
+    fn appends_an_internal_route_to_ordinary_mounts_unchanged() {
+        assert_eq!(
+            join_eve_route_path("/api/support", "/eve/v1/session"),
+            "/api/support/eve/v1/session"
+        );
+    }
+
+    #[test]
+    fn does_not_duplicate_the_protocol_base() {
+        assert_eq!(
+            join_eve_route_path("/eve/support/v1", "/eve/v1/session"),
+            "/eve/support/v1/session"
+        );
+    }
+
+    #[test]
+    fn maps_a_compact_named_agent_route_to_its_internal_route() {
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/support/v1/callback/token"),
+            "/eve/v1/callback/token"
+        );
+    }
+
+    #[test]
+    fn preserves_ordinary_and_internal_routes() {
+        assert_eq!(
+            normalize_public_eve_route_path("/api/support/v1/callback/token"),
+            "/api/support/v1/callback/token"
+        );
+        assert_eq!(
+            normalize_public_eve_route_path("/eve/v1/callback/token"),
+            "/eve/v1/callback/token"
+        );
+    }
 }
