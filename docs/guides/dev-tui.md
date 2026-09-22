@@ -16,14 +16,17 @@ restores the terminal when it exits. The transcript remains in your terminal scr
 exit. Run `/help` in the UI to see the commands available in the current session. In a
 non-interactive terminal, use `adam dev --no-ui` to serve without the UI.
 
-> **Known gap: chat turns are not connected yet.** The terminal UI's input, setup panels,
-> pickers, approval and question handling, and slash commands are implemented and tested, but
-> `adam dev` does not yet hand the UI a live session: `adam_tui::run_tui` runs with no turn
-> source, so a message typed at the prompt does not reach the agent server. Until that wiring
-> lands, talk to a running `adam dev` with [`adam invoke --url`](../reference/cli#adam-invoke),
-> over the [eve channel](../channels/eve) HTTP routes, or through a configured channel. The
-> `/traces` viewer is also not yet backed by the local trace store inside the UI; use
-> [`adam traces`](../reference/cli#adam-traces) instead.
+The UI talks to the agent through the dev server's public URL: your first message creates a
+session, later messages continue it, and replies, reasoning, tool calls, tool approvals and
+questions stream into the transcript as they happen. Typing while a turn runs steers or queues
+the message; Esc or `/cancel` cancels the turn cooperatively. When a source change rebuilds the
+agent, the URL stays the same, so the session carries on against the new build.
+
+> **Known gaps.** Subagent child-session sections, connection-authorization panels, and
+> server-initiated turns while the prompt is idle (for example background-task completions) are
+> not yet streamed into the UI; use [`adam traces`](../reference/cli#adam-traces) or the
+> [eve channel](../channels/eve) stream routes to inspect those. `/traces` inside the UI lists the
+> local `.adam/traces` store and summarizes a trace, but does not open the full-screen viewer.
 
 ## Commands
 
@@ -44,7 +47,8 @@ non-interactive terminal, use `adam dev --no-ui` to serve without the UI.
 | `/exit` | Quit the UI. `/quit` is an alias. |
 
 `/login`, `/model`, `/add`, `/deploy`, `/info`, and `/traces` are available when `adam dev` runs
-locally. They are unavailable when the UI connects to a server with `--url`.
+locally. They are unavailable when the UI connects to a remote server with `--url` (a URL whose
+host is not `localhost` or a loopback address).
 
 ## Set up a new agent
 

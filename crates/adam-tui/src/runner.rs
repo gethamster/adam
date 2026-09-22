@@ -683,7 +683,8 @@ pub struct RunnerOptions {
     /// The renderer to paint through. `None` builds a
     /// [`crate::terminal_renderer::TerminalRenderer`] over `screen`.
     pub renderer: Option<Arc<dyn AgentTUIRenderer>>,
-    /// Where turns come from. `None` opens a session against `target` through `adam-client`.
+    /// Where turns come from. `None` answers every prompt with an empty turn; `run_tui` (the
+    /// `adam dev` entry) supplies a [`crate::client_turns::ClientTurnSource`] against `target`.
     pub turns: Option<Arc<dyn TurnSource>>,
     /// Where bare `/model` reads its model listing from. `None` fetches the live AI Gateway
     /// listing (eve's `fetchGatewayCatalog`).
@@ -757,6 +758,16 @@ pub trait TurnSource: Send + Sync {
     /// renderer still owns the keys while the send is in flight, with [`TurnSource::cancel`] as
     /// the cancel control.
     fn stream_turn(&self, _prompt: &str) -> Option<AgentTUIStreamResult> {
+        None
+    }
+
+    /// Posts answers to parked requests as a live stream (eve's `#streamTurn({ inputResponses
+    /// })`), when this source can stream. `None` (the default) falls back to
+    /// [`TurnSource::respond`].
+    fn stream_respond(
+        &self,
+        _responses: Vec<AgentTUIInputResponse>,
+    ) -> Option<AgentTUIStreamResult> {
         None
     }
 
