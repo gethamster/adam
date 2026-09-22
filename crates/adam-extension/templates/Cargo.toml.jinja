@@ -7,11 +7,11 @@ edition = "2024"
 links = "{{ crate_name }}"
 
 [build-dependencies]
-adam-build = "0.1"
+adam-build = {{ adam_build_dependency }}
 
 [dependencies]
-adam = "0.1"
-adam-macros = "0.1"
+adam = {{ adam_dependency }}
+adam-macros = {{ adam_macros_dependency }}
 
 [package.metadata.adam.extension]
 source = "extension"

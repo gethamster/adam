@@ -84,4 +84,18 @@ mod tests {
             "Activity sink url host must not be a private or reserved address."
         );
     }
+
+    // eve `channel/activity-sink.test.ts`: "accepts an absolute public activity capability URL"
+    // and "rejects missing opaque tokens and reserved sink hosts" are covered by
+    // `validates_sinks` above.
+
+    #[test]
+    fn accepts_a_compact_named_agent_activity_capability_url() {
+        let sink = serde_json::json!({
+            "url": "https://agent.example.com/eve/support/v1/activity/abcdefghijklmnopqrstuvwxyz123456",
+            "version": 1
+        });
+        let parsed = parse_activity_sink(Some(&sink)).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), sink);
+    }
 }

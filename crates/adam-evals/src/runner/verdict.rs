@@ -111,3 +111,54 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `evals/runner/verdict.test.ts` ("computeEvalVerdict") cases not already covered
+/// above under adam names.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    fn failed_gate() -> AssertionResult {
+        AssertionResult {
+            name: "a".into(),
+            score: 0.0,
+            severity: AssertionSeverity::Gate,
+            threshold: None,
+            passed: false,
+            message: None,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn fails_on_any_execution_error() {
+        assert_eq!(
+            compute_eval_verdict(Some("boom"), &[], None),
+            EvalVerdict::Failed
+        );
+    }
+
+    #[test]
+    fn returns_skipped_when_an_eval_intentionally_skips_without_another_failure() {
+        assert_eq!(
+            compute_eval_verdict(None, &[], Some("unsupported target")),
+            EvalVerdict::Skipped
+        );
+    }
+
+    #[test]
+    fn never_lets_an_explicit_skip_mask_errors_or_failed_gates() {
+        assert_eq!(
+            compute_eval_verdict(
+                Some("ignored"),
+                &[failed_gate()],
+                Some("unsupported target")
+            ),
+            EvalVerdict::Failed
+        );
+        assert_eq!(
+            compute_eval_verdict(None, &[failed_gate()], Some("unsupported target")),
+            EvalVerdict::Failed
+        );
+    }
+}

@@ -1,13 +1,13 @@
 ---
 source: crates/adam-cli/tests/help_snapshots.rs
-expression: "help_for(& [\"registry\", \"add-mapping\"])"
+expression: "help_for(& [\"registry\", \"add\"])"
 ---
 Add registry namespace mappings to Cargo.toml
 
-Usage: adam registry add-mapping [OPTIONS] [REGISTRIES]...
+Usage: adam registry add [OPTIONS] <REGISTRIES>...
 
 Arguments:
-  [REGISTRIES]...  
+  <REGISTRIES>...  
 
 Options:
       --cwd <CWD>  Project directory (defaults to the current directory)

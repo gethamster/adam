@@ -22,3 +22,36 @@ pub fn is_schedule_app_auth(auth: Option<&SessionAuthContext>) -> bool {
             && auth.principal_type == SCHEDULE_APP_AUTH.principal_type
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! Ported 1:1 from eve `channel/schedule-auth.test.ts`.
+
+    use super::*;
+    use adam_protocol::AuthAttributeValue;
+
+    #[test]
+    fn recognizes_eve_s_schedule_principal() {
+        assert!(is_schedule_app_auth(Some(&SCHEDULE_APP_AUTH)));
+        let mut with_extras = SCHEDULE_APP_AUTH.clone();
+        with_extras.attributes.insert(
+            "deployment".into(),
+            AuthAttributeValue::One("preview".into()),
+        );
+        with_extras.issuer = Some("eve".into());
+        assert!(is_schedule_app_auth(Some(&with_extras)));
+    }
+
+    #[test]
+    fn rejects_other_principals_and_missing_auth() {
+        assert!(!is_schedule_app_auth(None));
+        let variant = |edit: fn(&mut SessionAuthContext)| {
+            let mut auth = SCHEDULE_APP_AUTH.clone();
+            edit(&mut auth);
+            is_schedule_app_auth(Some(&auth))
+        };
+        assert!(!variant(|a| a.authenticator = "oidc".into()));
+        assert!(!variant(|a| a.principal_id = "another-app".into()));
+        assert!(!variant(|a| a.principal_type = "user".into()));
+    }
+}

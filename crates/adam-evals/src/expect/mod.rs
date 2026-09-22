@@ -380,3 +380,122 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `evals/expect/index.test.ts` ("expect builders"). "makes arbitrary diagnostic
+/// values safe for JSON artifacts" (bigint and circular values) has no analogue: assertion values
+/// are `serde_json::Value`, which is always JSON-safe and acyclic.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn includes_scores_1_on_substring_0_otherwise_gate_by_default() {
+        let assertion = includes("foo");
+        assert_eq!(assertion.severity, AssertionSeverity::Gate);
+        assert_eq!(assertion.score(json!("a foo b")).await, 1.0);
+        assert_eq!(assertion.score(json!("bar")).await, 0.0);
+        assert_eq!(assertion.score(JsonValue::Null).await, 0.0);
+    }
+
+    #[tokio::test]
+    async fn includes_accepts_regular_expressions() {
+        assert_eq!(
+            includes_regex(Regex::new("(?i)hello").unwrap())
+                .score(json!("Hello there"))
+                .await,
+            1.0
+        );
+        assert_eq!(
+            includes_regex(Regex::new("(?i)missing").unwrap())
+                .score(json!("Hello there"))
+                .await,
+            0.0
+        );
+    }
+
+    #[tokio::test]
+    async fn satisfies_names_and_evaluates_a_custom_predicate() {
+        let assertion = satisfies(
+            |value| value.as_f64().is_some_and(|n| n > 2.0),
+            "greater than two",
+        );
+        assert_eq!(assertion.name, "satisfies(greater than two)");
+        assert_eq!(assertion.score(json!(3)).await, 1.0);
+        assert_eq!(assertion.score(json!(2)).await, 0.0);
+    }
+
+    #[tokio::test]
+    async fn equals_deep_compares_structurally_gate_by_default() {
+        let assertion = equals(json!({"a": 1, "b": [2, 3]}));
+        assert_eq!(assertion.severity, AssertionSeverity::Gate);
+        assert_eq!(assertion.score(json!({"a": 1, "b": [2, 3]})).await, 1.0);
+        assert_eq!(assertion.score(json!({"a": 1, "b": [2, 4]})).await, 0.0);
+        assert_eq!(assertion.score(json!({"a": 1})).await, 0.0);
+    }
+
+    #[tokio::test]
+    async fn retains_actual_and_expected_values_for_failed_checks() {
+        let evaluation = equals(json!({"city": "Brooklyn"}))
+            .evaluate(json!({"city": "Queens"}))
+            .await;
+        assert_eq!(evaluation.score, 0.0);
+        assert_eq!(
+            evaluation.message.as_deref(),
+            Some(r#"expected {"city":"Brooklyn"}; received {"city":"Queens"}"#)
+        );
+        assert_eq!(
+            evaluation.metadata.map(JsonValue::Object),
+            Some(json!({"actual": {"city": "Queens"}, "expected": {"city": "Brooklyn"}}))
+        );
+    }
+
+    #[tokio::test]
+    async fn similarity_is_soft_by_default_and_scores_1_on_an_exact_match() {
+        let assertion = similarity("hello");
+        assert_eq!(assertion.severity, AssertionSeverity::Soft);
+        assert_eq!(assertion.threshold, None);
+        assert_eq!(assertion.score(json!("hello")).await, 1.0);
+    }
+
+    #[tokio::test]
+    async fn preserves_levenshtein_similarity() {
+        let cases: [(JsonValue, &str, f64); 9] = [
+            (json!(""), "", 1.0),
+            (json!(""), "abc", 0.0),
+            (json!("abc"), "", 0.0),
+            (json!("kitten"), "sitting", 1.0 - 3.0 / 7.0),
+            (json!("abc"), "xyz", 0.0),
+            (json!("😀"), "😃", 0.5),
+            (json!("é"), "e", 0.0),
+            (JsonValue::Null, "", 1.0),
+            (json!(42), "42", 1.0),
+        ];
+        for (actual, expected, score) in cases {
+            assert_eq!(
+                similarity(expected).score(actual.clone()).await,
+                score,
+                "{actual} vs {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chaining_overrides_severity_and_threshold_without_mutating_the_original() {
+        let base = includes("x");
+
+        let soft = base.soft(None);
+        assert_eq!(soft.severity, AssertionSeverity::Soft);
+        assert_eq!(soft.threshold, None);
+
+        let gated = base.at_least(0.6);
+        assert_eq!(gated.severity, AssertionSeverity::Soft);
+        assert_eq!(gated.threshold, Some(0.6));
+
+        let hard = similarity("x").gate(Some(0.8));
+        assert_eq!(hard.severity, AssertionSeverity::Gate);
+        assert_eq!(hard.threshold, Some(0.8));
+
+        assert_eq!(base.severity, AssertionSeverity::Gate);
+    }
+}

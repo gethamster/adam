@@ -52,15 +52,20 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 
 ## Known gaps / next work (in priority order)
 
-1. **`agent-cancellation/generated-program-child-hitl`** still gated behind `ADAM_E2E_RUN_PENDING=1`: (a) a rare
-   (~1 in 20) genuine async deadlock in nested hook resume (`adam_workflow::Engine::resume_hook_with_id` →
-   `get_hook_by_token`; SQLite writers are now serialized behind a semaphore as hardening but that did not remove it),
-   and (b) far more often the `workflow` tool call is never recorded on the parent even though the sleeper child ran
-   its `ask_question` — a separate mock-model/tool-recording issue, un-diagnosed. `cancel-subagent` is fixed (the
-   settle-cancelled-turn step now calls abandon_running_agent_turns/abandon_agent_invocation_owners as eve does).
-   Also: running the whole agent-cancellation eval binary in one process cascades mock-queue offsets because the
-   always-skipped `background-steering` never consumes its queue slot (`cancel-turn`, `clear-channel-session` then
-   fail) — the positional mock queue needs per-eval isolation (see item 4).
+1. **`agent-cancellation/generated-program-child-hitl`** is un-gated and matches eve's eval 1:1 (send →
+   requireInputRequest → respond → assertions). The frequent "`workflow` never recorded" failure went away with the
+   content-addressed per-session mock selection (f4765bd) and the context-only mock filter (#12). The rare
+   nested-hook-resume hang had the same root cause as #23's session-end deadlock: the session workflow body awaited
+   store I/O directly (every `ChildSessionRuntime` call — proxying the child's question onto the parent stream,
+   the `agent-settled` `resume_hook`, routing, cancellation — plus the workflow-tool-run report / subagent.completed
+   writes and the cancelled-turn settlement). The executor only polls the body between its own durable operations,
+   so a body future holding the SQLite writer permit or a pooled connection could be left unpolled while the
+   executor waited on the same resource. `adam_session::child_session_steps::StepChildSessionRuntime` (installed by
+   the session entry) now runs every child-runtime operation as a journaled step, as eve's `*Step` functions are;
+   `SessionStateCursor::emit_session_event_step` covers the workflow-tool-run report / subagent.completed writes
+   (#29 moved the boot and `settleCancelledTurn` into steps). The eval also went
+   from ~5.5s to ~1s (the body-level I/O used to stall until the executor's next wake-up). Rule for new code: a
+   workflow body must never await `Engine`/store/`RunWritable` I/O outside `ctx.step`.
 2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
    tasks_parent_dispatch.rs,tasks_parent_hitl_proxy_steps.rs}` port delegate (5/5), the portable dispatch and
    record-task-input-request cases, on a real Engine+MemoryStore harness (WorkflowCtx has no public constructor).
@@ -120,11 +125,23 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    resume over a scripted transport), and `crates/adam-cli/tests/dev_tui_live.rs` (`#[ignore]`d: real `adam dev`
    on `hello` asserting the mock reply in the transcript, and on `agent-tools-hitl` approving `guarded-echo`
    with `y`; `DevOptions::worker_env` passes `ADAM_MOCK_SCRIPT`/`ADAM_DB` to the worker).
-   Still missing vs eve: the subagent child-stream pump (`SubagentPump`, needs a `SubagentView` on
-   `TerminalRenderer`), connection-authorization panels (`authorization.required/completed`), the idle session
-   follow (`#followIdleSession`: server-initiated turns while the prompt is open), registry handoff from
-   tool results, and `/traces` summarizes instead of opening the full-screen viewer. Remote vs local is a
-   loopback heuristic, not eve's `isActiveDevelopmentServerForApp` probe.
+   The runner's session plumbing is now complete: the translator reports `subagent.*`,
+   `authorization.*`, background receipts and registry handoffs through `client_turns::StreamObserver` to
+   `session_hooks::SessionHooks` (eve's `#subagentPump`, `#connectionAuthRuns` /
+   `#enterPendingConnectionAuthorization`, `#pendingRegistrySetups`), so subagent sections stream their
+   child sessions through `SubagentPump` → `TerminalRenderer`'s `SubagentView` (proxied child approvals are
+   answered through the parent session's `respond`); authorization panels render eve's
+   `formatConnectionAuthContent` text and a turn parked on a framework-owned OAuth callback keeps following
+   the session (`TurnSource::stream_current`) until `authorization.completed`; while the prompt is open,
+   `run_loop::follow_idle_session` (eve's `#followIdleSession`, over `TurnSource::follow_idle`) renders
+   server-initiated turns via `render_idle_stream` and suspends the prompt for a parked approval/question;
+   a `needs-terminal` registry result (root `selfmod__registry_add` or the `self-modification__agent`
+   child's `registry_add`) opens `/add <address>` between prompts (local targets only); and `/traces` opens
+   the full-screen alt-screen viewer (`TraceViewerSession` wired into `TerminalRenderer` as a
+   `TraceViewerRenderer`). Tests: 12 runner cases in `run_loop_session_tests.rs` over a scripted transport
+   and scenario snapshots (tui-traces.ts port, idle wake/suspension). Remote vs local is still a loopback
+   heuristic, not eve's `isActiveDevelopmentServerForApp` probe; the viewer's copy-to-clipboard uses the
+   native clipboard command only (the `Screen` seam has no raw write for OSC 52).
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.

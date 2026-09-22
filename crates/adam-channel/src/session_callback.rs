@@ -194,4 +194,97 @@ mod tests {
             assert_eq!(message, expected);
         }
     }
+
+    // Ported 1:1 from eve `channel/session-callback.test.ts`.
+
+    fn callback(url: &str, token: &str) -> JsonValue {
+        serde_json::json!({
+            "callId": "call-1",
+            "subagentName": "research",
+            "token": token,
+            "url": url,
+        })
+    }
+
+    fn is_ok(url: &str, token: &str) -> bool {
+        matches!(
+            parse_session_callback(&callback(url, token)),
+            SessionCallbackParseResult::Ok(_)
+        )
+    }
+
+    #[test]
+    fn accepts_a_callback_url_mounted_at_the_origin_root() {
+        assert!(is_ok(
+            "https://agent.example.com/eve/v1/callback/tok123",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn accepts_a_callback_url_mounted_behind_a_public_route_prefix() {
+        assert!(is_ok(
+            "https://agent.example.com/eve/support/v1/callback/tok123",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn reads_the_token_from_the_last_callback_route_segment() {
+        assert!(is_ok(
+            "https://agent.example.com/eve/v1/callback/x/eve/v1/callback/tok123",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn decodes_the_encoded_token_segment_before_comparing() {
+        assert!(is_ok(
+            "https://agent.example.com/eve/support/v1/callback/eve%3Aparent-token",
+            "eve:parent-token"
+        ));
+    }
+
+    #[test]
+    fn rejects_a_url_without_the_callback_route() {
+        let SessionCallbackParseResult::Err { message } = parse_session_callback(&callback(
+            "https://agent.example.com/eve/support/v1/session",
+            "tok123",
+        )) else {
+            panic!("expected error");
+        };
+        assert!(message.contains("Callback url token must match callback token"));
+    }
+
+    #[test]
+    fn rejects_a_url_whose_token_segment_does_not_match_the_token_field() {
+        assert!(!is_ok(
+            "https://agent.example.com/eve/support/v1/callback/other-token",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn rejects_an_empty_token_segment() {
+        assert!(!is_ok(
+            "https://agent.example.com/eve/v1/callback/",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn rejects_extra_path_segments_after_the_token() {
+        assert!(!is_ok(
+            "https://agent.example.com/eve/v1/callback/tok123/more",
+            "tok123"
+        ));
+    }
+
+    #[test]
+    fn rejects_a_token_segment_with_invalid_percent_encoding() {
+        assert!(!is_ok(
+            "https://agent.example.com/eve/v1/callback/%E0%A4%A",
+            "tok123"
+        ));
+    }
 }

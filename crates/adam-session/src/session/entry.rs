@@ -16,6 +16,7 @@ use adam_protocol::{
 use adam_workflow::{JsonValue as WorkflowJson, WorkflowCtx, WorkflowError};
 
 use crate::child_session_runtime::{ChildSessionRuntime, process_child_session_runtime};
+use crate::child_session_steps::StepChildSessionRuntime;
 use crate::create_session_step::{CreateSessionStepInput, create_session_step};
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_id};
@@ -64,8 +65,11 @@ async fn run_session_entry(
     )
     .unwrap_or_default();
     // The child-session runtime key is transient: it never survives serialization, so the
-    // rehydrated container could only ever fall back to the process-wide runtime.
-    let children: Arc<dyn ChildSessionRuntime> = process_child_session_runtime();
+    // rehydrated container could only ever fall back to the process-wide runtime. Every
+    // child-facing operation the body performs runs as a durable step, as in eve: the body itself
+    // never awaits store I/O (see `crate::child_session_steps`).
+    let children: Arc<dyn ChildSessionRuntime> =
+        StepChildSessionRuntime::new(ctx.clone(), process_child_session_runtime());
 
     if input.input.message.is_none() && mode != RunMode::Conversation {
         inbox.dispose();
