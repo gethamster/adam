@@ -1,22 +1,18 @@
 {
   "dist-extensions": [
-    {
-      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }]
-    },
-    { "text": "Reported the payload." },
+    { "whenUserMessageIncludes": "gizmo__gizmo_layout` and report its payload",
+      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }] },
+    { "whenUserMessageIncludes": "gizmo__gizmo_layout` and report its payload",
+      "text": "Reported the payload." },
 
-    {
-      "toolCalls": [
-        { "name": "gadget__gadget_echo", "input": { "message": "eve" } }
-      ]
-    },
-    { "text": "Reported the output." },
+    { "whenUserMessageIncludes": "gadget__gadget_echo` with message 'eve'",
+      "toolCalls": [{ "name": "gadget__gadget_echo", "input": { "message": "eve" } }] },
+    { "whenUserMessageIncludes": "gadget__gadget_echo` with message 'eve'",
+      "text": "Reported the output." },
 
-    {
-      "toolCalls": [
-        { "name": "gizmo__gizmo_search", "input": { "query": "eve" } }
-      ]
-    },
-    { "text": "Reported the output." }
+    { "whenUserMessageIncludes": "gizmo__gizmo_search` with query 'eve'. Report the output",
+      "toolCalls": [{ "name": "gizmo__gizmo_search", "input": { "query": "eve" } }] },
+    { "whenUserMessageIncludes": "gizmo__gizmo_search` with query 'eve'. Report the output",
+      "text": "Reported the output." }
   ]
 }

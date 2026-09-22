@@ -66,12 +66,9 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    harness in adam-session.
 3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
    fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
-   the eval harness (needs item 2). extensions: the server now boots (three framework fixes: subagent
-   configResolver bindings in `adam-host` agent_info, extension build discovers from `dist` in `adam-build`,
-   directory-form mount override files and the mount module itself are now linked by codegen) but 9/10 evals
-   still fail because `e2e/fixtures/extensions/mock.json` is still the old positional catalog — rewrite it with
-   `whenUserMessageIncludes` markers like agent-tools. dist-extensions: 1/3 pass, `gadget`/`gizmo` fail for the
-   same positional-mock reason. Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
+   skipped: skill `scripts/` are not mounted into the sandbox at MODEL_SKILL_ROOT/<skill>/scripts — see
+   crates/adam-tools/src/skill_paths.rs). Six agent-workflow-tools evals still have drafted-but-unverified bodies.
 4. **Mock model**: the scripted catalog now matches `whenUserMessageIncludes` markers against any user message in
    the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
    open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more

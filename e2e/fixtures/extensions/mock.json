@@ -1,60 +1,60 @@
 {
   "extensions": [
-    {
-      "toolCalls": [
-        { "name": "toolkit__toolkit_lookup", "input": { "account": "acme" } }
-      ]
-    },
-    { "text": "Reported." },
+    { "whenUserMessageIncludes": "toolkit__toolkit_lookup` tool with account 'acme'" },
+    { "whenUserMessageIncludes": "toolkit__toolkit_lookup` tool with account 'acme'",
+      "toolCalls": [{ "name": "toolkit__toolkit_lookup", "input": { "account": "acme" } }] },
+    { "whenUserMessageIncludes": "toolkit__toolkit_lookup` tool with account 'acme'",
+      "text": "Reported." },
 
-    {
-      "toolCalls": [{ "name": "toolkit__toolkit_forecast", "input": {} }]
-    },
-    { "text": "Reported the token." },
+    { "whenUserMessageIncludes": "toolkit__toolkit_forecast` tool and report the token" },
+    { "whenUserMessageIncludes": "toolkit__toolkit_forecast` tool and report the token",
+      "toolCalls": [{ "name": "toolkit__toolkit_forecast", "input": {} }] },
+    { "whenUserMessageIncludes": "toolkit__toolkit_forecast` tool and report the token",
+      "text": "Reported the token." },
 
-    {
-      "toolCalls": [
-        { "name": "load_skill", "input": { "skill": "toolkit__incident" } }
-      ]
-    },
-    { "text": "toolkit-incident-dynamic-ok-7T2X" },
+    { "whenUserMessageIncludes": "load_skill` exactly once with the skill `toolkit__incident`" },
+    { "whenUserMessageIncludes": "load_skill` exactly once with the skill `toolkit__incident`",
+      "toolCalls": [{ "name": "load_skill", "input": { "skill": "toolkit__incident" } }] },
+    { "whenUserMessageIncludes": "load_skill` exactly once with the skill `toolkit__incident`",
+      "text": "toolkit-incident-dynamic-ok-7T2X" },
 
-    { "text": "gizmo-instructions-ok-7K2M javascript-instructions-ok-9P4R" },
+    { "whenUserMessageIncludes": "Report both extension instruction tokens exactly",
+      "text": "gizmo-instructions-ok-7K2M javascript-instructions-ok-9P4R" },
 
-    {
-      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }]
-    },
-    { "text": "Reported the payload." },
+    { "whenUserMessageIncludes": "gizmo__gizmo_layout` and report its payload" },
+    { "whenUserMessageIncludes": "gizmo__gizmo_layout` and report its payload",
+      "toolCalls": [{ "name": "gizmo__gizmo_layout", "input": {} }] },
+    { "whenUserMessageIncludes": "gizmo__gizmo_layout` and report its payload",
+      "text": "Reported the payload." },
 
-    {
-      "toolCalls": [{ "name": "javascript__js_ping", "input": {} }]
-    },
-    { "text": "js-only-extension-dist-ok-4N7Q" },
+    { "whenUserMessageIncludes": "javascript__js_ping` tool and report exactly what it returned" },
+    { "whenUserMessageIncludes": "javascript__js_ping` tool and report exactly what it returned",
+      "toolCalls": [{ "name": "javascript__js_ping", "input": {} }] },
+    { "whenUserMessageIncludes": "javascript__js_ping` tool and report exactly what it returned",
+      "text": "js-only-extension-dist-ok-4N7Q" },
 
-    {
-      "toolCalls": [{ "name": "local_ping", "input": {} }]
-    },
-    {
-      "toolCalls": [
-        { "name": "gizmo__gizmo_search", "input": { "query": "eve" } }
-      ]
-    },
-    { "text": "Reported both outputs." },
+    { "whenUserMessageIncludes": "First call `local_ping`, then call `gizmo__gizmo_search`" },
+    { "whenUserMessageIncludes": "First call `local_ping`, then call `gizmo__gizmo_search`",
+      "toolCalls": [{ "name": "local_ping", "input": {} }] },
+    { "whenUserMessageIncludes": "First call `local_ping`, then call `gizmo__gizmo_search`",
+      "toolCalls": [{ "name": "gizmo__gizmo_search", "input": { "query": "eve" } }] },
+    { "whenUserMessageIncludes": "First call `local_ping`, then call `gizmo__gizmo_search`",
+      "text": "Reported both outputs." },
 
-    {
-      "toolCalls": [{ "name": "toolkit__toolkit_ping", "input": {} }]
-    },
-    { "text": "Reported." },
+    { "whenUserMessageIncludes": "toolkit__toolkit_ping` tool and report exactly what it returned" },
+    { "whenUserMessageIncludes": "toolkit__toolkit_ping` tool and report exactly what it returned",
+      "toolCalls": [{ "name": "toolkit__toolkit_ping", "input": {} }] },
+    { "whenUserMessageIncludes": "toolkit__toolkit_ping` tool and report exactly what it returned",
+      "text": "Reported." },
 
-    {
-      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }]
-    },
-    {
-      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }]
-    },
-    {
-      "toolCalls": [{ "name": "gizmo__gizmo_budget", "input": {} }]
-    },
-    { "text": "Reported each count." }
+    { "whenUserMessageIncludes": "Bump the toolkit budget twice by calling `toolkit__toolkit_budget`" },
+    { "whenUserMessageIncludes": "Bump the toolkit budget twice by calling `toolkit__toolkit_budget`",
+      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }] },
+    { "whenUserMessageIncludes": "Bump the toolkit budget twice by calling `toolkit__toolkit_budget`",
+      "toolCalls": [{ "name": "toolkit__toolkit_budget", "input": {} }] },
+    { "whenUserMessageIncludes": "Bump the toolkit budget twice by calling `toolkit__toolkit_budget`",
+      "toolCalls": [{ "name": "gizmo__gizmo_budget", "input": {} }] },
+    { "whenUserMessageIncludes": "Bump the toolkit budget twice by calling `toolkit__toolkit_budget`",
+      "text": "Reported each count." }
   ]
 }
