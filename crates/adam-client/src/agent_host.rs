@@ -77,3 +77,39 @@ mod tests {
         ));
     }
 }
+
+/// Ports of eve `client/agent-host.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    #[test]
+    fn defaults_to_same_origin_root_eve_routes() {
+        assert_eq!(resolve_eve_agent_host(None, None).unwrap(), "");
+    }
+
+    #[test]
+    fn preserves_explicit_hosts() {
+        assert_eq!(resolve_eve_agent_host(None, Some("/api")).unwrap(), "/api");
+    }
+
+    #[test]
+    fn maps_a_named_agent_to_the_same_origin_named_route_prefix() {
+        assert_eq!(
+            resolve_eve_agent_host(Some("support"), None).unwrap(),
+            "/eve/support"
+        );
+    }
+
+    #[test]
+    fn rejects_host_and_agent_together() {
+        let error = resolve_eve_agent_host(Some("support"), Some("/api")).unwrap_err();
+        assert!(error.to_string().contains("cannot combine agent and host"));
+    }
+
+    #[test]
+    fn rejects_names_that_are_not_safe_route_segments() {
+        let error = resolve_eve_agent_host(Some("Support"), None).unwrap_err();
+        assert!(error.to_string().contains("eve agent name"));
+    }
+}

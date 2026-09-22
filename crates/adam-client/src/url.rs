@@ -158,3 +158,129 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `client/url.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    #[test]
+    fn preserves_absolute_origins() {
+        assert_eq!(
+            create_client_url("https://agent.example.com", "/eve/v1/session", None),
+            "https://agent.example.com/eve/v1/session"
+        );
+    }
+
+    #[test]
+    fn preserves_absolute_base_paths_for_proxied_agents() {
+        assert_eq!(
+            create_client_url("https://app.example.com/api", "/eve/v1/session", None),
+            "https://app.example.com/api/eve/v1/session"
+        );
+    }
+
+    #[test]
+    fn maps_internal_routes_onto_an_absolute_compact_named_agent_mount() {
+        assert_eq!(
+            create_client_url(
+                "https://app.example.com/eve/support",
+                "/eve/v1/session",
+                None
+            ),
+            "https://app.example.com/eve/support/v1/session"
+        );
+    }
+
+    #[test]
+    fn preserves_host_query_parameters_on_agent_routes() {
+        assert_eq!(
+            create_client_url(
+                "https://agent.example.com?x-vercel-protection-bypass=secret",
+                "/eve/v1/session",
+                None
+            ),
+            "https://agent.example.com/eve/v1/session?x-vercel-protection-bypass=secret"
+        );
+    }
+
+    #[test]
+    fn merges_route_query_parameters_over_host_query_parameters() {
+        assert_eq!(
+            create_client_url(
+                "https://agent.example.com?token=secret&startIndex=stale",
+                "/eve/v1/session/123/stream",
+                Some(&[("startIndex", "4")])
+            ),
+            "https://agent.example.com/eve/v1/session/123/stream?token=secret&startIndex=4"
+        );
+    }
+
+    #[test]
+    fn supports_same_origin_proxy_prefixes() {
+        assert_eq!(
+            create_client_url("/api", "/eve/v1/session", None),
+            "/api/eve/v1/session"
+        );
+    }
+
+    #[test]
+    fn maps_internal_routes_onto_a_same_origin_compact_named_agent_mount() {
+        assert_eq!(
+            create_client_url("/eve/support", "/eve/v1/session", None),
+            "/eve/support/v1/session"
+        );
+    }
+
+    #[test]
+    fn adds_query_parameters_without_forcing_an_absolute_url() {
+        assert_eq!(
+            create_client_url(
+                "/api",
+                "/eve/v1/session/123/stream",
+                Some(&[("startIndex", "4")])
+            ),
+            "/api/eve/v1/session/123/stream?startIndex=4"
+        );
+    }
+
+    #[test]
+    fn preserves_query_parameters_on_same_origin_proxy_prefixes() {
+        assert_eq!(
+            create_client_url("/api?token=secret", "/eve/v1/session", None),
+            "/api/eve/v1/session?token=secret"
+        );
+    }
+
+    #[test]
+    fn splits_a_query_string_embedded_in_the_route_path_instead_of_encoding_it() {
+        assert_eq!(
+            create_client_url(
+                "https://agent.example.com",
+                "/eve/v1/connections/auth-probe/callback/attempt_1/wrun_1%3Aauth?code=ok",
+                None
+            ),
+            "https://agent.example.com/eve/v1/connections/auth-probe/callback/attempt_1/wrun_1%3Aauth?code=ok"
+        );
+    }
+
+    #[test]
+    fn splits_embedded_route_queries_on_same_origin_proxy_prefixes() {
+        assert_eq!(
+            create_client_url("/api", "/eve/v1/session/123/stream?startIndex=4", None),
+            "/api/eve/v1/session/123/stream?startIndex=4"
+        );
+    }
+
+    #[test]
+    fn prefers_explicit_search_parameters_over_embedded_route_queries() {
+        assert_eq!(
+            create_client_url(
+                "https://agent.example.com",
+                "/eve/v1/session/123/stream?startIndex=stale",
+                Some(&[("startIndex", "4")])
+            ),
+            "https://agent.example.com/eve/v1/session/123/stream?startIndex=4"
+        );
+    }
+}
