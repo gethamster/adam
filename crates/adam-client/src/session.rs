@@ -113,8 +113,9 @@ impl ClientSession {
         let response = context.transport.send(request).await?;
         if !(200..300).contains(&response.status) {
             let status = response.status;
+            let response_headers = response.headers.clone();
             let text = response.text().await?;
-            return Err(ClientError::new(status, text, Vec::new()).into());
+            return Err(ClientError::new(status, text, response_headers).into());
         }
         let accepted = read_accepted_message(response, None).await?;
         Ok(Self::from_state(
@@ -550,8 +551,9 @@ async fn post_turn(
     let response = context.transport.send(request).await?;
     if !(200..300).contains(&response.status) {
         let status = response.status;
+        let response_headers = response.headers.clone();
         let text = response.text().await?;
-        return Err(ClientError::new(status, text, Vec::new()).into());
+        return Err(ClientError::new(status, text, response_headers).into());
     }
     Ok(response)
 }

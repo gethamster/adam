@@ -145,9 +145,10 @@ impl Client {
             .redirect(self.redirect);
         let response = self.transport.send(request).await?;
         let status = response.status;
+        let response_headers = response.headers.clone();
         let text = response.text().await?;
         if !(200..300).contains(&status) {
-            return Err(ClientError::new(status, text, Vec::new()).into());
+            return Err(ClientError::new(status, text, response_headers).into());
         }
         Ok(parse_health_result(&text)?)
     }
@@ -158,9 +159,10 @@ impl Client {
             .fetch_raw(EVE_INFO_ROUTE_PATH, Method::Get, None, None, signal)
             .await?;
         let status = response.status;
+        let response_headers = response.headers.clone();
         let text = response.text().await?;
         if !(200..300).contains(&status) {
-            return Err(ClientError::new(status, text, Vec::new()).into());
+            return Err(ClientError::new(status, text, response_headers).into());
         }
         Ok(parse_agent_info_result(&text)?)
     }
@@ -308,4 +310,413 @@ async fn resolve_auth_headers(auth: &Option<ClientAuth>) -> Vec<(String, String)
 fn encode_basic_credentials(username: &str, password: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
+}
+
+/// Ports of eve `client/client.test.ts` ("Client request policy"). The "keeps an in-flight remote
+/// request on one credential snapshot after rollback" case exercises the dev-client credential
+/// gate (`services/dev-client`), which is not part of this crate.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::agent_info::tests::valid_fixture;
+    use crate::clock::TokioSleeper;
+    use crate::transport::{ScriptedResponse, ScriptedTransport};
+    use crate::types::{ClientAuth, SendTurnOptions, TokenValue};
+    use futures::StreamExt;
+    use serde_json::{Value, json};
+
+    fn client_with(
+        options: ClientOptions,
+        responses: Vec<ScriptedResponse>,
+    ) -> (Client, Arc<ScriptedTransport>) {
+        let transport = Arc::new(ScriptedTransport::new(responses));
+        (
+            Client::with_transport(options, transport.clone(), Arc::new(TokioSleeper)),
+            transport,
+        )
+    }
+    fn header<'a>(request: &'a TransportRequest, name: &str) -> Option<&'a str> {
+        request
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    async fn info_of(payload: Value) -> Result<AgentInfoResult, InfoError> {
+        let (client, _) = client_with(
+            ClientOptions::new("https://eve.test"),
+            vec![ScriptedResponse::json(200, payload)],
+        );
+        client.info(None).await
+    }
+    fn assert_info_rejected(result: Result<AgentInfoResult, InfoError>) {
+        match result {
+            Err(InfoError::Response(_)) => {}
+            Err(other) => panic!("expected AgentInfoResponseError, got {other:?}"),
+            Ok(_) => panic!("expected AgentInfoResponseError, got a valid payload"),
+        }
+    }
+    fn binding(logical_path: &str, owner: &Value) -> Value {
+        json!({
+            "backing": {"externalDependencies": [], "kind": "filesystem", "sourcePath": format!("/tmp/test-agent/agent/{logical_path}")},
+            "logicalPath": logical_path,
+            "owner": owner,
+        })
+    }
+    /// The five requests of eve's "every agent request" cases: info, health, raw fetch, and a
+    /// created session's POST + stream.
+    fn every_request_responses() -> Vec<ScriptedResponse> {
+        vec![
+            ScriptedResponse::json(200, valid_fixture()),
+            ScriptedResponse::json(
+                200,
+                json!({"ok": true, "status": "ready", "workflowId": "wf"}),
+            ),
+            ScriptedResponse::text(204, ""),
+            ScriptedResponse::json(202, json!({"sessionId": "session_1", "status": "accepted"})),
+            ScriptedResponse::ndjson(
+                200,
+                vec![("x-eve-stream-version".into(), "25".into())],
+                vec![r#"{"type":"session.completed"}"#],
+            ),
+        ]
+    }
+    async fn drive_every_request(client: &Client) {
+        client.info(None).await.unwrap();
+        client.health().await.unwrap();
+        client
+            .fetch("/custom", Method::Get, None, None, None)
+            .await
+            .unwrap();
+        let created = client
+            .sessions
+            .create("hello".into(), SendTurnOptions::default())
+            .await
+            .unwrap();
+        let mut events = created.response.events();
+        while let Some(event) = events.next().await {
+            event.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn forwards_inspection_cancellation_without_changing_authentication() {
+        let mut options = ClientOptions::new("https://eve.test");
+        options.auth = Some(ClientAuth::Bearer(TokenValue::static_value("test-token")));
+        let (client, transport) =
+            client_with(options, vec![ScriptedResponse::json(200, valid_fixture())]);
+        let signal = CancelSignal::new();
+        client.info(Some(signal)).await.unwrap();
+        let requests = transport.requests.lock().await;
+        assert!(requests[0].signal.is_some());
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Bearer test-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_health_payloads() {
+        let (client, _) = client_with(
+            ClientOptions::new("https://eve.test"),
+            vec![ScriptedResponse::json(
+                200,
+                json!({"ok": true, "status": "ready", "workflowId": "wf", "extra": true}),
+            )],
+        );
+        assert!(matches!(
+            client.health().await,
+            Err(HealthError::Response(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn includes_host_query_parameters_on_every_agent_request() {
+        let (client, transport) = client_with(
+            ClientOptions::new("https://eve.test?x-vercel-protection-bypass=secret"),
+            every_request_responses(),
+        );
+        drive_every_request(&client).await;
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 5);
+        for request in requests.iter() {
+            assert!(
+                request.url.contains("x-vercel-protection-bypass=secret"),
+                "{}",
+                request.url
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn enforces_its_redirect_policy_for_info_health_raw_fetch_and_sessions() {
+        let mut options = ClientOptions::new("https://eve.test");
+        options.redirect = Some(RedirectPolicy::Manual);
+        let (client, transport) = client_with(options, every_request_responses());
+        drive_every_request(&client).await;
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 5);
+        for request in requests.iter() {
+            assert_eq!(request.redirect, RedirectPolicy::Manual, "{}", request.url);
+        }
+    }
+
+    #[tokio::test]
+    async fn expands_vercel_oidc_auth_into_the_bearer_and_trusted_oidc_headers() {
+        let mut options = ClientOptions::new("https://eve.test");
+        options.auth = Some(ClientAuth::VercelOidc {
+            token: TokenValue::Resolver(Arc::new(|| Box::pin(async { "oidc-tok".to_string() }))),
+        });
+        let (client, transport) =
+            client_with(options, vec![ScriptedResponse::json(200, valid_fixture())]);
+        client.info(None).await.unwrap();
+        let requests = transport.requests.lock().await;
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Bearer oidc-tok")
+        );
+        assert_eq!(
+            header(&requests[0], "x-vercel-trusted-oidc-idp-token"),
+            Some("oidc-tok")
+        );
+    }
+
+    #[tokio::test]
+    async fn lets_turn_authorization_override_the_client_bearer_while_retaining_trusted_oidc() {
+        let mut options = ClientOptions::new("https://eve.test");
+        options.auth = Some(ClientAuth::VercelOidc {
+            token: TokenValue::static_value("oidc-tok"),
+        });
+        let mut responses = every_request_responses();
+        let (client, transport) = client_with(options, responses.split_off(3));
+        let created = client
+            .sessions
+            .create(
+                "hello".into(),
+                SendTurnOptions {
+                    headers: Some(vec![(
+                        "authorization".into(),
+                        "Bearer application-user".into(),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut events = created.response.events();
+        while let Some(event) = events.next().await {
+            event.unwrap();
+        }
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            let authorizations: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .collect();
+            assert_eq!(authorizations.len(), 1, "{}", request.url);
+            assert_eq!(authorizations[0].1, "Bearer application-user");
+            assert_eq!(
+                header(request, "x-vercel-trusted-oidc-idp-token"),
+                Some("oidc-tok")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn includes_response_headers_in_info_request_errors() {
+        let mut options = ClientOptions::new("https://eve.test");
+        options.redirect = Some(RedirectPolicy::Manual);
+        let (client, _) = client_with(
+            options,
+            vec![ScriptedResponse::text(302, "Redirecting...").header(
+                "location",
+                "https://vercel.com/sso-api?url=https://eve.test",
+            )],
+        );
+        match client.info(None).await {
+            Err(InfoError::Client(error)) => assert_eq!(
+                error.header("location"),
+                Some("https://vercel.com/sso-api?url=https://eve.test")
+            ),
+            Err(other) => panic!("expected ClientError, got {other:?}"),
+            Ok(_) => panic!("expected ClientError"),
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_a_tool_whose_undefined_output_schema_was_omitted_during_json_serialization() {
+        let owner = json!({"feature": "eve:defaults", "kind": "framework"});
+        let mut payload = valid_fixture();
+        payload["tools"]["static"] = json!([{
+            "binding": binding("tools/web_search.ts", &owner),
+            "description": "Search the web",
+            "hasAuth": false,
+            "hasExecute": false,
+            "hasModelOutputProjection": false,
+            "hasOutputSchema": false,
+            "inputSchema": null,
+            "logicalPath": "tools/web_search.ts",
+            "name": "web_search",
+            "owner": owner,
+            "requiresApproval": false,
+            "sourceId": "eve:defaults:tools/web_search.ts",
+            "sourceKind": "module",
+        }]);
+        let info = info_of(payload).await.unwrap();
+        let tool = &info.tools.r#static[0];
+        assert!(!tool.has_output_schema);
+        assert_eq!(tool.entry.name, "web_search");
+        assert!(tool.output_schema.is_none());
+    }
+
+    #[tokio::test]
+    async fn accepts_the_legacy_optional_instrumentation_field_in_v4_agent_info() {
+        let owner = json!({"kind": "application"});
+        let mut payload = valid_fixture();
+        payload["instrumentation"] = json!({
+            "binding": binding("instrumentation.ts", &owner),
+            "logicalPath": "instrumentation.ts",
+            "owner": owner,
+            "sourceId": "instrumentation.ts",
+            "sourceKind": "module",
+        });
+        let info = info_of(payload).await.unwrap();
+        let instrumentation = info.instrumentation.unwrap();
+        assert_eq!(instrumentation.logical_path, "instrumentation.ts");
+    }
+
+    #[tokio::test]
+    async fn rejects_unknown_fields_in_the_agent_info_payload() {
+        let mut payload = valid_fixture();
+        payload["ignoredByClient"] = json!(true);
+        assert_info_rejected(info_of(payload).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_public_identities_in_the_agent_info_payload() {
+        let owner = json!({"kind": "application"});
+        let tool = json!({
+            "binding": binding("tools/weather.ts", &owner),
+            "description": "Gets weather.",
+            "hasAuth": false,
+            "hasExecute": true,
+            "hasModelOutputProjection": false,
+            "hasOutputSchema": false,
+            "inputSchema": {"type": "object"},
+            "logicalPath": "tools/weather.ts",
+            "name": "weather",
+            "owner": owner,
+            "requiresApproval": false,
+            "sourceId": "tools/weather.ts",
+            "sourceKind": "module",
+        });
+        let mut duplicate = tool.clone();
+        duplicate["binding"] = binding("tools/forecast.ts", &owner);
+        duplicate["logicalPath"] = json!("tools/forecast.ts");
+        duplicate["sourceId"] = json!("tools/forecast.ts");
+        let mut payload = valid_fixture();
+        payload["tools"]["static"] = json!([tool, duplicate]);
+        assert_info_rejected(info_of(payload).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_normalized_channel_route_collisions_in_the_agent_info_payload() {
+        let owner = json!({"kind": "application"});
+        let route = json!({
+            "binding": binding("channels/users.ts", &owner),
+            "logicalPath": "channels/users.ts",
+            "method": "GET",
+            "name": "users",
+            "owner": owner,
+            "sourceId": "channels/users.ts",
+            "sourceKind": "module",
+            "urlPath": "/users/:id",
+        });
+        let mut collision = route.clone();
+        collision["binding"] = binding("channels/profiles.ts", &owner);
+        collision["logicalPath"] = json!("channels/profiles.ts");
+        collision["name"] = json!("profiles");
+        collision["sourceId"] = json!("channels/profiles.ts");
+        collision["urlPath"] = json!("/users/[profile]");
+        let mut payload = valid_fixture();
+        payload["channels"]["routes"] = json!([route, collision]);
+        assert_info_rejected(info_of(payload).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_source_provenance_that_disagrees_with_its_compiled_binding() {
+        let mut payload = valid_fixture();
+        payload["sandbox"]["binding"]["logicalPath"] = json!("sandbox/other.ts");
+        assert_info_rejected(info_of(payload).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_collection_totals_that_disagree_with_their_entries() {
+        let mut payload = valid_fixture();
+        payload["subagents"] = json!({"local": [], "total": 1});
+        assert_info_rejected(info_of(payload).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_non_eve_response_from_the_agent_info_route() {
+        assert_info_rejected(info_of(json!({"kind": "eve-agent-info", "version": 1})).await);
+    }
+
+    fn incomplete_payload() -> Value {
+        json!({
+            "agent": {"model": {"id": "openai/gpt-5.5", "routing": {"kind": "gateway", "target": "openai"}}},
+            "diagnostics": {"discoveryErrors": 0, "discoveryWarnings": 0},
+            "kind": "eve-agent-info",
+            "version": 1,
+        })
+    }
+
+    #[tokio::test]
+    async fn rejects_an_incomplete_agent_info_payload() {
+        assert_info_rejected(info_of(incomplete_payload()).await);
+    }
+
+    #[tokio::test]
+    async fn names_the_offending_fields_when_the_agent_info_payload_is_incomplete() {
+        match info_of(incomplete_payload()).await {
+            Err(InfoError::Response(error)) => {
+                assert!(!error.issues.is_empty());
+                assert!(error.to_string().contains(':'), "{error}");
+            }
+            Err(other) => panic!("expected AgentInfoResponseError, got {other:?}"),
+            Ok(_) => panic!("expected AgentInfoResponseError"),
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_a_non_json_body_from_the_agent_info_route() {
+        let (client, _) = client_with(
+            ClientOptions::new("https://eve.test"),
+            vec![
+                ScriptedResponse::text(200, "<!doctype html>").header("content-type", "text/html"),
+            ],
+        );
+        assert_info_rejected(client.info(None).await);
+    }
+
+    #[tokio::test]
+    async fn rejects_an_invalid_model_endpoint_from_the_agent_info_route() {
+        for endpoint in [
+            Value::Null,
+            json!({"kind": "gateway", "connected": true}),
+            json!({"kind": "external"}),
+        ] {
+            let mut payload = valid_fixture();
+            payload["agent"]["model"]["endpoint"] = endpoint.clone();
+            match info_of(payload).await {
+                Err(InfoError::Response(_)) => {}
+                other => panic!(
+                    "endpoint {endpoint}: expected rejection, got ok={}",
+                    other.is_ok()
+                ),
+            }
+        }
+    }
 }

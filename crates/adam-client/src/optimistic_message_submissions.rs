@@ -207,3 +207,195 @@ impl OptimisticMessageSubmissions {
         }
     }
 }
+
+/// Ports of eve `client/optimistic-message-submissions.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::message_reducer::{DefaultMessageReducer, default_message_reducer};
+    use crate::message_reducer_types::{EveMessageData, EveMessagePart, MessageRole, RunState};
+    use crate::types::SendTurnOptions;
+    use adam_protocol::message::{EventMeta, create_message_received_event};
+    use adam_protocol::user_content::UserContent;
+
+    type Projection = EveAgentProjection<EveMessageData, DefaultMessageReducer>;
+
+    fn received_content(message: &UserContent, delivery_ids: &[&str]) -> StreamEvent {
+        let first = delivery_ids.first().copied().unwrap_or("none");
+        StreamEvent {
+            body: create_message_received_event(None, message, 0, format!("turn_{first}")),
+            meta: Some(EventMeta {
+                at: "2026-01-01T00:00:00.000Z".into(),
+                id: Some(format!("event_{first}")),
+                delivery_ids: Some(delivery_ids.iter().map(|id| id.to_string()).collect()),
+            }),
+        }
+    }
+    fn received(message: &str, delivery_ids: &[&str]) -> StreamEvent {
+        received_content(&UserContent::Text(message.into()), delivery_ids)
+    }
+    fn setup(optimistic: bool) -> (Projection, OptimisticMessageSubmissions) {
+        (
+            EveAgentProjection::new(default_message_reducer(), Vec::new()),
+            OptimisticMessageSubmissions::new(optimistic),
+        )
+    }
+    fn message(content: UserContent) -> SendTurnPayload {
+        SendTurnPayload::Message {
+            message: content,
+            options: SendTurnOptions::default(),
+        }
+    }
+    fn text(value: &str) -> SendTurnPayload {
+        message(UserContent::Text(value.into()))
+    }
+    fn optimistic_count(projection: &Projection) -> usize {
+        projection
+            .data()
+            .messages
+            .iter()
+            .filter(|m| m.metadata.optimistic)
+            .count()
+    }
+
+    #[test]
+    fn reconciles_by_delivery_identity_rather_than_message_text() {
+        let (mut projection, mut submissions) = setup(true);
+        let id = submissions
+            .submit(&mut projection, &text("Same text"), 0, 0)
+            .unwrap();
+        let other = received("Same text", &["other"]);
+        submissions.apply(&mut projection, other.clone());
+        assert_eq!(optimistic_count(&projection), 1);
+
+        let own = received("Same text", &["mine"]);
+        submissions.apply(&mut projection, own.clone());
+        submissions.correlate(&mut projection, Some(&id), Some("mine"), &[other, own]);
+
+        let users = projection
+            .data()
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .count();
+        assert_eq!(users, 2);
+        assert_eq!(optimistic_count(&projection), 0);
+    }
+
+    #[test]
+    fn does_not_reconcile_framework_authored_task_input() {
+        let (mut projection, mut submissions) = setup(true);
+        let id = submissions
+            .submit(&mut projection, &text("Hello"), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&id), Some("mine"), &[]);
+        let mut task_wake = received("Task completed", &["mine"]);
+        task_wake.body = create_message_received_event(
+            Some(serde_json::from_value(serde_json::json!("execution.background_task")).unwrap()),
+            &UserContent::Text("Task completed".into()),
+            0,
+            "turn_mine",
+        );
+        submissions.apply(&mut projection, task_wake);
+
+        assert_eq!(projection.data().messages.len(), 1);
+        assert!(projection.data().messages[0].metadata.optimistic);
+    }
+
+    #[test]
+    fn reconciles_events_that_arrive_before_the_post_response() {
+        let (mut projection, mut submissions) = setup(true);
+        let id = submissions
+            .submit(&mut projection, &text("Hello"), 0, 0)
+            .unwrap();
+        let event = received("Hello", &["mine"]);
+        submissions.apply(&mut projection, event.clone());
+
+        assert_eq!(optimistic_count(&projection), 1);
+        submissions.correlate(&mut projection, Some(&id), Some("mine"), &[event]);
+        assert_eq!(projection.data().messages.len(), 1);
+        assert!(!projection.data().messages[0].metadata.optimistic);
+    }
+
+    #[test]
+    fn folds_coalesced_deliveries_once() {
+        for optimistic in [true, false] {
+            let (mut projection, mut submissions) = setup(optimistic);
+            let first = submissions
+                .submit(&mut projection, &text("First"), 0, 0)
+                .unwrap();
+            let second = submissions
+                .submit(&mut projection, &text("Second"), 0, 0)
+                .unwrap();
+            submissions.correlate(&mut projection, Some(&first), Some("first"), &[]);
+            submissions.correlate(&mut projection, Some(&second), Some("second"), &[]);
+
+            submissions.apply(
+                &mut projection,
+                received("First\n\nSecond", &["first", "second"]),
+            );
+
+            assert_eq!(
+                projection.data().messages.len(),
+                1,
+                "optimistic={optimistic}"
+            );
+            assert!(
+                projection.data().messages[0]
+                    .parts
+                    .contains(&EveMessagePart::Text {
+                        text: "First\n\nSecond".into(),
+                        state: Some(RunState::Done),
+                        step_index: None,
+                    }),
+                "optimistic={optimistic}: {:?}",
+                projection.data().messages[0].parts
+            );
+        }
+    }
+
+    #[test]
+    fn reconciles_structured_file_input_without_comparing_summaries() {
+        let (mut projection, mut submissions) = setup(true);
+        let content: UserContent = serde_json::from_value(serde_json::json!([
+            {"text": "Review", "type": "text"},
+            {"data": "data:text/plain;base64,SGVsbG8=", "filename": "note.txt", "mediaType": "text/plain", "type": "file"},
+        ]))
+        .unwrap();
+        let id = submissions
+            .submit(&mut projection, &message(content.clone()), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&id), Some("mine"), &[]);
+        submissions.apply(&mut projection, received_content(&content, &["mine"]));
+
+        let messages = &projection.data().messages;
+        assert_eq!(messages.len(), 1);
+        match &messages[0].parts[..] {
+            [
+                EveMessagePart::Text { text, state, .. },
+                EveMessagePart::File {
+                    filename,
+                    media_type,
+                    ..
+                },
+            ] => {
+                assert_eq!(text, "Review");
+                assert_eq!(*state, Some(RunState::Done));
+                assert_eq!(filename.as_deref(), Some("note.txt"));
+                assert_eq!(media_type, "text/plain");
+            }
+            parts => panic!("unexpected parts {parts:?}"),
+        }
+    }
+
+    #[test]
+    fn uses_the_first_message_boundary_only_for_a_newly_created_session() {
+        let (mut projection, mut submissions) = setup(true);
+        let id = submissions.submit(&mut projection, &text("Hello"), 0, 0);
+        let event = received("Hello", &[]);
+        submissions.apply(&mut projection, event.clone());
+        submissions.correlate(&mut projection, id.as_deref(), None, &[event]);
+        assert_eq!(projection.data().messages.len(), 1);
+        assert!(!projection.data().messages[0].metadata.optimistic);
+    }
+}

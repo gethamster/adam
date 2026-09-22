@@ -101,3 +101,52 @@ mod tests {
         assert_eq!(error.header("x-eve-session-id"), Some("s1"));
     }
 }
+
+/// Ports of eve `client/client-error.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    #[test]
+    fn uses_structured_eve_json_error_bodies_as_the_public_message() {
+        let error = ClientError::new(
+            401,
+            serde_json::json!({
+                "code": "eve_production_auth_not_configured",
+                "error": "Production auth is not configured.",
+                "ok": false,
+            })
+            .to_string(),
+            Vec::new(),
+        );
+        assert_eq!(error.to_string(), "Production auth is not configured.");
+        assert_eq!(
+            error.code.as_deref(),
+            Some("eve_production_auth_not_configured")
+        );
+        assert_eq!(error.status, 401);
+    }
+
+    #[test]
+    fn falls_back_to_the_raw_body_for_non_json_errors() {
+        let error = ClientError::new(500, "Internal Server Error".into(), Vec::new());
+        assert_eq!(error.to_string(), "Internal Server Error");
+    }
+
+    #[test]
+    fn preserves_normalized_response_headers() {
+        let mut source = vec![(
+            "Location".to_string(),
+            "https://vercel.com/sso-api?url=https://eve.test".to_string(),
+        )];
+        let error = ClientError::new(302, "Redirecting...".into(), source.clone());
+        source[0].1 = "https://example.com".into();
+        assert_eq!(
+            error.headers,
+            vec![(
+                "location".to_string(),
+                "https://vercel.com/sso-api?url=https://eve.test".to_string()
+            )]
+        );
+    }
+}

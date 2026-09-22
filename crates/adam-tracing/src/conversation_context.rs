@@ -90,3 +90,97 @@ mod tests {
         assert_eq!(written.as_deref(), Some("existing=1"));
     }
 }
+
+/// Ports of eve `tracing/conversation-context.test.ts` ("conversation correlation").
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use adam_context::container::{ContextContainer, share, with_context};
+
+    #[test]
+    fn round_trips_correlation_independently_of_policy_baggage() {
+        let baggage = write_conversation_baggage(
+            Some("eve.audience=private;ceiling=i0o0"),
+            Some("root/session"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            read_conversation_baggage(Some(&baggage)).as_deref(),
+            Some("root/session")
+        );
+        assert!(baggage.contains("eve.audience=private;ceiling=i0o0"));
+    }
+
+    #[test]
+    fn rejects_malformed_duplicate_oversized_and_unsafe_identifiers() {
+        assert_eq!(read_conversation_baggage(Some("eve.conversation.id")), None);
+        assert_eq!(
+            read_conversation_baggage(Some("eve.conversation.id=%ZZ")),
+            None
+        );
+        assert_eq!(
+            read_conversation_baggage(Some("eve.conversation.id=a,eve.conversation.id=b")),
+            None
+        );
+        assert_eq!(read_conversation_id(Some(&"a".repeat(1025))), None);
+        assert_eq!(read_conversation_id(Some("a\nb")), None);
+        // eve's lone-surrogate case ("\ud800") is unrepresentable in a Rust `&str`; its
+        // percent-encoded form decodes lossily and is covered by the baggage reader.
+    }
+
+    #[test]
+    fn rejects_control_or_line_separator_even_when_percent_encoded() {
+        for character in [
+            '\u{0000}', '\u{001f}', '\u{007f}', '\u{0080}', '\u{009f}', '\u{2028}', '\u{2029}',
+        ] {
+            assert_eq!(
+                read_conversation_id(Some(&format!("before{character}after"))),
+                None,
+                "{character:?}"
+            );
+            let encoded = adam_protocol::routes::encode_uri_component(&character.to_string());
+            assert_eq!(
+                read_conversation_baggage(Some(&format!("eve.conversation.id={encoded}"))),
+                None,
+                "{character:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_configured_baggage_unchanged_when_no_valid_replacement_is_available() {
+        let baggage = "vendor=value, eve.conversation.id=operator";
+        assert_eq!(
+            write_conversation_baggage(Some(baggage), None)
+                .unwrap()
+                .as_deref(),
+            Some(baggage)
+        );
+        assert_eq!(
+            write_conversation_baggage(Some(baggage), Some("\n"))
+                .unwrap()
+                .as_deref(),
+            Some(baggage)
+        );
+        assert_eq!(
+            write_conversation_baggage(Some(baggage), Some("session"))
+                .unwrap()
+                .as_deref(),
+            Some("vendor=value,eve.conversation.id=session")
+        );
+    }
+
+    #[test]
+    fn does_not_derive_an_established_conversation_from_privileged_lineage() {
+        let mut container = ContextContainer::new();
+        container.set(&CONVERSATION_ID_KEY, "original-conversation".to_string());
+        let ctx = share(container);
+        with_context(&ctx, || {
+            assert_eq!(
+                resolve_conversation_id("independent-remote-root"),
+                "original-conversation"
+            );
+        });
+    }
+}

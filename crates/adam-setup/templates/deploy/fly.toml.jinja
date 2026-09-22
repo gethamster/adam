@@ -7,8 +7,8 @@ primary_region = "{{ region }}"
   dockerfile = "Dockerfile"
 
 [env]
-  ADAM_PORT = "{{ port }}"
-  ADAM_STATE_DIR = "/var/lib/adam/state"
+  ADAM_BIND = "0.0.0.0:{{ port }}"
+  ADAM_DB = "/var/lib/adam/state/adam.db"
 
 [http_service]
   internal_port = {{ port }}

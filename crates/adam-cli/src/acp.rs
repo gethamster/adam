@@ -12,6 +12,7 @@ use adam_client::types::HeadersValue;
 
 use crate::dev::worker::{Worker, ephemeral_port};
 use crate::project::{cargo_build_package, package_name, resolve_project};
+use crate::url_target::resolve_development_url_target;
 
 #[derive(Clone, Debug, Default)]
 pub struct AcpOptions {
@@ -22,16 +23,17 @@ pub struct AcpOptions {
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub async fn run(root: &str, options: AcpOptions) -> anyhow::Result<i32> {
-    let headers = if options.headers.is_empty() {
-        None
-    } else {
-        Some(HeadersValue::Static(options.headers.clone()))
-    };
-
-    if let Some(url) = options.url.clone() {
-        run_acp(url, None, headers).await?;
+    if let Some(url) = options.url.as_deref() {
+        let target = resolve_development_url_target(url, &options.headers)
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let headers = target.headers_value();
+        run_acp(target.server_url, None, headers).await?;
         return Ok(0);
     }
+    if !options.headers.is_empty() {
+        anyhow::bail!("The --header option can only be used with --url or a bare URL.");
+    }
+    let headers = None;
 
     let project = resolve_project(root)?;
     let app_root = PathBuf::from(&project.app_root);

@@ -574,13 +574,62 @@ impl std::fmt::Display for AgentInfoResponseError {
 }
 impl std::error::Error for AgentInfoResponseError {}
 
+/// eve's `modelEndpoint` union (`client/agent-info-schema.ts`); every variant is `.strict()`.
+fn is_valid_model_endpoint(endpoint: &serde_json::Value) -> bool {
+    let Some(object) = endpoint.as_object() else {
+        return false;
+    };
+    let str_field = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+    let only = |allowed: &[&str]| object.keys().all(|key| allowed.contains(&key.as_str()));
+    let optional_str = |key: &str| object.get(key).is_none_or(serde_json::Value::is_string);
+    match str_field("kind") {
+        Some("external") => str_field("provider").is_some() && only(&["kind", "provider"]),
+        Some("chatgpt") => {
+            matches!(
+                str_field("state"),
+                Some("checking" | "ready" | "signed-out" | "reauth-required" | "unavailable")
+            ) && optional_str("accountLabel")
+                && only(&["kind", "state", "accountLabel"])
+        }
+        Some("gateway") => match object.get("connected").and_then(serde_json::Value::as_bool) {
+            Some(true) => {
+                matches!(str_field("credential"), Some("api-key" | "oidc" | "oauth"))
+                    && optional_str("team")
+                    && only(&["kind", "connected", "credential", "team"])
+            }
+            Some(false) => only(&["kind", "connected"]),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn parse_agent_info_result(body: &str) -> Result<AgentInfoResult, AgentInfoResponseError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|_| AgentInfoResponseError { issues: Vec::new() })?;
-    let result: AgentInfoResult =
-        serde_json::from_value(value).map_err(|error| AgentInfoResponseError {
-            issues: vec![error.to_string()],
-        })?;
+    // eve's `modelEndpoint` is optional but not nullable, and each variant is strict; the typed
+    // `endpoint` field is an opaque value, so it is checked on the raw payload.
+    if let Some(endpoint) = value
+        .pointer("/agent/model")
+        .and_then(|model| model.get("endpoint"))
+        && !is_valid_model_endpoint(endpoint)
+    {
+        return Err(AgentInfoResponseError {
+            issues: vec!["agent.model.endpoint: Invalid input".to_string()],
+        });
+    }
+    // eve formats each zod issue as `"<dotted.path>: <message>"`.
+    let result: AgentInfoResult = serde_path_to_error::deserialize(value).map_err(|error| {
+        let path = error.path().to_string();
+        let message = error.into_inner().to_string();
+        AgentInfoResponseError {
+            issues: vec![if path.is_empty() || path == "." {
+                message
+            } else {
+                format!("{path}: {message}")
+            }],
+        }
+    })?;
     let issues = validate_agent_info_result(&result);
     if !issues.is_empty() {
         return Err(AgentInfoResponseError {
@@ -939,10 +988,10 @@ fn check_binding(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn valid_fixture() -> serde_json::Value {
+    pub(crate) fn valid_fixture() -> serde_json::Value {
         let owner = serde_json::json!({"kind": "application"});
         serde_json::json!({
             "agent": {
