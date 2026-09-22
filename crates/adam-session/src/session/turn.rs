@@ -442,6 +442,7 @@ impl SessionExecution {
     ) -> SessionResult<()> {
         let owner_run_id = self.ctx.run_id();
         let mut input = AdmissionInput {
+            ctx: &self.ctx,
             cursor,
             queue,
             children: self.children.as_ref(),

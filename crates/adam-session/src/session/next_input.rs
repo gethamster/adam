@@ -44,6 +44,7 @@ pub struct NextTurnOptions {
 
 /// Waits for the next actionable input.
 pub async fn next_turn_delivery(
+    ctx: &adam_workflow::WorkflowCtx,
     inbox: &SessionInbox,
     cursor: &mut SessionStateCursor,
     queue: &mut SessionInputQueue,
@@ -119,6 +120,7 @@ pub async fn next_turn_delivery(
             return Ok(NextTurnInstruction::Closed);
         };
         let mut input = AdmissionInput {
+            ctx,
             cursor,
             queue,
             children,

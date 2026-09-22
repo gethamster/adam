@@ -256,6 +256,7 @@ impl WorkflowBodyContext {
             from: &self.from,
             owner_inbox: &self.owner_inbox,
             reply_to: &self.reply_to,
+            abort: &self.abort,
         }
     }
 }
