@@ -89,7 +89,8 @@ pub use sandbox_provider::{
 pub use session::entry::workflow_entry;
 pub use session::event_sink::{NoSessionEventSinkExtensions, SessionEventSinkExtensions};
 pub use session::instrumentation::{
-    BindSessionInstrumentationInput, BoundSessionInstrumentation, SessionInstrumentationInstaller,
+    BindSessionInstrumentationInput, BoundSessionInstrumentation,
+    PublishBackgroundTaskSettlementsInput, SessionInstrumentationInstaller,
     install_session_instrumentation, reset_session_instrumentation,
     session_instrumentation_installer,
 };
