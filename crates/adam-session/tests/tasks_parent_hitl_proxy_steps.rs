@@ -59,6 +59,14 @@ fn task_metadata() -> adam_protocol::TaskMetadata {
 }
 
 fn session_with_task(outcome: Option<serde_json::Value>) -> HarnessSession {
+    session_with_observed_task(outcome, None)
+}
+
+/// [`session_with_task`] whose task recorded an activity work identity at dispatch.
+fn session_with_observed_task(
+    outcome: Option<serde_json::Value>,
+    activity_work_identity: Option<adam_protocol::activity::ActivityWorkIdentityV1>,
+) -> HarnessSession {
     let session = HarnessSession {
         session_id: "parent-session".to_string(),
         continuation_token: "parent-token".to_string(),
@@ -70,6 +78,7 @@ fn session_with_task(outcome: Option<serde_json::Value>) -> HarnessSession {
         TaskAgentDispatchContext::anonymous(),
     );
     task.outcome = outcome;
+    task.activity_work_identity = activity_work_identity;
     let entry = WorkflowToolRun::Background(BackgroundWorkflowToolRun {
         call_id: "task-1".to_string(),
         tool_name: "export".to_string(),
@@ -604,6 +613,105 @@ mod terminal_task_views {
         assert_eq!(
             next_context.get("eve.conversationId"),
             Some(&serde_json::json!("parent-session"))
+        );
+    }
+
+    /// Records every submitted batch against a fixed clock.
+    #[derive(Default)]
+    struct RecordingSubmitter {
+        batches: parking_lot::Mutex<Vec<(String, Vec<adam_protocol::activity::ActivityEventV1>)>>,
+    }
+
+    impl adam_session::tasks::child::TaskActivitySubmitter for RecordingSubmitter {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            use chrono::TimeZone;
+            chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+        }
+
+        fn submit<'a>(
+            &'a self,
+            sink: &'a adam_protocol::ActivitySinkV1,
+            events: Vec<adam_protocol::activity::ActivityEventV1>,
+        ) -> BoxFuture<'a, ()> {
+            self.batches.lock().push((sink.url.clone(), events));
+            Box::pin(async {})
+        }
+    }
+
+    /// eve's `settleBackgroundTaskActions`: each accepted terminal view settles its task's
+    /// recorded work on the parent's activity observer.
+    #[tokio::test]
+    async fn submits_the_settled_tasks_activity_to_the_parents_observer() {
+        use adam_protocol::activity::{
+            ActivityEventV1, ActivityVersion1, ActivityWorkIdentityV1, ActivityWorkKind,
+            ActivityWorkPhase,
+        };
+        let sink_url = "https://parent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456";
+        let mut context = adam_context::ContextContainer::new();
+        context.set(
+            &adam_context::keys::ACTIVITY_OBSERVER_KEY,
+            adam_protocol::ActivityObserverConfig {
+                sink: adam_protocol::ActivitySinkV1 {
+                    url: sink_url.into(),
+                    version: ActivityVersion1,
+                },
+                work_identity: None,
+            },
+        );
+        let serialized_context =
+            adam_context::serialize_context(&context).expect("serializes the context");
+        let submitter = std::sync::Arc::new(RecordingSubmitter::default());
+        adam_session::tasks::child::install_task_activity_submitter(submitter.clone());
+
+        let work = ActivityWorkIdentityV1 {
+            call_id: Some("task-1".into()),
+            id: "work:task-1".into(),
+            kind: ActivityWorkKind::Task,
+            label: None,
+            name: Some("export".into()),
+            parent_id: Some("work:root".into()),
+            root_session_id: "parent-session".into(),
+            root_turn_id: "turn-1".into(),
+            session_id: None,
+            turn_id: None,
+        };
+        let session_state =
+            create_durable_session_state(&session_with_observed_task(None, Some(work)));
+        let view = completed_export_view();
+        let (_engine, outcome) = support::run_ctx("terminal-task-view-activity", move |ctx| {
+            let session_state = session_state.clone();
+            let serialized_context = serialized_context.clone();
+            let view = view.clone();
+            async move {
+                let inbox = SessionInbox::new(ctx.clone(), "parent-session");
+                let writable = ctx.writable(None);
+                let mut cursor =
+                    SessionStateCursor::new(inbox, writable, serialized_context, session_state);
+                record_terminal_task_views(
+                    &mut cursor,
+                    &ReleasesAgentOwnerRuntime,
+                    std::slice::from_ref(&view),
+                )
+                .await
+                .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                Ok(serde_json::Value::Null)
+            }
+        })
+        .await;
+        adam_session::tasks::child::reset_task_activity_submitter();
+        outcome.expect("record_terminal_task_views step completes");
+
+        assert_eq!(
+            submitter.batches.lock().clone(),
+            vec![(
+                sink_url.to_string(),
+                vec![ActivityEventV1::WorkSettled {
+                    event_id: "work:task-1:settled:completed".into(),
+                    outcome: ActivityWorkPhase::Completed,
+                    settled_at: "2026-01-01T00:00:00.000Z".into(),
+                    work_id: "work:task-1".into(),
+                }],
+            )]
         );
     }
 }

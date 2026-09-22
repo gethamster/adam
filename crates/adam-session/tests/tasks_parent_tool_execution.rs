@@ -984,7 +984,7 @@ mod fresh_dispatch {
 
     async fn retains_activity_identity(run_id: &'static str, definition: BackgroundExecutableTool) {
         let _guard = STEER_SEAM_LOCK.lock().await;
-        let (_world, value) = dispatch_fresh(
+        let (world, value) = dispatch_fresh(
             run_id,
             FreshCall {
                 observer: Some(activity_observer()),
@@ -993,6 +993,17 @@ mod fresh_dispatch {
         )
         .await;
         let identity = &value["task"]["activityWorkIdentity"];
+        // The started run carries the task's own observer (`startTaskRun({ activityObserver })`):
+        // the parent's sink, addressed at the task's work identity.
+        let runs = world.runs_of(&workflow_tool_run_workflow_id()).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].input["activityObserver"],
+            serde_json::json!({
+                "sink": { "url": "https://parent.example/activity", "version": 1 },
+                "workIdentity": identity,
+            })
+        );
         assert_eq!(identity["callId"], serde_json::json!("new-call"), "{value}");
         assert_eq!(identity["kind"], serde_json::json!("task"));
         assert_eq!(identity["name"], serde_json::json!("research"));
