@@ -52,15 +52,14 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 
 ## Known gaps / next work (in priority order)
 
-1. **`agent-cancellation/generated-program-child-hitl`** still gated behind `ADAM_E2E_RUN_PENDING=1`: (a) a rare
-   (~1 in 20) genuine async deadlock in nested hook resume (`adam_workflow::Engine::resume_hook_with_id` →
-   `get_hook_by_token`; SQLite writers are now serialized behind a semaphore as hardening but that did not remove it),
-   and (b) far more often the `workflow` tool call is never recorded on the parent even though the sleeper child ran
-   its `ask_question` — a separate mock-model/tool-recording issue, un-diagnosed. `cancel-subagent` is fixed (the
-   settle-cancelled-turn step now calls abandon_running_agent_turns/abandon_agent_invocation_owners as eve does).
-   Also: running the whole agent-cancellation eval binary in one process cascades mock-queue offsets because the
-   always-skipped `background-steering` never consumes its queue slot (`cancel-turn`, `clear-channel-session` then
-   fail) — the positional mock queue needs per-eval isolation (see item 4).
+1. **`agent-cancellation/generated-program-child-hitl`** is un-gated and now matches eve's eval 1:1 (send →
+   requireInputRequest → respond → assertions, no extra polling turns). The frequent "`workflow` never recorded"
+   failure went away with the content-addressed per-session mock selection (f4765bd) plus the context-only mock
+   filter (#12): 20/20 runs of the old eval and 12/12 of the eve-shaped one passed. The rare nested-hook-resume hang
+   (`Engine::resume_hook_with_id` → `get_hook_by_token`) did not reproduce in 32+ runs since the SQLite write
+   semaphore and the 20s pool `acquire_timeout` landed; if it recurs it now surfaces as a `Storage` error (retried
+   by the step) rather than a silent hang. Remaining: running the whole agent-cancellation binary in one process
+   (see item 4).
 2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
    tasks_parent_dispatch.rs,tasks_parent_hitl_proxy_steps.rs}` port delegate (5/5), the portable dispatch and
    record-task-input-request cases, on a real Engine+MemoryStore harness (WorkflowCtx has no public constructor).
