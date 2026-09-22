@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use opentelemetry::Context;
-use opentelemetry::trace::TraceContextExt;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
 
@@ -119,21 +118,30 @@ impl AgentTraceSpanProcessor {
 
 impl SpanProcessor for AgentTraceSpanProcessor {
     fn on_start(&self, span: &mut Span, parent_context: &Context) {
-        let trace_id = format!("{:032x}", parent_context.span().span_context().trace_id());
-        // The concrete `Span` does not expose its staged attributes before `on_end`, so the
-        // conversation-id / instrumentation-scope-name checks eve performs in `onStart` (which
-        // reads the span's already-set attributes) apply from `on_end` onward in this port; see
-        // this module's doc comment for the OTel SDK signature difference this reflects. Trace
-        // ownership is still recorded as early as possible, from the parent span context, so a
-        // trace started by a remembered/owned ancestor is still recognized.
-        let known = {
-            let state = self.state.lock().expect("not poisoned");
-            state.owned_trace_ids.contains(&trace_id) || state.remembered_set.contains(&trace_id)
+        // eve reads the starting span's attributes here: a span that starts with a
+        // `gen_ai.conversation.id` makes its trace owned (protected from pruning, releasable by
+        // that conversation) while the run is still in flight. `exported_data` is the SDK's
+        // read-only view of the live span; a non-recording span has none and is not routed.
+        let Some(data) = span.exported_data() else {
+            return;
         };
-        if known {
-            for child in &self.children {
-                child.on_start(span, parent_context);
+        let trace_id = format!("{:032x}", data.span_context.trace_id());
+        if let Some(conversation_id) = conversation_id_of(&data.attributes) {
+            let mut state = self.state.lock().expect("not poisoned");
+            let known = state.owned_trace_ids.contains(&trace_id)
+                || state.remembered_set.contains(&trace_id);
+            if !known {
+                state.owned_trace_ids.insert(trace_id.clone());
+                state
+                    .trace_conversations
+                    .insert(trace_id.clone(), conversation_id);
             }
+        }
+        if !self.accepts(&trace_id, data.instrumentation_scope.name()) {
+            return;
+        }
+        for child in &self.children {
+            child.on_start(span, parent_context);
         }
     }
 
@@ -206,3 +214,7 @@ impl SpanProcessor for AgentTraceSpanProcessor {
     // The `TracerProvider` builder sets the resource once at startup, before any processor is
     // wrapped, so no processor here ever observes a `set_resource` call in practice.
 }
+
+#[cfg(test)]
+#[path = "agent_trace_span_processor_eve_ports.rs"]
+mod eve_ports;

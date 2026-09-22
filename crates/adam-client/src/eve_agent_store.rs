@@ -20,7 +20,7 @@
 //! store construction) and `prepareSend` (a last-moment `clientContext` hook) are not
 //! implemented.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -108,9 +108,21 @@ struct StoreState<TData> {
     projection: EveAgentProjection<TData, BoxedReducer<TData>>,
     optimistic: OptimisticMessageSubmissions,
     events: Vec<StreamEvent>,
+    /// eve's `#seenEvents` (`protocol/event-dedupe.ts`): ids of every admitted event, so a live
+    /// stream re-delivering the hydrated prefix (or a reconnect's overlap) is folded in once.
+    seen_event_ids: HashSet<String>,
     error: Option<String>,
     status: EveAgentStoreStatus,
     session: Option<ClientSessionState>,
+}
+
+/// eve's `EventDeduper.admit`: events persisted before stream version 20 carry no id and are
+/// always admitted; otherwise an id is admitted once.
+fn admit_event(seen: &mut HashSet<String>, event: &StreamEvent) -> bool {
+    match event.id() {
+        None => true,
+        Some(id) => seen.insert(id.to_string()),
+    }
 }
 
 /// One logical (possibly steer-extended) turn: the original dispatch plus any accepted
@@ -143,8 +155,13 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         init: EveAgentStoreInit,
     ) -> Arc<Self> {
         let boxed: BoxedReducer<TData> = Box::new(reducer);
-        let events: Vec<EveAgentReducerEvent> = init
+        let mut seen_event_ids = HashSet::new();
+        let initial_events: Vec<StreamEvent> = init
             .initial_events
+            .into_iter()
+            .filter(|event| admit_event(&mut seen_event_ids, event))
+            .collect();
+        let events: Vec<EveAgentReducerEvent> = initial_events
             .iter()
             .cloned()
             .map(EveAgentReducerEvent::Server)
@@ -158,7 +175,8 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             state: Mutex::new(StoreState {
                 projection,
                 optimistic: OptimisticMessageSubmissions::new(init.optimistic),
-                events: init.initial_events,
+                events: initial_events,
+                seen_event_ids,
                 error: None,
                 status: EveAgentStoreStatus::Ready,
                 session: session_state,
@@ -279,6 +297,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             state.projection.reset();
             state.optimistic.reset();
             state.events.clear();
+            state.seen_event_ids.clear();
             state.error = None;
             state.status = EveAgentStoreStatus::Ready;
             state.session = None;
@@ -476,6 +495,9 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         let session_state = self.session.lock().await.as_ref().map(ClientSession::state);
         let failure = to_terminal_stream_failure_error(&event);
         let mut state = self.state.lock().await;
+        if !admit_event(&mut state.seen_event_ids, &event) {
+            return;
+        }
         state.events.push(event.clone());
         if let Some(session_state) = session_state {
             state.session = Some(session_state);
