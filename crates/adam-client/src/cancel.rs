@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::future::BoxFuture;
 use tokio::sync::Notify;
 
 /// A cheaply cloneable cancellation flag. Cloned handles observe the same cancellation.
@@ -12,11 +13,22 @@ use tokio::sync::Notify;
 pub struct CancelSignal {
     cancelled: Arc<AtomicBool>,
     notify: Arc<Notify>,
+    /// `AbortSignal.any(...)`: this signal also reads as cancelled once any parent is.
+    parents: Arc<Vec<CancelSignal>>,
 }
 
 impl CancelSignal {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `AbortSignal.any(signals)`: a signal that is cancelled once any of `signals` is (or
+    /// once it is cancelled itself).
+    pub fn any(signals: impl IntoIterator<Item = CancelSignal>) -> Self {
+        Self {
+            parents: Arc::new(signals.into_iter().collect()),
+            ..Self::default()
+        }
     }
 
     pub fn cancel(&self) {
@@ -26,16 +38,32 @@ impl CancelSignal {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+        self.cancelled.load(Ordering::SeqCst) || self.parents.iter().any(Self::is_cancelled)
     }
 
     /// Resolves once this signal is cancelled; resolves immediately if already cancelled.
     pub async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
-        }
+        self.wait().await;
+    }
+
+    fn wait(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if self.parents.is_empty() {
+                return self.own_cancelled().await;
+            }
+            let mut waits: Vec<BoxFuture<'_, ()>> = vec![Box::pin(self.own_cancelled())];
+            for parent in self.parents.iter() {
+                waits.push(parent.wait());
+            }
+            futures::future::select_all(waits).await;
+        })
+    }
+
+    async fn own_cancelled(&self) {
         let notified = self.notify.notified();
-        if self.is_cancelled() {
+        futures::pin_mut!(notified);
+        notified.as_mut().enable();
+        if self.cancelled.load(Ordering::SeqCst) {
             return;
         }
         notified.await;
@@ -58,5 +86,19 @@ mod tests {
         signal.cancel();
         handle.await.unwrap();
         assert!(signal.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn any_follows_every_parent() {
+        let first = CancelSignal::new();
+        let second = CancelSignal::new();
+        let combined = CancelSignal::any([first.clone(), second.clone()]);
+        assert!(!combined.is_cancelled());
+        let waiter = combined.clone();
+        let handle = tokio::spawn(async move { waiter.cancelled().await });
+        second.cancel();
+        handle.await.unwrap();
+        assert!(combined.is_cancelled());
+        assert!(!first.is_cancelled());
     }
 }

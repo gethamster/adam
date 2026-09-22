@@ -23,6 +23,9 @@ pub struct PendingMessageSubmission {
 pub struct Reconciled {
     pub already_projected: bool,
     pub data: MessageReceivedData,
+    /// The `message.received` event the submissions were reconciled against (eve's
+    /// `reconciliation.event`, which the store keys received follow-ups by).
+    pub event: StreamEvent,
     pub ids: Vec<String>,
 }
 
@@ -197,12 +200,13 @@ impl OptimisticMessageSubmissions {
             );
             projection.remove(|candidate| matches!(candidate, EveAgentReducerEvent::ClientMessageSubmitted(e) if ids.contains(&e.submission_id)));
         }
-        let StreamEventBody::MessageReceived(data) = event.body else {
+        let StreamEventBody::MessageReceived(data) = &event.body else {
             unreachable!()
         };
         Reconciled {
             already_projected,
-            data,
+            data: data.clone(),
+            event,
             ids,
         }
     }
