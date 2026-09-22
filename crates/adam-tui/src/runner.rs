@@ -562,6 +562,10 @@ pub struct RunnerOptions {
     pub screen: Option<Box<dyn Screen + Send>>,
     /// A scripted key source. `None` means "read the real terminal".
     pub input: Option<MockUserInput>,
+    /// A live terminal event source to read keys from in place of the host terminal's (ignored
+    /// when `input` is scripted or `renderer` is supplied). `None` with no scripted `input` puts
+    /// the host terminal in raw mode and reads its own events.
+    pub events: Option<crate::terminal_input::TerminalEventStream>,
     /// The renderer to paint through. `None` builds a
     /// [`crate::terminal_renderer::TerminalRenderer`] over `screen`.
     pub renderer: Option<Arc<dyn AgentTUIRenderer>>,
@@ -603,6 +607,7 @@ impl RunnerOptions {
             boot_detections: crate::setup_issues::default_boot_detections(),
             screen: None,
             input: None,
+            events: None,
             renderer: None,
             turns: None,
         }

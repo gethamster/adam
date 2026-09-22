@@ -1692,3 +1692,100 @@ fn unknown_capabilities_only_offer_the_authored_reasoning_level() {
     assert!(!screen.contains("Medium"));
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
+
+// ---------------------------------------------------------------------------------------------
+// 19. The live key path — eve's stdin listener (`#attachInput`/`#feedRaw`) feeding whichever
+//     reader is active: the prompt editor, then the setup pump while `/model` has its picker
+//     parked. Keys arrive over time through an injected terminal event stream, never through
+//     `push_key`, so every wait below is the real "block until the next key" path.
+// ---------------------------------------------------------------------------------------------
+
+/// A crossterm key press, as the host terminal's event stream reports it.
+fn key_event(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+) -> std::io::Result<crossterm::event::Event> {
+    Ok(crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(code, modifiers),
+    ))
+}
+
+/// Yields to the runner until `screen` shows `text`, bounded so a regression fails instead of
+/// hanging.
+async fn wait_for_screen(screen: &MockScreen, text: &str) {
+    for _ in 0..10_000 {
+        if screen.contains(text) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("screen never showed {text:?}:\n{}", screen.snapshot());
+}
+
+/// `/model` typed into a live terminal completes: the prompt editor takes the command, the
+/// dispatch parks the model picker, the setup pump paints it and then *waits* — the event
+/// stream stays silent while the test checks the screen — and the Enter that eventually arrives
+/// selects the model and settles the command. Before the pump blocked on its key source it gave
+/// up on the first empty read, so the parked picker never saw that Enter.
+#[tokio::test]
+async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-live-model-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    std::fs::write(
+        root.join("agent.rs"),
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        // The picker parks and paints; no key is pending, so the pump must wait for one.
+        wait_for_screen(&screen, "openai/gpt-5").await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            screen.contains("openai/gpt-5"),
+            "the picker stays open while no key arrives:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("model picker waiting for a key");
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "Model settings are already up to date.").await;
+        screen.checkpoint("model selected");
+        // Back at the prompt: Ctrl+D on the empty draft exits.
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let _ = std::fs::remove_dir_all(&root);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}

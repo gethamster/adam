@@ -66,6 +66,7 @@ pub mod stream_format;
 pub mod subagent_pump;
 pub mod target;
 pub mod terminal_background;
+pub mod terminal_input;
 pub mod terminal_renderer;
 pub mod terminal_text;
 pub mod theme;
