@@ -7,8 +7,7 @@ integration guide for the credential flow.
 
 Before implementing an integration yourself, use `adam registry search
 <query>` or `adam registry list` to discover available integrations. Inspect
-one with `adam registry show <item>`, then install it with `adam integration
-add <item>`.
+one with `adam registry view <item>`, then install it with `adam add <item>`.
 
 - Put the purpose in `agent/instructions.md` (the always-on system prompt),
   replacing the scaffold's placeholder with what the user said the agent

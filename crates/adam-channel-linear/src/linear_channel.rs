@@ -254,6 +254,11 @@ pub struct LinearChannelConfig {
     pub on_data_webhook: Option<LinearOnDataWebhookFn>,
     /// Wall clock used for webhook timestamp-skew verification. Defaults to [`SystemClock`].
     pub clock: Option<SharedClock>,
+    /// Test-only seam forwarded to [`LinearInboundImagesOptions::base_url_override`]: routes
+    /// already-validated `https://uploads.linear.app` fetches to a local server (eve stubs
+    /// `api.fetch`). Production callers leave this `None`.
+    #[doc(hidden)]
+    pub upload_base_url_override: Option<String>,
 }
 
 /// Concrete return type of [`linear_channel`].
@@ -449,7 +454,7 @@ async fn dispatch_agent_session(
         message_from_linear_agent_session_event(&event),
         &LinearInboundImagesOptions {
             credentials: config.credentials.clone(),
-            base_url_override: None,
+            base_url_override: config.upload_base_url_override.clone(),
         },
     )
     .await;

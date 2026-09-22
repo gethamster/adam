@@ -1476,6 +1476,24 @@ mod tests {
         ChannelContext<DiscordChannelContext>,
         Arc<dyn adam_definitions::context::SessionContext>,
     ) {
+        test_channel_context_with(
+            state,
+            api,
+            Some(DiscordChannelCredentials {
+                bot_token: Some(DiscordBotToken::from("bot-token")),
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn test_channel_context_with(
+        state: DiscordChannelState,
+        api: DiscordApiConfig,
+        credentials: Option<DiscordChannelCredentials>,
+    ) -> (
+        ChannelContext<DiscordChannelContext>,
+        Arc<dyn adam_definitions::context::SessionContext>,
+    ) {
         let mut container = ContextContainer::new();
         container.set(&SESSION_ID_KEY, "sess_1".to_string());
         container.set(&AUTH_KEY, None);
@@ -1497,10 +1515,7 @@ mod tests {
         let shared_state = new_state_handle(state);
         let config = DiscordChannelConfig {
             api: Some(api),
-            credentials: Some(DiscordChannelCredentials {
-                bot_token: Some(DiscordBotToken::from("bot-token")),
-                ..Default::default()
-            }),
+            credentials,
             ..Default::default()
         };
         let discord = build_discord_handle(&config, Some(session.clone()), shared_state.clone());
@@ -1622,6 +1637,189 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn uses_the_environment_bot_token_for_proactive_messages() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/C01/messages"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bot environment-token",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "channel_id": "C01", "id": "M01" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let (channel_context, session_context) = test_channel_context_with(
+            DiscordChannelState {
+                channel_id: Some("C01".to_string()),
+                initial_response_sent: true,
+                ..DiscordChannelState::default()
+            },
+            DiscordApiConfig {
+                api_base_url: Some(server.uri()),
+                fetch: None,
+            },
+            None,
+        );
+        let previous = crate::secret::env_var("DISCORD_BOT_TOKEN");
+        // SAFETY: no other test in this crate reads or writes `DISCORD_BOT_TOKEN`; every other
+        // case configures an explicit bot token. Restored below.
+        unsafe { std::env::set_var("DISCORD_BOT_TOKEN", "environment-token") };
+        let result = (default_events().message_completed.unwrap())(
+            MessageCompletedData {
+                finish_reason: adam_protocol::AssistantStepFinishReason::Stop,
+                message: Some("Hello from the agent".to_string()),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "t1".to_string(),
+            },
+            channel_context,
+            session_context,
+        )
+        .await;
+        // SAFETY: as above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("DISCORD_BOT_TOKEN", value),
+                None => std::env::remove_var("DISCORD_BOT_TOKEN"),
+            }
+        }
+        result.unwrap();
+    }
+
+    /// eve `discordChannel.test.ts` "classifies the %s audience".
+    #[test]
+    fn classifies_the_s_audience() {
+        for audience in [ChannelAudience::Private, ChannelAudience::Unknown] {
+            let patch = serde_json::json!({ "audience": audience })
+                .as_object()
+                .cloned()
+                .unwrap();
+            let adapter = discord_channel(DiscordChannelConfig::default())
+                .adapter
+                .merge_state(&patch);
+            let project = adapter
+                .instrumentation()
+                .audience
+                .expect("discord declares an audience projector");
+            let classified = project(&AudienceContext {
+                state: adapter.state.clone(),
+                auth: None,
+                caller: adam_protocol::AudienceCaller::Anonymous,
+                channel: adam_protocol::ConversationChannel {
+                    kind: adam_protocol::InstrumentationChannelKind::normalize(Some(
+                        "channel:discord",
+                    )),
+                    name: None,
+                },
+                mode: adam_protocol::RunMode::Conversation,
+                environment: adam_protocol::ConversationEnvironment::Production,
+            })
+            .unwrap();
+            assert_eq!(classified, audience);
+        }
+    }
+
+    /// eve `discordChannel.test.ts` "swallows typing indicator failures".
+    #[tokio::test]
+    async fn swallows_typing_indicator_failures() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/C01/typing"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (channel_context, session_context) = test_channel_context(
+            DiscordChannelState {
+                channel_id: Some("C01".to_string()),
+                ..DiscordChannelState::default()
+            },
+            DiscordApiConfig {
+                api_base_url: Some(server.uri()),
+                fetch: None,
+            },
+        );
+        (default_events().turn_started.unwrap())(
+            TurnStartedData {
+                sequence: 0,
+                turn_id: "t1".to_string(),
+                trace: None,
+            },
+            channel_context,
+            session_context,
+        )
+        .await
+        .expect("a failed typing indicator must not fail the event");
+    }
+
+    /// eve `discordChannel.test.ts` "edits the original response and aliases the session on the
+    /// first post".
+    #[tokio::test]
+    async fn edits_the_original_response_and_aliases_the_session_on_the_first_post() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/webhooks/APP1/tok/messages/@original"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "allowed_mentions": { "parse": [] },
+                "content": "Hello from the agent",
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "channel_id": "C01", "id": "M01" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (channel_context, session_context) = test_channel_context(
+            DiscordChannelState {
+                application_id: Some("APP1".to_string()),
+                channel_id: Some("C01".to_string()),
+                conversation_id: Some("I01".to_string()),
+                guild_id: Some("G01".to_string()),
+                has_message_anchor: false,
+                initial_response_sent: false,
+                interaction_token: Some("tok".to_string()),
+                ..DiscordChannelState::default()
+            },
+            DiscordApiConfig {
+                api_base_url: Some(server.uri()),
+                fetch: None,
+            },
+        );
+        (default_events().message_completed.unwrap())(
+            MessageCompletedData {
+                finish_reason: adam_protocol::AssistantStepFinishReason::Stop,
+                message: Some("Hello from the agent".to_string()),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "t1".to_string(),
+            },
+            channel_context.clone(),
+            session_context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            channel_context.state.lock()["conversationId"],
+            serde_json::json!("M01")
+        );
+        assert_eq!(
+            adam_context::ContextReaderExt::get(
+                &*channel_context.ctx.lock(),
+                &CONTINUATION_TOKEN_KEY
+            )
+            .cloned()
+            .as_deref(),
+            Some("discord:C01:M01")
+        );
     }
 
     #[tokio::test]

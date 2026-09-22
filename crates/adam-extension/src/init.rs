@@ -104,6 +104,24 @@ fn assert_can_scaffold_in_place(target_dir: &Path) -> Result<(), InitError> {
 #[derive(Clone, Debug)]
 pub struct InitOptions {
     pub crate_name: String,
+    /// A local adam checkout (`--adam-path`/`ADAM_PATH`): the scaffold depends on its `adam`,
+    /// `adam-build` and `adam-macros` crates by path instead of by published version.
+    pub adam_path: Option<PathBuf>,
+}
+
+/// The published adam version a fresh extension depends on.
+const ADAM_VERSION_REQUIREMENT: &str = "0.1";
+
+/// The TOML value for one adam crate dependency: a path under `adam_path/crates/<name>`, or the
+/// published version requirement.
+fn adam_dependency(adam_path: Option<&Path>, name: &str) -> String {
+    match adam_path {
+        Some(root) => format!(
+            "{{ path = {:?} }}",
+            root.join("crates").join(name).display().to_string()
+        ),
+        None => format!("{ADAM_VERSION_REQUIREMENT:?}"),
+    }
 }
 
 /// Result of [`init_extension`].
@@ -120,13 +138,20 @@ pub fn init_extension(target_dir: &Path, options: InitOptions) -> Result<InitOut
     std::fs::create_dir_all(target_dir)?;
 
     let mut env = Environment::new();
+    env.set_keep_trailing_newline(true);
     env.add_template("Cargo.toml", CARGO_TOML_TEMPLATE)?;
     env.add_template("build.rs", BUILD_RS_TEMPLATE)?;
     env.add_template("src/lib.rs", LIB_RS_TEMPLATE)?;
     env.add_template("extension.rs", EXTENSION_RS_TEMPLATE)?;
     env.add_template(".gitignore", GITIGNORE_TEMPLATE)?;
 
-    let context = minijinja::context! { crate_name => options.crate_name };
+    let adam_path = options.adam_path.as_deref();
+    let context = minijinja::context! {
+        crate_name => options.crate_name,
+        adam_dependency => adam_dependency(adam_path, "adam"),
+        adam_build_dependency => adam_dependency(adam_path, "adam-build"),
+        adam_macros_dependency => adam_dependency(adam_path, "adam-macros"),
+    };
     let rendered: Vec<(&str, String)> = [
         ("Cargo.toml", "Cargo.toml"),
         ("build.rs", "build.rs"),
@@ -169,6 +194,7 @@ mod tests {
             &target,
             InitOptions {
                 crate_name: "acme-crm".to_string(),
+                adam_path: None,
             },
         )
         .unwrap();
@@ -191,6 +217,7 @@ mod tests {
             dir.path(),
             InitOptions {
                 crate_name: "acme-crm".to_string(),
+                adam_path: None,
             },
         )
         .unwrap();
@@ -205,6 +232,7 @@ mod tests {
             dir.path(),
             InitOptions {
                 crate_name: "acme-crm".to_string(),
+                adam_path: None,
             },
         )
         .unwrap_err();
@@ -217,5 +245,44 @@ mod tests {
         assert!(!is_shared_mise_entry("mise.local.toml"));
         assert!(is_shared_mise_entry(".mise.lock"));
         assert!(!is_shared_mise_entry("miseconfig.toml"));
+    }
+
+    #[test]
+    fn adam_path_scaffolds_path_dependencies_and_files_end_with_a_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("acme-crm");
+        init_extension(
+            &target,
+            InitOptions {
+                crate_name: "acme-crm".to_string(),
+                adam_path: Some(PathBuf::from("/checkout")),
+            },
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("adam = { path = \"/checkout/crates/adam\" }"),
+            "{manifest}"
+        );
+        assert!(manifest.contains("adam-build = { path = \"/checkout/crates/adam-build\" }"));
+        assert!(manifest.ends_with('\n'), "{manifest:?}");
+        let value: toml::Value = toml::from_str(&manifest).unwrap();
+        assert!(value.get("package").is_some());
+    }
+
+    #[test]
+    fn published_dependencies_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("acme-crm");
+        init_extension(
+            &target,
+            InitOptions {
+                crate_name: "acme-crm".to_string(),
+                adam_path: None,
+            },
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("adam = \"0.1\""), "{manifest}");
     }
 }

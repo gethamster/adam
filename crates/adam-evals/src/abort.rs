@@ -144,3 +144,29 @@ mod tests {
         assert!(model.is_cancelled());
     }
 }
+
+/// Ports of eve `evals/abort.test.ts` ("eval cancellation"). eve rejects with the signal's
+/// reason; adam's abort outcome is `None` (see [`run_until_aborted`]).
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_an_already_aborted_signal_even_when_the_task_is_settled() {
+        let signal = EvalSignal::new();
+        signal.abort();
+        assert_eq!(
+            run_until_aborted(std::future::ready(1), &signal).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn observes_task_failures_when_cancellation_has_already_occurred() {
+        let signal = EvalSignal::new();
+        signal.abort();
+        let failed: std::future::Ready<Result<i32, String>> =
+            std::future::ready(Err("Task failed".into()));
+        assert_eq!(run_until_aborted(failed, &signal).await, None);
+    }
+}

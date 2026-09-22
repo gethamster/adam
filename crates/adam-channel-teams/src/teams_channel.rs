@@ -1305,6 +1305,10 @@ fn merge_teams_events(
 }
 
 #[cfg(test)]
+#[path = "teams_route_tests.rs"]
+mod teams_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::inbound::{TeamsActivityBase, TeamsConversationAccount, TeamsConversationScope};

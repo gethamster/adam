@@ -33,14 +33,14 @@ async fn auto_approval(
     evaluation_model: EvaluationModel,
     options: Arc<AutoApprovalOptions>,
     context: ApprovalContext,
-) -> ApprovalStatus {
+) -> Result<ApprovalStatus, adam_definitions::BoxError> {
     let input = context
         .tool_input
         .clone()
         .unwrap_or(serde_json::Value::Null);
     let serialized = serde_json::to_vec(&input).unwrap_or_default();
     if serialized.len() > MAX_ACTION_BYTES {
-        return ApprovalStatus::UserApproval;
+        return Ok(ApprovalStatus::UserApproval);
     }
     let mut questions = IndexMap::new();
     questions.insert(
@@ -77,13 +77,17 @@ async fn auto_approval(
     });
     let result = tokio::select! {
         result = evaluation => result,
-        _ = tokio::time::sleep(AUTO_APPROVAL_TIMEOUT) => return ApprovalStatus::UserApproval,
+        _ = tokio::time::sleep(AUTO_APPROVAL_TIMEOUT) => return Ok(ApprovalStatus::UserApproval),
     };
     match result {
         Ok(result) if result.answers["permission"].choice() == Some("clear") => {
-            ApprovalStatus::Approved { reason: None }
+            Ok(ApprovalStatus::Approved { reason: None })
         }
-        _ => ApprovalStatus::UserApproval,
+        Ok(_) => Ok(ApprovalStatus::UserApproval),
+        // eve's `context.abortSignal.throwIfAborted()`: a cancelled turn propagates the
+        // cancellation instead of asking the user to approve.
+        Err(error) if context.abort.is_cancelled() => Err(error.into()),
+        Err(_) => Ok(ApprovalStatus::UserApproval),
     }
 }
 
@@ -95,7 +99,7 @@ pub fn auto(options: AutoApprovalOptions) -> Approval {
     Approval::Policy(Arc::new(move |context| {
         let evaluation_model = evaluation_model.clone();
         let options = Arc::clone(&options);
-        Box::pin(async move { Ok(auto_approval(evaluation_model, options, context).await) })
+        Box::pin(async move { auto_approval(evaluation_model, options, context).await })
     }))
 }
 

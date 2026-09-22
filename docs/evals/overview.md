@@ -9,19 +9,26 @@ Evals exercise the same HTTP surface your users hit. The runner boots (or target
 
 ## `#[adam::eval]`
 
-adam discovers evals under the app-root `evals/` directory, in `.eval.rs` files. Each file is one or more evals by default: one `async fn` annotated `#[adam::eval]` per graded case (see [Cases](./cases) for how a dataset fans out over several functions). The file path is the eval's identity, so you don't author an `id` or `name` — a file with one eval takes the file's path-derived id, and a file with several takes `<file-id>/<function name>`.
+adam discovers evals in `.eval.rs` files inside the app-root `evals/` package: a small crate whose own `evals/` source directory holds the eval files next to `evals.config.rs`. Each file is one or more evals by default: one `async fn` annotated `#[adam::eval]` per graded case (see [Cases](./cases) for how a dataset fans out over several functions). The file path (relative to that inner `evals/` directory) is the eval's identity, so you don't author an `id` or `name` — a file with one eval takes the file's path-derived id, and a file with several takes `<file-id>/<function name>`.
 
 ```text
 my-agent/
 ├── agent/
-├── evals/
-│   ├── evals.config.rs
-│   ├── smoke.eval.rs
-│   └── weather/
-│       ├── brooklyn_forecast.eval.rs
-│       └── no_tools_for_greetings.eval.rs
+├── evals/                  # the evals package
+│   ├── Cargo.toml          # deps: adam, adam-evals, tokio; build-dep: adam-build
+│   ├── build.rs            # fn main() { adam_build::evals(); }
+│   └── evals/
+│       ├── evals.config.rs
+│       ├── smoke.eval.rs
+│       └── weather/
+│           ├── brooklyn_forecast.eval.rs
+│           └── no_tools_for_greetings.eval.rs
 └── Cargo.toml
 ```
+
+The evals package does not need to be a member of the agent's workspace: `adam eval` builds it
+from `evals/` (sharing the app's `target/` when it is its own workspace root) and writes
+`evals/src/main.rs` the first time. See `e2e/fixtures/hello/evals` for a complete example.
 
 An eval is a single `async fn(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort>`. You drive the agent with `t` and assert on the run with the same `t`:
 

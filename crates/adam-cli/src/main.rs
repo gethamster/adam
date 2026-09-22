@@ -34,11 +34,29 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// `parseDevelopmentHeaderOption` (`cli/dev/url-target.ts`): `Name: value`, with a non-empty name.
 fn parse_header(raw: &str) -> Result<(String, String), String> {
-    let (name, value) = raw
-        .split_once(':')
-        .ok_or_else(|| format!("expected \"Name: value\", got {raw:?}"))?;
-    Ok((name.trim().to_string(), value.trim().to_string()))
+    let (name, value) = match raw.split_once(':') {
+        Some((name, value)) if !name.is_empty() => (name.trim(), value.trim()),
+        _ => {
+            return Err(format!(
+                "Expected header in \"Name: value\" format, received {raw:?}."
+            ));
+        }
+    };
+    let valid_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !valid_name || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(format!("Expected a valid HTTP header, received {raw:?}."));
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// `parseDevelopmentServerUrl` (`cli/dev/url.ts`).
+fn parse_server_url(raw: &str) -> Result<String, String> {
+    adam_cli::url_target::parse_development_server_url(raw)
 }
 
 fn parse_answer(raw: &str) -> Result<(String, String), String> {
@@ -182,7 +200,7 @@ enum Command {
         /// Eval ids (or directory prefixes) to run (all discovered evals when omitted)
         eval_ids: Vec<String>,
         /// Remote agent URL (skip local host startup)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_server_url)]
         url: Option<String>,
         /// Run only evals carrying a tag
         #[arg(long = "tag")]
@@ -221,6 +239,7 @@ enum Command {
     )]
     Acp {
         /// Connect to an existing server URL
+        #[arg(value_parser = parse_server_url)]
         url: Option<String>,
         /// Request header for a URL target, in "Name: value" form (repeatable)
         #[arg(short = 'H', long = "header", value_parser = parse_header)]
@@ -275,10 +294,13 @@ enum Command {
         /// Build with the release profile
         #[arg(long)]
         release: bool,
-        /// Port to listen on
+        /// Host interface to bind (defaults to loopback)
+        #[arg(long)]
+        host: Option<String>,
+        /// Port to listen on (defaults to $PORT, then 3000)
         #[arg(long)]
         port: Option<String>,
-        /// Bind address (host:port); overrides --port
+        /// Bind address (host:port); overrides --host and --port
         #[arg(long)]
         bind: Option<String>,
         /// Skip freezing the compiled manifest and run the built binary as-is
@@ -302,6 +324,21 @@ enum Command {
         /// Overwrite existing files.
         #[arg(short = 'o', long)]
         overwrite: bool,
+        /// Run the item's setup flow without installing it.
+        #[arg(long)]
+        skip_install: bool,
+        /// Skip the item's setup flow.
+        #[arg(long)]
+        skip_setup: bool,
+        /// Run without interactive prompts
+        #[arg(long)]
+        non_interactive: bool,
+        /// Answer a setup question (key=value); requires --non-interactive; repeatable.
+        #[arg(long = "answer", value_parser = parse_answer)]
+        answer: Vec<(String, String)>,
+        /// Run setup and accept its recommended defaults.
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
     /// Configure and browse extension and agent registry catalogs.
     Registry {
@@ -318,7 +355,7 @@ enum Command {
         /// Prompt, follow-up message, or answer to a pending input
         prompt: Option<String>,
         /// Invoke an existing server URL
-        #[arg(short = 'u', long)]
+        #[arg(short = 'u', long, value_parser = parse_server_url)]
         url: Option<String>,
         /// Request header for a URL target, in "Name: value" form (repeatable)
         #[arg(short = 'H', long = "header", value_parser = parse_header)]
@@ -369,8 +406,12 @@ enum ExtensionAction {
     /// Create a new adam extension package.
     Init {
         target: Option<String>,
+        /// Accepted for compatibility; has no effect
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Use path dependencies on an adam checkout instead of published crates
+        #[arg(long, env = "ADAM_PATH")]
+        adam_path: Option<String>,
     },
     /// Build the current package as an adam extension.
     Build,
@@ -379,27 +420,38 @@ enum ExtensionAction {
 #[derive(Subcommand)]
 enum RegistryAction {
     /// Add registry namespace mappings to Cargo.toml.
-    AddMapping { registries: Vec<String> },
+    #[command(name = "add", visible_alias = "add-mapping")]
+    AddMapping {
+        #[arg(required = true)]
+        registries: Vec<String>,
+    },
     /// List items from all registries or one source.
     List {
-        #[arg(short = 'r', long)]
+        /// List items from one registry.
+        #[arg(short = 'r', long, value_name = "SOURCE")]
         registry: Option<String>,
+        /// Output as JSON
         #[arg(long)]
         json: bool,
     },
     /// Search all registries or one source.
     Search {
         query: String,
-        #[arg(short = 'r', long)]
+        /// Search one registry.
+        #[arg(short = 'r', long, value_name = "SOURCE")]
         registry: Option<String>,
-        #[arg(long, default_value_t = 10)]
+        /// Maximum results to return
+        #[arg(long, value_name = "COUNT", default_value_t = 10, value_parser = registry_cmd::parse_search_limit)]
         limit: usize,
+        /// Output as JSON
         #[arg(long)]
         json: bool,
     },
     /// Inspect one registry item.
+    #[command(name = "view", visible_alias = "show")]
     Show {
         item: String,
+        /// Output the raw registry item as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -438,6 +490,7 @@ enum TelemetryAction {
     /// Disable telemetry collection.
     Disable,
     /// Accepted for compatibility; has no effect locally.
+    #[command(hide = true)]
     Flush { payload: String },
 }
 
@@ -540,13 +593,19 @@ fn main() {
         Some(Command::Deploy {
             non_interactive,
             yes,
-        }) => setup_bridge.deploy(
-            std::path::Path::new(&root),
-            &DeployOptions {
-                non_interactive,
-                yes,
-            },
-        ),
+        }) => match adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes) {
+            Some(message) => {
+                eprintln!("{message}");
+                Ok(1)
+            }
+            None => setup_bridge.deploy(
+                std::path::Path::new(&root),
+                &DeployOptions {
+                    non_interactive,
+                    yes,
+                },
+            ),
+        },
         Some(Command::Link {
             target,
             non_interactive,
@@ -630,6 +689,7 @@ fn main() {
         Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
         Some(Command::Start {
             release,
+            host,
             port,
             bind,
             no_build,
@@ -637,6 +697,7 @@ fn main() {
             root: root.clone(),
             release,
             port,
+            host,
             bind,
             no_build,
         }),
@@ -644,12 +705,47 @@ fn main() {
             action: ChannelsAction::List { json },
         }) => channels::run(&root, json),
         Some(Command::Extension { action }) => match action {
-            ExtensionAction::Init { target, yes } => extension_cmd::init(&root, target, yes),
+            ExtensionAction::Init {
+                target,
+                yes,
+                adam_path,
+            } => extension_cmd::init(&root, target, yes, adam_path),
             ExtensionAction::Build => extension_cmd::build(&root),
         },
-        Some(Command::Add { item, overwrite }) => {
-            block_on(registry_cmd::add(&root, item, overwrite))
-        }
+        Some(Command::Add {
+            item,
+            overwrite,
+            skip_install,
+            skip_setup,
+            non_interactive,
+            answer,
+            yes,
+        }) => match item {
+            // `eve add` with no item prints its help (`add.outputHelp()`).
+            None => {
+                let mut command = <Cli as clap::CommandFactory>::command();
+                // Building propagates the `adam` bin name into the subcommand's usage line.
+                command.build();
+                let help = command
+                    .find_subcommand_mut("add")
+                    .map(|add| add.render_help().to_string())
+                    .unwrap_or_default();
+                println!("{help}");
+                Ok(0)
+            }
+            Some(item) => block_on(registry_cmd::add(
+                &root,
+                item,
+                registry_cmd::AddCliOptions {
+                    overwrite,
+                    skip_install,
+                    skip_setup,
+                    non_interactive,
+                    yes,
+                    answers: answer,
+                },
+            )),
+        },
         Some(Command::Registry { action }) => block_on(async move {
             match action {
                 RegistryAction::AddMapping { registries } => {

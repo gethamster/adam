@@ -1,0 +1,626 @@
+//! The child-session runtime as durable steps.
+//!
+//! eve runs every parent-side child operation as a `"use step"` function
+//! (`cancelDescendantTurnsStep`, `terminateChildSessionsStep`, `runProxySubagentEventStep`,
+//! `notifyTurnCallerStep`, the steps `applyTaskAgentRequest` / `routeDeliverToChildren` are made
+//! of, ...). adam reaches those operations through [`ChildSessionRuntime`], whose methods do store
+//! I/O (session-stream writes, hook lookups, `resume_hook`, starting and cancelling child runs).
+//! Awaiting that I/O directly in the session's workflow body is unsound: the executor only polls
+//! the body while it waits on durable operations, so a body future that already holds a store
+//! resource (the SQLite writer permit, a pooled connection) and is then left unpolled deadlocks
+//! against the executor's own journal writes. That was the rare nested hook-resume hang in
+//! `agent-cancellation/generated-program-child-hitl` (the child's question proxied onto the
+//! parent's stream and the `agent-settled` acknowledgement both ran in the body).
+//!
+//! [`StepChildSessionRuntime`] wraps the installed runtime so each I/O-performing method runs as
+//! one journaled step on the executor's step task instead, and a replay returns the recorded
+//! outcome rather than repeating the side effect. The session entry installs it once, so every
+//! body-level caller goes through a step without knowing about it. Step boundaries follow eve's:
+//! where eve splits an operation into several steps the trait splits it too
+//! (`fireSessionCallback` + `notifyDelegatedParent`, `cancelAgentInvocationOwner` +
+//! `releaseAgentInvocationOwner`), an agent request runs as the step its kind maps to
+//! (`dispatchTaskAgentInvocation` / `settleTaskAgentInvocation`), and routing skips the boundary
+//! when no descendant is waiting on an answer (`routeDeliverToChildren`'s
+//! `hasProxyInputRequests` short-circuit).
+//!
+//! Errors are carried through the step's recorded output (not as a step failure) so a
+//! [`SessionError`] reaches the caller with its variant intact and without the step retrying an
+//! operation that previously failed fast.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use adam_definitions::BoxFuture;
+use adam_harness::proxy_input_requests::AnswerHookRoute;
+use adam_protocol::{
+    DeliverHookPayload, JsonObject, JsonValue, RuntimeActionRequest, RuntimeActionResult,
+    SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
+    TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TokenUsage,
+    TurnCaller, WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
+};
+use adam_workflow::{RunWritable, StepError, WorkflowCtx};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::child_session_runtime::{
+    ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery, SessionStateTransition,
+};
+use crate::durable_session_store::DurableSessionState;
+use crate::error::{SessionError, SessionResult};
+
+/// A [`ChildSessionRuntime`] whose I/O runs inside durable steps of one workflow run.
+pub struct StepChildSessionRuntime {
+    ctx: WorkflowCtx,
+    inner: Arc<dyn ChildSessionRuntime>,
+}
+
+impl StepChildSessionRuntime {
+    /// Wraps `inner` so its methods run as steps of the run `ctx` belongs to. Only the workflow
+    /// body may call the result; a step body must use `inner` directly.
+    pub fn new(ctx: WorkflowCtx, inner: Arc<dyn ChildSessionRuntime>) -> Arc<Self> {
+        Arc::new(Self { ctx, inner })
+    }
+
+    /// Runs `op` against the inner runtime as the step `name`, journaling `input`.
+    async fn step<T, F, Fut>(&self, name: &str, input: JsonValue, op: F) -> SessionResult<T>
+    where
+        T: Serialize + DeserializeOwned,
+        F: Fn(Arc<dyn ChildSessionRuntime>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = SessionResult<T>> + Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        let op = Arc::new(op);
+        let recorded = self
+            .ctx
+            .step(name, input, move |_step, _input| {
+                let inner = Arc::clone(&inner);
+                let op = Arc::clone(&op);
+                async move {
+                    let envelope = match op(inner).await {
+                        Ok(value) => serde_json::json!({
+                            "ok": serde_json::to_value(value)
+                                .map_err(|error| StepError::fatal(error.to_string()))?,
+                        }),
+                        Err(error) => serde_json::json!({ "error": encode_error(&error) }),
+                    };
+                    Ok(envelope)
+                }
+            })
+            .await?;
+        decode_envelope(recorded)
+    }
+}
+
+fn encode_error(error: &SessionError) -> JsonValue {
+    match error {
+        SessionError::HookConflict {
+            token,
+            conflicting_run_id,
+        } => serde_json::json!({
+            "kind": "hook-conflict",
+            "token": token,
+            "conflictingRunId": conflicting_run_id,
+        }),
+        SessionError::HookNotFound(token) => {
+            serde_json::json!({ "kind": "hook-not-found", "token": token })
+        }
+        SessionError::TurnCancelled => serde_json::json!({ "kind": "turn-cancelled" }),
+        SessionError::UnsupportedCheckpoint => {
+            serde_json::json!({ "kind": "unsupported-checkpoint" })
+        }
+        other => serde_json::json!({ "kind": "message", "message": other.to_string() }),
+    }
+}
+
+fn decode_error(value: &JsonValue) -> SessionError {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    match value.get("kind").and_then(JsonValue::as_str) {
+        Some("hook-conflict") => SessionError::HookConflict {
+            token: text("token"),
+            conflicting_run_id: text("conflictingRunId"),
+        },
+        Some("hook-not-found") => SessionError::HookNotFound(text("token")),
+        Some("turn-cancelled") => SessionError::TurnCancelled,
+        Some("unsupported-checkpoint") => SessionError::UnsupportedCheckpoint,
+        _ => SessionError::message(text("message")),
+    }
+}
+
+fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
+    if let Some(error) = recorded.get("error") {
+        return Err(decode_error(error));
+    }
+    let value = recorded.get("ok").cloned().unwrap_or(JsonValue::Null);
+    Ok(serde_json::from_value(value)?)
+}
+
+/// The step an agent request runs as: `applyTaskAgentRequest` dispatches `agent-invoke` through
+/// `dispatchTaskAgentInvocationStep` and settles `agent-settled` through
+/// `settleTaskAgentInvocationStep` (`execution/tools/subagent/{task-agent-requests,invoke-step}.ts`).
+fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
+    match request {
+        WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
+        WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
+    }
+}
+
+fn to_json<T: Serialize>(value: &T) -> JsonValue {
+    serde_json::to_value(value).unwrap_or(JsonValue::Null)
+}
+
+impl ChildSessionRuntime for StepChildSessionRuntime {
+    fn route_deliver_to_children<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        delivery: DeliverHookPayload,
+    ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
+        // `routeDeliverToChildren` short-circuits via `hasProxyInputRequests` so the common
+        // no-active-descendant path skips a durable step boundary: nothing in the delivery can be
+        // addressed to a child.
+        if !session_state.has_proxy_input_requests {
+            return Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) });
+        }
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let input = serde_json::json!({ "delivery": to_json(&delivery) });
+        Box::pin(self.step("routeProxiedDeliver", input, move |inner| {
+            let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
+            async move {
+                inner
+                    .route_deliver_to_children(&context, &state, delivery)
+                    .await
+            }
+        }))
+    }
+
+    fn cancel_descendant_turns<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        Box::pin(
+            self.step("cancelDescendantTurns", JsonValue::Null, move |inner| {
+                let (context, state) = (context.clone(), state.clone());
+                async move { inner.cancel_descendant_turns(&context, &state).await }
+            }),
+        )
+    }
+
+    fn terminate_child_sessions<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        Box::pin(
+            self.step("terminateChildSessions", JsonValue::Null, move |inner| {
+                let (context, state) = (context.clone(), state.clone());
+                async move { inner.terminate_child_sessions(&context, &state).await }
+            }),
+        )
+    }
+
+    fn cancel_indexed_session_tasks<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        Box::pin(self.step(
+            "cancelAllIndexedSessionTasks",
+            JsonValue::Null,
+            move |inner| {
+                let (context, state) = (context.clone(), state.clone());
+                async move { inner.cancel_indexed_session_tasks(&context, &state).await }
+            },
+        ))
+    }
+
+    fn resolve_initial_turn_caller<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+    ) -> BoxFuture<'a, SessionResult<Option<TurnCaller>>> {
+        let context = serialized_context.clone();
+        Box::pin(
+            self.step("resolveInitialTurnCaller", JsonValue::Null, move |inner| {
+                let context = context.clone();
+                async move { inner.resolve_initial_turn_caller(&context).await }
+            }),
+        )
+    }
+
+    fn bind_turn_caller_context<'a>(
+        &'a self,
+        caller: &'a TurnCaller,
+        serialized_context: JsonObject,
+    ) -> BoxFuture<'a, SessionResult<JsonObject>> {
+        let owned_caller = caller.clone();
+        let input = serde_json::json!({ "caller": to_json(caller) });
+        Box::pin(self.step("bindTurnCallerContext", input, move |inner| {
+            let (caller, context) = (owned_caller.clone(), serialized_context.clone());
+            async move { inner.bind_turn_caller_context(&caller, context).await }
+        }))
+    }
+
+    fn notify_turn_caller<'a>(
+        &'a self,
+        input: NotifyTurnCallerInput,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let journal = serde_json::json!({
+            "caller": to_json(&input.caller),
+            "sessionId": input.session_id,
+        });
+        Box::pin(self.step("notifyTurnCaller", journal, move |inner| {
+            let input = input.clone();
+            async move { inner.notify_turn_caller(input).await }
+        }))
+    }
+
+    fn notify_cancelled_task_caller<'a>(
+        &'a self,
+        caller: Option<TurnCaller>,
+        session_id: &'a str,
+        usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let session_id = session_id.to_string();
+        let input = serde_json::json!({ "caller": to_json(&caller), "sessionId": session_id });
+        Box::pin(self.step("notifyCancelledTaskCaller", input, move |inner| {
+            let (caller, session_id, usage) = (caller.clone(), session_id.clone(), usage.clone());
+            async move {
+                inner
+                    .notify_cancelled_task_caller(caller, &session_id, usage)
+                    .await
+            }
+        }))
+    }
+
+    fn fire_session_callback<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        output: JsonValue,
+        is_error: bool,
+        usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let context = serialized_context.clone();
+        let input = serde_json::json!({ "output": output, "isError": is_error });
+        Box::pin(self.step("fireSessionCallback", input, move |inner| {
+            let (context, output, usage) = (context.clone(), output.clone(), usage.clone());
+            async move {
+                inner
+                    .fire_session_callback(&context, output, is_error, usage)
+                    .await
+            }
+        }))
+    }
+
+    fn notify_delegated_parent<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        output: JsonValue,
+        is_error: bool,
+        usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let context = serialized_context.clone();
+        let input = serde_json::json!({ "output": output, "isError": is_error });
+        Box::pin(self.step("notifyDelegatedParent", input, move |inner| {
+            let (context, output, usage) = (context.clone(), output.clone(), usage.clone());
+            async move {
+                inner
+                    .notify_delegated_parent(&context, output, is_error, usage)
+                    .await
+            }
+        }))
+    }
+
+    fn proxy_subagent_input_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        payload: &'a SubagentInputRequestHookPayload,
+        answer_hook: Option<&'a AnswerHookRoute>,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let (payload, answer_hook) = (payload.clone(), answer_hook.cloned());
+        let input = serde_json::json!({
+            "answerHook": to_json(&answer_hook),
+            "hookPayload": to_json(&payload),
+        });
+        Box::pin(self.step("runProxySubagentEvent", input, move |inner| {
+            let (context, state) = (context.clone(), state.clone());
+            let (payload, answer_hook) = (payload.clone(), answer_hook.clone());
+            async move {
+                inner
+                    .proxy_subagent_input_request(&context, &state, &payload, answer_hook.as_ref())
+                    .await
+            }
+        }))
+    }
+
+    fn proxy_subagent_authorization_event<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        payload: &'a SubagentAuthorizationEventHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state, payload) = (
+            serialized_context.clone(),
+            session_state.clone(),
+            payload.clone(),
+        );
+        let input = serde_json::json!({ "hookPayload": to_json(&payload) });
+        Box::pin(self.step("runProxySubagentEvent", input, move |inner| {
+            let (context, state, payload) = (context.clone(), state.clone(), payload.clone());
+            async move {
+                inner
+                    .proxy_subagent_authorization_event(&context, &state, &payload)
+                    .await
+            }
+        }))
+    }
+
+    fn apply_workflow_agent_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        message: &'a WorkflowToolRunRequestMessage,
+        admitted: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let (writable, message) = (session_writable.clone(), message.clone());
+        let input = serde_json::json!({ "message": to_json(&message), "admitted": admitted });
+        let name = match &message.request {
+            WorkflowToolRequest::Agent(request) => agent_request_step_name(request),
+            _ => "applyTaskAgentRequest",
+        };
+        Box::pin(self.step(name, input, move |inner| {
+            let (context, state) = (context.clone(), state.clone());
+            let (writable, message) = (writable.clone(), message.clone());
+            async move {
+                inner
+                    .apply_workflow_agent_request(&context, &state, &writable, &message, admitted)
+                    .await
+            }
+        }))
+    }
+
+    fn apply_task_agent_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        delivery: &'a TaskAgentRequestDelivery,
+        turn_id: &'a str,
+        sequence: u64,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let (writable, delivery) = (session_writable.clone(), delivery.clone());
+        let turn_id = turn_id.to_string();
+        let input = serde_json::json!({
+            "delivery": to_json(&delivery),
+            "turnId": turn_id,
+            "sequence": sequence,
+        });
+        let name = agent_request_step_name(&delivery.request);
+        Box::pin(self.step(name, input, move |inner| {
+            let (context, state) = (context.clone(), state.clone());
+            let (writable, delivery, turn_id) =
+                (writable.clone(), delivery.clone(), turn_id.clone());
+            async move {
+                inner
+                    .apply_task_agent_request(
+                        &context, &state, &writable, &delivery, &turn_id, sequence,
+                    )
+                    .await
+            }
+        }))
+    }
+
+    fn emit_task_input_request<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        request: &'a TaskInputRequestDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state, request) = (
+            serialized_context.clone(),
+            session_state.clone(),
+            request.clone(),
+        );
+        let input = serde_json::json!({ "request": to_json(&request) });
+        Box::pin(
+            self.step("emitRecordedTaskInputRequest", input, move |inner| {
+                let (context, state, request) = (context.clone(), state.clone(), request.clone());
+                async move {
+                    inner
+                        .emit_task_input_request(&context, &state, &request)
+                        .await
+                }
+            }),
+        )
+    }
+
+    fn apply_task_authorization_event<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        delivery: &'a TaskAuthorizationEventDelivery,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state, delivery) = (
+            serialized_context.clone(),
+            session_state.clone(),
+            delivery.clone(),
+        );
+        let input = serde_json::json!({ "delivery": to_json(&delivery) });
+        Box::pin(
+            self.step("acceptTaskAuthorizationEvent", input, move |inner| {
+                let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
+                async move {
+                    inner
+                        .apply_task_authorization_event(&context, &state, &delivery)
+                        .await
+                }
+            }),
+        )
+    }
+
+    fn cancel_task_owned_work<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        task_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let task_id = task_id.to_string();
+        let input = serde_json::json!({ "taskId": task_id });
+        Box::pin(self.step("cancelTaskOwnedWork", input, move |inner| {
+            let (context, state, task_id) = (context.clone(), state.clone(), task_id.clone());
+            async move {
+                inner
+                    .cancel_task_owned_work(&context, &state, &task_id)
+                    .await
+            }
+        }))
+    }
+
+    fn cancel_workflow_agent_owner<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        owner_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let owner_id = owner_id.to_string();
+        let input = serde_json::json!({ "ownerId": owner_id });
+        Box::pin(
+            self.step("cancelAgentInvocationOwner", input, move |inner| {
+                let (context, state, owner_id) = (context.clone(), state.clone(), owner_id.clone());
+                async move {
+                    inner
+                        .cancel_workflow_agent_owner(&context, &state, &owner_id)
+                        .await
+                }
+            }),
+        )
+    }
+
+    fn release_workflow_agent_owner<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        owner_id: &'a str,
+        cancelled: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let owner_id = owner_id.to_string();
+        let input = serde_json::json!({ "ownerId": owner_id, "cancelled": cancelled });
+        Box::pin(
+            self.step("releaseAgentInvocationOwner", input, move |inner| {
+                let (context, state, owner_id) = (context.clone(), state.clone(), owner_id.clone());
+                async move {
+                    inner
+                        .release_workflow_agent_owner(&context, &state, &owner_id, cancelled)
+                        .await
+                }
+            }),
+        )
+    }
+
+    fn dispatch_agent_coordination<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        requests: &'a [RuntimeActionRequest],
+    ) -> BoxFuture<'a, SessionResult<(SessionStateTransition, Vec<RuntimeActionResult>)>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let requests = requests.to_vec();
+        let input = serde_json::json!({ "requests": to_json(&requests) });
+        Box::pin(self.step("dispatchAgentCoordination", input, move |inner| {
+            let (context, state, requests) = (context.clone(), state.clone(), requests.clone());
+            async move {
+                inner
+                    .dispatch_agent_coordination(&context, &state, &requests)
+                    .await
+            }
+        }))
+    }
+
+    fn accepts_subagent_result(
+        &self,
+        session_state: &DurableSessionState,
+        result: &RuntimeActionResult,
+    ) -> bool {
+        self.inner.accepts_subagent_result(session_state, result)
+    }
+
+    fn accepts_proxy_payload(
+        &self,
+        session_state: &DurableSessionState,
+        call_id: &str,
+        subagent_name: &str,
+        child_session_id: &str,
+    ) -> bool {
+        self.inner
+            .accepts_proxy_payload(session_state, call_id, subagent_name, child_session_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(error: SessionError) -> SessionError {
+        decode_envelope::<()>(serde_json::json!({ "error": encode_error(&error) }))
+            .expect_err("an error envelope decodes to an error")
+    }
+
+    #[test]
+    fn a_recorded_error_keeps_its_session_error_variant() {
+        assert!(matches!(
+            round_trip(SessionError::TurnCancelled),
+            SessionError::TurnCancelled
+        ));
+        assert!(matches!(
+            round_trip(SessionError::HookNotFound("t".into())),
+            SessionError::HookNotFound(token) if token == "t"
+        ));
+        assert!(matches!(
+            round_trip(SessionError::HookConflict {
+                token: "t".into(),
+                conflicting_run_id: "wrun_1".into(),
+            }),
+            SessionError::HookConflict { token, conflicting_run_id }
+                if token == "t" && conflicting_run_id == "wrun_1"
+        ));
+        assert!(matches!(
+            round_trip(SessionError::UnsupportedCheckpoint),
+            SessionError::UnsupportedCheckpoint
+        ));
+        assert_eq!(
+            round_trip(SessionError::message("boom")).to_string(),
+            "boom"
+        );
+    }
+
+    #[test]
+    fn a_recorded_value_decodes_to_the_step_output() {
+        let transition = SessionStateTransition {
+            serialized_context: Some(JsonObject::new()),
+            session_state: None,
+        };
+        let recorded = serde_json::json!({ "ok": serde_json::to_value(&transition).unwrap() });
+        let decoded: SessionStateTransition = decode_envelope(recorded).unwrap();
+        assert_eq!(decoded, transition);
+        let routed = RoutedDelivery::passthrough(DeliverHookPayload::default());
+        let recorded = serde_json::json!({ "ok": serde_json::to_value(&routed).unwrap() });
+        let decoded: RoutedDelivery = decode_envelope(recorded).unwrap();
+        assert_eq!(decoded, routed);
+    }
+}

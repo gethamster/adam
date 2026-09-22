@@ -154,18 +154,32 @@ pub fn photon_imessage_channel(config: PhotonIMessageChannelConfig) -> Channel {
     chat_config.concurrency = Concurrency::Concurrent;
 
     let bridge = Arc::new(chat_channel(chat_config));
-    let on_message: PhotonOnMessage = config.on_message.unwrap_or_else(|| {
-        Arc::new(|_ctx, message: Message| {
-            Box::pin(async move {
-                Some(PhotonInboundResult {
-                    auth: Some(default_photon_auth(&message)),
-                    context: Vec::new(),
-                    title: None,
-                })
+    let on_message: PhotonOnMessage = config.on_message.unwrap_or_else(default_on_message);
+
+    register_handlers(&bridge, on_message);
+
+    bridge.channel.clone()
+}
+
+/// The default inbound hook: dispatch every message with [`default_photon_auth`].
+fn default_on_message() -> PhotonOnMessage {
+    Arc::new(|_ctx, message: Message| {
+        Box::pin(async move {
+            Some(PhotonInboundResult {
+                auth: Some(default_photon_auth(&message)),
+                context: Vec::new(),
+                title: None,
             })
         })
-    });
+    })
+}
 
+/// Routes every direct message and every unsubscribed group message to [`dispatch_message`]
+/// (eve's `bridge.bot.onDirectMessage` / `onNewMessage(/[\s\S]*/)` registrations).
+fn register_handlers(
+    bridge: &Arc<adam_channel_chat::channel::ChatSdkChannelBridge>,
+    on_message: PhotonOnMessage,
+) {
     let bridge_for_dm = bridge.clone();
     let on_message_dm = on_message.clone();
     bridge.bot.on_direct_message(move |thread, message| {
@@ -184,8 +198,6 @@ pub fn photon_imessage_channel(config: PhotonIMessageChannelConfig) -> Channel {
             let on_message = on_message_new.clone();
             async move { dispatch_message(&bridge, &on_message, thread, message).await }
         });
-
-    bridge.channel.clone()
 }
 
 async fn dispatch_message(
@@ -201,16 +213,16 @@ async fn dispatch_message(
         return Ok(());
     };
     mark_read_best_effort(&thread, &message).await;
-    let content = message_to_user_content(&message);
-    if is_blank(&content) {
+    let Some(content) = photon_inbound_content(&message) else {
         return Ok(());
-    }
+    };
     bridge
         .send(
             content,
             adam_channel_chat::channel::ChatSdkSendOptions {
                 auth: result.auth,
                 callback: None,
+                context: Some(result.context),
                 mode: None,
                 thread: thread.to_json(),
                 title: result.title,
@@ -219,6 +231,14 @@ async fn dispatch_message(
         )
         .await?;
     Ok(())
+}
+
+/// The model-visible content of an inbound Photon message, or `None` for a blank message
+/// (`photon/inboundContent.ts` `photonInboundContent`). Attachments Photon delivers without a
+/// URL cannot be fetched, so an attachment-only message without URLs is blank.
+pub fn photon_inbound_content(message: &Message) -> Option<UserContent> {
+    let content = message_to_user_content(message);
+    (!is_blank(&content)).then_some(content)
 }
 
 fn is_blank(content: &UserContent) -> bool {
@@ -231,6 +251,9 @@ fn is_blank(content: &UserContent) -> bool {
 async fn mark_read_best_effort(thread: &Thread, message: &Message) {
     let _ = thread.adapter.mark_read(&thread.id, &message.id).await;
 }
+
+#[cfg(test)]
+mod channel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -251,6 +274,42 @@ mod tests {
             text: "hello".into(),
             ..Default::default()
         }
+    }
+
+    // Ported 1:1 from eve `photon/inboundContent.test.ts`.
+
+    fn message(text: &str, attachments: Vec<adam_chat_adapter::message::Attachment>) -> Message {
+        Message {
+            attachments,
+            text: text.into(),
+            ..message_from("user", Some("user"), false)
+        }
+    }
+
+    #[test]
+    fn returns_plain_text() {
+        assert_eq!(
+            photon_inbound_content(&message("hello", Vec::new())),
+            Some(UserContent::Text("hello".into()))
+        );
+    }
+
+    #[test]
+    fn drops_blank_messages() {
+        assert_eq!(photon_inbound_content(&message("  \n", Vec::new())), None);
+    }
+
+    #[test]
+    fn drops_attachment_only_messages_when_photon_provides_no_attachment_url() {
+        let attachment: adam_chat_adapter::message::Attachment =
+            serde_json::from_value(serde_json::json!({
+                "mimeType": "image/jpeg",
+                "name": "photo.jpg",
+                "size": 10,
+                "type": "image",
+            }))
+            .unwrap();
+        assert_eq!(photon_inbound_content(&message("", vec![attachment])), None);
     }
 
     #[test]

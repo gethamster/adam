@@ -2,6 +2,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use adam_protocol::command_results::CancelTurnResult;
 use adam_protocol::message::{StreamEvent, StreamEventBody};
@@ -75,6 +76,12 @@ pub struct MessageResponse {
     cancel_turn: CancelTurnFn,
     create_stream: CreateStreamFn,
     turn_id: Arc<TurnIdCell>,
+    /// eve's `#settled`: set once the stream reaches its current-turn boundary, after which
+    /// `cancel()` answers `no_active_turn` without calling the server.
+    settled: Arc<AtomicBool>,
+    /// eve's `#cancellation`: one guarded cancellation per response. A successful outcome is
+    /// reused by later calls; a failed request is forgotten so the caller can retry.
+    cancellation: AsyncMutex<Option<CancelTurnResult>>,
 }
 
 impl MessageResponse {
@@ -90,6 +97,8 @@ impl MessageResponse {
             cancel_turn,
             create_stream,
             turn_id: Arc::new(TurnIdCell::new()),
+            settled: Arc::new(AtomicBool::new(false)),
+            cancellation: AsyncMutex::new(None),
         }
     }
 
@@ -102,10 +111,22 @@ impl MessageResponse {
     pub async fn cancel(
         &self,
     ) -> Result<CancelTurnResult, crate::session_controls::SessionControlError> {
-        match self.turn_id.wait().await {
-            Some(turn_id) => (self.cancel_turn)(turn_id).await,
-            None => Ok(CancelTurnResult::NoActiveTurn),
+        if self.settled.load(Ordering::SeqCst) {
+            return Ok(CancelTurnResult::NoActiveTurn);
         }
+        let mut cancellation = self.cancellation.lock().await;
+        if self.settled.load(Ordering::SeqCst) {
+            return Ok(CancelTurnResult::NoActiveTurn);
+        }
+        if let Some(result) = &*cancellation {
+            return Ok(result.clone());
+        }
+        let result = match self.turn_id.wait().await {
+            Some(turn_id) => (self.cancel_turn)(turn_id).await?,
+            None => CancelTurnResult::NoActiveTurn,
+        };
+        *cancellation = Some(result.clone());
+        Ok(result)
     }
 
     /// Consumes the full event stream and returns the aggregated [`MessageResult`].
@@ -143,6 +164,7 @@ impl MessageResponse {
     fn observe(&self, source: Option<EventStream>) -> EventStream {
         let create_stream = self.create_stream.clone();
         let turn_id = self.turn_id.clone();
+        let settled = self.settled.clone();
         Box::pin(async_stream::try_stream! {
             let mut inner = create_stream(source);
             // Mirrors eve's `try { ... } finally { this.#turnId.resolve(undefined); }`: the
@@ -155,6 +177,7 @@ impl MessageResponse {
                         if let StreamEventBody::TurnStarted(data) = &event.body {
                             turn_id.resolve(Some(data.turn_id.clone())).await;
                         } else if event.is_current_turn_boundary_event() {
+                            settled.store(true, Ordering::SeqCst);
                             turn_id.resolve(None).await;
                         }
                         yield event;
@@ -309,5 +332,154 @@ mod tests {
             response.cancel().await,
             Ok(CancelTurnResult::NoActiveTurn)
         ));
+    }
+}
+
+/// Ports of eve `client/message-response.test.ts` ("MessageResponse cancellation").
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::session_controls::SessionControlError;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use tokio::sync::Notify;
+
+    fn stamped(value: serde_json::Value) -> StreamEvent {
+        serde_json::from_value(value).unwrap()
+    }
+    fn turn_started() -> StreamEvent {
+        stamped(json!({
+            "type": "turn.started",
+            "data": {"sequence": 0, "turnId": "turn_1"},
+            "meta": {"at": "2026-01-01T00:00:00.000Z", "id": "evt_1"}
+        }))
+    }
+    fn boundary() -> StreamEvent {
+        stamped(json!({
+            "type": "session.waiting",
+            "data": {"continuationToken": "session_1", "wait": "next-user-message"},
+            "meta": {"at": "2026-01-01T00:00:00.001Z", "id": "evt_2"}
+        }))
+    }
+    fn accepted() -> CancelTurnResult {
+        CancelTurnResult::Accepted {
+            session_id: "session_1".into(),
+        }
+    }
+
+    /// A cancel fn that records turn ids and answers from a scripted queue (`Ok` once drained).
+    fn scripted_cancel(
+        calls: Arc<Mutex<Vec<String>>>,
+        script: Arc<Mutex<Vec<Result<CancelTurnResult, SessionControlError>>>>,
+    ) -> CancelTurnFn {
+        Arc::new(move |turn_id: String| {
+            let calls = calls.clone();
+            let script = script.clone();
+            Box::pin(async move {
+                calls.lock().unwrap().push(turn_id);
+                let mut script = script.lock().unwrap();
+                if script.is_empty() {
+                    Ok(accepted())
+                } else {
+                    script.remove(0)
+                }
+            })
+        })
+    }
+
+    /// Yields `turn.started` after `start` (when given), then the boundary after `settle`.
+    fn gated_stream(start: Option<Arc<Notify>>, settle: Arc<Notify>) -> CreateStreamFn {
+        Arc::new(move |_source| {
+            let start = start.clone();
+            let settle = settle.clone();
+            Box::pin(async_stream::stream! {
+                if let Some(start) = start {
+                    start.notified().await;
+                }
+                yield Ok(turn_started());
+                settle.notified().await;
+                yield Ok(boundary());
+            })
+        })
+    }
+
+    async fn consume(stream: EventStream) -> Vec<StreamEvent> {
+        stream.map(|event| event.unwrap()).collect().await
+    }
+
+    #[tokio::test]
+    async fn queues_one_guarded_cancellation_until_this_response_identifies_its_turn() {
+        let start = Arc::new(Notify::new());
+        let settle = Arc::new(Notify::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let response = MessageResponse::new(
+            "session_1".into(),
+            None,
+            scripted_cancel(calls.clone(), Arc::default()),
+            gated_stream(Some(start.clone()), settle.clone()),
+        );
+
+        let consumed = tokio::spawn(consume(response.events()));
+        let first = response.cancel();
+        let second = response.cancel();
+        assert!(calls.lock().unwrap().is_empty());
+
+        start.notify_one();
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first.unwrap(), accepted());
+        assert_eq!(second.unwrap(), accepted());
+        assert_eq!(*calls.lock().unwrap(), vec!["turn_1".to_string()]);
+
+        settle.notify_one();
+        assert_eq!(consumed.await.unwrap(), vec![turn_started(), boundary()]);
+        assert_eq!(
+            response.cancel().await.unwrap(),
+            CancelTurnResult::NoActiveTurn
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn allows_a_failed_cancellation_request_to_be_retried_for_the_same_live_turn() {
+        let settle = Arc::new(Notify::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let script = Arc::new(Mutex::new(vec![Err(SessionControlError::Invalid(
+            "Cancel unavailable".into(),
+        ))]));
+        let response = MessageResponse::new(
+            "session_1".into(),
+            None,
+            scripted_cancel(calls.clone(), script),
+            gated_stream(None, settle.clone()),
+        );
+
+        let consumed = tokio::spawn(consume(response.events()));
+        let error = response.cancel().await.unwrap_err();
+        assert!(error.to_string().contains("Cancel unavailable"));
+        assert_eq!(response.cancel().await.unwrap(), accepted());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["turn_1".to_string(), "turn_1".to_string()]
+        );
+
+        settle.notify_one();
+        consumed.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn drops_a_queued_cancellation_when_the_response_settles_without_starting_a_turn() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let create_stream: CreateStreamFn =
+            Arc::new(|_source| Box::pin(futures::stream::iter(vec![Ok(boundary())])));
+        let response = MessageResponse::new(
+            "session_1".into(),
+            None,
+            scripted_cancel(calls.clone(), Arc::default()),
+            create_stream,
+        );
+
+        let (cancelled, _) = tokio::join!(response.cancel(), consume(response.events()));
+        assert_eq!(cancelled.unwrap(), CancelTurnResult::NoActiveTurn);
+        assert!(calls.lock().unwrap().is_empty());
     }
 }

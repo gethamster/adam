@@ -1057,6 +1057,10 @@ fn decode_unverified_jwt_claims(token: &str) -> Option<(String, Vec<String>)> {
 }
 
 #[cfg(test)]
+#[path = "auth_tests.rs"]
+mod auth_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jwt::test_support::sign_hs256;

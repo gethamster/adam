@@ -124,19 +124,41 @@ impl From<TelegramMessageBody> for TelegramMessageInput {
 /// `conversation_id` resumes an existing thread; `initial_message` posts a seed message and
 /// starts a new thread from it. The two are mutually exclusive: supplying both errors.
 ///
-/// Ids are represented as `String` throughout (matching `TelegramChat.id: string`, which eve's
-/// own inbound parsing normalizes every chat/message id to internally) rather than porting the
-/// `number | string` union eve's low-level API additionally accepts from external callers.
+/// Ids are stored as `String` (matching `TelegramChat.id: string`); like eve's `readChatId`, the
+/// target accepts either a JSON number or a string for `chatId` / `conversationId`, and a missing
+/// `chatId` surfaces as the channel's own "requires target.chatId" error.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelegramReceiveTarget {
+    #[serde(default, deserialize_with = "deserialize_chat_id")]
     pub chat_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_chat_id")]
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub initial_message: Option<TelegramReceiveInitialMessage>,
     #[serde(default)]
     pub message_thread_id: Option<i64>,
+}
+
+/// eve `readChatId`: a finite number or non-empty string id, normalized to a string.
+fn read_chat_id(value: &JsonValue) -> Option<String> {
+    match value {
+        JsonValue::Number(number) => Some(number.to_string()),
+        JsonValue::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn deserialize_chat_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = <JsonValue as serde::Deserialize>::deserialize(de)?;
+    Ok(read_chat_id(&value).unwrap_or_default())
+}
+
+fn deserialize_optional_chat_id<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<String>, D::Error> {
+    let value = <JsonValue as serde::Deserialize>::deserialize(de)?;
+    Ok(read_chat_id(&value))
 }
 
 /// `string | TelegramMessageBody` initial-message input for [`TelegramReceiveTarget`].
@@ -677,12 +699,15 @@ async fn receive_telegram(
 
     if let Some(initial_message) = &target.initial_message {
         let shared_state = to_shared_state(&receive_state);
-        let handle = build_telegram_handle(runtime, shared_state, None);
+        let handle = build_telegram_handle(runtime, shared_state.clone(), None);
         let message: TelegramMessageInput = match initial_message {
             TelegramReceiveInitialMessage::Text(text) => TelegramMessageInput::Text(text.clone()),
             TelegramReceiveInitialMessage::Body(body) => TelegramMessageInput::Body(body.clone()),
         };
         handle.send_message(message).await?;
+        // eve's handle mutates `receiveState` in place: the posted message hydrates `chatType`
+        // and anchors group sessions under its message id before the token is derived.
+        receive_state = read_state(&shared_state);
     }
 
     let token = telegram_continuation_token_from_state(&receive_state);
@@ -931,6 +956,10 @@ fn merge_events(base: TelegramChannelEvents, over: TelegramChannelEvents) -> Tel
         session_completed: over.session_completed.or(base.session_completed),
     }
 }
+
+#[cfg(test)]
+#[path = "channel_route_tests.rs"]
+mod channel_route_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1235,6 +1264,54 @@ mod tests {
             }])
         );
         assert!(read_state(&shared_state).hitl.hitl_callbacks.is_empty());
+    }
+
+    /// eve `telegramChannel.test.ts` "maps compact callback and freeform reply responses through
+    /// durable state".
+    #[tokio::test]
+    async fn maps_compact_callback_and_freeform_reply_responses_through_durable_state() {
+        let server = MockServer::start().await;
+        let mut telegram_state = crate::state::initial_telegram_state(None);
+        telegram_state.hitl.hitl_callbacks.insert(
+            "eve:0".to_string(),
+            InputResponse {
+                option_id: Some("approve".to_string()),
+                request_id: "call_1".to_string(),
+                text: None,
+            },
+        );
+        telegram_state
+            .hitl
+            .pending_freeform_replies
+            .insert("55".to_string(), "call_2".to_string());
+        let shared_state = crate::state::to_shared_state(&telegram_state);
+        let handle = build_telegram_handle(runtime_for(&server), shared_state.clone(), None);
+        let ctx = channel_context(shared_state, handle);
+
+        let payload = DeliverPayload {
+            input_responses: Some(vec![
+                crate::hitl::telegram_callback_input_response("eve:0"),
+                crate::hitl::telegram_reply_input_response("55", "because"),
+            ]),
+            ..Default::default()
+        };
+        let result = deliver_telegram(payload, ctx).await.unwrap().unwrap();
+        assert_eq!(
+            result.input_responses,
+            Some(vec![
+                InputResponse {
+                    option_id: Some("approve".to_string()),
+                    request_id: "call_1".to_string(),
+                    text: None,
+                },
+                InputResponse {
+                    option_id: None,
+                    request_id: "call_2".to_string(),
+                    text: Some("because".to_string()),
+                },
+            ])
+        );
+        assert_eq!(result.context, None);
     }
 
     #[tokio::test]
