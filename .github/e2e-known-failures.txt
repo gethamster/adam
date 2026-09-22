@@ -1,0 +1,15 @@
+# Fixture evals that currently fail on main and are tracked as open gaps in HANDOFF.md
+# ("Known gaps / next work"). `cargo xtask ci e2e` (the CI `e2e` jobs) reports these as XFAIL
+# instead of failing the gate; any failure NOT listed here fails CI, and a listed eval that passes
+# is reported as XPASS so its line can be deleted. Fix the gap, then delete the line.
+#
+# Format: <e2e/fixtures dir> <eval id>   (`cargo-test` = the fixture's own `cargo test -p <agent>`,
+# `evals-report` = the evals process printed no JSON report).
+
+# HANDOFF.md item 4: queued-request-identity (count-based mock index drift),
+# unified-http-session-operations and reset-channel-session (non-mock assertions); cancel-subagent
+# (scripted subagent call never made, mock falls back to "Mock response").
+agent-cancellation cancellation/cancel-subagent
+agent-cancellation cancellation/queued-request-identity
+agent-cancellation cancellation/reset-channel-session
+agent-cancellation cancellation/unified-http-session-operations

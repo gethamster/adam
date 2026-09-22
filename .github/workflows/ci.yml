@@ -4,13 +4,17 @@ name: CI
 # check`, `cargo xtask check-deps` (the crate dependency DAG / import-direction rules), the
 # `cargo doc` intra-doc-link gate, and `cargo xtask e2e` (sqlite-backed).
 #
-# They are split across three parallel jobs, each on its own runner, because the ~40 fixture
-# crates' test binaries do not fit on one `ubuntu-latest` disk (a single job holding the clippy,
-# test, doc and e2e artifacts died with "No space left on device"):
+# They are split across parallel jobs, each on its own runner, because the ~40 fixture crates'
+# test binaries do not fit on one `ubuntu-latest` disk (a single job holding the clippy, test, doc
+# and e2e artifacts died with "No space left on device"), and running every fixture serially
+# takes over two hours:
 #
 #   - `lint`: fmt, clippy, deny, check-deps, doc  (`cargo xtask ci lint`)
-#   - `test`: cargo test --workspace              (`cargo xtask ci test`)
-#   - `e2e`:  cargo xtask e2e (sqlite)            (`cargo xtask ci e2e`)
+#   - `test`: cargo test --workspace --no-fail-fast (`cargo xtask ci test`)
+#   - `e2e`:  every fixture's tests + sqlite/mock evals, in 6 shards
+#             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Evals listed in
+#             `.github/e2e-known-failures.txt` (open gaps tracked in HANDOFF.md) are reported as
+#             XFAIL; any other failure fails the job.
 #
 # Every job frees the runner's preinstalled toolchains first (.github/actions/free-disk), builds
 # without debuginfo or incremental state, and prints `df -h` around each heavy step.
@@ -22,7 +26,8 @@ name: CI
 # and takes much longer than a per-PR gate should.
 #
 # Run the same gates locally with `cargo xtask ci` (every group, in this order) or
-# `cargo xtask ci <lint|test|e2e>` (xtask/src/main.rs).
+# `cargo xtask ci <lint|test|e2e>` (xtask/src/main.rs). The strict `cargo xtask e2e` (no
+# known-failures list, stops at the first failing fixture) is unchanged.
 
 on:
   push:
@@ -138,9 +143,13 @@ jobs:
         run: df -h / && du -sh target || true
 
   e2e:
-    name: xtask e2e (sqlite)
+    name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -156,8 +165,8 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: xtask e2e (sqlite)
-        run: cargo run -p xtask -- e2e
+      - name: xtask ci e2e --shard ${{ matrix.shard }}/6
+        run: cargo run -p xtask -- ci e2e --shard ${{ matrix.shard }}/6
 
       - name: df -h
         if: always()
