@@ -129,6 +129,7 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         apply_model: None,
         model_change_refusal: None,
         model_flow: None,
+        model_catalog: options.model_catalog.clone(),
     });
     let title = crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target)
         .unwrap_or_else(|| "adam".to_string());

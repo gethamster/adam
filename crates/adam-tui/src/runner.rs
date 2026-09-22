@@ -571,6 +571,9 @@ pub struct RunnerOptions {
     pub renderer: Option<Arc<dyn AgentTUIRenderer>>,
     /// Where turns come from. `None` opens a session against `target` through `adam-client`.
     pub turns: Option<Arc<dyn TurnSource>>,
+    /// Where bare `/model` reads its model listing from. `None` fetches the live AI Gateway
+    /// listing (eve's `fetchGatewayCatalog`).
+    pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
 }
 
 impl std::fmt::Debug for RunnerOptions {
@@ -610,6 +613,7 @@ impl RunnerOptions {
             events: None,
             renderer: None,
             turns: None,
+            model_catalog: None,
         }
     }
 }

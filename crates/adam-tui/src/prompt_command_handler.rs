@@ -165,6 +165,8 @@ pub struct PromptCommandHandlerOptions {
     pub model_change_refusal: Option<ModelChangeRefusalFn>,
     /// Test seam; forwarded to [`run_tui_setup_command`]'s injectable `/model` flow.
     pub model_flow: Option<ModelFlowOverride>,
+    /// The `/model` catalog source; `None` reads the live AI Gateway listing.
+    pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
 }
 
 struct DefaultPromptCommandHandler {
@@ -249,6 +251,7 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 chatgpt_account_label: context.chatgpt_account_label.clone(),
                 with_exclusive_terminal: context.with_exclusive_terminal.clone(),
                 model_flow: self.options.model_flow.clone(),
+                model_catalog: self.options.model_catalog.clone(),
             };
             // `/add <item>` confirms and installs that address; bare `/add` opens the planner.
             if command.name == PromptCommandExtensionName::Add && !command.argument.is_empty() {
@@ -570,6 +573,7 @@ mod tests {
             })),
             model_change_refusal: Some(Arc::new(|_| Box::pin(std::future::ready(None)))),
             model_flow: None,
+            model_catalog: None,
         });
 
         let renderer = NoSetupFlowRenderer;
@@ -605,6 +609,7 @@ mod tests {
                 )))
             })),
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = NoSetupFlowRenderer;
         let outcome = handler
@@ -628,6 +633,7 @@ mod tests {
             apply_model: None,
             model_change_refusal: None,
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = NoSetupFlowRenderer;
         let outcome = handler
@@ -651,6 +657,7 @@ mod tests {
             apply_model: None,
             model_change_refusal: None,
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = NoSetupFlowRenderer;
         let outcome = handler
@@ -676,6 +683,7 @@ mod tests {
             apply_model: None,
             model_change_refusal: None,
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = NoSetupFlowRenderer;
         let outcome = handler
@@ -750,6 +758,7 @@ mod tests {
             apply_model: None,
             model_change_refusal: None,
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = FakeFlowContext {
             flow: FakeFlowRenderer,
@@ -787,6 +796,7 @@ mod tests {
             apply_model: None,
             model_change_refusal: None,
             model_flow: None,
+            model_catalog: None,
         });
         let renderer = FakeFlowContext {
             flow: FakeFlowRenderer,
