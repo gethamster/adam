@@ -360,9 +360,9 @@ fn ci(group: Option<&str>) -> Result<()> {
 
     if test {
         run_ci_step(
-            "cargo test --workspace",
+            "cargo test --workspace --no-fail-fast",
             &cargo,
-            &["test", "--workspace"],
+            &["test", "--workspace", "--no-fail-fast"],
             &[],
         )?;
     }

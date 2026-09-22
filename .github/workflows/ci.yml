@@ -101,7 +101,7 @@ jobs:
         run: df -h / && du -sh target || true
 
   test:
-    name: cargo test --workspace
+    name: cargo test --workspace --no-fail-fast
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -130,8 +130,8 @@ jobs:
       - name: df -h
         run: df -h / && du -sh target
 
-      - name: cargo test --workspace
-        run: cargo test --workspace
+      - name: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --no-fail-fast
 
       - name: df -h
         if: always()
