@@ -4,9 +4,14 @@
 //!
 //! `terminal_renderer.rs`'s paint loop has no rendering path for these questions and no key
 //! dispatch to `TuiPrompter::answer_*` — this module is that path, kept separate so the
-//! request-to-reducer wiring is unit-testable without a screen. [`PendingSetup::from_prompter`]
-//! snapshots whichever question is open; [`PendingSetup::apply_key`] advances it one key at a
-//! time; [`PendingSetup::render`] draws it with `crate::setup_panel`'s existing row primitives.
+//! request-to-reducer wiring is unit-testable without a screen. `PendingSetup::from_prompter`
+//! snapshots whichever question is open; `PendingSetup::apply_key` advances it one key at a
+//! time; `PendingSetup::render` draws it with `crate::setup_panel`'s existing row primitives.
+//!
+//! The provider picker's key check is eve's cancellable async phase: Enter yields
+//! `PumpKeyOutcome::Validate` carrying the started check, the renderer's pump polls it alongside
+//! the key stream, `PendingSetup::apply_validation` folds its outcome back in, and Esc while
+//! `validating` clears the field (the pump then drops the check — eve's `AbortController`).
 
 use ratatui::text::Line;
 
