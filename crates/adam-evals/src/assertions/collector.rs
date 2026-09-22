@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use adam_protocol::JsonValue;
 use futures::future::BoxFuture;
 
+use crate::abort::{EvalSignal, run_until_aborted};
 use crate::assertions::run::AssertionSubject;
 use crate::diagnostics::format_assertion_name;
 use crate::types::{
@@ -76,7 +77,10 @@ struct Entry {
     failed: bool,
 }
 
-type PendingValue = BoxFuture<'static, (usize, Result<AssertionEvaluation, String>)>;
+type PendingValue = (
+    usize,
+    BoxFuture<'static, Result<AssertionEvaluation, String>>,
+);
 
 /// Collects the assertions recorded by an eval's `test(t)`.
 ///
@@ -182,7 +186,7 @@ impl AssertionCollector {
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Box::pin(async move { (index, score.await) }));
+            .push((index, score));
         AssertionHandle {
             collector: Arc::clone(self),
             index,
@@ -275,8 +279,31 @@ impl AssertionCollector {
     /// Awaits every pending value/judge assertion, evaluates the deferred run-level assertions
     /// against `result`, and returns the recorded results in record order.
     pub async fn finalize(&self, result: &EvalTaskResult) -> Vec<AssertionResult> {
+        self.finalize_within(result, &EvalSignal::never()).await
+    }
+
+    /// [`AssertionCollector::finalize`], with every pending value/judge assertion bounded by
+    /// `deadline`.
+    ///
+    /// eve's judge promises run eagerly under the eval's `AbortSignal`, so they can never
+    /// outlive it. adam drives them lazily here, so the runner passes the eval deadline (or, once
+    /// that has fired, the cleanup deadline): an assertion still pending when it fires settles
+    /// as a hard failure instead of holding the eval open.
+    pub async fn finalize_within(
+        &self,
+        result: &EvalTaskResult,
+        deadline: &EvalSignal,
+    ) -> Vec<AssertionResult> {
         let pending = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
-        for (index, outcome) in futures::future::join_all(pending).await {
+        let settled =
+            futures::future::join_all(pending.into_iter().map(|(index, score)| async move {
+                let outcome = run_until_aborted(score, deadline).await.unwrap_or_else(|| {
+                    Err("The eval timed out before this assertion settled.".to_string())
+                });
+                (index, outcome)
+            }))
+            .await;
+        for (index, outcome) in settled {
             let mut entries = self.lock_entries();
             if let Some(entry) = entries.get_mut(index) {
                 settle_entry(entry, outcome);
@@ -449,6 +476,34 @@ mod tests {
             results[0].message.as_deref(),
             Some("judge model unavailable")
         );
+    }
+
+    #[tokio::test]
+    async fn a_value_assertion_still_pending_at_the_deadline_fails_instead_of_hanging() {
+        let collector = AssertionCollector::new();
+        collector.record_value(
+            "judge.boolean",
+            AssertionSeverity::Gate,
+            None,
+            pending_value(std::future::pending()),
+        );
+        collector.record_value(
+            "judge.score",
+            AssertionSeverity::Gate,
+            None,
+            pending_value(async { Ok(AssertionEvaluation::pass()) }),
+        );
+        let deadline = EvalSignal::new();
+        deadline.abort();
+        let results = collector
+            .finalize_within(&EvalTaskResult::default(), &deadline)
+            .await;
+        assert!(!results[0].passed);
+        assert_eq!(
+            results[0].message.as_deref(),
+            Some("The eval timed out before this assertion settled.")
+        );
+        assert!(!results[1].passed, "an aborted deadline settles nothing");
     }
 
     #[tokio::test]
