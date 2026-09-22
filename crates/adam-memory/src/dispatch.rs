@@ -1261,4 +1261,179 @@ mod tests {
             "bravo must still be captured even though alpha (earlier in logical_path order) failed"
         );
     }
+
+    // ---- eve `context/memory-lifecycle.test.ts`, remaining cases ----
+
+    /// Records `scope` / `namespace` / `recall` calls per slot into one shared event log.
+    struct OrderedProvider {
+        slot: &'static str,
+        events: Arc<parking_lot::Mutex<Vec<String>>>,
+    }
+
+    impl adam_definitions::memory::MemoryProvider for OrderedProvider {
+        fn recall_turn_started(
+            &self,
+            _context: MemoryTurnStartedContext,
+        ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+            self.events.lock().push(format!("{}:recall", self.slot));
+            let slot = self.slot;
+            Box::pin(async move {
+                Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                    content: format!("{slot} memory"),
+                    id: Some("item".to_string()),
+                }]))
+            })
+        }
+    }
+
+    fn ordered_memory(
+        slot: &'static str,
+        events: &Arc<parking_lot::Mutex<Vec<String>>>,
+    ) -> ResolvedMemoryDefinition {
+        let scope_events = Arc::clone(events);
+        let namespace_events = Arc::clone(events);
+        ResolvedMemoryDefinition::new(
+            format!("memory/{slot}.rs"),
+            slot,
+            MemoryDefinition {
+                description: None,
+                namespace: Some(MemoryNamespaceDefinition::Resolver(Arc::new(move |_ctx| {
+                    namespace_events.lock().push(format!("{slot}:namespace"));
+                    Box::pin(async { Ok(Some("app".to_string())) })
+                }))),
+                provider: Arc::new(OrderedProvider {
+                    slot,
+                    events: Arc::clone(events),
+                }),
+                scope: MemoryScopeDefinition::Resolver(Arc::new(move |_ctx| {
+                    scope_events.lock().push(format!("{slot}:scope"));
+                    Box::pin(async {
+                        Ok(Some(adam_definitions::memory::MemoryScopeValue::One(
+                            "user_1".to_string(),
+                        )))
+                    })
+                })),
+                visibility: None,
+            },
+        )
+    }
+
+    fn memory_text(message: &ModelMessage) -> Option<&str> {
+        match message {
+            ModelMessage::User {
+                content: UserMessageContent::Text(text),
+                kind: Some(UserMessageKind::MemoryLoad),
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn locks_every_scope_before_recalling_slots_against_one_pre_recall_view() {
+        let mut ctx = context();
+        let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let memories = vec![
+            ordered_memory("bravo", &events),
+            ordered_memory("alpha", &events),
+        ];
+        prepare_memory_preamble(
+            &mut ctx,
+            PreparedMemoryPreamble {
+                projector: None,
+                history: Vec::new(),
+                input: vec![ModelMessage::user_text("current")],
+                state: None,
+            },
+        );
+        let event = turn_started_event(0);
+        let projected = dispatch_memory_turn_started(TurnStartedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &event,
+            memories: &memories,
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+
+        let events = events.lock().clone();
+        let index = |name: &str| events.iter().position(|event| event == name).unwrap();
+        assert!(
+            index("alpha:recall") > index("bravo:namespace"),
+            "{events:?}"
+        );
+        assert!(
+            index("bravo:recall") > index("alpha:namespace"),
+            "{events:?}"
+        );
+        let recalled: Vec<&str> = projected.iter().filter_map(memory_text).collect();
+        assert_eq!(recalled, vec!["alpha memory", "bravo memory"]);
+        assert!(ctx.get(&PENDING_MEMORY_COMMIT_KEY).is_some());
+    }
+
+    #[tokio::test]
+    async fn commits_no_slot_when_one_turn_wide_recall_batch_is_invalid() {
+        let mut ctx = context();
+        prepare_memory_preamble(
+            &mut ctx,
+            PreparedMemoryPreamble {
+                projector: None,
+                history: Vec::new(),
+                input: Vec::new(),
+                state: None,
+            },
+        );
+        let valid_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let invalid_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (valid, invalid) = (Arc::clone(&valid_calls), Arc::clone(&invalid_calls));
+        let memories = vec![
+            memory(
+                "alpha",
+                MemoryScopeDefinition::Static("user_1".to_string()),
+                TestMemoryProvider::new(move || {
+                    valid.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                        content: "valid".to_string(),
+                        id: None,
+                    }])
+                }),
+            ),
+            memory(
+                "bravo",
+                MemoryScopeDefinition::Static("user_1".to_string()),
+                TestMemoryProvider::new(move || {
+                    invalid.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                        content: "   ".to_string(),
+                        id: None,
+                    }])
+                }),
+            ),
+        ];
+        let event = turn_started_event(0);
+        let error = dispatch_memory_turn_started(TurnStartedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &event,
+            memories: &memories,
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap_err();
+
+        assert!(
+            error.to_string().contains("content must be non-blank"),
+            "{error}"
+        );
+        assert_eq!(valid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(invalid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(ctx.get(&PENDING_MEMORY_COMMIT_KEY).is_none());
+    }
 }
