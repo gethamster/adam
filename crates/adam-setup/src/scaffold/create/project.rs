@@ -83,6 +83,27 @@ pub fn resolve_adam_rust_version() -> SetupResult<String> {
     resolve_version_token("adamRustVersion", ADAM_RUST_VERSION_TOKEN)
 }
 
+/// The `[dependencies]`/`[build-dependencies]` TOML values for the `adam` and
+/// `adam-build` crates: a version requirement by default, or a `{ path = ...
+/// }` table when `--adam-path` points scaffolded crates at a local adam
+/// checkout instead of a published release (used by xtask's e2e fixtures and
+/// local development).
+fn adam_dependency_values(adam_version: &str, adam_path: Option<&str>) -> (String, String) {
+    match adam_path {
+        Some(path) => {
+            let root = Path::new(path);
+            (
+                format!("{{ path = {:?} }}", root.join("crates/adam").display()),
+                format!(
+                    "{{ path = {:?} }}",
+                    root.join("crates/adam-build").display()
+                ),
+            )
+        }
+        None => (format!("{adam_version:?}"), format!("{adam_version:?}")),
+    }
+}
+
 /// Template inputs shared by every rendered file.
 struct TemplateContext {
     app_name: String,
@@ -90,6 +111,13 @@ struct TemplateContext {
     reasoning: Option<String>,
     adam_version: String,
     rust_version: String,
+    /// Additive local-checkout override (`--adam-path`): when set, generated
+    /// manifests depend on `{{ adam_path }}/crates/adam` (and `adam-build`)
+    /// by path instead of by version. Not part of eve's contract (eve has no
+    /// local-checkout override for its own package), but xtask's e2e
+    /// fixtures and local development both need scaffolded crates to build
+    /// against this checkout rather than a published `adam` crate.
+    adam_path: Option<String>,
 }
 
 fn render_agent_rs(
@@ -134,6 +162,7 @@ pub fn agent_template_files(
         model: model.to_string(),
         reasoning: reasoning.map(str::to_string),
         adam_version: String::new(),
+        adam_path: None,
         rust_version: String::new(),
     };
     Ok(BTreeMap::from([
@@ -186,18 +215,26 @@ fn template_files(
         ("AGENTS.md".to_string(), AGENTS_MD_TEMPLATE.to_string()),
         ("CLAUDE.md".to_string(), CLAUDE_MD_TEMPLATE.to_string()),
         (".gitignore".to_string(), GITIGNORE_TEMPLATE.to_string()),
+        // The crate's entry points: eve's scaffold ships a runnable package; adam's is a cargo
+        // binary whose build script links the authored agent tree.
+        (
+            "build.rs".to_string(),
+            "fn main() {\n    adam_build::agent();\n}\n".to_string(),
+        ),
+        ("src/main.rs".to_string(), "adam::main!();\n".to_string()),
         (
             "Cargo.toml".to_string(),
-            render(
-                env,
-                "Cargo.toml",
-                &context! {
+            render(env, "Cargo.toml", &{
+                let (adam_dependency, adam_build_dependency) =
+                    adam_dependency_values(&ctx.adam_version, ctx.adam_path.as_deref());
+                context! {
                     app_name => ctx.app_name,
-                    adam_version => ctx.adam_version,
+                    adam_dependency => adam_dependency,
+                    adam_build_dependency => adam_build_dependency,
                     root_only => root_only,
                     rust_version => ctx.rust_version,
-                },
-            )?,
+                }
+            })?,
         ),
     ];
     // The package manager's own project files (e.g. `rust-toolchain.toml`, pinning the
@@ -264,6 +301,11 @@ pub struct ScaffoldBaseProjectOptions<'a> {
     pub overwrite_existing: bool,
     pub on_overwrite_file: Option<&'a mut dyn FnMut(&Path)>,
     pub adam_version: Option<&'a str>,
+    /// Local adam checkout root (`--adam-path`): when set, the generated
+    /// `Cargo.toml` depends on `adam`/`adam-build` by path under this root
+    /// instead of by version, so a scaffolded fixture builds against this
+    /// checkout. Additive: `None` keeps the default version dependency.
+    pub adam_path: Option<&'a str>,
     /// Final project path used to discover ancestor workspaces. Differs from
     /// the write target only when the caller stages a scaffold before moving
     /// it into place.
@@ -322,6 +364,7 @@ pub async fn scaffold_base_project(
         model: options.model.to_string(),
         reasoning: options.reasoning.map(str::to_string),
         adam_version: resolve_adam_version(options.adam_version)?,
+        adam_path: options.adam_path.map(str::to_string),
         rust_version: resolve_adam_rust_version()?,
     };
 
@@ -431,6 +474,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.2.3"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
@@ -462,6 +506,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.0.0"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
@@ -483,6 +528,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.0.0"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: true,
@@ -507,6 +553,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.0.0"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
@@ -529,6 +576,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.0.0"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
@@ -550,6 +598,7 @@ mod tests {
             overwrite_existing: false,
             on_overwrite_file: None,
             adam_version: Some("1.0.0"),
+            adam_path: None,
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,

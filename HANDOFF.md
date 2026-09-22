@@ -50,6 +50,37 @@ below). `gh`/`cargo` may be missing from a fresh shell's `PATH`; check `/opt/hom
 Closed by verification (no code needed): Slack socket mode does not exist in eve; the durable
 `AgentTraceStateStore` (`ContextAgentTraceStateStore`) already existed and is installed at boot.
 
+## Restart checkpoint (2026-09-22, end of the second session)
+
+**Uncommitted work in the orchestrator's worktree was checkpointed as a WIP commit on branch
+`claude/handoff-subagent-orchestration-77cbdd` (NOT on main).** It bundles three verified-in-parts slices that must be
+re-verified and then landed on main one at a time:
+1. `crates/adam-model/src/mock.rs`: the scripted mock now ignores only `ContextInstruction`/`ContextState` user
+   messages (the previous commit's broader filter hid `ExecutionBackgroundTask` notifications from scripted models,
+   which is why fixture-tasks children never "reached" a terminal state). Plus DIAG tracing cleanup in adam-session/
+   adam-subagents and the un-skip of `fixture-tasks/task.lifecycle.fail.accepted-nonterminal`. Verify with
+   agent-skills (6/6), extensions (10/10), agent-tools (22/22) and fixture-tasks runs — run fixtures ONE AT A TIME,
+   concurrent runs starve each other into 120s timeouts.
+2. `adam init` remainder (crates/adam-cli/src/init.rs, crates/adam-setup: install_diagnostics, init_recovery,
+   agent_instructions + templates/agent-prompt, scaffold now writes build.rs + src/main.rs, `adam_path` on
+   ScaffoldBaseProjectOptions). The CLI test passes `--adam-path` to this checkout because adam is unpublished.
+   `cargo test -p adam-cli -p adam-setup` was mid-run at restart.
+3. JSON-Schema validation stage (crates/adam-harness/src/{execute_tool.rs,model_call.rs}, adam-model ToolSpec::
+   input_schema, `jsonschema` dep + deny.toml exception); its eval `agent-tools/dynamic-tools/schema-validation`
+   is still skipped with the intended body kept in the file — run it, un-skip if green.
+Also fix the pre-existing ambiguous intra-doc link in `crates/adam-session/src/tasks/child/notify.rs` (rustdoc gate
+on main is currently red because of it).
+
+**Open PRs at restart:** #4 (build-economy profile `debug = "line-tables-only"` + stale adam-setup docs; gates not fully
+run), plus whatever drafts the in-flight agents pushed: Postgres e2e world (`claude/postgres-e2e-world`), cancel
+watchdog (`claude/task-cancel-watchdog`), SQLite e2e sweep (`claude/e2e-sweep-sqlite`). Merged this session: #1
+goldens, #2 PARITY.md, #3 tasks/parent tests + retained_result self-deadlock fix.
+
+**Operational lessons:** one shared target dir cannot serve more than ~3 concurrent cargo users; isolated worktrees
+need `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`; a zero-CPU `rustc` sleeping for minutes is a stalled jobserver
+child holding the build lock — kill its cargo parent. Stale worktrees were removed (59 GB reclaimed) and
+`target/debug/incremental` (41 GB) deleted.
+
 ## Known gaps / next work (in priority order)
 
 1. **`agent-cancellation/generated-program-child-hitl`** still gated behind `ADAM_E2E_RUN_PENDING=1`: (a) a rare

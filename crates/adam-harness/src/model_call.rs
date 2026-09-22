@@ -695,6 +695,15 @@ async fn drive(
                         "Invalid input for tool {tool_name}: expected a JSON object."
                     ));
                 }
+                if !provider_executed
+                    && call.invalid.is_none()
+                    && let Some(tool) = &tool
+                    && let Some(schema) = tool.spec.input_schema()
+                    && let Some(message) =
+                        crate::execute_tool::validate_tool_input_schema(schema, &input)
+                {
+                    call.invalid = Some(message);
+                }
                 assistant_parts.push(AssistantContentPart::ToolCall {
                     tool_call_id: tool_call_id.clone(),
                     tool_name: tool_name.clone(),
@@ -1348,6 +1357,96 @@ mod tests {
             result.invalid_input_tool_call_ids.contains("call-bad"),
             "{:?}",
             result.invalid_input_tool_call_ids
+        );
+    }
+
+    /// Ports eve's `harness/tool-call-action.test.ts` pre-execute Standard Schema rejection: a
+    /// well-formed JSON object that violates the tool's own `inputSchema` constraints (here
+    /// `minLength`) is rejected the same way as an unknown tool name or non-object input —
+    /// `execute` never runs and the call is excluded from `actions.requested`/`action.result`
+    /// (see `marks_a_tool_call_with_non_object_input_invalid_and_skips_execution` above and
+    /// `crates/adam-harness/src/step_hooks.rs::emit_step_actions`).
+    #[tokio::test]
+    async fn marks_a_tool_call_that_violates_its_input_schema_invalid_and_skips_execution() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(
+                    json!({ "value": "unreachable" }),
+                ))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "" })),
+                id: Some("call-blank".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "a schema-invalid call must not execute");
+        assert!(
+            result.invalid_input_tool_call_ids.contains("call-blank"),
+            "{:?}",
+            result.invalid_input_tool_call_ids
+        );
+    }
+
+    /// A JSON object that satisfies the tool's `inputSchema` is never marked invalid and reaches
+    /// `execute` normally — the validation stage only rejects, it never blocks well-formed calls.
+    #[tokio::test]
+    async fn a_tool_call_that_satisfies_its_input_schema_executes_normally() {
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(|input: JsonValue, _options| {
+            Box::pin(async move { Ok(NormalizedToolOutcome::Value(input)) })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "normalized" })),
+                id: Some("call-ok".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(result.invalid_input_tool_call_ids.is_empty());
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(
+            result.tool_results[0].output,
+            json!({ "value": "normalized" })
         );
     }
 

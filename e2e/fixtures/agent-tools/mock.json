@@ -1,152 +1,497 @@
 {
   "agent-tools": [
-    { "whenUserMessageIncludes": "Before calling `streamed-action`, write one short plain-text sentence",
+    {
+      "whenUserMessageIncludes": "Before calling `streamed-action`, write one short plain-text sentence",
       "text": "I will call streamed-action now.",
-      "toolCalls": [{ "name": "streamed-action", "input": { "label": "{{capture:label \"([^\"]+)\"}}" } }] },
-    { "whenUserMessageIncludes": "Before calling `streamed-action`, write one short plain-text sentence",
-      "text": "{{capture:label \"([^\"]+)\"}}" },
-
-    { "whenUserMessageIncludes": "dynamic-channel-metadata` tool is available",
-      "text": "metadata tool unavailable." },
-    { "whenUserMessageIncludes": "dynamic-channel-metadata` tool is available",
-      "text": "resumed through the initial address." },
-
-    { "whenUserMessageIncludes": "override-target` tool and report",
-      "toolCalls": [{ "name": "override-target", "input": {} }] },
-    { "whenUserMessageIncludes": "override-target` tool and report",
-      "text": "The source value is dynamic." },
-
-    { "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
-      "toolCalls": [{ "name": "callback_identity", "input": {} }] },
-    { "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
-      "text": "Callback identity checked." },
-    { "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
-      "toolCalls": [{ "name": "callback_identity", "input": {} }] },
-    { "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
-      "text": "Callback identity checked." },
-
-    { "whenUserMessageIncludes": "check_stability` tool",
-      "toolCalls": [{ "name": "check_stability", "input": {} }] },
-    { "whenUserMessageIncludes": "check_stability` tool",
-      "text": "Branch: first." },
-    { "whenUserMessageIncludes": "check_stability` tool",
-      "toolCalls": [{ "name": "check_stability", "input": {} }] },
-    { "whenUserMessageIncludes": "check_stability` tool",
-      "text": "Branch: first." },
-
-    { "whenUserMessageIncludes": "'hello from smoke test'",
-      "toolCalls": [{ "name": "echo_dynamic", "input": { "message": "hello from smoke test" } }] },
-    { "whenUserMessageIncludes": "'hello from smoke test'",
-      "text": "Token returned." },
-
-    { "whenUserMessageIncludes": "get_io_count` tool",
-      "toolCalls": [{ "name": "get_io_count", "input": {} }] },
-    { "whenUserMessageIncludes": "get_io_count` tool",
-      "text": "ioCallCount is 1." },
-    { "whenUserMessageIncludes": "get_io_count` tool",
-      "toolCalls": [{ "name": "get_io_count", "input": {} }] },
-    { "whenUserMessageIncludes": "get_io_count` tool",
-      "text": "ioCallCount is still 1." },
-
-    { "whenUserMessageIncludes": "`alpha` tool",
-      "toolCalls": [{ "name": "alpha", "input": {} }] },
-    { "whenUserMessageIncludes": "`alpha` tool",
-      "text": "alpha returned index 0." },
-
-    { "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
-      "toolCalls": [{ "name": "check_messages", "input": { "label": "turn1" } }] },
-    { "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
-      "text": "Recorded turn1 count." },
-    { "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
-      "toolCalls": [{ "name": "check_messages", "input": { "label": "turn2" } }] },
-    { "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
-      "text": "Recorded turn2 count." },
-
-    { "whenUserMessageIncludes": "check_model_output` tool with value 'hello'",
-      "toolCalls": [{ "name": "check_model_output", "input": { "value": "hello" } }] },
-    { "whenUserMessageIncludes": "check_model_output` tool with value 'hello'",
-      "text": "Result contains raw data." },
-
-    { "whenUserMessageIncludes": "'turn one'",
-      "toolCalls": [{ "name": "echo_dynamic", "input": { "message": "turn one" } }] },
-    { "whenUserMessageIncludes": "'turn one'",
-      "text": "Token from turn one." },
-    { "whenUserMessageIncludes": "'turn one'",
-      "toolCalls": [{ "name": "echo_dynamic", "input": { "message": "turn two" } }] },
-    { "whenUserMessageIncludes": "'turn one'",
-      "text": "Token from turn two." },
-
-    { "whenUserMessageIncludes": "nested_query` tool",
-      "toolCalls": [{ "name": "nested_query", "input": {} }] },
-    { "whenUserMessageIncludes": "nested_query` tool",
-      "text": "nested_query returned data." },
-    { "whenUserMessageIncludes": "nested_query` tool",
-      "toolCalls": [{ "name": "nested_status", "input": {} }] },
-    { "whenUserMessageIncludes": "nested_query` tool",
-      "text": "nested_status returned data." },
-
-    { "whenUserMessageIncludes": "Is there a tool called 'dynamic-null'",
-      "text": "No, there is no tool called dynamic-null." },
-
-    { "whenUserMessageIncludes": "shared` tool and report the source and turn",
-      "toolCalls": [{ "name": "shared", "input": {} }] },
-    { "whenUserMessageIncludes": "shared` tool and report the source and turn",
-      "text": "shared returned turn source." },
-    { "whenUserMessageIncludes": "shared` tool and report the source and turn",
-      "toolCalls": [{ "name": "session_only", "input": {} }] },
-    { "whenUserMessageIncludes": "shared` tool and report the source and turn",
-      "text": "session_only returned session source." },
-
-    { "whenUserMessageIncludes": "read-dynamic-dependency` tool. Reply with its marker",
-      "toolCalls": [{ "name": "read-dynamic-dependency", "input": {} }] },
-    { "whenUserMessageIncludes": "read-dynamic-dependency` tool. Reply with its marker",
-      "text": "authored-dynamic-import-loaded / dynamic-dependency-loaded" },
-
-    { "whenUserMessageIncludes": "Start every call before waiting for any result",
       "toolCalls": [
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-01" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-02" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-03" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-04" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-05" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-06" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-07" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-08" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-09" } },
-        { "name": "fanout-barrier", "input": { "label": "fanout-authored-10" } }
-      ] },
-    { "whenUserMessageIncludes": "Start every call before waiting for any result",
-      "text": "authored fanout complete" },
-
-    { "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
-      "toolCalls": [{ "name": "lookup-step-a", "input": { "topic": "demo" } }] },
-    { "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
-      "toolCalls": [{ "name": "lookup-step-b", "input": { "stepKey": "K-9F2X" } }] },
-    { "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
-      "text": "phoenix-rising-9F2X" },
-
-    { "whenUserMessageIncludes": "streaming-e2e",
-      "toolCalls": [{ "name": "streamed-action", "input": { "label": "streaming-e2e" } }] },
-    { "whenUserMessageIncludes": "streaming-e2e",
-      "text": "streaming-e2e" },
-
-    { "whenUserMessageIncludes": "structured-echo` tool with label",
-      "toolCalls": [{ "name": "structured-echo", "input": { "label": "smoke-test" } }] },
-    { "whenUserMessageIncludes": "structured-echo` tool with label",
-      "text": "smoke-test" },
-
-    { "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
-      "toolCalls": [{ "name": "always-throws", "input": { "reason": "smoke" } }] },
-    { "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
-      "text": "The tool failed." },
-    { "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
-      "text": "yes" },
-
-    { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
-      "toolCalls": [{ "name": "render-stripes", "input": {} }] },
-    { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
-      "echoToolResult": "render-stripes" },
-    { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
-      "echoToolResult": "render-stripes" }
+        {
+          "name": "streamed-action",
+          "input": {
+            "label": "{{capture:label \"([^\"]+)\"}}"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "Before calling `streamed-action`, write one short plain-text sentence",
+      "text": "{{capture:label \"([^\"]+)\"}}"
+    },
+    {
+      "whenUserMessageIncludes": "dynamic-channel-metadata` tool is available",
+      "text": "metadata tool unavailable."
+    },
+    {
+      "whenUserMessageIncludes": "dynamic-channel-metadata` tool is available",
+      "text": "resumed through the initial address."
+    },
+    {
+      "whenUserMessageIncludes": "override-target` tool and report",
+      "toolCalls": [
+        {
+          "name": "override-target",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "override-target` tool and report",
+      "text": "The source value is dynamic."
+    },
+    {
+      "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
+      "toolCalls": [
+        {
+          "name": "callback_identity",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
+      "text": "Callback identity checked."
+    },
+    {
+      "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
+      "toolCalls": [
+        {
+          "name": "callback_identity",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "callback_identity` tool and report its implementation and topic",
+      "text": "Callback identity checked."
+    },
+    {
+      "whenUserMessageIncludes": "check_stability` tool",
+      "toolCalls": [
+        {
+          "name": "check_stability",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "check_stability` tool",
+      "text": "Branch: first."
+    },
+    {
+      "whenUserMessageIncludes": "check_stability` tool",
+      "toolCalls": [
+        {
+          "name": "check_stability",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "check_stability` tool",
+      "text": "Branch: first."
+    },
+    {
+      "whenUserMessageIncludes": "'hello from smoke test'",
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "hello from smoke test"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "'hello from smoke test'",
+      "text": "Token returned."
+    },
+    {
+      "whenUserMessageIncludes": "get_io_count` tool",
+      "toolCalls": [
+        {
+          "name": "get_io_count",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "get_io_count` tool",
+      "text": "ioCallCount is 1."
+    },
+    {
+      "whenUserMessageIncludes": "get_io_count` tool",
+      "toolCalls": [
+        {
+          "name": "get_io_count",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "get_io_count` tool",
+      "text": "ioCallCount is still 1."
+    },
+    {
+      "whenUserMessageIncludes": "`alpha` tool",
+      "toolCalls": [
+        {
+          "name": "alpha",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "`alpha` tool",
+      "text": "alpha returned index 0."
+    },
+    {
+      "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
+      "toolCalls": [
+        {
+          "name": "check_messages",
+          "input": {
+            "label": "turn1"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
+      "text": "Recorded turn1 count."
+    },
+    {
+      "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
+      "toolCalls": [
+        {
+          "name": "check_messages",
+          "input": {
+            "label": "turn2"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "check_messages tool with label 'turn1'",
+      "text": "Recorded turn2 count."
+    },
+    {
+      "whenUserMessageIncludes": "check_model_output` tool with value 'hello'",
+      "toolCalls": [
+        {
+          "name": "check_model_output",
+          "input": {
+            "value": "hello"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "check_model_output` tool with value 'hello'",
+      "text": "Result contains raw data."
+    },
+    {
+      "whenUserMessageIncludes": "'turn one'",
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "turn one"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "'turn one'",
+      "text": "Token from turn one."
+    },
+    {
+      "whenUserMessageIncludes": "'turn one'",
+      "toolCalls": [
+        {
+          "name": "echo_dynamic",
+          "input": {
+            "message": "turn two"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "'turn one'",
+      "text": "Token from turn two."
+    },
+    {
+      "whenUserMessageIncludes": "nested_query` tool",
+      "toolCalls": [
+        {
+          "name": "nested_query",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "nested_query` tool",
+      "text": "nested_query returned data."
+    },
+    {
+      "whenUserMessageIncludes": "nested_query` tool",
+      "toolCalls": [
+        {
+          "name": "nested_status",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "nested_query` tool",
+      "text": "nested_status returned data."
+    },
+    {
+      "whenUserMessageIncludes": "Is there a tool called 'dynamic-null'",
+      "text": "No, there is no tool called dynamic-null."
+    },
+    {
+      "whenUserMessageIncludes": "shared` tool and report the source and turn",
+      "toolCalls": [
+        {
+          "name": "shared",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "shared` tool and report the source and turn",
+      "text": "shared returned turn source."
+    },
+    {
+      "whenUserMessageIncludes": "shared` tool and report the source and turn",
+      "toolCalls": [
+        {
+          "name": "session_only",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "shared` tool and report the source and turn",
+      "text": "session_only returned session source."
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "toolCalls": [
+        {
+          "name": "schema_validate",
+          "input": {
+            "value": "  normalized  "
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "text": "Schema validation checked."
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "toolCalls": [
+        {
+          "name": "schema_validate",
+          "input": {
+            "value": "  normalized  "
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "text": "Schema validation checked."
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "toolCalls": [
+        {
+          "name": "schema_validate",
+          "input": {
+            "value": " "
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "`schema_validate` with value \"",
+      "text": "Blank value rejected."
+    },
+    {
+      "whenUserMessageIncludes": "read-dynamic-dependency` tool. Reply with its marker",
+      "toolCalls": [
+        {
+          "name": "read-dynamic-dependency",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "read-dynamic-dependency` tool. Reply with its marker",
+      "text": "authored-dynamic-import-loaded / dynamic-dependency-loaded"
+    },
+    {
+      "whenUserMessageIncludes": "Start every call before waiting for any result",
+      "toolCalls": [
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-01"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-02"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-03"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-04"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-05"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-06"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-07"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-08"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-09"
+          }
+        },
+        {
+          "name": "fanout-barrier",
+          "input": {
+            "label": "fanout-authored-10"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "Start every call before waiting for any result",
+      "text": "authored fanout complete"
+    },
+    {
+      "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
+      "toolCalls": [
+        {
+          "name": "lookup-step-a",
+          "input": {
+            "topic": "demo"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
+      "toolCalls": [
+        {
+          "name": "lookup-step-b",
+          "input": {
+            "stepKey": "K-9F2X"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "lookup-step-a` tool with topic 'demo'",
+      "text": "phoenix-rising-9F2X"
+    },
+    {
+      "whenUserMessageIncludes": "streaming-e2e",
+      "toolCalls": [
+        {
+          "name": "streamed-action",
+          "input": {
+            "label": "streaming-e2e"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "streaming-e2e",
+      "text": "streaming-e2e"
+    },
+    {
+      "whenUserMessageIncludes": "structured-echo` tool with label",
+      "toolCalls": [
+        {
+          "name": "structured-echo",
+          "input": {
+            "label": "smoke-test"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "structured-echo` tool with label",
+      "text": "smoke-test"
+    },
+    {
+      "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
+      "toolCalls": [
+        {
+          "name": "always-throws",
+          "input": {
+            "reason": "smoke"
+          }
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
+      "text": "The tool failed."
+    },
+    {
+      "whenUserMessageIncludes": "always-throws` tool exactly once with reason",
+      "text": "yes"
+    },
+    {
+      "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
+      "toolCalls": [
+        {
+          "name": "render-stripes",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
+      "echoToolResult": "render-stripes"
+    },
+    {
+      "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
+      "echoToolResult": "render-stripes"
+    }
   ]
 }

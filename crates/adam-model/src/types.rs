@@ -69,6 +69,14 @@ impl ToolSpec {
             ToolSpec::Function { name, .. } | ToolSpec::Provider { name, .. } => name,
         }
     }
+    /// The advertised JSON Schema of the input, when this is a harness-executed function tool.
+    /// Provider-executed tools have no adam-owned schema to validate against.
+    pub fn input_schema(&self) -> Option<&JsonObject> {
+        match self {
+            ToolSpec::Function { input_schema, .. } => Some(input_schema),
+            ToolSpec::Provider { .. } => None,
+        }
+    }
     pub fn provider_options(&self) -> Option<&JsonObject> {
         match self {
             ToolSpec::Function {

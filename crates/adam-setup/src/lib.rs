@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_instructions;
 pub mod api;
 pub mod ask;
 pub mod boxes;
@@ -40,6 +41,7 @@ pub mod env_file;
 pub mod error;
 pub mod flows;
 pub mod human_action;
+pub mod init_recovery;
 pub mod integrations;
 pub mod models;
 pub mod package_manager;
@@ -58,6 +60,10 @@ pub mod step;
 pub mod toolchain;
 pub mod verified_remote;
 
+pub use agent_instructions::{
+    init_agent_dev_handoff, init_agent_instructions, init_agent_ready_summary,
+    init_agent_repl_prompt,
+};
 pub use api::{
     DeployRequest, InitRequest, IntegrationRequest, IntegrationSummary, LinkRequest, SetupServices,
     deploy, headless_event_for, init, integration_add, integration_list, link, link_targets,
@@ -71,6 +77,7 @@ pub use deploy::{DeployResolution, DeployState, DeployTargetKind, DeploymentInfo
 pub use env::{Clock, Env, FixedClock, MapEnv, SharedClock, SharedEnv, SystemClock, SystemEnv};
 pub use error::{SetupError, SetupPrerequisite, SetupResult};
 pub use human_action::HumanAction;
+pub use init_recovery::{InitFailurePolicy, cleanup_fresh_init_target, workspace_failure_note};
 pub use prompter::{
     HeadlessEvent, HeadlessPrompter, NoteTone, PlainPrompter, Prompter, PrompterLog,
     format_headless_event,

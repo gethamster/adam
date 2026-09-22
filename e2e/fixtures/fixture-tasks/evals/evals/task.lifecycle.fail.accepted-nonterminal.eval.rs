@@ -15,13 +15,9 @@ const CALL_ID: &str = "task-a2-failing-busy-worker";
 #[adam::eval(
     description: "A background child that fails terminally leaves a failed task with a stable error projection."
 )]
-#[allow(unreachable_code)]
 async fn task_lifecycle_fail_accepted_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "background child never reaches a terminal state: after dispatch every pre-terminal gate passes (96/96) but the task stays non-terminal for 30s. Fixed two confirmed 1:1 parity gaps in crates/adam-session/src/tasks/parent/dispatch.rs (task_cancel's cancelOwnedTask now records every produced view onto the cursor's session state per-iteration, matching eve, and notify_task_parent_view now calls the shared journaled tasks::child::notify::notify_task_parent instead of a hand-rolled resume_hook) but the eval still times out identically after the fix, so the actual break is elsewhere in the run_background_owner/invoke_agent/apply_agent_invoke chain -- diagnostic tracing::debug! was added at every handoint (workflow.rs, invoke_agent.rs, runtime.rs, finalization.rs, notify.rs) but ADAM_EVALS_INHERIT_OUTPUT=1 RUST_LOG=adam_session=debug,adam_subagents=debug runs never completed within the session budget due to shared target-dir build contention with concurrent agents. Next: rerun with that env and grep for DIAG lines and the task id to see exactly which hop the failure never crosses.",
-    ));
     let started = t.send_text("TASK-A2-CHILD-FAILURE").await?;
     started
         .expect_ok()

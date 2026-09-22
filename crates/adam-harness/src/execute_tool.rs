@@ -155,6 +155,29 @@ pub struct HarnessToolDefinition {
     pub workflow_id: Option<String>,
 }
 
+/// Validates a tool call's arguments against the tool's advertised `inputSchema` (JSON Schema
+/// draft 2020-12), mirroring eve's `harness/tool-call-action.ts` pre-execute constraint check
+/// (a model's tool call is validated against the tool's Standard Schema / zod `inputSchema`
+/// there; a failed parse never reaches `execute` and becomes a synthesized tool-error result
+/// instead). adam tools carry a plain JSON Schema rather than a zod schema, so this stage
+/// enforces the same structural constraints (`type`, `required`, `pattern`, `minLength`, ...)
+/// with the `jsonschema` crate instead of zod's `safeParse`. Returns `None` when the input
+/// satisfies the schema, or `Some(message)` — a single human-readable line, matching eve's
+/// `formatValidationError` (`zod-validation-error`) — describing the first violation otherwise.
+///
+/// An empty schema (`{}`, the default for tools that declare no constraints) always validates:
+/// nothing to enforce, consistent with zod's permissive `z.object({}).passthrough()` default.
+pub fn validate_tool_input_schema(schema: &JsonObject, input: &JsonValue) -> Option<String> {
+    if schema.is_empty() {
+        return None;
+    }
+    let schema_value = JsonValue::Object(schema.clone());
+    match jsonschema::validate(&schema_value, input) {
+        Ok(()) => None,
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 impl HarnessToolDefinition {
     /// A definition with the required fields and every optional hook absent.
     pub fn new(
@@ -218,5 +241,71 @@ impl std::fmt::Debug for HarnessToolDefinition {
             .field("workflow_id", &self.workflow_id)
             .field("runtime_action", &self.runtime_action)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_protocol::JsonObject;
+    use serde_json::json;
+
+    use super::validate_tool_input_schema;
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            other => panic!("expected an object, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_schema_never_rejects() {
+        assert_eq!(
+            validate_tool_input_schema(&JsonObject::new(), &json!({ "anything": 1 })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_conforming_input_passes() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string", "minLength": 1 } },
+            "required": ["value"],
+        }));
+        assert_eq!(
+            validate_tool_input_schema(&schema, &json!({ "value": "ok" })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_required_property_is_rejected_with_a_message() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string" } },
+            "required": ["value"],
+        }));
+        let message = validate_tool_input_schema(&schema, &json!({}))
+            .expect("missing required property must be rejected");
+        assert!(!message.is_empty());
+    }
+
+    /// The `dynamic-tools/schema-validation` fixture's `pattern: "\\S"` condition (eve's
+    /// `z.string().trim().min(1)`, "non-blank after trim"): a whitespace-only string is
+    /// rejected, a string with any non-whitespace character passes untouched (the schema
+    /// validates the raw value; it does not trim it).
+    #[test]
+    fn a_whitespace_only_string_fails_a_non_whitespace_pattern() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string", "pattern": "\\S" } },
+            "required": ["value"],
+        }));
+        assert!(validate_tool_input_schema(&schema, &json!({ "value": " " })).is_some());
+        assert_eq!(
+            validate_tool_input_schema(&schema, &json!({ "value": "  normalized  " })),
+            None
+        );
     }
 }

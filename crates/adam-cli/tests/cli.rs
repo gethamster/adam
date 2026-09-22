@@ -11,6 +11,10 @@ fn init_then_set_edits_the_scaffold() {
     let output = adam()
         .arg("init")
         .arg(&target)
+        // adam is not on crates.io; point the scaffold's dependencies at this checkout so the
+        // install step (`cargo fetch`) resolves.
+        .arg("--adam-path")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .arg("--model")
         .arg("anthropic/claude-sonnet-5")
         .arg("--reasoning")
