@@ -18,6 +18,14 @@
     { "whenUserMessageIncludes": "load_skill` exactly once with the skill `toolkit__incident`",
       "text": "toolkit-incident-dynamic-ok-7T2X" },
 
+    { "whenUserMessageIncludes": "Use the toolkit guide skill to perform its packaged skill resource smoke test" },
+    { "whenUserMessageIncludes": "Use the toolkit guide skill to perform its packaged skill resource smoke test",
+      "toolCalls": [{ "name": "load_skill", "input": { "skill": "toolkit__toolkit-guide" } }] },
+    { "whenUserMessageIncludes": "Use the toolkit guide skill to perform its packaged skill resource smoke test",
+      "toolCalls": [{ "name": "bash", "input": { "command": "$HOME/.agents/skills/toolkit__toolkit-guide/scripts/resource-token.sh" } }] },
+    { "whenUserMessageIncludes": "Use the toolkit guide skill to perform its packaged skill resource smoke test",
+      "text": "toolkit-skill-script-ok-8M3P" },
+
     { "whenUserMessageIncludes": "Report both extension instruction tokens exactly",
       "text": "gizmo-instructions-ok-7K2M javascript-instructions-ok-9P4R" },
 
