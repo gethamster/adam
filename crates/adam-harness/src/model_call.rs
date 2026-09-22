@@ -595,7 +595,21 @@ async fn drive(
         }
     };
 
-    while let Some(part) = stream.next().await {
+    loop {
+        // A stalled provider stream still stops as soon as the call signal aborts.
+        let next = tokio::select! {
+            biased;
+            () = settings.abort.cancelled() => None,
+            part = stream.next() => Some(part),
+        };
+        let part = match next {
+            Some(Some(part)) => part,
+            Some(None) => break,
+            None => {
+                let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
+                return Err(HarnessError::from(adam_model::ModelError::Aborted));
+            }
+        };
         if settings.abort.is_cancelled() {
             let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
             return Err(HarnessError::from(adam_model::ModelError::Aborted));

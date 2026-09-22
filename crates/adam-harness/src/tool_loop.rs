@@ -2070,6 +2070,29 @@ impl<'a> ModelCallState<'a> {
                 tool.spec = spec;
             }
         }
+        // Starting a local effect protects the generation from steering (eve wraps `execute`
+        // and `onInputAvailable` with `protectToolExecution`).
+        for tool in flat_tools.values_mut() {
+            if let Some(execute) = tool.execute.take() {
+                let generation = self.generation.clone();
+                tool.execute = Some(Arc::new(move |input, options| {
+                    if let Err(error) = generation.protect_tool_execution() {
+                        let message = error.to_string();
+                        return Box::pin(async move {
+                            Err(adam_definitions::tool::ToolError::message(message))
+                        });
+                    }
+                    execute(input, options)
+                }));
+            }
+            if let Some(on_input_available) = tool.on_input_available.take() {
+                let generation = self.generation.clone();
+                tool.on_input_available = Some(Arc::new(move |call_id, input| {
+                    generation.protect_tool_execution()?;
+                    on_input_available(call_id, input)
+                }));
+            }
+        }
         Ok(PreparedModelTools {
             effective_tools: flat_tools,
             background_batch,
@@ -2403,7 +2426,13 @@ impl<'a> ModelCallState<'a> {
                 },
                 ..opts.clone()
             };
-            match self.run_single_model_call(&call_opts, attempt_index).await {
+            let generation = self.generation.clone();
+            let outcome = tokio::select! {
+                biased;
+                outcome = self.run_single_model_call(&call_opts, attempt_index) => outcome,
+                () = generation.watch_steering() => unreachable!("steering watch never resolves"),
+            };
+            match outcome {
                 Ok(result) => return Ok(result),
                 Err(error) => {
                     if signal.is_cancelled() {
@@ -2418,7 +2447,12 @@ impl<'a> ModelCallState<'a> {
                     let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
                         + (self.config.clock.random_unit() * 250.0).floor() as u64;
                     tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
-                    self.config.clock.sleep(delay_ms).await;
+                    // Steering or cancellation wakes the backoff immediately.
+                    tokio::select! {
+                        () = self.config.clock.sleep(delay_ms) => {}
+                        () = signal.cancelled() => {}
+                        () = self.generation.watch_steering() => {}
+                    }
                     attempt += 1;
                 }
             }

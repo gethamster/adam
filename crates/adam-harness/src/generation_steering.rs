@@ -95,6 +95,16 @@ impl GenerationSteering {
         self.on_steering();
     }
 
+    /// Observes the steering signal while a model call or its retry backoff is pending
+    /// (eve's `abort` listener on `steeringSignal`). Never resolves: race it against the work.
+    pub async fn watch_steering(&self) {
+        if let Some(steering) = &self.steering {
+            steering.cancelled().await;
+            self.on_steering();
+        }
+        std::future::pending::<()>().await;
+    }
+
     pub fn check(&self) -> HarnessResult<()> {
         if self.interrupted() {
             return Err(HarnessError::GenerationSteered);
