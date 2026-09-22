@@ -213,6 +213,13 @@ fn build_gateway_attribution_headers(
             headers.insert("x-title".into(), title);
         }
     }
+    if let Some(host) = config
+        .deployment_host
+        .as_deref()
+        .filter(|host| !host.is_empty())
+    {
+        headers.insert("http-referer".into(), format!("https://{host}"));
+    }
     headers
 }
 
@@ -3509,6 +3516,7 @@ mod tests {
         let mut config = ToolLoopHarnessConfig::new(mode, tools, resolve_model(model));
         config.handle_event = Some(collector.emit_fn());
         config.clock = Arc::new(TestClock);
+        config.deployment_host = None;
         config
     }
 
