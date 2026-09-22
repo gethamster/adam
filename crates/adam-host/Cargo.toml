@@ -36,7 +36,12 @@ croner = "2"
 rust-embed = { workspace = true, features = ["mime-guess"] }
 
 [dev-dependencies]
+adam-context.workspace = true
 adam-discover.workspace = true
+adam-model.workspace = true
+# The concurrent-boot regression test drives the real session runtime and workflow worker behind
+# the host; a dev-dependency never ships, so `check-deps`' host rule is unaffected.
+adam-session.workspace = true
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
