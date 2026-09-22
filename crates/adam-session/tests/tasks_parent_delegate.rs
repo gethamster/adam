@@ -39,7 +39,7 @@ async fn acknowledges_a_generic_background_task_after_indexing() {
 }
 
 async fn missing_readiness_hook(status: &str) -> Result<(), String> {
-    // Virtual time: the 20 × 250ms unreachable-retry window costs no wall-clock time.
+    // Virtual time: the 30 s (120 × 250ms) unreachable-retry window costs no wall-clock time.
     let world = support::World::new();
     let engine = world.engine.clone();
     let task_run_id = format!("delegate-status-{status}");
@@ -73,7 +73,7 @@ async fn missing_readiness_hook(status: &str) -> Result<(), String> {
         }
     })
     .await;
-    world.drive(handle.run_id(), 64).await;
+    world.drive(handle.run_id(), 512).await;
     handle
         .return_value()
         .await
