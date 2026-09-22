@@ -146,3 +146,20 @@ resolve without paying for full DWARF. On top of that:
 - `.cargo/config.toml` already exists and does not set `incremental = false` — several sessions' fixture-eval
   loops (`cargo run -q -p <f>-evals`) rely on incremental rebuilds staying fast, so don't add it there. Prefer
   `CARGO_INCREMENTAL=0` per-session (above) when disk is tight instead of disabling incremental workspace-wide.
+
+## Postgres e2e world triage — complete (2026-09-22)
+
+Every e2e fixture (except `agent-background-tools` and `fixture-tasks`, owned elsewhere) was run
+against a fresh `postgres:16` database (`ADAM_POSTGRES_URL`, one `CREATE DATABASE` per fixture) and
+every failure was re-run against a fresh sqlite `ADAM_DB`. **No Postgres-specific failure was
+found**: each fixture that fails on Postgres fails identically on sqlite, and every fixture that
+passes on sqlite passes on Postgres (row counts confirmed the Postgres store was really in use).
+The per-fixture Postgres-vs-sqlite table lives in PR #7. The remaining failures were shared
+runtime/fixture gaps, not store bugs. Several are already fixed on main: agent-evaluate boot
+(dynamic-model `modelContextWindowTokens` config rejection, #14; agent-tools-hitl and
+agent-tools-hitl-openai hit the same boot error), extensions/dist-extensions build
+(#13, `xtask prepare-extensions`), agent-schedules `schedules.N.binding` info-route error (#17), and
+agent-memory `custom-provider` (#12/#14). Still open as shared (non-store) gaps at triage time:
+compaction envelope/measured, session token-limit, session-timeout rollover, subagents-hitl,
+agent-model `catalog-cache`, agent-cancellation's four evals, agent-tools-sandbox `hook-stop`. `xtask conformance --world postgres`'s
+first-fixture JSON-parse EOF was not investigated (out of scope).
