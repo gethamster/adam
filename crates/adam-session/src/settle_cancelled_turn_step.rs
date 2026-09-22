@@ -46,7 +46,72 @@ pub struct CancelledTurnSettleResult {
     pub usage: Option<TokenUsage>,
 }
 
-/// Settles the cancelled turn of one session.
+/// Settles the cancelled turn of one session inside a journaled step (`settleCancelledTurnStep`,
+/// a `"use step"` function in eve). The settlement rehydrates the full context, compiled bundle
+/// included, and writes the session stream: neither may run in the workflow body, where a
+/// non-durable await is a replay divergence and a stream write would repeat on every replay.
+pub async fn settle_cancelled_turn_step(
+    ctx: &adam_workflow::WorkflowCtx,
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    session_writable: &RunWritable,
+) -> SessionResult<CancelledTurnSettleResult> {
+    let writable = session_writable.clone();
+    let value = ctx
+        .step(
+            "settleCancelledTurn",
+            serde_json::json!({
+                "serializedContext": serialized_context,
+                "sessionState": session_state,
+            }),
+            move |_step, input| {
+                let writable = writable.clone();
+                async move {
+                    let fatal = |error: String| adam_workflow::StepError::fatal(error);
+                    let serialized_context: JsonObject = input
+                        .get("serializedContext")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()
+                        .map_err(|error| fatal(error.to_string()))?
+                        .unwrap_or_default();
+                    let session_state: DurableSessionState = input
+                        .get("sessionState")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()
+                        .map_err(|error| fatal(error.to_string()))?
+                        .ok_or_else(|| {
+                            fatal("settleCancelledTurn requires a session state.".into())
+                        })?;
+                    let settled =
+                        settle_cancelled_turn(&serialized_context, &session_state, &writable)
+                            .await
+                            .map_err(|error| fatal(error.to_string()))?;
+                    Ok(serde_json::json!({
+                        "serializedContext": settled.transition.serialized_context,
+                        "sessionState": settled.transition.session_state,
+                        "usage": settled.usage,
+                    }))
+                }
+            },
+        )
+        .await?;
+    let field = |name: &str| value.get(name).cloned().filter(|value| !value.is_null());
+    Ok(CancelledTurnSettleResult {
+        transition: SessionStateTransition {
+            serialized_context: field("serializedContext")
+                .map(serde_json::from_value)
+                .transpose()?,
+            session_state: field("sessionState")
+                .map(serde_json::from_value)
+                .transpose()?,
+        },
+        usage: field("usage").map(serde_json::from_value).transpose()?,
+    })
+}
+
+/// Settles the cancelled turn of one session (the body of [`settle_cancelled_turn_step`]).
 pub async fn settle_cancelled_turn(
     serialized_context: &JsonObject,
     session_state: &DurableSessionState,
