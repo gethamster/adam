@@ -59,7 +59,9 @@ fn results_after_last_user(request: &MockModelRequest) -> usize {
     match last_user {
         Some(index) => request.messages[index + 1..]
             .iter()
-            .filter(|m| m.role == "tool")
+            // A tool-approval response rides in its own `tool` message with no result text;
+            // only messages carrying a tool result count as a completed call.
+            .filter(|m| m.role == "tool" && !m.text.is_empty())
             .count(),
         None => 0,
     }
