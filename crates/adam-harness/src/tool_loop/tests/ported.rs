@@ -91,6 +91,7 @@ fn scripted_config(
     let mut config = ToolLoopHarnessConfig::new(mode, tools, resolve_scripted(model));
     config.handle_event = Some(collector.emit_fn());
     config.clock = Arc::new(TestClock);
+    config.deployment_host = None;
     config
 }
 
@@ -4353,4 +4354,380 @@ async fn delivers_a_stale_ask_question_selection_as_a_new_user_turn_when_nothing
         message_received_after(&collector, second_turn)["data"]["message"],
         json!("Use STALE-CANDIDATE-7Q4M")
     );
+}
+
+// --- gateway app attribution headers (deployment host and compaction) ---------------------------
+
+fn identity(agent_name: Option<&str>, agent_id: &str) -> adam_protocol::RuntimeIdentity {
+    adam_protocol::RuntimeIdentity {
+        agent_id: agent_id.into(),
+        agent_name: agent_name.map(str::to_string),
+        eve_version: "0.0.0".into(),
+        build: None,
+    }
+}
+
+async fn gateway_request_headers(
+    identity: Option<adam_protocol::RuntimeIdentity>,
+    deployment_host: Option<&str>,
+) -> std::collections::BTreeMap<String, String> {
+    let model = ScriptedModel::with_provider("gateway", |_, _| Ok(reply("hi", FinishReason::Stop)));
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &EventCollector::new(),
+    );
+    config.runtime_identity = identity;
+    config.deployment_host = deployment_host.map(str::to_string);
+    ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("hi")))
+        .await
+        .unwrap();
+    let headers = model.requests.lock()[0].headers.clone();
+    headers
+}
+
+fn assert_eve_user_agent(headers: &mut std::collections::BTreeMap<String, String>) {
+    let user_agent = headers.remove("user-agent").expect("user-agent");
+    assert!(
+        user_agent.starts_with("eve/") && user_agent.len() > 4,
+        "{user_agent}"
+    );
+}
+
+fn header_map(entries: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn sets_x_title_and_http_referer_headers_for_gateway_routed_string_models() {
+    let mut headers = gateway_request_headers(
+        Some(identity(Some("Weather Agent"), "weather-agent")),
+        Some("my-agent.vercel.app"),
+    )
+    .await;
+    assert_eve_user_agent(&mut headers);
+    assert_eq!(
+        headers,
+        header_map(&[
+            ("http-referer", "https://my-agent.vercel.app"),
+            ("x-title", "Weather Agent"),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn falls_back_to_agentid_when_agentname_is_not_set() {
+    let mut headers = gateway_request_headers(Some(identity(None, "weather-agent")), None).await;
+    assert_eve_user_agent(&mut headers);
+    assert_eq!(headers, header_map(&[("x-title", "weather-agent")]));
+}
+
+/// eve reads `VERCEL_PROJECT_PRODUCTION_URL || VERCEL_URL` at request time; adam resolves the same
+/// precedence once into `ToolLoopHarnessConfig::deployment_host` (`deployment_host_from_env`).
+#[tokio::test]
+async fn uses_vercel_url_when_vercel_project_production_url_is_not_set() {
+    let mut headers = gateway_request_headers(
+        Some(identity(Some("My Agent"), "my-agent")),
+        Some("preview-123.vercel.app"),
+    )
+    .await;
+    assert_eve_user_agent(&mut headers);
+    assert_eq!(
+        headers,
+        header_map(&[
+            ("http-referer", "https://preview-123.vercel.app"),
+            ("x-title", "My Agent"),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn sets_the_eve_user_agent_when_no_app_attribution_is_available() {
+    let mut headers = gateway_request_headers(None, None).await;
+    assert_eve_user_agent(&mut headers);
+    assert!(headers.is_empty(), "{headers:?}");
+}
+
+#[tokio::test]
+async fn derives_compaction_attribution_from_the_compaction_model() {
+    let main = ScriptedModel::with_provider("anthropic.messages", |_, _| {
+        Ok(reply("hi", FinishReason::Stop))
+    });
+    let compactor =
+        ScriptedModel::with_provider("gateway", |_, _| Ok(reply("summary", FinishReason::Stop)));
+    let main_shared: SharedModel = main.clone();
+    let compactor_shared: SharedModel = compactor.clone();
+    let resolve: ResolveModelFn = Arc::new(move |reference, _instance| {
+        let model = if reference.model.id == "compaction-model" {
+            compactor_shared.clone()
+        } else {
+            main_shared.clone()
+        };
+        Box::pin(async move { Ok(model) })
+    });
+    let mut config =
+        ToolLoopHarnessConfig::new(RunMode::Conversation, HarnessToolMap::new(), resolve);
+    config.clock = Arc::new(TestClock);
+    config.handle_event = Some(EventCollector::new().emit_fn());
+    config.runtime_identity = Some(identity(Some("Weather Agent"), "weather-agent"));
+    config.deployment_host = Some("my-agent.vercel.app".into());
+    let mut session = compacting_session();
+    let mut compaction_reference = model_reference();
+    compaction_reference.model.id = "compaction-model".into();
+    session.agent.compaction_model_reference = Some(compaction_reference);
+
+    ToolLoopHarness::new(config)
+        .run_step(session, Some(user_input("hi")))
+        .await
+        .unwrap();
+
+    assert!(main.requests.lock()[0].headers.is_empty());
+    let mut headers = compactor.requests.lock()[0].headers.clone();
+    assert_eve_user_agent(&mut headers);
+    assert_eq!(
+        headers,
+        header_map(&[
+            ("http-referer", "https://my-agent.vercel.app"),
+            ("x-title", "Weather Agent"),
+        ])
+    );
+}
+
+// --- prompt caching ---------------------------------------------------------------------------
+
+fn cache_marker() -> JsonValue {
+    json!({
+        "anthropic": { "cacheControl": { "type": "ephemeral" } },
+        "bedrock": { "cachePoint": { "type": "default" } },
+    })
+}
+
+fn session_with_model(id: &str, provider_options: Option<JsonValue>) -> HarnessSession {
+    let mut session = test_session();
+    let reference = session.agent.model_reference.as_mut().unwrap();
+    reference.model.id = id.into();
+    reference.model.provider_options =
+        provider_options.map(|value| serde_json::from_value(value).unwrap());
+    session.agent.system = String::new();
+    session
+}
+
+fn add_tool() -> HarnessToolDefinition {
+    inline_tool("add", json!("42"))
+}
+
+async fn first_provider_options(
+    provider: &'static str,
+    session: HarnessSession,
+) -> Option<JsonObject> {
+    let model = ScriptedModel::with_provider(provider, |_, _| Ok(reply("ok", FinishReason::Stop)));
+    ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add_tool()]),
+        &model,
+        &EventCollector::new(),
+    ))
+    .run_step(session, Some(user_input("hi")))
+    .await
+    .unwrap();
+    let options = model.requests.lock()[0].provider_options.clone();
+    options
+}
+
+#[tokio::test]
+async fn gateway_auto_path_merges_gateway_caching_auto_into_provideroptions_for_string_model_ids() {
+    let options = first_provider_options(
+        "gateway",
+        session_with_model("anthropic/claude-sonnet-4-5", None),
+    )
+    .await;
+    assert_eq!(
+        options,
+        Some(object(json!({ "gateway": { "caching": "auto" } })))
+    );
+}
+
+#[tokio::test]
+async fn gateway_auto_path_preserves_author_provided_gateway_order() {
+    let options = first_provider_options(
+        "gateway",
+        session_with_model(
+            "anthropic/claude-sonnet-4-5",
+            Some(json!({ "gateway": { "order": ["anthropic", "bedrock"] } })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        options,
+        Some(object(
+            json!({ "gateway": { "order": ["anthropic", "bedrock"], "caching": "auto" } })
+        ))
+    );
+}
+
+#[tokio::test]
+async fn gateway_auto_path_respects_author_override_of_gateway_caching() {
+    let options = first_provider_options(
+        "gateway",
+        session_with_model(
+            "anthropic/claude-sonnet-4-5",
+            Some(json!({ "gateway": { "caching": false } })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        options,
+        Some(object(json!({ "gateway": { "caching": false } })))
+    );
+}
+
+#[tokio::test]
+async fn threads_the_active_caller_into_openai_provider_options_across_turns() {
+    let auth: adam_protocol::SessionAuthContext = serde_json::from_value(json!({
+        "attributes": {},
+        "authenticator": "oidc",
+        "principalId": "user_123",
+        "principalType": "user",
+    }))
+    .unwrap();
+    let mut next_auth = auth.clone();
+    next_auth.principal_id = "user_456".into();
+    let model = ScriptedModel::with_provider("gateway", |_, _| Ok(reply("ok", FinishReason::Stop)));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add_tool()]),
+        &model,
+        &EventCollector::new(),
+    ));
+    let first_auth = auth.clone();
+    let ctx = context_with(move |ctx| {
+        ctx.set(&adam_context::keys::AUTH_KEY, Some(first_auth));
+    });
+    let session = session_with_model(
+        "openai/gpt-5.6-sol",
+        Some(json!({ "openai": { "store": false } })),
+    );
+
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(session, Some(user_input("hi"))),
+    )
+    .await
+    .unwrap();
+    ctx.lock()
+        .set(&adam_context::keys::AUTH_KEY, Some(next_auth.clone()));
+    adam_context::scoped(
+        ctx,
+        harness.run_step(first.session, Some(user_input("again"))),
+    )
+    .await
+    .unwrap();
+
+    let requests = model.requests.lock();
+    for (request, auth) in requests.iter().zip([&auth, &next_auth]) {
+        assert_eq!(
+            request.provider_options,
+            Some(object(json!({
+                "gateway": { "caching": "auto" },
+                "openai": {
+                    "safetyIdentifier": crate::provider_safety::invocation_owner_key(Some(auth)),
+                    "store": false,
+                },
+            })))
+        );
+    }
+}
+
+#[tokio::test]
+async fn anthropic_direct_path_marks_the_last_tool_without_dropping_approval() {
+    let model = ScriptedModel::with_provider("anthropic.messages", |_, _| {
+        Ok(vec![
+            tool_call("call-1", "add", json!({})),
+            finish(FinishReason::ToolCalls, ModelUsage::default()),
+        ])
+    });
+    let collector = EventCollector::new();
+    let mut add = add_tool();
+    add.approval = Some(Approval::always());
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add]),
+        &model,
+        &collector,
+    ));
+
+    let result = adam_context::scoped(
+        test_context(),
+        harness.run_step(test_session(), Some(user_input("hi"))),
+    )
+    .await
+    .unwrap();
+
+    let request = last_request(&model);
+    let last_tool = serde_json::to_value(request.tools.last().unwrap()).unwrap();
+    assert_eq!(
+        last_tool["provider_options"],
+        cache_marker(),
+        "{:#?}",
+        serde_json::to_value(&request.tools).unwrap()
+    );
+    // The approval gate survives the cache marking: the call parks for a user decision.
+    assert!(result.next.is_park(), "{:?}", result.next);
+    let requested = event_json(&collector, "input.requested");
+    assert_eq!(
+        requested["data"]["requests"][0]["kind"],
+        json!("tool-approval")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_direct_path_preparestep_marks_last_user_and_last_assistant_messages() {
+    let model = ScriptedModel::with_provider("anthropic.messages", |_, _| {
+        Ok(reply("ok", FinishReason::Stop))
+    });
+    let mut session = test_session();
+    session.history = messages(json!([
+        user_message("a"),
+        { "role": "assistant", "content": "b" },
+    ]));
+    ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add_tool()]),
+        &model,
+        &EventCollector::new(),
+    ))
+    .run_step(session, Some(user_input("c")))
+    .await
+    .unwrap();
+
+    let prompt = prompt_json(&model);
+    assert_eq!(prompt.len(), 3, "{prompt:#?}");
+    assert_eq!(prompt[0].get("providerOptions"), None);
+    assert_eq!(prompt[1]["providerOptions"], cache_marker());
+    assert_eq!(prompt[2]["providerOptions"], cache_marker());
+}
+
+#[tokio::test]
+async fn none_path_direct_openai_instance_gets_no_caching_changes() {
+    let model =
+        ScriptedModel::with_provider("openai.chat", |_, _| Ok(reply("ok", FinishReason::Stop)));
+    ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add_tool()]),
+        &model,
+        &EventCollector::new(),
+    ))
+    .run_step(test_session(), Some(user_input("hi")))
+    .await
+    .unwrap();
+
+    let request = last_request(&model);
+    assert_eq!(request.provider_options, None);
+    let last_tool = serde_json::to_value(request.tools.last().unwrap()).unwrap();
+    assert_eq!(last_tool.get("provider_options"), None);
 }
