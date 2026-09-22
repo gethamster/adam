@@ -20,7 +20,7 @@ async fn task_lifecycle_fail_accepted_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
     return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
+        "background child never reaches a terminal state: after dispatch every pre-terminal gate passes (96/96) but the task stays non-terminal for 30s — the child's final outcome/`notifyTaskParent` never lands on the parent inbox even after BackgroundOwner was refactored onto tasks::child::notify; trace run_background_owner's outcome handling next",
     ));
     let started = t.send_text("TASK-A2-CHILD-FAILURE").await?;
     started

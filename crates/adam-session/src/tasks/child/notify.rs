@@ -32,6 +32,12 @@ use crate::session_inbox::resume::resume_session_inbox;
 use crate::tools::workflow::owner_inbox::workflow_tool_run_input_requests;
 
 /// What one call to [`notify_task_parent`] delivers.
+///
+/// `Serialize`/`Deserialize` let a caller running inside a durable workflow body (the background
+/// owner) round-trip this through a journaled step input so the actual `resume_hook` I/O replays
+/// deterministically, matching eve's `"use step"` pragma on `notifyTaskParent`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum TaskParentNotification {
     /// A settled or progress view (`{ view, update? }` in eve).
     View {

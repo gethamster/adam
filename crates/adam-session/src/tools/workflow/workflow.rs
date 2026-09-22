@@ -12,19 +12,18 @@
 //! it queues behind the parent's turns instead of racing them.
 
 use adam_definitions::context::CancelToken;
+use adam_protocol::inbox::session_command_hook_token;
 use adam_protocol::{
-    DeliverPayload, DeliverTaskEnvelope, JsonValue, TaskAgentRequestDelivery,
-    TaskAuthorizationEventDelivery, TaskCommand, TaskInputRequestDelivery, TaskRunInboundPayload,
-    TaskView, WorkflowToolAgentRequest, WorkflowToolExecution, WorkflowToolRequest,
-    WorkflowToolRunMessage, WorkflowToolRunOutcome, WorkflowToolRunOutcomeMessage,
-    WorkflowToolRunOwner, WorkflowToolRunReport, WorkflowToolRunRequestMessage,
-    is_workflow_tool_run_control_message, task_authorization_request_id,
+    JsonValue, TaskCommand, TaskRunInboundPayload, TaskView, WorkflowToolExecution,
+    WorkflowToolRequest, WorkflowToolRunMessage, WorkflowToolRunOutcome,
+    WorkflowToolRunOutcomeMessage, WorkflowToolRunOwner, WorkflowToolRunReport,
+    WorkflowToolRunRequestMessage, is_workflow_tool_run_control_message,
 };
-use adam_tasks::notification::{format_task_notification, format_task_output};
 use adam_tasks::transitions::{TaskTransitionCommand, TaskTransitionResult, apply_task_transition};
 use adam_workflow::{HookOptions, WorkflowCtx, WorkflowError};
 use futures::FutureExt;
 
+use crate::tasks::child::notify::{TaskParentNotification, notify_task_parent};
 use crate::tools::workflow::body::{create_workflow_body_ref, execute_workflow_body};
 use crate::tools::workflow::owner_inbox::workflow_tool_run_input_requests;
 use crate::tools::workflow::types::WorkflowToolRunInput;
@@ -171,8 +170,7 @@ async fn run_background_owner(
     let from = create_workflow_body_ref(&input, &ctx.run_id());
     let mut owner = BackgroundOwner {
         ctx: ctx.clone(),
-        parent_inbox: input.owner.inbox.clone(),
-        run_id: ctx.run_id(),
+        parent_session_id: input.session.id.clone(),
         update_index: 0,
         view,
     };
@@ -263,8 +261,10 @@ enum CommandDisposition {
 
 struct BackgroundOwner {
     ctx: WorkflowCtx,
-    parent_inbox: String,
-    run_id: String,
+    /// The owning session's id; resolved into a logical `sessionCommandHookToken` on every
+    /// notify, exactly as eve's `parentContinuationToken` is derived in `tool-execution.ts`
+    /// (`sessionCommandHookToken(this.initialSession.sessionId)`).
+    parent_session_id: String,
     update_index: u64,
     view: TaskView,
 }
@@ -344,19 +344,10 @@ impl BackgroundOwner {
         if self.view.metadata.kind != "subagent" || self.view.status().is_terminal() {
             return Ok(());
         }
-        let task_id = self.view.task_id.clone();
-        let message = format!(
-            "Background task {task_id} ({}) update: {}",
-            self.view.metadata.name,
-            format_task_output(&report.update)
-        );
-        self.notify(
-            DeliverPayload {
-                message: Some(adam_protocol::UserContent::text(message)),
-                ..Default::default()
-            },
-            format!("{task_id}:update:{task_id}:{index}:{}", report.from.call_id),
-        )
+        self.notify_parent(TaskParentNotification::View {
+            view: self.view.clone(),
+            update: Some((report, index)),
+        })
         .await
     }
 
@@ -366,33 +357,14 @@ impl BackgroundOwner {
     ) -> Result<(), WorkflowError> {
         let task_id = self.view.task_id.clone();
         match &message.request {
-            WorkflowToolRequest::Agent(agent) => {
+            WorkflowToolRequest::Agent(_) => {
                 if self.view.status().is_terminal() {
                     return Ok(());
                 }
-                let invocation_id = match agent {
-                    WorkflowToolAgentRequest::AgentInvoke { invocation_id, .. } => {
-                        invocation_id.clone()
-                    }
-                    WorkflowToolAgentRequest::AgentSettled { result } => {
-                        format!("{}:settled", result.call_id)
-                    }
-                };
-                let delivery = TaskAgentRequestDelivery {
-                    reply_to: message.reply_to.clone(),
-                    request: agent.clone(),
-                    task_id: task_id.clone(),
-                };
-                self.notify(
-                    DeliverPayload {
-                        task: Some(DeliverTaskEnvelope {
-                            agent_requests: Some(vec![delivery]),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    format!("{task_id}:agent:{}:{invocation_id}", self.run_id),
-                )
+                self.notify_parent(TaskParentNotification::Request {
+                    task_id,
+                    request: message,
+                })
                 .await
             }
             WorkflowToolRequest::Authorization { event } => {
@@ -400,48 +372,17 @@ impl BackgroundOwner {
                 let event_type = event_value
                     .get("type")
                     .and_then(JsonValue::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .unwrap_or_default();
                 // A cancelled workflow may still need to close its own displayed prompt.
                 let closes_prompt = event.child_session_id == message.from.run_id
                     && event_type == "authorization.completed";
                 if self.view.status().is_terminal() && !closes_prompt {
                     return Ok(());
                 }
-                let data = event_value.get("data").cloned().unwrap_or(JsonValue::Null);
-                let coordinate = |key: &str| {
-                    data.get(key)
-                        .map(|value| match value {
-                            JsonValue::String(text) => text.clone(),
-                            other => other.to_string(),
-                        })
-                        .unwrap_or_default()
-                };
-                let delivery_id = format!(
-                    "{task_id}:authorization:{event_type}:{}:{}:{}:{}",
-                    coordinate("turnId"),
-                    coordinate("stepIndex"),
-                    coordinate("sequence"),
-                    task_authorization_request_id(&event.event)
-                );
-                self.notify(
-                    DeliverPayload {
-                        message: (event_type == "authorization.required").then(|| {
-                            adam_protocol::UserContent::text(format!(
-                                "Background task {task_id} needs authorization."
-                            ))
-                        }),
-                        task: Some(DeliverTaskEnvelope {
-                            authorization_events: Some(vec![TaskAuthorizationEventDelivery {
-                                hook_payload: event.clone(),
-                                task_id: task_id.clone(),
-                            }]),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    delivery_id,
-                )
+                self.notify_parent(TaskParentNotification::Request {
+                    task_id,
+                    request: message,
+                })
                 .await
             }
             WorkflowToolRequest::Ask { .. }
@@ -457,37 +398,10 @@ impl BackgroundOwner {
                 if !accepted {
                     return Ok(());
                 }
-                let (turn_id, step_index, sequence) = match &message.request_coordinates {
-                    Some(coordinates) => (
-                        coordinates.turn_id.clone(),
-                        coordinates.step_index,
-                        coordinates.sequence,
-                    ),
-                    None => (
-                        message.from.turn_id.clone(),
-                        message.from.step_index,
-                        message.from.sequence,
-                    ),
-                };
-                let delivery = TaskInputRequestDelivery {
-                    reply_to: message.reply_to.clone(),
-                    sequence,
-                    step_index,
-                    task_id: task_id.clone(),
-                    turn_id: turn_id.clone(),
-                    request: None,
-                    requests: Some(requests.iter().map(to_task_input_request).collect()),
-                };
-                self.notify(
-                    DeliverPayload {
-                        task: Some(DeliverTaskEnvelope {
-                            input_requests: Some(vec![delivery]),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    format!("{task_id}:input:{turn_id}:{step_index}:{sequence}"),
-                )
+                self.notify_parent(TaskParentNotification::Request {
+                    task_id,
+                    request: message,
+                })
                 .await
             }
         }
@@ -496,45 +410,53 @@ impl BackgroundOwner {
     /// Delivers the task's current view (`notifyTaskParent({ view })`); a terminal view rides in
     /// the task envelope so the parent records it.
     async fn notify_view(&self) -> Result<(), WorkflowError> {
-        let view = &self.view;
-        let status = serde_json::to_value(view.status())
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_default();
-        self.notify(
-            DeliverPayload {
-                message: Some(adam_protocol::UserContent::text(format_task_notification(
-                    view,
-                ))),
-                task: view.status().is_terminal().then(|| DeliverTaskEnvelope {
-                    views: Some(vec![view.clone()]),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            format!("{}:ready:{status}", view.task_id),
-        )
+        self.notify_parent(TaskParentNotification::View {
+            view: self.view.clone(),
+            update: None,
+        })
         .await
     }
 
-    /// `notifyTaskParent`: one `send` command on the parent's session inbox.
-    async fn notify(
+    /// `notifyTaskParent`, folded with `execution/tasks/child/notify.ts`'s command construction
+    /// (`notify_task_parent`): the resume itself is journaled as a step so a replay does not
+    /// re-deliver it, matching eve's `"use step"` pragma on `notifyTaskParent`. The parent is
+    /// addressed by `sessionCommandHookToken(parentSessionId)`, exactly as eve's
+    /// `tool-execution.ts` derives `parentContinuationToken`.
+    async fn notify_parent(
         &self,
-        payload: DeliverPayload,
-        task_delivery_id: String,
+        notification: TaskParentNotification,
     ) -> Result<(), WorkflowError> {
-        let payload = serde_json::to_value(payload)
+        let token = session_command_hook_token(&self.parent_session_id);
+        let notification = serde_json::to_value(&notification)
             .map_err(|error| WorkflowError::failed(error.to_string()))?;
-        send_owner_message(
-            &self.ctx,
-            &self.parent_inbox,
-            serde_json::json!({
-                "kind": "send",
-                "payload": payload,
-                "taskDeliveryId": task_delivery_id,
-            }),
-        )
-        .await
+        let payload = serde_json::json!({ "token": token, "notification": notification });
+        self.ctx
+            .step("notifyTaskParent", payload, |step, input| async move {
+                let token = input
+                    .get("token")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let notification: TaskParentNotification = input
+                    .get("notification")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error: serde_json::Error| {
+                        adam_workflow::StepError::fatal(error.to_string())
+                    })?
+                    .ok_or_else(|| {
+                        adam_workflow::StepError::fatal(
+                            "notifyTaskParent step is missing its notification payload".to_string(),
+                        )
+                    })?;
+                notify_task_parent(step.engine(), &token, notification)
+                    .await
+                    .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                Ok(JsonValue::Null)
+            })
+            .await?;
+        Ok(())
     }
 }
 
