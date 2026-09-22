@@ -74,8 +74,11 @@ pub struct TraceViewerOpenOptions {
 ///
 /// eve's `TraceViewerRenderer`.
 pub trait TraceViewerRenderer: Send + Sync {
-    /// Opens the viewer.
-    fn open(&self, options: TraceViewerOpenOptions) -> TraceFuture<'_, ()>;
+    /// Opens the viewer over `store` (eve derives the store from `appRoot`; adam-tui cannot
+    /// reach the spool itself, so the runner hands its [`SharedTraceStore`] over) and resolves
+    /// once the user closes it.
+    fn open(&self, store: SharedTraceStore, options: TraceViewerOpenOptions)
+    -> TraceFuture<'_, ()>;
 }
 
 /// Constructor options for [`TraceViewerSession`] (eve's `TraceViewerSessionOptions`).
@@ -200,6 +203,8 @@ impl TraceViewerSession {
             if self.cancel.is_cancelled() {
                 break;
             }
+            // An injected sleeper may resolve instantly; never starve the key reader.
+            tokio::task::yield_now().await;
             self.refresh().await;
         }
     }

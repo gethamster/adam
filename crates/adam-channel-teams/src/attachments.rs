@@ -349,6 +349,73 @@ mod tests {
         }
     }
 
+    /// A connector-token API whose provider counts how often it is asked for a token.
+    fn counting_token_api() -> (
+        TeamsApiOptions,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let api = TeamsApiOptions {
+            credentials: Some(TeamsCredentials {
+                token_provider: Some(crate::api::TeamsTokenProvider::new(move || {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async {
+                        Ok(crate::api::TeamsAccessTokenResult::Token(
+                            "connector-token".into(),
+                        ))
+                    }
+                })),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        (api, calls)
+    }
+
+    /// Fetches one file from a mock host (never a Bot Connector host) and returns whether the
+    /// request carried an `authorization` header, plus how often a token was requested.
+    async fn fetch_from_mock(allowlist_with_port: bool) -> (bool, usize) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"public file".to_vec()))
+            .mount(&server)
+            .await;
+        let address = server.address();
+        let allowed = if allowlist_with_port {
+            address.to_string()
+        } else {
+            address.ip().to_string()
+        };
+        let (api, calls) = counting_token_api();
+        let (status, _, bytes, _) = fetch_teams_file(
+            &format!("http://{address}/report.pdf"),
+            &TeamsAllowedHosts::List(vec![allowed]),
+            &api,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(bytes, b"public file");
+        let requests = server.received_requests().await.unwrap();
+        let authorized = requests
+            .iter()
+            .any(|request| request.headers.contains_key("authorization"));
+        (authorized, calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// eve `attachments.test.ts` "never authenticates an explicitly allowlisted alternate port".
+    #[tokio::test]
+    async fn never_authenticates_an_explicitly_allowlisted_alternate_port() {
+        assert_eq!(fetch_from_mock(true).await, (false, 0));
+    }
+
+    /// eve `attachments.test.ts` "never sends the Connector token to arbitrary allowlisted hosts".
+    #[tokio::test]
+    async fn never_sends_the_connector_token_to_arbitrary_allowlisted_hosts() {
+        assert_eq!(fetch_from_mock(false).await, (false, 0));
+    }
+
     #[test]
     fn rejects_insecure_urls_before_fetching() {
         assert!(!is_allowed_url(

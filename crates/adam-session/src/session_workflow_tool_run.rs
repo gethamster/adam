@@ -16,7 +16,6 @@ use adam_protocol::{
     RuntimeActionResult, StreamEventBody, SubagentCompletedData, TaskErrorOutput, TaskResultOutput,
     TaskView, TaskViewState, UserContent, WorkflowToolRequest, WorkflowToolRunMessage,
     WorkflowToolRunOutcome, WorkflowToolRunOutcomeMessage, WorkflowToolRunRequestMessage,
-    encode_message_stream_event, stamp_message_stream_event,
 };
 use adam_tasks::notification::format_task_notification;
 use adam_tasks::workflow_tool_runs::{
@@ -74,10 +73,8 @@ pub async fn handle_workflow_tool_run_message(
                 step_index: report.from.step_index,
                 turn_id: report.from.turn_id.clone(),
             });
-            let stamped = stamp_message_stream_event(event, None);
             cursor
-                .session_writable()
-                .write(encode_message_stream_event(&stamped))
+                .emit_session_event_step("emitWorkflowToolRunReport", event)
                 .await?;
             Ok(WorkflowMessageOutcome::None)
         }
@@ -121,6 +118,13 @@ async fn handle_workflow_tool_run_outcome(
         message.result,
         adam_protocol::WorkflowToolRunOutcome::Cancelled { .. }
     );
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+        )
+        .await?;
     let released = children
         .release_workflow_agent_owner(
             cursor.serialized_context(),
@@ -271,6 +275,13 @@ pub async fn record_terminal_task_view(
     }
 
     let cancelled = matches!(view.state, TaskViewState::Cancelled);
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &task_id,
+        )
+        .await?;
     let released = children
         .release_workflow_agent_owner(
             cursor.serialized_context(),
@@ -296,10 +307,8 @@ pub async fn record_terminal_task_view(
             output,
             subagent_name: entry.task.metadata.name.clone(),
         });
-        let stamped = stamp_message_stream_event(event, None);
         cursor
-            .session_writable()
-            .write(encode_message_stream_event(&stamped))
+            .emit_session_event_step("emitSubagentCompleted", event)
             .await?;
     }
     Ok(Some(view))
