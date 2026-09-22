@@ -9,12 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_channel::BoxError;
-use adam_context::tool_context::{BuildBaseToolContextInput, build_base_tool_context};
 use adam_definitions::context::CancelToken;
-use adam_definitions::tool::{ToolDefinition, ToolError, ToolExecution};
-use adam_harness::execute_tool::{
-    FrameworkAction, HarnessToolDefinition, ToolExecuteOptions, ToolExecutionMode,
-};
+use adam_definitions::tool::{ToolDefinition, ToolExecution};
+use adam_harness::execute_tool::{FrameworkAction, HarnessToolDefinition, ToolExecutionMode};
 use adam_harness::types::{HarnessToolMap, ResolveModelFn, ToolLoopHarnessConfig};
 use adam_harness::{HarnessError, ToolLoopHarness};
 use adam_model::resolve::{MODEL_RESOLVER_KEY, ModelResolver};
@@ -242,20 +239,11 @@ fn resolve_authored_execute(
         | ToolExecution::Background { .. }
         | ToolExecution::Native => return None,
     };
-    let tool_name = name.to_string();
-    Some(Arc::new(move |input, options: ToolExecuteOptions| {
-        let execute = execute.clone();
-        let tool_name = tool_name.clone();
-        Box::pin(async move {
-            let ctx = build_base_tool_context(BuildBaseToolContextInput {
-                abort: Some(options.abort.clone()),
-                tool_call_id: options.tool_call_id.clone(),
-                tool_name: tool_name.clone(),
-            })
-            .map_err(|error| ToolError::message(error.to_string()))?;
-            execute(input, Arc::new(ctx)).await
-        })
-    }))
+    // Source-backed tools get a token-aware context whose providers use tool-qualified auth
+    // scopes (`createToolExecuteWithAuth({ execute, scope: def.name })`).
+    Some(adam_harness::tool_auth::create_tool_execute_with_auth(
+        name, execute,
+    ))
 }
 
 fn create_runtime_model_resolver(

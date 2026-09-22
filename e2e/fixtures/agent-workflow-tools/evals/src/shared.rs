@@ -1,5 +1,6 @@
-//! Shared driver helpers for the sign-in evals (a port of eve's `evals/agent-probe.shared.ts`:
-//! `runStepAuth`, `runRejectedStepAuth`, `waitForEvent`, `waitForMarker`, plus the fixture's
+//! Shared driver helpers for the probe and sign-in evals (a port of eve's
+//! `evals/agent-probe.shared.ts`: `runProbe`, `runStepAuth`, `runRejectedStepAuth`,
+//! `waitForInput`, `waitForEvent`, `waitForMarker`, plus the fixture's
 //! `fixtureAuthorizationCallback`).
 
 use adam_client::transport::Method;
@@ -227,4 +228,86 @@ pub async fn run_rejected_step_auth(t: &EvalContext) -> Result<(), EvalAbort> {
         )));
     }
     Ok(())
+}
+
+/// Which blocking local workflow-subagent probe to drive (`ProbeCase`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeKind {
+    Auth,
+    Hitl,
+}
+
+/// `runProbe(t, { kind })`: `blocking_agent_probe` delegates to a local subagent whose tool
+/// either parks on human approval or on interactive authorization; the eval answers it and
+/// waits for the subagent's marker to reach the root session.
+pub async fn run_probe(t: &EvalContext, kind: ProbeKind) -> Result<(), EvalAbort> {
+    let label = match kind {
+        ProbeKind::Auth => "auth",
+        ProbeKind::Hitl => "hitl",
+    };
+    let started = t
+        .send_text(&format!("WORKFLOW-PROBE-blocking-local-{label}"))
+        .await?;
+    started.expect_ok()?;
+
+    match kind {
+        ProbeKind::Hitl => {
+            let blocked = wait_for_input(t, started.session.clone(), "approval_gate").await?;
+            let approved = blocked.respond_all("approve").await?;
+            approved.expect_ok()?;
+            wait_for_marker(t, blocked, Some(&approved), "WORKFLOW-HITL:approved").await?;
+        }
+        ProbeKind::Auth => {
+            let (required, session, _) = wait_for_event(
+                t,
+                started.session.clone(),
+                Some(&started),
+                "authorization.required",
+                false,
+            )
+            .await?;
+            let status = complete_sign_in(t, &required).await?;
+            if !(200..300).contains(&status) {
+                return Err(EvalAbort::failed(format!(
+                    "Authorization callback failed ({status})."
+                )));
+            }
+            let (_completed, session, _) =
+                wait_for_event(t, session, None, "authorization.completed", false).await?;
+            wait_for_marker(t, session, None, "WORKFLOW-AUTH:authorized").await?;
+        }
+    }
+
+    t.succeeded();
+    t.no_failed_actions();
+    Ok(())
+}
+
+/// `waitForInput`: the session cursor once a pending input request for `tool_name` surfaces.
+pub async fn wait_for_input(
+    t: &EvalContext,
+    session: EvalSession,
+    tool_name: &str,
+) -> Result<EvalSession, EvalAbort> {
+    let mut session = session;
+    for _attempt in 0..MAX_ATTEMPTS {
+        if session
+            .pending_input_requests()
+            .iter()
+            .any(|request| request.action.tool_name == tool_name)
+        {
+            session.require_input_request(adam_evals::InputRequestMatchOptions {
+                tool_name: Some(tool_name.to_string()),
+                ..Default::default()
+            })?;
+            return Ok(session);
+        }
+        let live = watch_next(t, &session)?;
+        let turn = live.result().await?;
+        turn.no_failed_actions();
+        session = turn.session.clone();
+    }
+    Err(EvalAbort::failed(format!(
+        "Probe did not surface input for {tool_name}."
+    )))
 }
