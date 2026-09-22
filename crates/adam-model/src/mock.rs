@@ -63,8 +63,8 @@ pub struct MockModelRequest {
     /// How many model calls this session made before this one, derived from the prompt alone
     /// (adam's scripted catalog indexes its replies with it; eve's programmatic responders have
     /// no equivalent): one per authored user turn after the first, plus one per batch of tool
-    /// results that fed a follow-up call. A batch left behind by a cancelled turn (followed
-    /// directly by the next authored message) fed no call, and parallel results are one batch.
+    /// results (each fed one follow-up call; parallel results are one batch). A cancelled turn
+    /// leaves no assistant or tool messages behind, so it adds nothing beyond its user turn.
     pub prior_model_calls: usize,
 }
 
@@ -326,18 +326,13 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             index += 1;
             continue;
         }
-        let batch_end = prompt[index..]
+        // Every batch fed exactly one follow-up call, even when that call's output was elided
+        // from history (an `<eve-empty-delivery/>` reply) before the next authored message.
+        prior_model_calls += 1;
+        index = prompt[index..]
             .iter()
             .position(|message| message.role() != "tool")
             .map_or(prompt.len(), |offset| index + offset);
-        // Reminders between the batch and what follows it are not turns of their own.
-        let next = prompt[batch_end..]
-            .iter()
-            .find(|message| message.role() != "user" || is_authored_user(message));
-        if !next.is_some_and(|message| message.role() == "user") {
-            prior_model_calls += 1;
-        }
-        index = batch_end;
     }
     MockModelRequest {
         prior_model_calls,

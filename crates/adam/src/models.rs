@@ -375,8 +375,8 @@ pub mod mock {
     /// sessions the process has served, and a replayed durable step re-derives the same answer.
     /// [`adam_model::mock::MockModelRequest::prior_model_calls`] counts exactly the model calls
     /// this session has made before this one: one per authored turn after the first, plus one
-    /// per tool-result batch that fed a follow-up call (parallel results are one batch; a batch
-    /// a cancelled turn left behind fed none). Counting assistant messages instead would miss a
+    /// per tool-result batch (parallel results are one batch; each fed one follow-up call, even
+    /// one whose output was elided). Counting assistant messages instead would miss a
     /// cancelled step whose output the history drops.
     ///
     /// Selection (which slice of the catalog this session's index counts into) is likewise a
@@ -801,8 +801,8 @@ pub mod mock {
         }
 
         /// agent-cancellation/queued-request-identity: a call that fanned out into two parallel
-        /// tool results is still one model call, and a turn cancelled while its tool ran never
-        /// made a follow-up call — neither may skip the next scripted entry.
+        /// tool results is still one model call, and a cancelled turn (which leaves only its user
+        /// message in history) adds nothing beyond that turn.
         #[tokio::test]
         async fn index_counts_model_calls_not_tool_results() {
             let model = scripted_model(
@@ -813,25 +813,19 @@ pub mod mock {
                     marked("carol", "CAROL-TEXT"),
                 ],
             );
-            // Turn 1 was cancelled after its tool call; its result was recorded anyway.
             let carol_first = text_of(
                 &model,
                 vec![
                     ModelMessage::user_text("wait"),
-                    ModelMessage::assistant_text("WAIT"),
-                    tool_result_message("w1", "wait", serde_json::json!("cancelled")),
                     ModelMessage::user_text("carol"),
                 ],
             )
             .await;
             assert_eq!(carol_first, "CAROL-TOOLS");
-            // The follow-up after two parallel tool results is the next entry, not one past it.
             let carol_second = text_of(
                 &model,
                 vec![
                     ModelMessage::user_text("wait"),
-                    ModelMessage::assistant_text("WAIT"),
-                    tool_result_message("w1", "wait", serde_json::json!("cancelled")),
                     ModelMessage::user_text("carol"),
                     ModelMessage::assistant_text("CAROL-TOOLS"),
                     tool_result_message("c1", "record", serde_json::json!("one")),
@@ -840,6 +834,32 @@ pub mod mock {
             )
             .await;
             assert_eq!(carol_second, "CAROL-TEXT");
+        }
+
+        /// agent-background-tools/scheduled-export.quiet-launch: the call a tool batch fed still
+        /// counts when its `<eve-empty-delivery/>` reply was elided from history before the next
+        /// (background-task) message.
+        #[tokio::test]
+        async fn a_batch_whose_reply_was_elided_still_counts() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("EXPORT", "TOOLS"),
+                    marked("EXPORT", "<eve-empty-delivery/>"),
+                    marked("EXPORT", "DONE"),
+                ],
+            );
+            let done = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("EXPORT run it"),
+                    ModelMessage::assistant_text(""),
+                    tool_result_message("e1", "export", serde_json::json!({"status": "working"})),
+                    ModelMessage::user_text("Background task finished"),
+                ],
+            )
+            .await;
+            assert_eq!(done, "DONE");
         }
 
         /// agent-cancellation/cancel-subagent: a cancelled step whose output the history drops
