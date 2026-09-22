@@ -1299,15 +1299,15 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `tools/approval/policies.test.ts` | 9 | `adam-model/tests/approval_policies.rs` | 8 | ported | this branch: 1:1; "requires approval without evaluating lossy input %#" is unrepresentable (Date/Map/Set/NaN cannot appear in a `serde_json::Value`); fixed `auto()` to propagate cancellation |
-| `tools/definition-auth.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
+| `tools/definition-auth.test.ts` | 3 | `adam-runtime/tests/tool_schema.rs` | 1 | adapted | this branch: the approval-key case is ported. The other two are unrepresentable in Rust: `ToolDefinition` has no top-level `auth` field to reject, and an inline `ToolDefinition` cannot carry background execution (`ToolExecution::Background` requires a workflow, i.e. `define_workflow_tool`) |
 | `tools/durable-callbacks.test.ts` | 2 | `adam-context/tests/durable_callbacks.rs` | 2 | ported |  |
-| `tools/durable-schema.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
+| `tools/durable-schema.test.ts` | 5 | — | 0 | adapted | every case covers `defineDurableSchema` preserving zod composition, inferred transform types and frozen zod objects across serialization; adam tool schemas are plain serializable JSON Schema objects, so there is no live schema to preserve |
 | `tools/framework/ask-question.test.ts` | 1 | `adam-tools/tests/provided_tools.rs` | 1 | ported | this branch: 1:1 |
 | `tools/provided/agent-router.test.ts` | 7 | `adam-tools/tests/provided_tools.rs`, `adam-tools/src/tools/agent_router.rs` | 7 | ported | this branch: 1:1; evaluation answered by a mock model through a bound resolver |
 | `tools/provided/sleep.test.ts` | 2 | `adam-tools/tests/provided_tools.rs` | 2 | ported | this branch: 1:1 |
 | `tools/provided/web-search.test.ts` | 1 | `adam-tools/tests/provided_tools.rs` | 1 | ported | this branch: 1:1 |
 | `tools/provided/workflow.test.ts` | 4 | `adam-tools/tests/workflow_tool.rs` | 3 | partial | missing: "preserves the trusted budget in the compiled definition" |
-| `tools/schema.test.ts` | 17 | — | 0 | missing | no adam module cites this source |
+| `tools/schema.test.ts` | 17 | `adam-runtime/tests/tool_schema.rs` | 6 | adapted | this branch: adam keeps tool schemas as plain JSON Schema and validates input in the harness (`validate_tool_input_schema`), so the JSON Schema cases (validation, constraints, `$defs`, malformed-schema passthrough, null/unspecified schemas) run against it. The other 11 are zod-specific and adapted: live-schema identity, per-object validator caching, emitted-copy mutation, Zod 3 and Standard Schema serialization, `$schema` stripping and transforming-schema serialization from a live schema, and zod's conversion-subset passthrough (adam's `jsonschema` validator resolves arbitrary JSON Pointer `$ref`s, so that schema is validated rather than passed through) |
 | `tools/tool-label.test.ts` | 2 | `adam-tools/tests/provided_tools.rs` | 2 | ported | this branch: 1:1 |
 | `tools/workflow-definition.test.ts` | 6 | `adam-definitions/src/tool.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "infers input, output, and the workflow context"; "exposes only step-safe capabilities on WorkflowStepToolContext"; "provides progress yields and receipt projections for background workflows"; "keeps workflow capabilities off ordinary tools and top-level exports"; "rejects an uncompiled workflow tool rather than running it inline"; +1 more |
 
