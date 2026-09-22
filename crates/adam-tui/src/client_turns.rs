@@ -18,7 +18,7 @@
 //! new generation without the TUI noticing (eve's runtime-artifact refresh has no counterpart —
 //! the supervisor owns rebuilds).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +33,8 @@ use adam_protocol::input::{
     InputDisplay, InputOptionStyle, InputRequest, InputRequestKind, InputResponse,
 };
 use adam_protocol::message::{
-    ActionResultData, ActionResultStatus, StepUsage, StreamEvent, StreamEventBody,
+    ActionResultData, ActionResultStatus, AuthorizationCompletedData, AuthorizationRequiredData,
+    StepUsage, StreamEvent, StreamEventBody, SubagentCalledData,
 };
 use adam_protocol::user_content::UserContent;
 use futures::StreamExt;
@@ -78,6 +79,70 @@ pub struct TurnState {
 /// Shared per-turn state (eve mutates one `turnState` object from the translator, the cancel
 /// loop and the runner).
 pub type SharedTurnState = Arc<Mutex<TurnState>>;
+
+/// The runner-side callbacks eve's `eveEventsToTUIStream` takes (`onSubagentCalled`,
+/// `onSubagentBackgrounded`, `onSubagentCompleted`, `onTurnCancelled`,
+/// `onConnectionAuthRequired`, `onConnectionAuthCompleted`, `onRegistryHandoff`): wire events
+/// with no block of their own in the turn stream, which the runner folds into the subagent
+/// pump, the connection-authorization panels and the registry-setup queue. Every method
+/// defaults to a no-op.
+pub trait StreamObserver: Send + Sync {
+    /// `subagent.called`: a child dispatch was announced.
+    fn subagent_called(&self, _called: &SubagentCalledData) {}
+    /// A dispatch returned a background receipt (a `working` action result or a
+    /// `subagent.completed` carrying `backgroundTask`).
+    fn subagent_backgrounded(&self, _call_id: &str) {}
+    /// `subagent.completed` without a background receipt.
+    fn subagent_completed(&self, _call_id: &str) {}
+    /// `turn.cancelled`: settle this turn's foreground subagent sections.
+    fn turn_cancelled(&self, _turn_id: &str) {}
+    /// `authorization.required`.
+    fn connection_auth_required(&self, _data: &AuthorizationRequiredData) {}
+    /// `authorization.completed`.
+    fn connection_auth_completed(&self, _data: &AuthorizationCompletedData) {}
+    /// A completed tool result handed off to registry setup (see [`registry_handoff_address`]).
+    fn registry_handoff(&self, _address: &str) {}
+}
+
+/// Returns the registry address carried by a packaged self-modification terminal handoff
+/// (eve's `registryHandoffAddress`): a `registry_add` result from the
+/// `self-modification__agent` child, or a legacy root `selfmod__registry_add` result, whose
+/// output says `status: "needs-terminal"`.
+#[must_use]
+pub fn registry_handoff_address(
+    subagent_name: Option<&str>,
+    tool_name: Option<&str>,
+    output: &serde_json::Value,
+) -> Option<String> {
+    let is_packaged_child =
+        subagent_name == Some("self-modification__agent") && tool_name == Some("registry_add");
+    let is_legacy_root = subagent_name.is_none() && tool_name == Some("selfmod__registry_add");
+    if !is_packaged_child && !is_legacy_root {
+        return None;
+    }
+    let output = output.as_object()?;
+    if output.get("status").and_then(serde_json::Value::as_str) != Some("needs-terminal") {
+        return None;
+    }
+    output
+        .get("address")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// Whether an action result's output is a background-task receipt (`status: "working"` with a
+/// `taskId` and `agentId`), which keeps its subagent section open across turns.
+fn is_background_receipt(output: &serde_json::Value) -> bool {
+    output.as_object().is_some_and(|output| {
+        output.get("status").and_then(serde_json::Value::as_str) == Some("working")
+            && output
+                .get("taskId")
+                .is_some_and(serde_json::Value::is_string)
+            && output
+                .get("agentId")
+                .is_some_and(serde_json::Value::is_string)
+    })
+}
 
 /// eve's `toAgentTUIToolApprovalRequest`.
 #[must_use]
@@ -209,7 +274,7 @@ fn is_post_turn_visible_event(body: &StreamEventBody) -> bool {
 }
 
 /// eve's `formatActionResultError`.
-fn format_action_result_error(data: &ActionResultData) -> String {
+pub fn format_action_result_error(data: &ActionResultData) -> String {
     if let Some(error) = &data.error
         && !error.message.is_empty()
     {
@@ -237,9 +302,26 @@ pub struct EveStreamTranslator {
     sent_finish: bool,
     visible_turn_completed: bool,
     latest_step_usage: Option<AgentTUIStreamUsage>,
+    /// call id → tool name, for the registry-handoff check on the call's result.
+    tool_names: HashMap<String, String>,
+    observer: Option<Arc<dyn StreamObserver>>,
 }
 
 impl EveStreamTranslator {
+    /// Routes the wire events with no block of their own (subagents, connection authorization,
+    /// registry handoffs) to `observer`.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Option<Arc<dyn StreamObserver>>) -> Self {
+        self.observer = observer;
+        self
+    }
+
+    fn observe(&self, call: impl FnOnce(&dyn StreamObserver)) {
+        if let Some(observer) = &self.observer {
+            call(observer.as_ref());
+        }
+    }
+
     /// A translator recording into `turn_state`. `local_hints` applies eve's
     /// `localFailureHint` override (local targets only).
     #[must_use]
@@ -257,6 +339,8 @@ impl EveStreamTranslator {
             sent_finish: false,
             visible_turn_completed: false,
             latest_step_usage: None,
+            tool_names: HashMap::new(),
+            observer: None,
         }
     }
 
@@ -476,6 +560,7 @@ impl EveStreamTranslator {
                     else {
                         continue;
                     };
+                    self.tool_names.insert(call_id.clone(), tool_name.clone());
                     if !self.known_tool_calls.insert(call_id.clone()) {
                         continue;
                     }
@@ -489,6 +574,8 @@ impl EveStreamTranslator {
             StreamEventBody::InputRequested(data) => {
                 for request in &data.requests {
                     let tool_call_id = request.action.call_id.clone();
+                    self.tool_names
+                        .insert(tool_call_id.clone(), request.action.tool_name.clone());
                     // The session-limit continuation is harness-authored: no model tool call
                     // exists behind it, so no transcript entry is fabricated for it.
                     if request.kind != InputRequestKind::SessionLimit
@@ -535,28 +622,42 @@ impl EveStreamTranslator {
                 }
             }
             StreamEventBody::ActionResult(data) => {
+                if data.status == ActionResultStatus::Completed
+                    && is_background_receipt(data.result.output())
+                {
+                    let call_id = data.result.call_id().to_string();
+                    self.observe(|observer| observer.subagent_backgrounded(&call_id));
+                }
                 let RuntimeActionResult::ToolResult(result) = &data.result else {
                     return out;
                 };
-                // Results for calls this turn never announced (e.g. subagent dispatches) have
-                // no tool block to attach to.
+                // Results for calls this turn never announced (e.g. subagent dispatches, which
+                // surface through the subagent section instead) have no tool block to attach to.
                 if !self.known_tool_calls.contains(&result.call_id) {
                     return out;
                 }
-                out.push(match data.status {
-                    ActionResultStatus::Completed => AgentTUIStreamEvent::ToolResult {
-                        tool_call_id: result.call_id.clone(),
-                        output: result.output.clone(),
-                    },
-                    ActionResultStatus::Failed => AgentTUIStreamEvent::ToolError {
+                match data.status {
+                    ActionResultStatus::Completed => {
+                        out.push(AgentTUIStreamEvent::ToolResult {
+                            tool_call_id: result.call_id.clone(),
+                            output: result.output.clone(),
+                        });
+                        let tool_name = self.tool_names.get(&result.call_id).map(String::as_str);
+                        if let Some(address) =
+                            registry_handoff_address(None, tool_name, &result.output)
+                        {
+                            self.observe(|observer| observer.registry_handoff(&address));
+                        }
+                    }
+                    ActionResultStatus::Failed => out.push(AgentTUIStreamEvent::ToolError {
                         tool_call_id: result.call_id.clone(),
                         error_text: format_action_result_error(data),
-                    },
-                    ActionResultStatus::Rejected => AgentTUIStreamEvent::ToolRejected {
+                    }),
+                    ActionResultStatus::Rejected => out.push(AgentTUIStreamEvent::ToolRejected {
                         tool_call_id: result.call_id.clone(),
                         reason: format_action_result_error(data),
-                    },
-                });
+                    }),
+                }
             }
             StreamEventBody::StepFailed(data) => {
                 out.extend(self.failure(FailureStreamEvent::Step(data.clone())));
@@ -581,13 +682,34 @@ impl EveStreamTranslator {
                 self.visible_turn_completed = true;
                 self.close_parts(&mut out);
             }
-            StreamEventBody::TurnCancelled(_) => {
+            StreamEventBody::TurnCancelled(data) => {
                 // Cooperative cancellation preserves the session; `session.waiting` follows.
+                // Cancellation is turn-scoped; background descendants survive.
+                self.observe(|observer| observer.turn_cancelled(&data.turn_id));
                 self.close_parts(&mut out);
                 out.push(AgentTUIStreamEvent::TurnCancelled);
             }
-            // Subagent child streams, connection authorization, compaction, and the
-            // metadata-only events have no direct surface in the turn stream.
+            StreamEventBody::SubagentCalled(data) => {
+                // Re-delivery within this translator was filtered above; run creation and
+                // re-entry from a later translator live in the pump's `begin`.
+                self.observe(|observer| observer.subagent_called(data));
+            }
+            StreamEventBody::SubagentCompleted(data) => {
+                if data.background_task.is_none() {
+                    self.observe(|observer| observer.subagent_completed(&data.call_id));
+                } else {
+                    self.observe(|observer| observer.subagent_backgrounded(&data.call_id));
+                }
+            }
+            StreamEventBody::AuthorizationRequired(data) => {
+                self.observe(|observer| observer.connection_auth_required(data));
+            }
+            StreamEventBody::AuthorizationCompleted(data) => {
+                self.observe(|observer| observer.connection_auth_completed(data));
+            }
+            // `subagent.started` / `subagent.event` are not emitted by the current harness (the
+            // child's content arrives through the pump's own child-stream follower);
+            // compaction and the metadata-only events have no direct surface either.
             _ => {}
         }
         out
@@ -651,6 +773,8 @@ struct SourceState {
 enum TurnInput {
     Prompt(String),
     Responses(Vec<AgentTUIInputResponse>),
+    /// Nothing: follow the current session from its cursor (eve's `#streamCurrentSession`).
+    Follow,
 }
 
 /// The live [`TurnSource`], backed by an `adam-client` [`Client`] (eve's runner `#session` +
@@ -660,11 +784,12 @@ pub struct ClientTurnSource {
     sleeper: Arc<dyn Sleeper>,
     local_hints: bool,
     state: Arc<Mutex<SourceState>>,
+    observer: Arc<Mutex<Option<Arc<dyn StreamObserver>>>>,
 }
 
 /// Keeps the [`Client`] alive alongside its session collection.
 struct ClientSessionsHandle {
-    client: Client,
+    client: Arc<Client>,
 }
 
 impl ClientSessionsHandle {
@@ -687,10 +812,13 @@ impl ClientTurnSource {
     #[must_use]
     pub fn new(client: Client, sleeper: Arc<dyn Sleeper>, local_hints: bool) -> Self {
         Self {
-            sessions: Arc::new(ClientSessionsHandle { client }),
+            sessions: Arc::new(ClientSessionsHandle {
+                client: Arc::new(client),
+            }),
             sleeper,
             local_hints,
             state: Arc::new(Mutex::new(SourceState::default())),
+            observer: Arc::default(),
         }
     }
 
@@ -773,6 +901,7 @@ impl ClientTurnSource {
             let dispatched = dispatched.clone();
             let signal = abort_signal.clone();
             let local_hints = self.local_hints;
+            let observer = self.observer.lock().clone();
             Box::pin(async_stream::stream! {
                 let source_session = state.lock().session.clone();
                 let options = SendTurnOptions {
@@ -786,12 +915,22 @@ impl ClientTurnSource {
                         .await
                         .map(|created| {
                             state.lock().session = Some(created.session.clone());
-                            (created.response, created.session)
+                            (created.response.events(), created.session)
                         })
                         .map_err(|error| error.to_string()),
                     (None, TurnInput::Responses(_)) => {
                         Err("Cannot answer an input request before the session starts.".to_string())
                     }
+                    (None, TurnInput::Follow) => Err(
+                        "Cannot stream a session before its first turn is accepted.".to_string(),
+                    ),
+                    (Some(session), TurnInput::Follow) => session
+                        .stream(adam_client::types::StreamOptions {
+                            signal: Some(signal.clone()),
+                            ..adam_client::types::StreamOptions::default()
+                        })
+                        .map(|events| (events, session.clone()))
+                        .map_err(|error| error.to_string()),
                     (Some(session), TurnInput::Prompt(prompt)) => session
                         .send(
                             UserContent::text(prompt),
@@ -801,7 +940,7 @@ impl ClientTurnSource {
                             },
                         )
                         .await
-                        .map(|response| (response, session.clone()))
+                        .map(|response| (response.events(), session.clone()))
                         .map_err(|error| error.to_string()),
                     (Some(session), TurnInput::Responses(responses)) => session
                         .respond(
@@ -816,10 +955,10 @@ impl ClientTurnSource {
                             options,
                         )
                         .await
-                        .map(|response| (response, session.clone()))
+                        .map(|response| (response.events(), session.clone()))
                         .map_err(|error| error.to_string()),
                 };
-                let (response, session) = match outcome {
+                let (events, session) = match outcome {
                     Ok(accepted) => accepted,
                     Err(error_text) => {
                         // Dispatch failed before any stream opened: surface it inline, then
@@ -833,12 +972,13 @@ impl ClientTurnSource {
                 };
                 *dispatched.lock() = Some(session.clone());
                 let merged = SteeringStream::new(
-                    ok_events(response.events()),
+                    ok_events(events),
                     Arc::new(ClientSteeringSession(session.clone())),
                 );
                 *steering.lock() = Some(merged.clone());
                 let mut wire = merged.events();
-                let mut translator = EveStreamTranslator::new(turn_state.clone(), local_hints);
+                let mut translator = EveStreamTranslator::new(turn_state.clone(), local_hints)
+                    .with_observer(observer.clone());
                 while let Some(event) = wire.next().await {
                     for out in translator.push(&event) {
                         yield out;
@@ -1036,6 +1176,119 @@ impl TurnSource for ClientTurnSource {
             .session
             .as_ref()
             .map(|session| session.session_id().to_string())
+    }
+
+    fn set_observer(&self, observer: Arc<dyn StreamObserver>) {
+        *self.observer.lock() = Some(observer);
+    }
+
+    fn child_stream_source(
+        &self,
+        ambient: &crate::env::Ambient,
+    ) -> Option<Arc<dyn crate::subagent_pump::ChildStreamSource>> {
+        Some(Arc::new(
+            crate::subagent_pump::ClientChildStreamSource::new(
+                self.sessions.client.clone(),
+                ambient,
+            ),
+        ))
+    }
+
+    fn turn_boundary(&self) -> Option<TurnBoundaryEvent> {
+        self.state.lock().turn.lock().boundary_event
+    }
+
+    fn stream_current(&self) -> Option<AgentTUIStreamResult> {
+        self.state.lock().session.as_ref()?;
+        Some(self.open(TurnInput::Follow))
+    }
+
+    fn follow_idle(&self, signal: CancelSignal) -> Option<Box<dyn crate::runner::IdleFollow>> {
+        let session = self.state.lock().session.clone()?;
+        let wire = session
+            .stream(adam_client::types::StreamOptions {
+                signal: Some(signal),
+                ..adam_client::types::StreamOptions::default()
+            })
+            .ok()?;
+        Some(Box::new(ClientIdleFollow {
+            wire: Arc::new(tokio::sync::Mutex::new(ok_events(wire))),
+            delivered: Arc::default(),
+            state: self.state.clone(),
+            session_id: session.session_id().to_string(),
+            observer: self.observer.lock().clone(),
+            local_hints: self.local_hints,
+        }))
+    }
+}
+
+/// eve's `#followIdleSession` source: one boundary-blind session stream, split into turns at
+/// each current-turn boundary. Every turn is translated with a fresh [`EveStreamTranslator`]
+/// (eve's per-turn `#createTUIStreamResult`) and becomes the source's current turn, so a turn
+/// that parks on approvals or questions is what [`TurnSource::pending_input`] reports.
+struct ClientIdleFollow {
+    wire: Arc<tokio::sync::Mutex<SteeringEventStream>>,
+    delivered: Arc<std::sync::atomic::AtomicBool>,
+    state: Arc<Mutex<SourceState>>,
+    session_id: String,
+    observer: Option<Arc<dyn StreamObserver>>,
+    local_hints: bool,
+}
+
+impl crate::runner::IdleFollow for ClientIdleFollow {
+    fn next_turn(&self) -> crate::runner::IdleTurn {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let turn_state: SharedTurnState = Arc::default();
+        self.state.lock().turn = turn_state.clone();
+        let consumed = Arc::new(AtomicBool::new(false));
+        let events: AgentTUIEventStream = {
+            let wire = self.wire.clone();
+            let delivered = self.delivered.clone();
+            let consumed = consumed.clone();
+            let state = self.state.clone();
+            let session_id = self.session_id.clone();
+            let turn_state = turn_state.clone();
+            let mut translator = EveStreamTranslator::new(turn_state.clone(), self.local_hints)
+                .with_observer(self.observer.clone());
+            Box::pin(async_stream::stream! {
+                loop {
+                    let next = { wire.lock().await.next().await };
+                    let Some(event) = next else { break };
+                    consumed.store(true, Ordering::SeqCst);
+                    delivered.store(true, Ordering::SeqCst);
+                    for out in translator.push(&event) {
+                        yield out;
+                    }
+                    if event.body.is_current_turn_boundary_event() || translator.finished() {
+                        break;
+                    }
+                }
+                if turn_state.lock().saw_session_failure {
+                    state.lock().failed_session = Some(session_id);
+                }
+                if consumed.load(Ordering::SeqCst) {
+                    for out in translator.finish() {
+                        yield out;
+                    }
+                }
+            })
+        };
+        let outcome_state = turn_state;
+        crate::runner::IdleTurn {
+            result: AgentTUIStreamResult::from_stream(events),
+            outcome: Arc::new(move || {
+                let state = outcome_state.lock();
+                crate::runner::IdleTurnOutcome {
+                    consumed: consumed.load(Ordering::SeqCst),
+                    boundary: state.boundary_event,
+                    parked: !state.pending.is_empty(),
+                }
+            }),
+        }
+    }
+
+    fn delivered_event(&self) -> bool {
+        self.delivered.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

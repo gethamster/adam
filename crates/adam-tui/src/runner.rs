@@ -513,6 +513,20 @@ pub trait AgentTUIRenderer: Send + Sync {
         None
     }
 
+    /// The same subagent surface as an owned handle, for the runner's subagent pump, which
+    /// outlives any one borrow of the renderer.
+    fn subagent_view(&self) -> Option<Arc<dyn SubagentView>> {
+        None
+    }
+
+    /// The `/traces` viewer capability (eve's `renderer.traceViewer`). A renderer without it
+    /// gets eve's local-only notice instead.
+    fn trace_viewer(
+        &self,
+    ) -> Option<&dyn crate::traces::trace_viewer_session::TraceViewerRenderer> {
+        None
+    }
+
     /// Reads the next prompt from the user.
     fn read_prompt<'a>(
         &'a self,
@@ -578,10 +592,14 @@ pub trait AgentTUIRenderer: Send + Sync {
     /// or clear the user's draft.
     fn render_idle_stream<'a>(
         &'a self,
-        events: Vec<AgentTUIStreamEvent>,
+        result: AgentTUIStreamResult,
         options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, ()> {
-        self.render_stream(events, options)
+        Box::pin(async move {
+            use futures::StreamExt;
+            let events: Vec<AgentTUIStreamEvent> = result.events.collect().await;
+            self.render_stream(events, options).await;
+        })
     }
 
     /// Out-of-band update for one MCP connection authorization lifecycle.
@@ -805,6 +823,83 @@ pub trait TurnSource: Send + Sync {
     fn session_id(&self) -> Option<String> {
         None
     }
+
+    /// Routes the wire events with no block of their own — `subagent.*`,
+    /// `authorization.*`, registry handoffs — to the runner (eve passes these as
+    /// `eveEventsToTUIStream` callbacks). Sources with no wire stream ignore it.
+    fn set_observer(&self, _observer: Arc<dyn crate::client_turns::StreamObserver>) {}
+
+    /// The child-session stream the subagent pump follows for live subagent sections (eve's
+    /// optional `client`). `None` still shows sections, without their child content.
+    fn child_stream_source(
+        &self,
+        _ambient: &Ambient,
+    ) -> Option<Arc<dyn crate::subagent_pump::ChildStreamSource>> {
+        None
+    }
+
+    /// The boundary event the last streamed turn ended on (eve's
+    /// `result.turnState.boundaryEvent`).
+    fn turn_boundary(&self) -> Option<TurnBoundaryEvent> {
+        None
+    }
+
+    /// Follows the current session without dispatching another turn (eve's
+    /// `#streamCurrentSession`), e.g. while a framework-owned OAuth callback completes a parked
+    /// connection authorization. `None` when the source cannot.
+    fn stream_current(&self) -> Option<AgentTUIStreamResult> {
+        None
+    }
+
+    /// Opens one boundary-blind follow of the current session for server-initiated turns while
+    /// the prompt is idle (eve's `sourceSession.stream({ signal })` inside
+    /// `#followIdleSession`). `None` when there is no accepted session to follow.
+    fn follow_idle(
+        &self,
+        _signal: adam_client::cancel::CancelSignal,
+    ) -> Option<Box<dyn IdleFollow>> {
+        None
+    }
+}
+
+/// One open idle follow over a session's durable stream (see [`TurnSource::follow_idle`]).
+///
+/// The underlying iterator is shared across turns: each [`IdleFollow::next_turn`] reads up to
+/// and including the next current-turn boundary, advancing the session cursor, so the next send
+/// starts after every wake event already rendered.
+pub trait IdleFollow: Send + Sync {
+    /// The next server-initiated turn. Drain its `result.events`, then read
+    /// [`IdleTurn::outcome`].
+    fn next_turn(&self) -> IdleTurn;
+
+    /// Whether any event arrived on this follow (drives the reconnect backoff).
+    fn delivered_event(&self) -> bool;
+}
+
+/// One server-initiated turn read off an [`IdleFollow`].
+pub struct IdleTurn {
+    /// The turn's events, for [`AgentTUIRenderer::render_idle_stream`].
+    pub result: AgentTUIStreamResult,
+    /// What the turn ended on; meaningful once `result.events` has been drained.
+    pub outcome: Arc<dyn Fn() -> IdleTurnOutcome + Send + Sync>,
+}
+
+impl std::fmt::Debug for IdleTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleTurn").finish_non_exhaustive()
+    }
+}
+
+/// What one idle turn ended on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdleTurnOutcome {
+    /// Whether the turn read at least one event (an empty turn means the stream ended).
+    pub consumed: bool,
+    /// The boundary that closed it.
+    pub boundary: Option<TurnBoundaryEvent>,
+    /// Whether it parked on approvals or questions ([`TurnSource::pending_input`] now returns
+    /// them).
+    pub parked: bool,
 }
 
 /// A [`TurnSource`] that replays canned turns in order, for the scripted scenarios.

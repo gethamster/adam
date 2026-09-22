@@ -428,4 +428,34 @@ mod tests {
         let after = registry.get_client("vercel").await.expect("a client");
         assert!(Arc::strong_count(&after) >= 1);
     }
+
+    // eve `runtime/connections/registry.test.ts` cases not covered by the tests above.
+
+    #[tokio::test]
+    async fn returns_an_empty_list_when_there_are_no_connections() {
+        let registry = ConnectionRegistry::new(vec![]);
+        assert!(registry.get_connection_names().is_empty());
+        assert!(registry.get_connections().is_empty());
+    }
+
+    #[tokio::test]
+    async fn returns_different_clients_for_different_connections() {
+        let registry = ConnectionRegistry::new(vec![
+            mcp("linear", "https://linear.example.com/mcp"),
+            mcp("github", "https://github.example.com/mcp"),
+        ]);
+        let linear = registry.get_client("linear").await.expect("a client");
+        let github = registry.get_client("github").await.expect("a client");
+        assert!(!Arc::ptr_eq(&linear, &github));
+    }
+
+    #[tokio::test]
+    async fn dispose_clears_the_client_cache() {
+        let registry =
+            ConnectionRegistry::new(vec![mcp("linear", "https://linear.example.com/mcp")]);
+        let before = registry.get_client("linear").await.expect("a client");
+        registry.dispose().await;
+        let after = registry.get_client("linear").await.expect("a client");
+        assert!(!Arc::ptr_eq(&before, &after));
+    }
 }

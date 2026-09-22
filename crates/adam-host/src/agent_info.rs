@@ -399,8 +399,9 @@ pub fn build_agent_info_response(
             "reasoning": config.reasoning,
             // TODO(adam-model): gateway API-key/OIDC presence and ChatGPT/Claude OAuth state.
             // `resolveModelEndpointStatus` in eve needs the gateway credential broker and the
-            // ChatGPT/Claude OAuth token brokers, neither of which exist yet.
-            "endpoint": Value::Null,
+            // ChatGPT/Claude OAuth token brokers, neither of which exist yet. eve's
+            // `modelEndpoint` is optional but not nullable (the client rejects `null`), so the
+            // field is omitted until it can be resolved.
             "endpointPending": "adam-model",
         });
         if let Some(source) = &model.source {

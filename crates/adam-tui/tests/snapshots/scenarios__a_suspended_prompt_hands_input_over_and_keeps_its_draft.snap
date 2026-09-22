@@ -1,0 +1,17 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== prompt suspended for the idle request ===
+
+⠋ Thinking
+
+
+=== the draft carries into the reopened prompt ===
+
+❯ half a thought
+
+
+=== final ===
+
+⠋ Thinking
