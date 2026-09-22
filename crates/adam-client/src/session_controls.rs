@@ -184,9 +184,10 @@ async fn post_json(
     }
     let response = ctx.transport.send(request).await?;
     let status = response.status;
+    let response_headers = response.headers.clone();
     let text = response.text().await?;
     if !(200..300).contains(&status) {
-        return Err(ClientError::new(status, text, Vec::new()).into());
+        return Err(ClientError::new(status, text, response_headers).into());
     }
     serde_json::from_str(&text).map_err(|_| {
         SessionControlError::Invalid(format!(
