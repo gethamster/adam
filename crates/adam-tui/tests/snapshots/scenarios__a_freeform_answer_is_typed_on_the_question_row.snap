@@ -1,0 +1,28 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== typing a freeform answer ===
+
+│ ship it
+
+  Which environment should I deploy to?
+
+     1. Production
+        Live traffic
+     2. Preview
+        A throwaway URL
+   › 3. Type your own answer ↵
+        ⎿ staging
+
+  Esc to dismiss
+
+
+=== final ===
+
+│ ship it
+
+? Which environment should I deploy to?
+   ⎿  staging
+
+▲ Deploying to staging.

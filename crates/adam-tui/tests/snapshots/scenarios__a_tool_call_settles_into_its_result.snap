@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 1246
 expression: screen.transcript_snapshot()
 ---
 === tool running ===
@@ -20,11 +19,6 @@ expression: screen.transcript_snapshot()
 
 │ list files
 
-  ▪ Run ls
-   input
-     {
-       "command": "ls"
-     }
   ▪ Ran ls
    input
      {
@@ -44,11 +38,6 @@ expression: screen.transcript_snapshot()
 
 │ list files
 
-  ▪ Run ls
-   input
-     {
-       "command": "ls"
-     }
   ▪ Ran ls
    input
      {

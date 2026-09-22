@@ -1,0 +1,33 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== cancel requested mid-turn ===
+
+│ long task
+
+  ⏺ Cancelling turn… · Ctrl+C to stop waiting, then again to exit
+
+⠋ Thinking
+
+❯
+
+
+=== turn settled as cancelled ===
+
+│ long task
+
+▲ Partial answer
+
+└ Cancelled 1s ↑ 25K ↓ 700
+
+❯
+
+
+=== final ===
+
+│ long task
+
+▲ Partial answer
+
+└ Cancelled 1s ↑ 25K ↓ 700

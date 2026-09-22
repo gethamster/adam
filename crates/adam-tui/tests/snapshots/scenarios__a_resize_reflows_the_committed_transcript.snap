@@ -1,0 +1,48 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== at 100 columns ===
+
+│ describe the deploy pipeline
+
+▲ The pipeline builds the agent bundle, uploads it to the preview environment, runs the smoke evals
+  against it and only then promotes the deployment to production.
+
+❯
+
+
+=== reflowed to 48 columns ===
+
+│ describe the deploy pipeline
+
+▲ The pipeline builds the agent bundle, uploads
+  it to the preview environment, runs the smoke
+  evals against it and only then promotes the
+  deployment to production.
+
+❯
+
+
+=== shorter terminal ===
+
+│ describe the deploy pipeline
+
+▲ The pipeline builds the agent bundle, uploads
+  it to the preview environment, runs the smoke
+  evals against it and only then promotes the
+  deployment to production.
+
+❯
+
+
+=== final ===
+
+│ describe the deploy pipeline
+
+▲ The pipeline builds the agent bundle, uploads
+  it to the preview environment, runs the smoke
+  evals against it and only then promotes the
+  deployment to production.
+
+❯

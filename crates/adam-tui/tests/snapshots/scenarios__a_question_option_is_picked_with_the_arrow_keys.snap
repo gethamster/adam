@@ -1,0 +1,26 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== cursor on the second option ===
+
+│ ship it
+
+  Which environment should I deploy to?
+
+     1. Production
+        Live traffic
+   › 2. Preview ↵
+        A throwaway URL
+
+  Esc to dismiss
+
+
+=== final ===
+
+│ ship it
+
+? Which environment should I deploy to?
+   ⎿  Preview
+
+▲ Deploying to preview.

@@ -37,6 +37,7 @@ pub mod markdown;
 pub mod mcp_connection_status;
 pub mod message_queue;
 pub mod mock;
+pub mod model_catalog;
 pub mod model_picker;
 pub mod prompt_command_handler;
 pub mod prompt_commands;

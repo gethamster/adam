@@ -1,0 +1,50 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== approval pending ===
+
+│ clean up
+
+  ? Run rm -rf build
+   input
+     {
+       "command": "rm -rf build"
+     }
+
+· Approve bash?  (y/n)
+
+=== approved and resumed ===
+
+│ clean up
+
+  ▪ Ran rm -rf build
+   input
+     {
+       "command": "rm -rf build"
+     }
+   output
+     {
+       "exitCode": 0
+     }
+
+▲ Build directory removed.
+
+❯
+
+
+=== final ===
+
+│ clean up
+
+  ▪ Ran rm -rf build
+   input
+     {
+       "command": "rm -rf build"
+     }
+   output
+     {
+       "exitCode": 0
+     }
+
+▲ Build directory removed.
