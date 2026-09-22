@@ -4731,3 +4731,176 @@ async fn none_path_direct_openai_instance_gets_no_caching_changes() {
     let last_tool = serde_json::to_value(request.tools.last().unwrap()).unwrap();
     assert_eq!(last_tool.get("provider_options"), None);
 }
+
+// --- attachment staging + hydration -----------------------------------------------------------
+
+struct MockSandboxAccess(StdArc<dyn adam_definitions::sandbox::SandboxSession>);
+
+impl adam_context::sandbox_access::SandboxAccess for MockSandboxAccess {
+    fn capture_state(
+        &self,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::sandbox::SandboxBackendSessionState, adam_definitions::BoxError>,
+    > {
+        Box::pin(async {
+            Ok(adam_definitions::sandbox::SandboxBackendSessionState {
+                backend_name: "mock".into(),
+                metadata: JsonObject::new(),
+                session_key: "sbx_tool_loop".into(),
+            })
+        })
+    }
+    fn get(
+        &self,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<
+            Option<StdArc<dyn adam_definitions::sandbox::SandboxSession>>,
+            adam_definitions::BoxError,
+        >,
+    > {
+        let session = self.0.clone();
+        Box::pin(async move { Ok(Some(session)) })
+    }
+    fn delete(
+        &self,
+        _options: adam_definitions::sandbox::SandboxDeleteOptions,
+    ) -> adam_definitions::BoxFuture<'_, Result<(), adam_definitions::BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> adam_definitions::BoxFuture<'_, Result<(), adam_definitions::BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn skill_handle(&self, _identifier: &str) -> Box<dyn adam_definitions::skill::SkillHandle> {
+        unimplemented!("attachment staging never mounts skills")
+    }
+}
+
+/// Runs one conversation step with `parts` as the message inside a context carrying a mock
+/// sandbox; returns the sandbox, the step result and the model.
+async fn run_with_sandbox(
+    text: &str,
+    bytes: Vec<u8>,
+    filename: &str,
+    media_type: &str,
+) -> (
+    StdArc<crate::attachment_staging::tests::MockSandbox>,
+    StepResult,
+    StdArc<ScriptedModel>,
+) {
+    let (session, sandbox) = crate::attachment_staging::tests::mock_sandbox();
+    let access: StdArc<dyn adam_context::sandbox_access::SandboxAccess> =
+        StdArc::new(MockSandboxAccess(session));
+    let ctx = context_with(move |ctx| {
+        ctx.set(&adam_context::keys::SANDBOX_KEY, access);
+    });
+    let model = ok_model();
+    let result = adam_context::scoped(
+        ctx,
+        ok_harness(RunMode::Conversation, &model).run_step(
+            test_session(),
+            Some(StepInput {
+                message: Some(UserContent::Parts(vec![
+                    serde_json::from_value(json!({ "type": "text", "text": text })).unwrap(),
+                    adam_protocol::UserContentPart::File {
+                        data: adam_protocol::FileData::Bytes(bytes),
+                        filename: Some(filename.into()),
+                        media_type: media_type.into(),
+                        provider_options: None,
+                    },
+                ])),
+                ..StepInput::default()
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    (sandbox, result, model)
+}
+
+fn user_parts(message: &ModelMessage) -> Vec<adam_protocol::UserContentPart> {
+    let ModelMessage::User {
+        content: adam_protocol::UserMessageContent::Parts(parts),
+        ..
+    } = message
+    else {
+        panic!("expected a multi-part user message, got {message:?}");
+    };
+    parts.clone()
+}
+
+fn history_file_ref(result: &StepResult) -> adam_protocol::attachments::SandboxRef {
+    let parts = user_parts(&result.session.history[0]);
+    let data = parts
+        .iter()
+        .find_map(|part| match part {
+            adam_protocol::UserContentPart::File { data, .. } => Some(data.clone()),
+            _ => None,
+        })
+        .expect("a file part in history");
+    let adam_protocol::FileData::Url(url) = data else {
+        panic!("expected a sandbox ref URL, got {data:?}");
+    };
+    assert!(adam_protocol::attachments::is_sandbox_ref_url(&url));
+    adam_protocol::attachments::decode_sandbox_ref(&url).unwrap()
+}
+
+#[tokio::test]
+async fn stages_inlinable_filepart_bytes_into_the_sandbox_hydrates_them_as_bytes_for_the_model_call_and_persists_refs_not_bytes_to_session_history()
+ {
+    let image = vec![0x89u8; 1024];
+    let (sandbox, result, model) =
+        run_with_sandbox("describe the image", image.clone(), "logo.png", "image/png").await;
+
+    let writes = sandbox.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].content, image);
+
+    let reference = history_file_ref(&result);
+    assert_eq!(reference.media_type, "image/png");
+    assert_eq!(reference.size, image.len() as u64);
+    assert!(
+        regex::Regex::new(r"^/workspace/attachments/[0-9a-f]{16}/logo\.png$")
+            .unwrap()
+            .is_match(&reference.path),
+        "{}",
+        reference.path
+    );
+
+    let request = last_request(&model);
+    let file = user_parts(&request.messages[0])
+        .into_iter()
+        .find_map(|part| match part {
+            adam_protocol::UserContentPart::File {
+                data, media_type, ..
+            } => Some((data, media_type)),
+            _ => None,
+        })
+        .expect("a file part reaches the model");
+    assert_eq!(file.0, adam_protocol::FileData::Bytes(image));
+    assert_eq!(file.1, "image/png");
+}
+
+#[tokio::test]
+async fn stages_non_inlinable_filepart_bytes_into_the_sandbox_and_hands_the_model_a_text_reference_instead_of_bytes()
+ {
+    let csv = b"id,name\n1,alpha\n".to_vec();
+    let (sandbox, result, model) =
+        run_with_sandbox("summarize", csv.clone(), "report.csv", "text/csv").await;
+
+    let writes = sandbox.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].content, csv);
+    let reference = history_file_ref(&result);
+    assert_eq!(reference.media_type, "text/csv");
+
+    let prompt = prompt_json(&model);
+    assert_eq!(
+        prompt[0]["content"],
+        json!([
+            { "type": "text", "text": "summarize" },
+            { "type": "text", "text": format!("Attached file {} (text/csv)", reference.path) },
+        ])
+    );
+}
