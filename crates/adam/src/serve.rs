@@ -538,6 +538,9 @@ pub async fn build_deployment(
         task_input: subagent_routing.task_input,
         connection_callback: connection_routing.connection_callback,
         oauth_callback: connection_routing.oauth_callback,
+        workflow_webhook: Some(
+            adam_session::workflow_webhook_route::workflow_webhook_route_handler(engine.clone()),
+        ),
         ..Default::default()
     };
 
