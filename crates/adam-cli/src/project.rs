@@ -47,12 +47,24 @@ pub fn cargo_build_package(
     profile: &str,
     quiet: bool,
 ) -> anyhow::Result<PathBuf> {
+    cargo_build_package_with(app_root, package, profile, quiet, &[])
+}
+
+/// [`cargo_build_package`] with extra `cargo build` arguments (for example `--target-dir`).
+pub fn cargo_build_package_with(
+    app_root: &Path,
+    package: &str,
+    profile: &str,
+    quiet: bool,
+    extra_args: &[String],
+) -> anyhow::Result<PathBuf> {
     let mut command = Command::new(cargo());
     command
         .current_dir(app_root)
         .arg("build")
         .arg("--package")
         .arg(package)
+        .args(extra_args)
         .arg("--message-format=json-render-diagnostics");
     match profile {
         "dev" => {}
@@ -99,20 +111,25 @@ pub fn cargo_build_package(
 /// manifest (cargo only reads profiles from the workspace root). An unreadable workspace counts as
 /// declaring it, so cargo reports the real problem.
 pub fn custom_profile_defined(app_root: &Path, profile: &str) -> bool {
-    let output = Command::new(cargo())
-        .current_dir(app_root)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(output) = output else { return true };
-    let Some(workspace_root) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
-        .ok()
-        .and_then(|metadata| metadata["workspace_root"].as_str().map(PathBuf::from))
-    else {
+    let Some(workspace_root) = cargo_workspace_root(app_root) else {
         return true;
     };
     manifest_declares_profile(&workspace_root.join("Cargo.toml"), profile).unwrap_or(true)
+}
+
+/// The root of the cargo workspace owning the package in `dir` (`cargo metadata`'s
+/// `workspace_root`), or `None` when cargo cannot resolve it.
+pub fn cargo_workspace_root(dir: &Path) -> Option<PathBuf> {
+    let output = Command::new(cargo())
+        .current_dir(dir)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|metadata| metadata["workspace_root"].as_str().map(PathBuf::from))
 }
 
 fn manifest_declares_profile(manifest: &Path, profile: &str) -> Option<bool> {

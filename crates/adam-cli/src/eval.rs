@@ -14,7 +14,17 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, anyhow};
 
-use crate::project::{cargo_build_package, package_name, resolve_project};
+use crate::project::{
+    cargo_build_package_with, cargo_workspace_root, custom_profile_defined, package_name,
+    resolve_project,
+};
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct EvalOptions {
@@ -73,7 +83,12 @@ fn parse_args() -> adam_evals::cli::RunOptions {
     if options.url.is_none() {
         let mut spawn = adam_evals::spawn::SpawnTargetOptions::new(app_root.clone());
         spawn.cargo_package = Some(AGENT_PACKAGE.to_string());
-        spawn.cargo_args = vec!["--profile".to_string(), "adam-dev".to_string()];
+        // `adam eval` passes the agent's worker profile: `adam-dev` when the workspace declares
+        // it, else plain `dev`.
+        let profile = std::env::var("ADAM_EVAL_AGENT_PROFILE").unwrap_or_else(|_| "adam-dev".into());
+        if profile != "dev" {
+            spawn.cargo_args = vec!["--profile".to_string(), profile];
+        }
         options.spawn = Some(spawn);
     }
     options
@@ -117,7 +132,26 @@ pub fn run(root: &str, options: EvalOptions) -> anyhow::Result<i32> {
 
     let evals_dir = evals_dir(app_root);
     let evals_package = package_name(&evals_dir)?;
-    let executable = cargo_build_package(app_root, &evals_package, "dev", true)?;
+    // Build from `evals/` itself, so the package need not be a member of the app's workspace
+    // (eve needs no evals wiring beyond the files). When it is its own workspace root, share
+    // the app's target directory rather than growing an `evals/target`.
+    let mut extra_args = Vec::new();
+    if std::env::var_os("CARGO_TARGET_DIR").is_none()
+        && cargo_workspace_root(&evals_dir).is_some_and(|root| same_dir(&root, &evals_dir))
+    {
+        let target_dir = cargo_workspace_root(app_root)
+            .unwrap_or_else(|| app_root.to_path_buf())
+            .join("target");
+        extra_args.push("--target-dir".to_string());
+        extra_args.push(target_dir.display().to_string());
+    }
+    let executable =
+        cargo_build_package_with(&evals_dir, &evals_package, "dev", true, &extra_args)?;
+    let agent_profile = if custom_profile_defined(app_root, "adam-dev") {
+        "adam-dev"
+    } else {
+        "dev"
+    };
 
     let mut args: Vec<String> = options.eval_ids.clone();
     if let Some(url) = &options.url {
@@ -162,6 +196,7 @@ pub fn run(root: &str, options: EvalOptions) -> anyhow::Result<i32> {
 
     let status = Command::new(&executable)
         .args(&args)
+        .env("ADAM_EVAL_AGENT_PROFILE", agent_profile)
         .current_dir(app_root)
         .stdin(Stdio::inherit())
         .status()
