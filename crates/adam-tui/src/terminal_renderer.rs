@@ -784,11 +784,24 @@ impl TerminalRenderer {
         self.close_input();
     }
 
-    /// Resizes the screen and repaints the live region at the new width (eve's `#onResize`).
+    /// Resizes the screen and reflows what is on it (eve's `#onResize`).
+    ///
+    /// A height-only change repaints the live region, exactly as eve's handler does. A width
+    /// change also reflows the committed transcript: every committed block is re-rendered at the
+    /// new width and the screen is cleared and reprinted, through eve's own
+    /// `#rebuildCommittedTranscript` and `#replayTranscript` path (the one `/loglevel` takes).
+    /// Repainting only the live region would leave scrollback wrapped for the old width, and the
+    /// rows the terminal re-wrapped under the old live region would no longer match its tracked
+    /// height, stranding ghost rows above the new frame.
     pub fn resize(&self, columns: u16, rows: u16) {
         let mut state = self.state.lock();
+        let (previous_columns, _) = state.screen.size();
         state.screen.set_size((columns, rows));
-        state.paint();
+        if previous_columns != columns && !state.shut_down {
+            state.replay_transcript();
+        } else {
+            state.paint();
+        }
     }
 
     /// Takes the next queued key, waiting for one while a live source is attached.
