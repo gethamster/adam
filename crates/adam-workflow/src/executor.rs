@@ -471,7 +471,12 @@ impl Executor {
                     }
                 }
                 Op::Hook(hook) => {
-                    if !hook.disposed_in_log && !(hook.dispose_requested && !hook.created) {
+                    // A hook whose registration lost a token conflict owns nothing, so disposing
+                    // it settles it without a `hook_disposed` event.
+                    let conflicted = matches!(hook.registration, Some(Some(_)));
+                    if !hook.disposed_in_log
+                        && !(hook.dispose_requested && (!hook.created || conflicted))
+                    {
                         has_pending = true;
                     }
                 }
@@ -552,7 +557,8 @@ impl Executor {
                         if hook.created
                             && hook.dispose_requested
                             && !hook.disposed_in_log
-                            && !hook.disposing =>
+                            && !hook.disposing
+                            && !matches!(hook.registration, Some(Some(_))) =>
                     {
                         hook.disposing = true;
                         work.push((
@@ -846,7 +852,12 @@ impl Executor {
                 .ops
                 .iter()
                 .filter_map(|(id, op)| match op {
-                    Op::Hook(hook) if hook.is_system && hook.created && !hook.disposed_in_log => {
+                    Op::Hook(hook)
+                        if hook.is_system
+                            && hook.created
+                            && !hook.disposed_in_log
+                            && !matches!(hook.registration, Some(Some(_))) =>
+                    {
                         Some((id.clone(), hook.token.clone()))
                     }
                     _ => None,

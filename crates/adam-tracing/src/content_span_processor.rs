@@ -135,7 +135,17 @@ fn span_export_decision(
             redact_outputs: false,
         };
     };
-    match span_hook(context) {
+    // eve's `try { policy.span(context) } catch { drop }`: a failing destination policy fails
+    // closed instead of taking the export pipeline down with it.
+    let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| span_hook(context)));
+    let Ok(decision) = decision else {
+        return ResolvedSpanExportDecision {
+            exported: false,
+            redact_inputs: false,
+            redact_outputs: false,
+        };
+    };
+    match decision {
         SpanExportDecision::Emit { emit } => ResolvedSpanExportDecision {
             exported: emit,
             redact_inputs: false,
@@ -166,7 +176,9 @@ fn attribute_decision(
     let Some(attribute_hook) = &policy.attribute else {
         return SpanAttributeDecision::Emit { emit: true };
     };
-    attribute_hook(input)
+    // eve's `try { policy.attribute(input) } catch { return { emit: false } }`.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attribute_hook(input)))
+        .unwrap_or(SpanAttributeDecision::Emit { emit: false })
 }
 
 fn refresh_attributes(
@@ -351,6 +363,10 @@ pub fn content_filtering_processor(
 fn audience_from_start_context(cx: &opentelemetry::Context) -> ChannelAudience {
     channel_audience_from_context(cx)
 }
+
+#[cfg(test)]
+#[path = "content_span_processor_eve_ports.rs"]
+mod eve_ports;
 
 #[cfg(test)]
 mod tests {

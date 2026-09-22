@@ -38,6 +38,9 @@ struct RecordingRuntime {
     /// When set, no session owns any address, so sends fall through to `create_session`.
     unowned: bool,
     created: Mutex<Vec<RunInput>>,
+    /// When set, every continuation resolves to a live session whose durable stream holds these
+    /// events (eve's `resolveSession` stub returning a `session` with `getEventStream`).
+    session_events: Option<Vec<StreamEvent>>,
 }
 
 #[async_trait]
@@ -84,17 +87,23 @@ impl Runtime for RecordingRuntime {
         &self,
         _continuation_token: &str,
     ) -> Result<Option<ResolvedContinuation>, BoxError> {
-        Ok(None)
+        Ok(self.session_events.as_ref().map(|_| ResolvedContinuation {
+            session_id: "s1".to_string(),
+        }))
     }
     async fn get_event_stream(
         &self,
         _session_id: &str,
         _options: GetEventStreamOptions,
     ) -> Result<EventStream, BoxError> {
-        Ok(futures::stream::empty::<Result<StreamEvent, BoxError>>().boxed())
+        let events = self.session_events.clone().unwrap_or_default();
+        Ok(futures::stream::iter(events.into_iter().map(Ok::<_, BoxError>)).boxed())
     }
     async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
-        Ok(-1)
+        Ok(self
+            .session_events
+            .as_ref()
+            .map_or(-1, |events| events.len() as i64 - 1))
     }
 }
 
@@ -839,4 +848,319 @@ async fn hydrates_unknown_group_message_posts_and_adds_an_alias_for_to_the_poste
     );
     assert_eq!(harness.state()["chatType"], "supergroup");
     assert_eq!(harness.state()["conversationId"], "77");
+}
+
+#[tokio::test]
+async fn sends_authorization_privately_after_the_requester_taps_its_group_callback() {
+    let server = fake_telegram().await;
+    let channel = telegram_channel(config(&server));
+    let authorization_required = StreamEvent {
+        body: serde_json::from_value(json!({
+            "type": "authorization.required",
+            "data": {
+                "authorization": { "url": "https://connect.example.com/a/sca_1", "userCode": "ABC-123" },
+                "description": "Authorization required for notion",
+                "name": "notion",
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "t1",
+            },
+        }))
+        .unwrap(),
+        meta: None,
+    };
+    let body = json!({
+        "callback_query": {
+            "id": "cb-auth",
+            "from": { "id": "U1", "is_bot": false },
+            "data": "eve_auth:U1",
+            "message": { "message_id": 55, "chat": { "id": -1001, "type": "supergroup" } },
+        },
+    });
+    fire_request_with(
+        &channel,
+        signed_request(&body, SECRET),
+        RecordingRuntime {
+            session_events: Some(vec![authorization_required]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let bodies = request_bodies(&server).await;
+    assert_eq!(
+        bodies[0].1,
+        json!({
+            "chat_id": "-1001",
+            "ephemeral_message_parameters": { "callback_query_id": "cb-auth", "receiver_user_id": "U1" },
+            "reply_markup": {
+                "inline_keyboard": [
+                    [{ "text": "Sign in with Notion", "url": "https://connect.example.com/a/sca_1" }],
+                ],
+            },
+            "text": "Authorization required for Notion.\n\nCode: ABC-123",
+        })
+    );
+    assert_eq!(
+        bodies[1].1,
+        json!({ "callback_query_id": "cb-auth", "text": "Sign-in prompt sent privately." })
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_group_status_link_free_and_sends_the_challenge_ephemerally() {
+    let server =
+        bot_api(json!({ "message_id": 72, "chat": { "id": -100, "type": "group" } })).await;
+    let harness = event_harness(
+        &server,
+        json!({ "chatId": "-100", "chatType": "group", "triggeringUserId": "U1" }),
+        "telegram:-100::",
+    );
+    let events = default_events();
+    (events.authorization_required.clone().unwrap())(
+        event(json!({
+            "authorization": { "url": "https://connect.example.com/a/sca_1", "userCode": "ABC-123" },
+            "description": "Authorization required for notion",
+            "name": "notion",
+            "sequence": 0,
+            "stepIndex": 0,
+            "turnId": "t1",
+        })),
+        harness.channel.clone(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+
+    let bodies = request_bodies(&server).await;
+    assert_eq!(
+        bodies[0].1,
+        json!({
+            "chat_id": "-100",
+            "reply_markup": {
+                "inline_keyboard": [[{ "callback_data": "eve_auth:U1", "text": "Authorize" }]],
+            },
+            "text": "Authorization required for Notion. The requester must sign in to resume.",
+        })
+    );
+    assert!(!bodies[0].1.to_string().contains("connect.example.com"));
+
+    (events.authorization_completed.clone().unwrap())(
+        event(json!({
+            "name": "notion",
+            "outcome": "declined",
+            "reason": "access_denied",
+            "sequence": 1,
+            "stepIndex": 0,
+            "turnId": "t1",
+        })),
+        harness.channel.clone(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+
+    let bodies = request_bodies(&server).await;
+    assert_eq!(
+        bodies[1].1,
+        json!({
+            "chat_id": "-100",
+            "message_id": 72,
+            "reply_markup": { "inline_keyboard": [] },
+            "text": "Notion authorization declined (access_denied).",
+        })
+    );
+    assert_eq!(harness.state()["pendingAuthMessageIds"], json!({}));
+}
+
+#[tokio::test]
+async fn preserves_explicit_conversation_ids_after_telegram_identifies_a_private_chat() {
+    let server =
+        bot_api(json!({ "message_id": 77, "chat": { "id": 42, "type": "private" } })).await;
+    let harness = event_harness(
+        &server,
+        json!({ "chatId": "42", "chatType": null, "conversationId": "caller-selected" }),
+        "telegram:42::caller-selected",
+    );
+    complete_message(&harness).await;
+    assert_eq!(
+        harness.continuation_token().as_deref(),
+        Some("telegram:42::caller-selected")
+    );
+    assert_eq!(harness.state()["chatType"], "private");
+    assert_eq!(harness.state()["conversationId"], "caller-selected");
+}
+
+// ---------------------------------------------------------------------------------------------
+// receive
+// ---------------------------------------------------------------------------------------------
+
+/// Runs `channel.receive` against a recording runtime and returns the continuation sends.
+async fn fire_receive(
+    channel: &Channel,
+    target: JsonValue,
+) -> Result<Vec<(String, JsonValue)>, BoxError> {
+    let runtime = Arc::new(RecordingRuntime::default());
+    let operations = create_channel_operations(ChannelAddressInput {
+        adapter: channel.adapter.clone(),
+        channel_name: "telegram".to_string(),
+        metadata: None,
+        runtime: runtime.clone(),
+        turn_policy: None,
+    });
+    let receive = channel.receive.clone().expect("telegram defines receive");
+    receive(
+        adam_channel::compiled_channel::ReceiveInput {
+            message: serde_json::from_value(json!("run")).unwrap(),
+            target,
+            auth: None,
+        },
+        adam_channel::channel_operations::ChannelReceiveContext {
+            from: operations.from,
+            resolve_session: operations.resolve_session,
+        },
+    )
+    .await?;
+    let sends = runtime.sends.lock().clone();
+    Ok(sends)
+}
+
+async fn receive_channel(result: JsonValue) -> (MockServer, Channel) {
+    let server = bot_api(result).await;
+    let channel = telegram_channel(TelegramChannelConfig {
+        api: TelegramApiOptions {
+            api_base_url: Some(server.uri()),
+            file_base_url: None,
+        },
+        credentials: TelegramChannelCredentials {
+            bot_token: Some("bot-token".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    (server, channel)
+}
+
+fn assert_receive_send(sends: &[(String, JsonValue)], token: &str, state: JsonValue) {
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    let (sent_token, send) = &sends[0];
+    assert_eq!(sent_token, &format!("telegram:{token}"));
+    assert!(
+        send["payload"]["message"].to_string().contains("run"),
+        "{send}"
+    );
+    for (key, value) in state.as_object().unwrap() {
+        assert_eq!(&send["payload"]["state"][key], value, "state.{key}: {send}");
+    }
+}
+
+#[tokio::test]
+async fn keeps_private_initialmessage_sessions_chat_wide() {
+    let (_server, channel) =
+        receive_channel(json!({ "message_id": 88, "chat": { "id": 42, "type": "private" } })).await;
+    let sends = fire_receive(
+        &channel,
+        json!({ "chatId": 42, "initialMessage": "Starting" }),
+    )
+    .await
+    .unwrap();
+    assert_receive_send(
+        &sends,
+        "42::",
+        json!({ "chatId": "42", "chatType": "private", "conversationId": null }),
+    );
+}
+
+#[tokio::test]
+async fn keeps_private_topic_initialmessage_sessions_topic_wide() {
+    let (_server, channel) =
+        receive_channel(json!({ "message_id": 88, "chat": { "id": 42, "type": "private" } })).await;
+    let sends = fire_receive(
+        &channel,
+        json!({ "chatId": 42, "initialMessage": "Starting", "messageThreadId": 7 }),
+    )
+    .await
+    .unwrap();
+    assert_receive_send(
+        &sends,
+        "42:7:",
+        json!({
+            "chatId": "42",
+            "chatType": "private",
+            "conversationId": null,
+            "messageThreadId": 7,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn anchors_group_initialmessage_sessions_under_telegram_s_message_id() {
+    for chat_type in ["group", "supergroup"] {
+        let (_server, channel) = receive_channel(
+            json!({ "message_id": 88, "chat": { "id": -1001, "type": chat_type } }),
+        )
+        .await;
+        let sends = fire_receive(
+            &channel,
+            json!({ "chatId": -1001, "initialMessage": "Starting" }),
+        )
+        .await
+        .unwrap();
+        assert_receive_send(
+            &sends,
+            "-1001::88",
+            json!({ "chatId": "-1001", "chatType": chat_type, "conversationId": "88" }),
+        );
+    }
+}
+
+#[tokio::test]
+async fn leaves_initialmessage_sessions_unanchored_when_telegram_omits_the_chat_type() {
+    let (_server, channel) =
+        receive_channel(json!({ "message_id": 88, "chat": { "id": 42 } })).await;
+    let sends = fire_receive(
+        &channel,
+        json!({ "chatId": 42, "initialMessage": "Starting" }),
+    )
+    .await
+    .unwrap();
+    assert_receive_send(
+        &sends,
+        "42::",
+        json!({ "chatId": "42", "chatType": null, "conversationId": null }),
+    );
+}
+
+#[tokio::test]
+async fn leaves_initialmessage_sessions_unanchored_for_unsupported_returned_chat_types() {
+    let (_server, channel) =
+        receive_channel(json!({ "message_id": 88, "chat": { "id": 42, "type": "bot" } })).await;
+    let sends = fire_receive(
+        &channel,
+        json!({ "chatId": 42, "initialMessage": "Starting" }),
+    )
+    .await
+    .unwrap();
+    assert_receive_send(
+        &sends,
+        "42::",
+        json!({ "chatId": "42", "chatType": null, "conversationId": null }),
+    );
+}
+
+#[tokio::test]
+async fn requires_chatid_and_rejects_conversationid_plus_initialmessage() {
+    let channel = telegram_channel(TelegramChannelConfig::default());
+    let missing = fire_receive(&channel, json!({})).await.unwrap_err();
+    assert!(
+        missing.to_string().contains("requires target.chatId"),
+        "{missing}"
+    );
+    let both = fire_receive(
+        &channel,
+        json!({ "chatId": 42, "conversationId": "1", "initialMessage": "x" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(both.to_string().contains("mutually exclusive"), "{both}");
 }

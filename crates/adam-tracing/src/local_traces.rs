@@ -167,6 +167,10 @@ pub fn resolve_local_traces_export_policy(
 }
 
 #[cfg(test)]
+#[path = "local_traces_eve_ports.rs"]
+mod eve_ports;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

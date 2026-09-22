@@ -201,6 +201,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "futures",
+ "http",
  "parking_lot",
  "pretty_assertions",
  "serde",
