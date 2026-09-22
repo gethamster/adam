@@ -15,8 +15,13 @@
 //! [`StepChildSessionRuntime`] wraps the installed runtime so each I/O-performing method runs as
 //! one journaled step on the executor's step task instead, and a replay returns the recorded
 //! outcome rather than repeating the side effect. The session entry installs it once, so every
-//! body-level caller goes through a step without knowing about it. A composite eve operation made
-//! of several steps is one step here; the inner runtime is unchanged.
+//! body-level caller goes through a step without knowing about it. Step boundaries follow eve's:
+//! where eve splits an operation into several steps the trait splits it too
+//! (`fireSessionCallback` + `notifyDelegatedParent`, `cancelAgentInvocationOwner` +
+//! `releaseAgentInvocationOwner`), an agent request runs as the step its kind maps to
+//! (`dispatchTaskAgentInvocation` / `settleTaskAgentInvocation`), and routing skips the boundary
+//! when no descendant is waiting on an answer (`routeDeliverToChildren`'s
+//! `hasProxyInputRequests` short-circuit).
 //!
 //! Errors are carried through the step's recorded output (not as a step failure) so a
 //! [`SessionError`] reaches the caller with its variant intact and without the step retrying an
@@ -31,7 +36,7 @@ use adam_protocol::{
     DeliverHookPayload, JsonObject, JsonValue, RuntimeActionRequest, RuntimeActionResult,
     SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
     TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TokenUsage,
-    TurnCaller, WorkflowToolRunRequestMessage,
+    TurnCaller, WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
 use serde::Serialize;
@@ -135,6 +140,16 @@ fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T>
     Ok(serde_json::from_value(value)?)
 }
 
+/// The step an agent request runs as: `applyTaskAgentRequest` dispatches `agent-invoke` through
+/// `dispatchTaskAgentInvocationStep` and settles `agent-settled` through
+/// `settleTaskAgentInvocationStep` (`execution/tools/subagent/{task-agent-requests,invoke-step}.ts`).
+fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
+    match request {
+        WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
+        WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
+    }
+}
+
 fn to_json<T: Serialize>(value: &T) -> JsonValue {
     serde_json::to_value(value).unwrap_or(JsonValue::Null)
 }
@@ -146,9 +161,15 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
+        // `routeDeliverToChildren` short-circuits via `hasProxyInputRequests` so the common
+        // no-active-descendant path skips a durable step boundary: nothing in the delivery can be
+        // addressed to a child.
+        if !session_state.has_proxy_input_requests {
+            return Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) });
+        }
         let (context, state) = (serialized_context.clone(), session_state.clone());
         let input = serde_json::json!({ "delivery": to_json(&delivery) });
-        Box::pin(self.step("routeDeliverToChildren", input, move |inner| {
+        Box::pin(self.step("routeProxiedDeliver", input, move |inner| {
             let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
             async move {
                 inner
@@ -192,12 +213,14 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         let (context, state) = (serialized_context.clone(), session_state.clone());
-        Box::pin(
-            self.step("cancelIndexedSessionTasks", JsonValue::Null, move |inner| {
+        Box::pin(self.step(
+            "cancelAllIndexedSessionTasks",
+            JsonValue::Null,
+            move |inner| {
                 let (context, state) = (context.clone(), state.clone());
                 async move { inner.cancel_indexed_session_tasks(&context, &state).await }
-            }),
-        )
+            },
+        ))
     }
 
     fn resolve_initial_turn_caller<'a>(
@@ -258,7 +281,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         }))
     }
 
-    fn finalize_delegated_session<'a>(
+    fn fire_session_callback<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
         output: JsonValue,
@@ -267,11 +290,30 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
     ) -> BoxFuture<'a, SessionResult<()>> {
         let context = serialized_context.clone();
         let input = serde_json::json!({ "output": output, "isError": is_error });
-        Box::pin(self.step("finalizeDelegatedSession", input, move |inner| {
+        Box::pin(self.step("fireSessionCallback", input, move |inner| {
             let (context, output, usage) = (context.clone(), output.clone(), usage.clone());
             async move {
                 inner
-                    .finalize_delegated_session(&context, output, is_error, usage)
+                    .fire_session_callback(&context, output, is_error, usage)
+                    .await
+            }
+        }))
+    }
+
+    fn notify_delegated_parent<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        output: JsonValue,
+        is_error: bool,
+        usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let context = serialized_context.clone();
+        let input = serde_json::json!({ "output": output, "isError": is_error });
+        Box::pin(self.step("notifyDelegatedParent", input, move |inner| {
+            let (context, output, usage) = (context.clone(), output.clone(), usage.clone());
+            async move {
+                inner
+                    .notify_delegated_parent(&context, output, is_error, usage)
                     .await
             }
         }))
@@ -334,7 +376,11 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         let (context, state) = (serialized_context.clone(), session_state.clone());
         let (writable, message) = (session_writable.clone(), message.clone());
         let input = serde_json::json!({ "message": to_json(&message), "admitted": admitted });
-        Box::pin(self.step("applyTaskAgentRequest", input, move |inner| {
+        let name = match &message.request {
+            WorkflowToolRequest::Agent(request) => agent_request_step_name(request),
+            _ => "applyTaskAgentRequest",
+        };
+        Box::pin(self.step(name, input, move |inner| {
             let (context, state) = (context.clone(), state.clone());
             let (writable, message) = (writable.clone(), message.clone());
             async move {
@@ -362,7 +408,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             "turnId": turn_id,
             "sequence": sequence,
         });
-        Box::pin(self.step("applyTaskAgentRequest", input, move |inner| {
+        let name = agent_request_step_name(&delivery.request);
+        Box::pin(self.step(name, input, move |inner| {
             let (context, state) = (context.clone(), state.clone());
             let (writable, delivery, turn_id) =
                 (writable.clone(), delivery.clone(), turn_id.clone());
@@ -441,6 +488,27 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                     .await
             }
         }))
+    }
+
+    fn cancel_workflow_agent_owner<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        owner_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let owner_id = owner_id.to_string();
+        let input = serde_json::json!({ "ownerId": owner_id });
+        Box::pin(
+            self.step("cancelAgentInvocationOwner", input, move |inner| {
+                let (context, state, owner_id) = (context.clone(), state.clone(), owner_id.clone());
+                async move {
+                    inner
+                        .cancel_workflow_agent_owner(&context, &state, &owner_id)
+                        .await
+                }
+            }),
+        )
     }
 
     fn release_workflow_agent_owner<'a>(

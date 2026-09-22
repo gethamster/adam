@@ -1,0 +1,48 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== wake turn rendered under the open draft ===
+  ▪ Cancelled task_123
+   input
+     {
+       "taskIds": [
+         "task_123"
+       ]
+     }
+   output
+     {
+       "tasks": [
+         {
+           "status": "cancelled",
+           "taskId": "task_123"
+         }
+       ]
+     }
+
+▲ Research finished.
+
+❯ draft in progress
+
+
+=== final ===
+  ▪ Cancelled task_123
+   input
+     {
+       "taskIds": [
+         "task_123"
+       ]
+     }
+   output
+     {
+       "tasks": [
+         {
+           "status": "cancelled",
+           "taskId": "task_123"
+         }
+       ]
+     }
+
+▲ Research finished.
+
+⠋ Thinking

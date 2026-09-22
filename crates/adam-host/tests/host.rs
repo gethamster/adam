@@ -388,7 +388,7 @@ async fn info_route_reports_every_computable_section() {
     assert_eq!(json["agent"]["nodeId"], "__root__");
     // The eve shape folds gateway/ChatGPT auth into `agent.model.endpoint` rather than a
     // top-level key — assert the explicit-gap marker is present instead of a fabricated value.
-    assert!(json["agent"]["model"].get("endpoint").is_none());
+    assert!(json["agent"]["model"]["endpoint"].is_null());
     assert_eq!(json["agent"]["model"]["endpointPending"], "adam-model");
     assert!(json.get("chatgptAuth").is_none());
 }

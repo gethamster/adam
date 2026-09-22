@@ -244,7 +244,11 @@ impl Executor {
                 return BodyProgress::Pending;
             }
             let mut cx = Context::from_waker(&self.body_waker);
-            match body.as_mut().poll(&mut cx) {
+            let poll = {
+                let _mark = crate::body_guard::BodyPollMark::enter();
+                body.as_mut().poll(&mut cx)
+            };
+            match poll {
                 Poll::Ready(result) => return BodyProgress::Done(result),
                 Poll::Pending => continue,
             }
