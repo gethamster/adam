@@ -33,6 +33,7 @@ pub mod prewarm;
 pub mod session_builder;
 pub mod skills;
 pub mod state;
+pub mod template_build;
 pub mod template_prewarm_lock;
 pub mod workspace;
 
@@ -53,6 +54,10 @@ pub use network_policy::CoarseNetworkPolicy;
 pub use prewarm::{PrewarmSummary, PrewarmTarget, prewarm_sandboxes};
 pub use session_builder::build_sandbox_session;
 pub use state::{SandboxSessionState, SandboxState};
+pub use template_build::{
+    SANDBOX_TEMPLATE_BUILD_VERSION, TemplateBuildKeyInput, seed_files_fingerprint,
+    template_build_key,
+};
 pub use template_prewarm_lock::{
     PrewarmLockClock, SandboxTemplatePrewarmLockInput, TokioPrewarmLockClock,
     wait_for_sandbox_template_prewarm_lock, with_sandbox_template_prewarm_lock,

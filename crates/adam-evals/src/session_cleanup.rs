@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::abort::EvalSignal;
+use crate::abort::{EvalSignal, run_until_aborted};
 use crate::session::EvalSession;
 
 /// Resets each distinct session exactly once, returning one settled result per distinct root.
@@ -21,11 +21,17 @@ pub async fn cleanup_eval_sessions(
         }
         known.entry(session_id).or_insert_with(|| session.clone());
     }
-    futures::future::join_all(
-        known
-            .values()
-            .map(|session| async move { session.cleanup(signal).await }),
-    )
+    // eve's `fetch` rejects the moment its signal aborts. adam's reset carries the signal to the
+    // transport too, but a transport (or header resolver) that ignores it would otherwise hold
+    // the timed-out eval open forever, so each reset is also raced against the deadline.
+    futures::future::join_all(known.iter().map(|(session_id, session)| async move {
+        match run_until_aborted(session.cleanup(signal), signal).await {
+            Some(result) => result,
+            None => Err(format!(
+                "Session {session_id} cleanup was aborted before the reset settled."
+            )),
+        }
+    }))
     .await
 }
 

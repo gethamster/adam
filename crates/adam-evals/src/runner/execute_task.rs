@@ -107,8 +107,12 @@ pub async fn execute_task(options: ExecuteTaskOptions) -> ExecuteTaskResult {
         Some(Err(EvalAbort::Failed(message))) => error = Some(message),
     }
 
+    // Once the eval deadline has fired, everything left (session resets, pending judge calls)
+    // runs under the separate cleanup deadline so the timed-out eval still settles.
+    let mut finalize_deadline = signal.clone();
     if timeout_ms.is_some() && signal.aborted() {
         let cleanup_signal = EvalSignal::timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT);
+        finalize_deadline = cleanup_signal.clone();
         let cleanup_errors: Vec<String> = manager
             .cleanup(&cleanup_signal)
             .await
@@ -136,7 +140,7 @@ pub async fn execute_task(options: ExecuteTaskOptions) -> ExecuteTaskResult {
             })
             .unwrap_or_default(),
     );
-    let assertions = collector.finalize(&result).await;
+    let assertions = collector.finalize_within(&result, &finalize_deadline).await;
 
     ExecuteTaskResult {
         result,
@@ -483,5 +487,92 @@ mod tests {
             "{:?}",
             outcome.error
         );
+    }
+
+    /// A server that accepts every request and then never answers: the stream never yields a
+    /// turn and every body stays pending. It also ignores the request's cancel signal, which is
+    /// the worst case the eval deadline has to survive (a provider that ignores cancellation).
+    struct NeverAnsweringTransport {
+        requests: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl adam_client::transport::HttpTransport for NeverAnsweringTransport {
+        async fn send(
+            &self,
+            request: adam_client::transport::TransportRequest,
+        ) -> Result<adam_client::transport::TransportResponse, adam_client::transport::TransportError>
+        {
+            self.requests.lock().unwrap().push(request.url.clone());
+            if request.url.contains("/reset") {
+                // The cleanup reset request never completes either.
+                return std::future::pending().await;
+            }
+            Ok(adam_client::transport::TransportResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".into(), "application/x-ndjson".into()),
+                    (
+                        adam_protocol::message::EVE_STREAM_VERSION_HEADER.into(),
+                        adam_protocol::stream_version::MessageStreamVersion::CURRENT
+                            .as_str()
+                            .into(),
+                    ),
+                ],
+                body: Box::pin(futures::stream::pending()),
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_fires_while_the_body_awaits_a_turn_that_never_arrives() {
+        let transport = Arc::new(NeverAnsweringTransport {
+            requests: Mutex::new(Vec::new()),
+        });
+        let client = Arc::new(scripted_client(transport.clone()));
+        let watched: Arc<Mutex<Option<crate::session::EvalLiveTurn>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&watched);
+        let run = execute_task(ExecuteTaskOptions {
+            client: Arc::clone(&client),
+            evaluation: eval_with(move |t| {
+                let slot = Arc::clone(&slot);
+                Box::pin(async move {
+                    let live = t.target().watch_turn("session-hung", Some(0))?;
+                    *slot.lock().unwrap() = Some(live.clone());
+                    live.wait_for_event("turn.started", None).await?;
+                    live.result().await?;
+                    Ok(())
+                })
+            }),
+            on_log: None,
+            on_session_start: None,
+            target: target(client),
+            timeout_ms: Some(50),
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .expect("the eval deadline bounds the whole task, cleanup included");
+        let error = outcome.error.expect("a timed-out eval reports an error");
+        assert!(error.starts_with("Eval timed out after 50ms."), "{error}");
+        assert!(
+            error.contains("Eval timeout cleanup failed"),
+            "the hung reset is reported, not awaited: {error}"
+        );
+        let requests = transport.requests.lock().unwrap().clone();
+        assert!(
+            requests.iter().any(|url| url.contains("/reset")),
+            "cleanup retires the watched session: {requests:?}"
+        );
+        // The stream follow loop the body started is torn down at the deadline too, rather than
+        // following a turn that never arrives for the rest of the process.
+        let live = watched
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the body watched a turn");
+        let settled = tokio::time::timeout(Duration::from_secs(1), live.result())
+            .await
+            .expect("the follow loop stops at the eval deadline");
+        assert!(settled.is_err());
     }
 }
