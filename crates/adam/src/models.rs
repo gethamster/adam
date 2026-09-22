@@ -373,10 +373,11 @@ pub mod mock {
     /// The index is derived from the prompt rather than kept in a counter, so it is a pure
     /// function of the request: every session starts at reply 0 no matter how many other
     /// sessions the process has served, and a replayed durable step re-derives the same answer.
-    /// The number of assistant messages in the prompt counts exactly the model calls this
-    /// session has made before this one: every answered call leaves one assistant message,
-    /// however many tool results it fanned out into, whether or not its turn was cancelled
-    /// before a follow-up call, and however many steering messages landed in between.
+    /// [`adam_model::mock::MockModelRequest::prior_model_calls`] counts exactly the model calls
+    /// this session has made before this one: one per authored turn after the first, plus one
+    /// per tool-result batch that fed a follow-up call (parallel results are one batch; a batch
+    /// a cancelled turn left behind fed none). Counting assistant messages instead would miss a
+    /// cancelled step whose output the history drops.
     ///
     /// Selection (which slice of the catalog this session's index counts into) is likewise a
     /// pure function of the request's own history: it never consults any other session, so one
@@ -427,11 +428,8 @@ pub mod mock {
                 matched
             };
             let index = request
-                .messages
-                .iter()
-                .filter(|message| message.role == "assistant")
-                .count();
-            let index = index.min(selected.len().saturating_sub(1));
+                .prior_model_calls
+                .min(selected.len().saturating_sub(1));
             let Some(reply) = selected.get(index).copied() else {
                 return MockModelResponse::from("Mock response");
             };
@@ -575,8 +573,8 @@ pub mod mock {
         /// Diagnostic for the agent-skills fixture regression: an unmarked, two-entry queue
         /// (`[toolCall, text]`, exactly `mock.json`'s `agent-skills-echo-marker` shape) must
         /// answer the session's very first model call — one user message, no tool results yet —
-        /// with entry 0 (the tool call), not entry 1 (the text): the prompt carries no assistant
-        /// message yet, so the index is 0.
+        /// with entry 0 (the tool call), not entry 1 (the text): one authored turn and no tool
+        /// results yet, so the index is 0.
         #[tokio::test]
         async fn first_call_of_a_two_entry_unmarked_queue_returns_the_tool_call_not_the_text() {
             let model = scripted_model(
@@ -842,6 +840,28 @@ pub mod mock {
             )
             .await;
             assert_eq!(carol_second, "CAROL-TEXT");
+        }
+
+        /// agent-cancellation/cancel-subagent: a cancelled step whose output the history drops
+        /// (no assistant message, no tool result) still consumed one entry per authored turn.
+        #[tokio::test]
+        async fn a_dropped_cancelled_step_still_advances_by_the_turn() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("sleeper", "DELEGATE"),
+                    marked("sleeper", "FOLLOW-UP"),
+                ],
+            );
+            let follow_up = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("call the sleeper"),
+                    ModelMessage::user_text("now follow up"),
+                ],
+            )
+            .await;
+            assert_eq!(follow_up, "FOLLOW-UP");
         }
 
         /// agent-cancellation/unified-http-session-operations: a later message that unlocks a

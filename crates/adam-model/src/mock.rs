@@ -60,6 +60,12 @@ pub struct MockModelRequest {
     pub user_message_count: usize,
     pub tools: Vec<MockModelTool>,
     pub tool_results: Vec<MockModelToolResult>,
+    /// How many model calls this session made before this one, derived from the prompt alone
+    /// (adam's scripted catalog indexes its replies with it; eve's programmatic responders have
+    /// no equivalent): one per authored user turn after the first, plus one per batch of tool
+    /// results that fed a follow-up call. A batch left behind by a cancelled turn (followed
+    /// directly by the next authored message) fed no call, and parallel results are one batch.
+    pub prior_model_calls: usize,
 }
 
 /// One tool call emitted by a mock model response.
@@ -282,20 +288,42 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
     // `UserMessageKind` instead. Every other framework-authored kind (background-task
     // notifications, continuations, retries, ...) stays a user message, matching eve's
     // `createRequest`, where only `isFrameworkScaffolding` narrows `userMessages`.
+    let is_authored_user = |message: &ModelMessage| {
+        message.role() == "user"
+            && !matches!(
+                message.user_kind(),
+                Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
+            )
+            && !is_framework_scaffolding(&extract_message_text(message))
+    };
     let user_messages: Vec<String> = request
         .messages
         .iter()
-        .filter(|message| {
-            message.role() == "user"
-                && !matches!(
-                    message.user_kind(),
-                    Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-                )
-        })
+        .filter(|message| is_authored_user(message))
         .map(extract_message_text)
-        .filter(|text| !is_framework_scaffolding(text))
         .collect();
+    let mut prior_model_calls = user_messages.len().saturating_sub(1);
+    let mut index = 0;
+    while index < request.messages.len() {
+        if request.messages[index].role() != "tool" {
+            index += 1;
+            continue;
+        }
+        let batch_end = request.messages[index..]
+            .iter()
+            .position(|message| message.role() != "tool")
+            .map_or(request.messages.len(), |offset| index + offset);
+        // Reminders between the batch and what follows it are not turns of their own.
+        let next = request.messages[batch_end..]
+            .iter()
+            .find(|message| message.role() != "user" || is_authored_user(message));
+        if !next.is_some_and(|message| message.role() == "user") {
+            prior_model_calls += 1;
+        }
+        index = batch_end;
+    }
     MockModelRequest {
+        prior_model_calls,
         last_user_message: user_messages.last().cloned(),
         user_message_count: user_messages.len(),
         user_messages,
