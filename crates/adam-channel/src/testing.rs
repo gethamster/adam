@@ -1,0 +1,247 @@
+//! Route and `receive` test harness shared by the channel crates' eve test ports (feature
+//! `testing`; enabled only from `[dev-dependencies]`).
+//!
+//! eve's channel tests hand a route handler `mockChannelContext(send)`, a `from()` whose bound
+//! `send` is a `vi.fn()`. adam's `ChannelSource` only comes from `create_channel_operations`
+//! over a real [`Runtime`], so [`RecordingRuntime`] stands in for the session runtime: it records
+//! every continuation command (the eve `send` / `cancel` mock calls) and every `create_session`,
+//! and answers as if a session owns the address unless [`RecordingRuntime::unowned`] is set.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use adam_protocol::{
+    CancelTurnResult, GetEventStreamOptions, SessionCommand, SessionCommandResult,
+    SessionSendCommandResult, StreamEvent,
+};
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use parking_lot::Mutex;
+use serde_json::Value as JsonValue;
+
+use crate::BoxError;
+use crate::channel_address::ChannelAddressInput;
+use crate::channel_operations::{ChannelReceiveContext, create_channel_operations};
+use crate::compiled_channel::{Channel, ReceiveInput};
+use crate::cross_channel_receive::create_cross_channel_to_fn;
+use crate::http::{ChannelRequest, ChannelResponse};
+use crate::route_context::TypeMap;
+use crate::routes::{RouteDefinition, RouteHandlerArgs, WaitUntilFn};
+use crate::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
+use crate::session::{Session, SessionHandleMetadata, create_attach_session_fn};
+
+/// A [`Runtime`] that records what a channel dispatches.
+#[derive(Default)]
+pub struct RecordingRuntime {
+    /// `(continuation token, serialized SendCommand)` for every continuation send.
+    pub sends: Mutex<Vec<(String, JsonValue)>>,
+    /// Continuation tokens of every cancel command.
+    pub cancels: Mutex<Vec<String>>,
+    /// Every `create_session` input (a send to an unowned address starts a run).
+    pub created: Mutex<Vec<RunInput>>,
+    /// When set, no session owns any address, so sends fall through to `create_session`.
+    pub unowned: bool,
+    /// When set, every continuation resolves to a live session whose durable stream holds these
+    /// events (eve's `resolveSession` stub returning a session with `getEventStream`).
+    pub session_events: Option<Vec<StreamEvent>>,
+}
+
+impl RecordingRuntime {
+    /// A runtime where no session owns any address yet.
+    pub fn unowned() -> Self {
+        Self {
+            unowned: true,
+            ..Self::default()
+        }
+    }
+
+    /// The recorded continuation sends.
+    pub fn sends(&self) -> Vec<(String, JsonValue)> {
+        self.sends.lock().clone()
+    }
+
+    /// The recorded cancel tokens.
+    pub fn cancels(&self) -> Vec<String> {
+        self.cancels.lock().clone()
+    }
+}
+
+#[async_trait]
+impl Runtime for RecordingRuntime {
+    async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        self.created.lock().push(input);
+        Ok(RunHandle {
+            session_id: "session-1".to_string(),
+            events: futures::stream::empty().boxed(),
+        })
+    }
+
+    async fn dispatch_continuation(
+        &self,
+        continuation_token: &str,
+        command: SessionCommand,
+    ) -> Result<SessionCommandResult, BoxError> {
+        match command {
+            SessionCommand::Send(send) => {
+                self.sends
+                    .lock()
+                    .push((continuation_token.to_string(), serde_json::to_value(send)?));
+                if self.unowned {
+                    return Ok(SessionCommandResult::Send(
+                        SessionSendCommandResult::SessionNotActive { retryable: None },
+                    ));
+                }
+                Ok(SessionCommandResult::Send(
+                    SessionSendCommandResult::Accepted {
+                        session_id: "session-1".to_string(),
+                        delivery_id: None,
+                    },
+                ))
+            }
+            SessionCommand::Cancel(_) => {
+                self.cancels.lock().push(continuation_token.to_string());
+                Ok(SessionCommandResult::Cancel(CancelTurnResult::Accepted {
+                    session_id: "session-1".to_string(),
+                }))
+            }
+            _ => Err("the recording runtime only records sends and cancels".into()),
+        }
+    }
+
+    async fn dispatch_session(
+        &self,
+        _session_id: &str,
+        _command: SessionCommand,
+    ) -> Result<SessionCommandResult, BoxError> {
+        Err("the recording runtime does not dispatch fixed sessions".into())
+    }
+
+    async fn resolve_continuation(
+        &self,
+        _continuation_token: &str,
+    ) -> Result<Option<ResolvedContinuation>, BoxError> {
+        Ok(self.session_events.as_ref().map(|_| ResolvedContinuation {
+            session_id: "session-1".to_string(),
+        }))
+    }
+
+    async fn get_event_stream(
+        &self,
+        _session_id: &str,
+        _options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        let events = self.session_events.clone().unwrap_or_default();
+        Ok(futures::stream::iter(events.into_iter().map(Ok::<_, BoxError>)).boxed())
+    }
+
+    async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
+        Ok(self
+            .session_events
+            .as_ref()
+            .map_or(-1, |events| events.len() as i64 - 1))
+    }
+}
+
+/// Collects `wait_until` tasks so a test can drain them after the route returns (eve's
+/// `waitUntil` mock plus the `Promise.allSettled` drain loop).
+#[derive(Clone, Default)]
+pub struct WaitUntilCollector(Arc<Mutex<Vec<BoxFuture<'static, ()>>>>);
+
+impl WaitUntilCollector {
+    /// The `wait_until` function handed to the route.
+    pub fn wait_until_fn(&self) -> WaitUntilFn {
+        let pending = self.0.clone();
+        Arc::new(move |task| pending.lock().push(task))
+    }
+
+    /// Awaits every collected task, including tasks those tasks schedule.
+    pub async fn drain(&self) {
+        loop {
+            let tasks: Vec<_> = std::mem::take(&mut *self.0.lock());
+            if tasks.is_empty() {
+                return;
+            }
+            for task in tasks {
+                task.await;
+            }
+        }
+    }
+}
+
+/// Continuation operations for `channel`, backed by `runtime`.
+pub fn receive_context(
+    channel: &Channel,
+    channel_name: &str,
+    runtime: Arc<RecordingRuntime>,
+) -> ChannelReceiveContext {
+    create_channel_operations(ChannelAddressInput {
+        adapter: channel.adapter.clone(),
+        channel_name: channel_name.to_string(),
+        metadata: None,
+        runtime,
+        turn_policy: channel.turn_policy,
+    })
+}
+
+/// Route-handler arguments for `channel`, backed by `runtime`, collecting `wait_until` work.
+pub fn route_args(
+    channel: &Channel,
+    channel_name: &str,
+    runtime: Arc<RecordingRuntime>,
+    collector: &WaitUntilCollector,
+) -> RouteHandlerArgs {
+    let operations = receive_context(channel, channel_name, runtime.clone());
+    RouteHandlerArgs {
+        from: operations.from,
+        resolve_session: operations.resolve_session,
+        attach_session: create_attach_session_fn(runtime.clone(), SessionHandleMetadata::default()),
+        to: create_cross_channel_to_fn(runtime, Vec::new()),
+        params: BTreeMap::new(),
+        wait_until: collector.wait_until_fn(),
+        request_ip: None,
+        extensions: TypeMap::default(),
+    }
+}
+
+/// Runs the HTTP route matching `request`'s method and path, then drains its `wait_until` work.
+pub async fn fire_route(
+    channel: &Channel,
+    channel_name: &str,
+    request: ChannelRequest,
+    runtime: Arc<RecordingRuntime>,
+) -> Result<ChannelResponse, BoxError> {
+    let path = request.url.path().to_string();
+    let method = request.method.as_str().to_string();
+    let route = channel
+        .routes
+        .iter()
+        .find_map(|route| match route {
+            RouteDefinition::Http(http)
+                if route.method().as_str() == method && http.path == path =>
+            {
+                Some(http)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("Expected {method} {path}."))?;
+    let collector = WaitUntilCollector::default();
+    let args = route_args(channel, channel_name, runtime, &collector);
+    let response = (route.handler)(request, args).await?;
+    collector.drain().await;
+    Ok(response)
+}
+
+/// Calls `channel.receive` with `input`, backed by `runtime`.
+pub async fn fire_receive(
+    channel: &Channel,
+    channel_name: &str,
+    input: ReceiveInput,
+    runtime: Arc<RecordingRuntime>,
+) -> Result<Session, BoxError> {
+    let receive = channel
+        .receive
+        .clone()
+        .ok_or("Expected the channel to define receive.")?;
+    receive(input, receive_context(channel, channel_name, runtime)).await
+}

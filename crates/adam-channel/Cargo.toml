@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Route / receive test harness (`adam_channel::testing`) for the channel crates' tests.
+testing = []
+
 [dependencies]
 adam-protocol.workspace = true
 adam-definitions.workspace = true

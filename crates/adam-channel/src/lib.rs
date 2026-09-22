@@ -48,6 +48,8 @@ pub mod schedule_auth;
 pub mod send_input;
 pub mod session;
 pub mod session_callback;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod upload_policy;
 pub mod websocket_upgrade;
 
