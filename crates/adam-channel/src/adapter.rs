@@ -357,6 +357,7 @@ fn with_waiting_continuation_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adam_context::ContextReaderExt;
     use adam_protocol::{InputResponse, UserContent};
 
     #[test]
@@ -415,5 +416,235 @@ mod tests {
         let merged =
             rehydrated.merge_state(&serde_json::from_value(serde_json::json!({"a": 1})).unwrap());
         assert_eq!(merged.state.unwrap()["a"], 1);
+    }
+
+    // Ported 1:1 from eve `channel/adapter.test.ts`.
+
+    struct FetchBehavior(fn(String) -> Option<FetchFileResult>);
+
+    impl AdapterBehavior for FetchBehavior {
+        fn fetch_file(&self) -> Option<FetchFileFn> {
+            let f = self.0;
+            Some(Arc::new(move |url, _ctx| {
+                Box::pin(async move { Ok(f(url)) })
+            }))
+        }
+    }
+
+    async fn fetch(adapter: &ChannelAdapter, url: &str) -> Option<FetchFileResult> {
+        (adapter.fetch_file().unwrap())(url.to_string(), None)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn treats_the_fetch_file_field_as_optional() {
+        assert!(ChannelAdapter::bare("noop").fetch_file().is_none());
+    }
+
+    #[tokio::test]
+    async fn accepts_a_fetch_file_function_that_returns_a_buffer() {
+        let adapter = ChannelAdapter::new(
+            "custom",
+            None,
+            Arc::new(FetchBehavior(|url| {
+                Some(format!("url={url}").into_bytes().into())
+            })),
+        );
+        let result = fetch(&adapter, "https://example.com/file").await.unwrap();
+        assert_eq!(&result.bytes[..], b"url=https://example.com/file");
+    }
+
+    #[tokio::test]
+    async fn accepts_a_fetch_file_function_that_returns_a_fetch_file_result() {
+        let adapter = ChannelAdapter::new(
+            "custom",
+            None,
+            Arc::new(FetchBehavior(|url| {
+                Some(FetchFileResult {
+                    bytes: Bytes::from(format!("url={url}")),
+                    filename: Some("test.txt".into()),
+                    media_type: Some("text/plain".into()),
+                })
+            })),
+        );
+        let result = fetch(&adapter, "https://example.com/file").await.unwrap();
+        assert_eq!(&result.bytes[..], b"url=https://example.com/file");
+        assert_eq!(result.media_type.as_deref(), Some("text/plain"));
+        assert_eq!(result.filename.as_deref(), Some("test.txt"));
+    }
+
+    #[tokio::test]
+    async fn accepts_a_fetch_file_function_that_returns_null() {
+        let adapter = ChannelAdapter::new("custom", None, Arc::new(FetchBehavior(|_| None)));
+        assert_eq!(fetch(&adapter, "https://example.com/unknown").await, None);
+    }
+
+    #[test]
+    fn get_adapter_kind_returns_the_declared_kind() {
+        assert_eq!(get_adapter_kind(&ChannelAdapter::bare("slack")), "slack");
+    }
+
+    #[test]
+    fn default_deliver_result_passes_both_message_and_input_responses_through() {
+        let result = default_deliver_result(&DeliverPayload {
+            message: Some(UserContent::text("hi")),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(result.message, Some(UserContent::text("hi")));
+        assert_eq!(result.input_responses, None);
+        assert_eq!(result.context, None);
+    }
+
+    #[test]
+    fn default_deliver_result_forwards_context_with_message_payloads() {
+        let context = vec!["thread background".to_string()];
+        let result = default_deliver_result(&DeliverPayload {
+            message: Some(UserContent::text("hi")),
+            context: Some(context.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(result.message, Some(UserContent::text("hi")));
+        assert_eq!(result.context, Some(context));
+    }
+
+    #[test]
+    fn default_deliver_result_forwards_ephemeral_context_separately() {
+        let ephemeral = vec!["Client context:\ncurrent page".to_string()];
+        let mut extra = JsonObject::new();
+        adam_protocol::attach_client_context(&mut extra, Some(&ephemeral));
+        let result = default_deliver_result(&DeliverPayload {
+            message: Some(UserContent::text("hi")),
+            extra,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(result.message, Some(UserContent::text("hi")));
+        assert_eq!(result.input_responses, None);
+        assert_eq!(result.context, None);
+        assert_eq!(result.client_context, Some(ephemeral));
+    }
+
+    #[test]
+    fn default_deliver_result_forwards_context_with_input_responses_payloads() {
+        let context = vec!["thread background".to_string()];
+        let responses = vec![InputResponse {
+            request_id: "req-1".into(),
+            option_id: None,
+            text: Some("yes".into()),
+        }];
+        let result = default_deliver_result(&DeliverPayload {
+            input_responses: Some(responses.clone()),
+            context: Some(context.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(result.input_responses, Some(responses));
+        assert_eq!(result.context, Some(context));
+        assert_eq!(result.message, None);
+    }
+
+    #[test]
+    fn default_deliver_result_accepts_context_only_payloads() {
+        let context = vec!["thread background".to_string()];
+        let result = default_deliver_result(&DeliverPayload {
+            context: Some(context.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            result,
+            StepInput {
+                context: Some(context),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn default_deliver_result_returns_undefined_when_the_payload_is_empty() {
+        assert_eq!(default_deliver_result(&DeliverPayload::default()), None);
+    }
+
+    fn waiting_context(continuation_token: Option<&str>) -> AdapterContext {
+        let mut container = adam_context::ContextContainer::new();
+        container.set(&adam_context::keys::SESSION_ID_KEY, "session-1".to_string());
+        if let Some(token) = continuation_token {
+            container.set(
+                &adam_context::keys::CONTINUATION_TOKEN_KEY,
+                token.to_string(),
+            );
+        }
+        AdapterContext::new(JsonObject::new(), adam_context::share(container))
+    }
+
+    struct AliasOnWaiting(std::sync::Mutex<Option<String>>);
+
+    impl AdapterBehavior for AliasOnWaiting {
+        fn event_types(&self) -> Vec<&'static str> {
+            vec!["session.waiting"]
+        }
+
+        fn on_event<'a>(
+            &'a self,
+            event: &'a StreamEventBody,
+            ctx: &'a AdapterContext,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async move {
+                if let StreamEventBody::SessionWaiting(data) = event {
+                    *self.0.lock().unwrap() = Some(data.continuation_token.clone());
+                }
+                ctx.session.continuation().unwrap().alias("C1:T1")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn publishes_a_waiting_handler_s_aliased_channel_address() {
+        let ctx = waiting_context(Some("slack:temporary"));
+        let behavior = Arc::new(AliasOnWaiting(std::sync::Mutex::new(None)));
+        let adapter = ChannelAdapter::new("slack", None, behavior.clone());
+        let event = call_adapter_event_handler(
+            &adapter,
+            &adam_protocol::create_session_waiting_event("slack:temporary"),
+            &ctx,
+        )
+        .await;
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "data": { "continuationToken": "C1:T1", "wait": "next-user-message" },
+                "type": "session.waiting",
+            })
+        );
+        assert_eq!(behavior.0.lock().unwrap().as_deref(), Some("temporary"));
+        assert_eq!(
+            ctx.ctx
+                .lock()
+                .get(&adam_context::keys::CONTINUATION_TOKEN_KEY)
+                .cloned()
+                .as_deref(),
+            Some("slack:C1:T1")
+        );
+    }
+
+    #[tokio::test]
+    async fn publishes_the_session_id_for_an_id_only_waiting_session() {
+        let ctx = waiting_context(None);
+        let event = call_adapter_event_handler(
+            &ChannelAdapter::bare("http"),
+            &adam_protocol::create_session_waiting_event(""),
+            &ctx,
+        )
+        .await;
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "data": { "continuationToken": "session-1", "wait": "next-user-message" },
+                "type": "session.waiting",
+            })
+        );
     }
 }
