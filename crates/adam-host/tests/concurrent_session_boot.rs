@@ -14,6 +14,10 @@
 //! that need it). This test holds the bundle load in flight while N session bodies boot, and
 //! requires every one of them to run its first turn once the load settles.
 
+// The test waits on a real worker running on its own tasks: bounded wall-clock waits are the
+// only way to give the bodies time to boot while the load is held.
+#![allow(clippy::disallowed_methods)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
