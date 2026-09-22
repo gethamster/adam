@@ -196,6 +196,14 @@ log = "0.4"
 rust-embed = "8"
 mime_guess = "2"
 
+[profile.dev]
+# Line tables are enough for `RUST_BACKTRACE=1`; full DWARF was the largest single contributor to
+# `target/debug` size across ~40 fixture crates.
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 [profile.adam-dev]
 inherits = "dev"
 opt-level = 0
