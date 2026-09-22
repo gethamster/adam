@@ -8,3 +8,5 @@ pub mod scoped;
 pub use collector::{AssertionCollector, RunAssertion, SubjectSource};
 pub use run::AssertionSubject;
 pub use scoped::{EvalAssertions, EvalOutputAssertions, ScopedRecorder};
+#[cfg(test)]
+mod run_eve_ports;

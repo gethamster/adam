@@ -345,3 +345,231 @@ mod tests {
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 }
+
+/// 1:1 ports of eve's `evals/runner/artifacts.test.ts`. eve mocks `node:fs/promises`; adam
+/// writes into a per-case temp directory and reads the files back.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::types::{
+        AssertionResult, AssertionSeverity, EvalTaskResult, EvalTraceContext, EvalVerdict, Target,
+        TargetCapabilities, TargetKind,
+    };
+    use serde_json::json;
+
+    /// `toMatchObject`: every key of `expected` is present and matches recursively; arrays
+    /// match element-wise with equal length.
+    fn assert_matches_object(actual: &JsonValue, expected: &JsonValue, path: &str) {
+        match (actual, expected) {
+            (JsonValue::Object(actual), JsonValue::Object(expected)) => {
+                for (key, value) in expected {
+                    let child = actual
+                        .get(key)
+                        .unwrap_or_else(|| panic!("{path}.{key} is missing"));
+                    assert_matches_object(child, value, &format!("{path}.{key}"));
+                }
+            }
+            (JsonValue::Array(actual), JsonValue::Array(expected)) => {
+                assert_eq!(actual.len(), expected.len(), "{path} length");
+                for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+                    assert_matches_object(a, e, &format!("{path}[{index}]"));
+                }
+            }
+            _ => assert_eq!(actual, expected, "{path}"),
+        }
+    }
+
+    struct Written(PathBuf);
+
+    impl Written {
+        async fn new(case: &str, summary: &EvalRunSummary) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "adam-evals-artifacts-eve-{case}-{}",
+                std::process::id()
+            ));
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            write_artifacts(&dir, summary).await.unwrap();
+            Self(dir)
+        }
+
+        async fn json(&self, path: &str) -> JsonValue {
+            let text = tokio::fs::read_to_string(self.0.join(path))
+                .await
+                .unwrap_or_else(|error| panic!("expected {path} to be written: {error}"));
+            // eve's `writtenJson` parses the whole write; the JSONL index holds one line here.
+            let text = if path.ends_with(".jsonl") {
+                text.lines().next().unwrap_or_default()
+            } else {
+                &text
+            };
+            serde_json::from_str(text).unwrap()
+        }
+
+        async fn remove(self) {
+            let _ = tokio::fs::remove_dir_all(&self.0).await;
+        }
+    }
+
+    fn target() -> Target {
+        Target {
+            capabilities: TargetCapabilities { dev_routes: true },
+            kind: TargetKind::Local,
+            url: "http://localhost:3000".into(),
+        }
+    }
+
+    fn run_summary(result: EvalResult, scored: usize, skipped: usize) -> EvalRunSummary {
+        EvalRunSummary {
+            target: target(),
+            started_at: result.started_at.clone(),
+            completed_at: result.completed_at.clone(),
+            results: vec![result],
+            passed: 0,
+            failed: 0,
+            scored,
+            skipped,
+            errored: 0,
+        }
+    }
+
+    fn skipped_summary() -> EvalRunSummary {
+        run_summary(
+            EvalResult {
+                id: "runtime/skipped".into(),
+                assertions: Vec::new(),
+                result: EvalTaskResult::default(),
+                verdict: EvalVerdict::Skipped,
+                error: None,
+                skip_reason: Some("dev routes unavailable".into()),
+                started_at: "2026-01-01T00:00:00.000Z".into(),
+                completed_at: "2026-01-01T00:00:01.000Z".into(),
+            },
+            0,
+            1,
+        )
+    }
+
+    fn judged_summary() -> EvalRunSummary {
+        run_summary(
+            EvalResult {
+                id: "quality/source".into(),
+                assertions: vec![AssertionResult {
+                    name: "judge.boolean".into(),
+                    score: 0.0,
+                    severity: AssertionSeverity::Soft,
+                    threshold: Some(0.8),
+                    passed: false,
+                    message: Some(
+                        r#"state: {"input":"Name the source.","output":"No source."}"#.into(),
+                    ),
+                    metadata: json!({
+                        "question": { "type": "boolean", "instructions": "cites a source" },
+                        "state": { "input": "Name the source.", "output": "No source." },
+                        "answer": { "type": "boolean", "probability": 0 },
+                        "usageScope": "assertion",
+                    })
+                    .as_object()
+                    .cloned(),
+                }],
+                result: EvalTaskResult {
+                    final_message: Some("No source.".into()),
+                    output: json!("No source."),
+                    trace_contexts: vec![EvalTraceContext {
+                        primary: true,
+                        session_id: "session-1".into(),
+                        span_id: "0123456789abcdef".into(),
+                        trace_flags: 1,
+                        trace_id: "0123456789abcdef0123456789abcdef".into(),
+                    }],
+                    ..EvalTaskResult::default()
+                },
+                verdict: EvalVerdict::Scored,
+                error: None,
+                skip_reason: None,
+                started_at: "2026-01-01T00:00:00.000Z".into(),
+                completed_at: "2026-01-01T00:00:01.000Z".into(),
+            },
+            1,
+            0,
+        )
+    }
+
+    #[tokio::test]
+    async fn persists_trace_contexts_in_summary_index_and_detail_artifacts() {
+        let written = Written::new("trace", &judged_summary()).await;
+        let expected = json!([{
+            "primary": true,
+            "sessionId": "session-1",
+            "spanId": "0123456789abcdef",
+            "traceFlags": 1,
+            "traceId": "0123456789abcdef0123456789abcdef",
+        }]);
+        assert_matches_object(
+            &written.json("summary.json").await,
+            &json!({ "evals": [{ "traceContexts": expected }] }),
+            "summary",
+        );
+        assert_matches_object(
+            &written.json("results.jsonl").await,
+            &json!({ "traceContexts": expected }),
+            "results",
+        );
+        assert_matches_object(
+            &written.json("evals/quality/source.json").await,
+            &json!({ "result": { "traceContexts": expected } }),
+            "detail",
+        );
+        written.remove().await;
+    }
+
+    #[tokio::test]
+    async fn persists_skipped_counts_and_reasons_in_every_json_artifact() {
+        let written = Written::new("skipped", &skipped_summary()).await;
+        assert_matches_object(
+            &written.json("summary.json").await,
+            &json!({
+                "skipped": 1,
+                "evals": [{ "id": "runtime/skipped", "skipReason": "dev routes unavailable" }],
+            }),
+            "summary",
+        );
+        let expected = json!({ "id": "runtime/skipped", "skipReason": "dev routes unavailable" });
+        assert_matches_object(&written.json("results.jsonl").await, &expected, "results");
+        assert_matches_object(
+            &written.json("evals/runtime/skipped.json").await,
+            &expected,
+            "detail",
+        );
+        written.remove().await;
+    }
+
+    #[tokio::test]
+    async fn keeps_assertion_diagnostics_in_the_run_summary() {
+        let written = Written::new("diagnostics", &judged_summary()).await;
+        assert_matches_object(
+            &written.json("summary.json").await,
+            &json!({
+                "evals": [{
+                    "assertions": [{
+                        "message": r#"state: {"input":"Name the source.","output":"No source."}"#,
+                        "metadata": {
+                            "question": { "type": "boolean", "instructions": "cites a source" },
+                            "state": { "input": "Name the source.", "output": "No source." },
+                            "answer": { "type": "boolean", "probability": 0 },
+                            "usageScope": "assertion",
+                        },
+                        "name": "judge.boolean",
+                        "passed": false,
+                        "score": 0.0,
+                        "severity": "soft",
+                        "threshold": 0.8,
+                    }],
+                    "id": "quality/source",
+                    "verdict": "scored",
+                }],
+            }),
+            "summary",
+        );
+        written.remove().await;
+    }
+}

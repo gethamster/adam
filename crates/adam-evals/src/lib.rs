@@ -132,3 +132,7 @@ pub use cli::eval::{RunOptions, RunOutcome, run};
 /// Re-exported so `#[adam::eval]`'s expansion can submit its registration without the eval
 /// package depending on `inventory` directly.
 pub use inventory;
+#[cfg(test)]
+mod session_eve_ports;
+#[cfg(test)]
+mod target_eve_ports;
