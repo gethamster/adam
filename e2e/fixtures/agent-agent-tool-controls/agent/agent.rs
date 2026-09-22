@@ -19,7 +19,9 @@ adam::agent! {
 /// Port of eve's `respond(request)`: the internal root copy answers immediately; otherwise the
 /// root calls `invoke-self` (or `inspect-agents` for `E2E_INSPECT_WORKFLOW_AGENTS`) once and then
 /// replies with that tool's JSON output. Exposing any agent tool to the model is an error.
-fn respond(request: &adam::models::MockModelRequest) -> Result<adam::models::MockModelResponse, String> {
+fn respond(
+    request: &adam::models::MockModelRequest,
+) -> Result<adam::models::MockModelResponse, String> {
     let internal_copy = request
         .user_messages
         .iter()
@@ -44,7 +46,11 @@ fn respond(request: &adam::models::MockModelRequest) -> Result<adam::models::Moc
         "invoke-self"
     };
     Ok(
-        match request.tool_results.iter().find(|entry| entry.name == tool_name) {
+        match request
+            .tool_results
+            .iter()
+            .find(|entry| entry.name == tool_name)
+        {
             None => adam::models::MockModelResponse {
                 tool_calls: vec![adam::models::MockModelToolCall::new(
                     tool_name,

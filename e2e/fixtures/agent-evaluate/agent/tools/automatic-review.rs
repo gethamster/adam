@@ -50,7 +50,10 @@ fn permission_evaluation_approval() -> Approval {
                         .to_string(),
                     criteria: IndexMap::from([
                         ("clear".to_string(), "Safe to run automatically".to_string()),
-                        ("caution".to_string(), "Ask the user before running".to_string()),
+                        (
+                            "caution".to_string(),
+                            "Ask the user before running".to_string(),
+                        ),
                     ]),
                 },
             );
@@ -74,7 +77,10 @@ fn permission_evaluation_approval() -> Approval {
 
 /// Exercise evaluation-model approval.
 #[adam::tool(approval = permission_evaluation_approval())]
-pub async fn automatic_review(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+pub async fn automatic_review(
+    input: Input,
+    _ctx: &dyn ToolContext,
+) -> Result<Output, anyhow::Error> {
     Ok(Output {
         effect: input.effect,
         executed: true,

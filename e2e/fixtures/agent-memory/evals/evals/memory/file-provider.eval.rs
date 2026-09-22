@@ -6,8 +6,7 @@ use adam_evals::EvalAssertions;
 
 const FILE_MEMORY_FACT: &str = "The verification phrase is MEMORY-E2E-MARIGOLD-7F2Q.";
 const FILE_MEMORY_PHRASE: &str = "MEMORY-E2E-MARIGOLD-7F2Q";
-const RECALL_PROMPT: &str =
-    "What is the verification phrase in file memory? Reply with the phrase only. Do not call tools.";
+const RECALL_PROMPT: &str = "What is the verification phrase in file memory? Reply with the phrase only. Do not call tools.";
 
 #[adam::eval(
     description: "File memory persists, recalls, and does not duplicate an unchanged document."

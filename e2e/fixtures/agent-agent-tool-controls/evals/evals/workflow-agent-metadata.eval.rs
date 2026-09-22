@@ -13,8 +13,9 @@ async fn workflow_agent_metadata(t: adam_evals::EvalContext) -> Result<(), adam_
     turn.message_includes("Coordinate specialist work and delegate focused subtasks.");
     turn.message_includes("Investigate, analyze, and explain questions without changing systems.");
     turn.message_includes("Execute operational changes to systems and deployments.");
-    let parsed: adam::JsonValue = adam::serde_json::from_str(turn.message.as_deref().unwrap_or("{}"))
-        .unwrap_or(adam::JsonValue::Null);
+    let parsed: adam::JsonValue =
+        adam::serde_json::from_str(turn.message.as_deref().unwrap_or("{}"))
+            .unwrap_or(adam::JsonValue::Null);
     let mut keys: Vec<adam::JsonValue> = parsed
         .as_object()
         .map(|object| {

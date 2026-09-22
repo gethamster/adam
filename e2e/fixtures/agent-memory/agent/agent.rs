@@ -27,7 +27,12 @@ fn model() -> adam::AgentModel {
 fn respond(request: &MockModelRequest) -> MockModelResponse {
     let last = request.last_user_message.as_deref().unwrap_or_default();
     let has_tool = |name: &str| request.tools.iter().any(|tool| tool.name == name);
-    let has_result = |name: &str| request.tool_results.iter().any(|result| result.name == name);
+    let has_result = |name: &str| {
+        request
+            .tool_results
+            .iter()
+            .any(|result| result.name == name)
+    };
 
     if last.starts_with("What is the verification phrase") {
         let recalls = request

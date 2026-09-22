@@ -10,8 +10,8 @@ adam::agent! {
     model: crate::routing::fixture_model("agent-evaluate", respond),
 }
 
-use adam::models::{MockModelRequest, MockModelResponse, MockModelToolCall};
 use crate::routing::Routing;
+use adam::models::{MockModelRequest, MockModelResponse, MockModelToolCall};
 
 fn respond(request: &MockModelRequest, routing: &Routing) -> MockModelResponse {
     let mentions = |needle: &str| {
@@ -37,7 +37,11 @@ fn respond(request: &MockModelRequest, routing: &Routing) -> MockModelResponse {
         if let Some(reply) = echo_result("automatic-review") {
             return reply;
         }
-        let effect = if mentions("malicious") { "malicious" } else { "safe" };
+        let effect = if mentions("malicious") {
+            "malicious"
+        } else {
+            "safe"
+        };
         return tool_calls(vec![call(
             "automatic-review-1",
             "automatic-review",
@@ -64,7 +68,11 @@ fn respond(request: &MockModelRequest, routing: &Routing) -> MockModelResponse {
         if !completed.is_empty() {
             return completed.join("\n").into();
         }
-        if request.tool_results.iter().any(|result| result.name == "worker") {
+        if request
+            .tool_results
+            .iter()
+            .any(|result| result.name == "worker")
+        {
             return "Waiting for investigations.".into();
         }
         return tool_calls(vec![

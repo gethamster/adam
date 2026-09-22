@@ -116,7 +116,9 @@ where
                     usage: response.usage,
                 })
             }
-            None => Err("mock evaluation model received a prompt that is not an evaluation request.".into()),
+            None => Err(
+                "mock evaluation model received a prompt that is not an evaluation request.".into(),
+            ),
         };
         Box::pin(async move { outcome })
     })

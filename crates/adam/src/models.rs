@@ -1073,9 +1073,10 @@ pub mod programmatic {
         /// `mock_fn` registers the model and returns the `eve-mock` instance that resolves it.
         #[tokio::test]
         async fn mock_fn_registers_under_its_name() {
-            let authored = mock_fn("programmatic-unit-registered", |_: &MockModelRequest| {
-                "registered"
-            });
+            let authored = mock_fn(
+                "programmatic-unit-registered",
+                |_: &MockModelRequest| "registered",
+            );
             match authored {
                 StaticModel::Instance(ModelInstance {
                     provider, model_id, ..

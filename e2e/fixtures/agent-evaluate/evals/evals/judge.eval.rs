@@ -7,12 +7,12 @@
 //! answers `true` / `false` for the same routine / non-routine split, which clears the same
 //! `0.8` gates the same way.
 
+use adam::model::evaluate::{EvaluationAnswer, EvaluationModel};
 use adam_evals::EvalAssertions;
 use adam_evals::{
     EvalJudgeConfig, JudgeBatch, JudgeOpts, JudgeQuestion, MockEvaluationQuestionType,
     MockEvaluationRequest, MockEvaluationResponse, MockModelUsage,
 };
-use adam::model::evaluate::{EvaluationAnswer, EvaluationModel};
 
 fn fixture_judge() -> EvaluationModel {
     adam_evals::mock_evaluation_model("fixture-judge", |request: &MockEvaluationRequest| {
@@ -78,7 +78,9 @@ async fn judge(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> 
         .gate(Some(0.75));
     let judgments = t.judge.batch(
         JudgeBatch {
-            state: Some(serde_json::json!({ "response": turn.message.clone().unwrap_or_default() })),
+            state: Some(
+                serde_json::json!({ "response": turn.message.clone().unwrap_or_default() }),
+            ),
             questions: [
                 (
                     "identifiesModel".to_string(),
