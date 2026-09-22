@@ -30,6 +30,12 @@ The method is a name-based heuristic, so it errs toward **under**-reporting: an 
 an unrelated name counts as missing. It never reports a case as ported without an adam test (or verbatim citation)
 behind it. Missing-case lists in `partial` rows are exact titles from the eve file, truncated to five.
 
+5. **hand-checked rows.** Where adam consolidates several eve cases into one test (so names do not match), the row
+   was read by hand and its note starts with `hand-checked:`; rows whose cases were ported on this branch but skip
+   cases that are unrepresentable in Rust (e.g. a non-function handler, a zod response schema for a fetch adam never
+   makes) note `this branch:` with the reason. Spot checks elsewhere suggest many more `partial`/`missing` rows are
+   consolidation false negatives of this kind, so treat the counts as a lower bound.
+
 ## Summary
 
 | Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |
@@ -41,35 +47,85 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/approval | 1 | 0 | 0 | 1 | 0 | 3 | 0 |
 | eve/channel | 14 | 0 | 9 | 5 | 0 | 112 | 5 |
 | eve/cli | 101 | 26 | 34 | 40 | 1 | 1339 | 409 |
-| eve/client | 18 | 0 | 11 | 7 | 0 | 200 | 10 |
-| eve/compiler | 16 | 7 | 3 | 6 | 0 | 117 | 65 |
+| eve/client | 18 | 1 | 11 | 6 | 0 | 200 | 13 |
+| eve/compiler | 16 | 8 | 3 | 5 | 0 | 117 | 87 |
 | eve/connections | 1 | 0 | 1 | 0 | 0 | 13 | 2 |
 | eve/context | 19 | 3 | 13 | 3 | 0 | 193 | 101 |
-| eve/discover | 10 | 8 | 2 | 0 | 0 | 102 | 97 |
+| eve/discover | 10 | 9 | 1 | 0 | 0 | 102 | 97 |
 | eve/evals | 30 | 0 | 25 | 5 | 0 | 224 | 29 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 11 | 56 | 75 | 2 | 1086 | 101 |
-| eve/harness | 56 | 29 | 11 | 16 | 0 | 871 | 494 |
+| eve/harness | 56 | 30 | 11 | 15 | 0 | 871 | 503 |
 | eve/instrumentation | 22 | 1 | 14 | 7 | 0 | 191 | 3 |
-| eve/internal | 142 | 0 | 22 | 57 | 63 | 1107 | 19 |
+| eve/internal | 142 | 1 | 24 | 54 | 63 | 1107 | 28 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
-| eve/protocol | 8 | 0 | 5 | 3 | 0 | 67 | 31 |
+| eve/protocol | 8 | 6 | 2 | 0 | 0 | 67 | 31 |
 | eve/public | 105 | 39 | 32 | 22 | 12 | 1282 | 631 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 2 | 19 | 14 | 1 | 320 | 104 |
+| eve/runtime | 36 | 6 | 18 | 11 | 1 | 320 | 121 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
-| eve/services | 7 | 0 | 4 | 2 | 1 | 61 | 2 |
+| eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
 | eve/setup | 101 | 19 | 71 | 7 | 4 | 785 | 236 |
-| eve/shared | 31 | 0 | 14 | 15 | 2 | 184 | 24 |
+| eve/shared | 31 | 5 | 11 | 13 | 2 | 184 | 42 |
 | eve/source-change | 3 | 0 | 2 | 1 | 0 | 28 | 0 |
 | eve/subagents | 19 | 5 | 11 | 3 | 0 | 179 | 65 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
 | eve/tasks | 7 | 4 | 3 | 0 | 0 | 27 | 23 |
 | eve/test (package-level) | 81 | 0 | 1 | 68 | 12 | 443 | 1 |
 | eve/tools | 12 | 1 | 4 | 7 | 0 | 59 | 6 |
-| eve/tracing | 26 | 0 | 17 | 8 | 1 | 250 | 12 |
+| eve/tracing | 26 | 1 | 16 | 8 | 1 | 250 | 17 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 176 | 394 | 384 | 102 | 9523 | 2619 |
+| **all** | 1056 | 197 | 388 | 369 | 102 | 9523 | 2702 |
+
+
+## Cheapest next ports
+
+`missing` rows whose eve source is already ported but whose adam files hold no tests at all, smallest first:
+
+| eve test | cases | adam module |
+|---|---:|---|
+| `eve-channel/audience.test.ts` | 1 | `adam-channel-eve/src/audience.rs` |
+| `execution/effective-agent-config.test.ts` | 1 | `adam-session/src/effective_agent_config.rs` |
+| `execution/sandbox/bash.test.ts` | 1 | `adam-tools/src/tools/bash.rs` |
+| `execution/session/timeout-workflow.test.ts` | 1 | `adam-session/src/session/timeout_workflow.rs` |
+| `execution/tools/subagent/start.test.ts` | 1 | `adam-subagents/src/tools/start.rs` |
+| `harness/step-hooks.test.ts` | 1 | `adam-harness/src/step_hooks.rs` |
+| `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` |
+| `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
+| `runtime/resolve-dynamic-subagent.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
+| `subagents/start-remote.test.ts` | 1 | `adam-subagents/src/start_remote.rs` |
+| `tools/framework/ask-question.test.ts` | 1 | `adam-tools/src/tools/ask_question.rs` |
+| `tools/provided/web-search.test.ts` | 1 | `adam-tools/src/tools/web_search.rs` |
+| `channel/schedule-auth.test.ts` | 2 | `adam-channel/src/schedule_auth.rs` |
+| `cli/telemetry/command.test.ts` | 2 | `adam-cli/src/telemetry.rs` |
+| `execution/continuation-conflict-step.test.ts` | 2 | `adam-session/src/continuation_conflict_step.rs` |
+| `execution/session/state-cursor.test.ts` | 2 | `adam-session/src/session/state_cursor.rs` |
+| `execution/tools/workflow/start.test.ts` | 2 | `adam-session/src/tools/workflow/start.rs` |
+| `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` |
+| `subagents/start-local.test.ts` | 2 | `adam-subagents/src/start_local.rs` |
+| `tools/provided/sleep.test.ts` | 2 | `adam-tools/src/tools/sleep.rs` |
+| `approval/definition.test.ts` | 3 | `adam-definitions/src/approval.rs` |
+| `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
+| `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
+| `execution/session/timeout-control.test.ts` | 3 | `adam-session/src/session/timeout_control.rs` |
+| `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` |
+| `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` |
+| `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` |
+| `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations.rs` |
+| `client/sessions.test.ts` | 4 | `adam-client/src/sessions.rs` |
+| `execution/session-inbox/release-step.test.ts` | 4 | `adam-session/src/session_inbox/release_step.rs` |
+| `execution/tools/subagent/metadata.test.ts` | 4 | `adam-session/src/tools/workflow/agent_metadata.rs`, `adam-subagents/src/tools/metadata.rs` |
+| `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` |
+| `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
+| `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade.rs` |
+| `compiler/normalize-sandbox.test.ts` | 5 | `adam-compiler/src/normalize_sandbox.rs` |
+| `execution/sandbox/abort-bound-session.test.ts` | 5 | `adam-context/src/tool_context.rs` |
+| `internal/gateway.test.ts` | 5 | `adam-model/src/providers/gateway.rs` |
+| `client/optimistic-message-submissions.test.ts` | 6 | `adam-client/src/optimistic_message_submissions.rs` |
+| `execution/session/timeout-steps.test.ts` | 6 | `adam-session/src/session/timeout_steps.rs` |
+| `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs` |
+
+## Per-file map
 
 ### eve-buzz-acp-adapter
 
@@ -151,7 +207,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `cli/commands/init-target.integration.test.ts` | 8 | `adam-cli/src/init.rs` | 2 | partial | missing: "treats nested and absolute targets as filesystem paths"; "rejects targets that traverse outside the parent directory"; "preserves the small environment-only allowlist"; "adds to an existing package when target is %j"; "adds to an existing package addressed by a relative path"; +1 more |
 | `cli/commands/init.integration.test.ts` | 56 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/integration-connect.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
-| `cli/commands/integration-setup.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
+| `cli/commands/integration-setup.test.ts` | 8 | `adam-cli/src/bridge.rs` | 0 | missing | source ported, tests not |
 | `cli/commands/link.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/logs-events.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/logs.integration.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
@@ -258,7 +314,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `client/session.test.ts` | 44 | `adam-client/src/session.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "cancels an accepted turn before its stream settles with freshly resolved auth"; "sends tasks in the cancel body and uses signal only for fetch"; "snapshots the session from the start through one pinned durable tail"; "returns a completed stream cursor without resetting the handle"; "returns a failed stream cursor without resetting the handle"; +39 more |
 | `client/sessions.test.ts` | 4 | `adam-client/src/sessions.rs` | 0 | missing | source ported, tests not |
 | `client/stream-follow.integration.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
-| `client/stream-version.test.ts` | 3 | `adam-protocol/src/stream_version.rs` | 0 | missing | source ported, tests not |
+| `client/stream-version.test.ts` | 3 | `adam-protocol/src/stream_version.rs` | 3 | ported |  |
 | `client/url.test.ts` | 12 | `adam-client/src/agent_host.rs`, `adam-client/src/url.rs` | 6 | partial | missing: "preserves absolute origins"; "preserves absolute base paths for proxied agents"; "preserves host query parameters on agent routes"; "merges route query parameters over host query parameters"; "adds query parameters without forcing an absolute URL"; +1 more |
 
 ### eve/compiler
@@ -269,7 +325,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `compiler/extension-compatibility.test.ts` | 9 | `adam-discover/src/extension_compatibility.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "round-trips compatibility metadata without compiled contributions"; "continues to parse format v1 manifests"; "rejects executable or contribution fields"; "checks only required capabilities and fails closed for unknown contracts"; "fails closed for capability names that collide with Object.prototype members"; +4 more |
 | `compiler/load-binding-namespace.test.ts` | 2 | `adam-compiler/tests/module_lifecycle.rs` | 2 | ported |  |
 | `compiler/manifest.test.ts` | 10 | `adam-compiler/tests/compile_from_memory.rs` | 10 | ported |  |
-| `compiler/model-catalog.test.ts` | 25 | `adam-compiler/src/model_catalog.rs` | 0 | missing | source ported, tests not |
+| `compiler/model-catalog.test.ts` | 25 | `adam-compiler/src/model_catalog.rs` | 22 | ported | this branch: 21/25; fetch-only and modelCatalogResponseSchema cases have no adam counterpart (no compile-time network fetch) |
 | `compiler/module-lifecycle.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `compiler/module-lifecycle.test.ts` | 3 | `adam-compiler/tests/module_lifecycle.rs` | 3 | ported |  |
 | `compiler/module-map.test.ts` | 6 | `adam-compiler/tests/compile_from_memory.rs` | 6 | ported |  |
@@ -318,7 +374,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `discover/agent.integration.test.ts` | 44 | `adam-discover/tests/agent_integration.rs` | 44 | ported |  |
 | `discover/extension-specifier.test.ts` | 7 | `adam-discover/src/extension_specifier.rs` | 7 | ported |  |
-| `discover/extensions.test.ts` | 7 | `adam-discover/src/extensions.rs` | 3 | partial | missing: "keeps a plain package name"; "flattens a scoped package name"; "replaces characters that are unsafe in a key segment"; "falls back to a stable token for a degenerate name" |
+| `discover/extensions.test.ts` | 7 | `adam-discover/src/extensions.rs` | 3 | ported | hand-checked: the four packageStateNamespace cases are consolidated in `package_state_namespaces` |
 | `discover/filesystem.test.ts` | 2 | `adam-discover/src/filesystem.rs` | 2 | ported |  |
 | `discover/grammar.test.ts` | 6 | `adam-discover/tests/grammar.rs` | 6 | ported |  |
 | `discover/project-source.test.ts` | 7 | `adam-discover/src/project_source.rs` | 6 | partial | missing: "accepts both string and {content} values" |
@@ -530,7 +586,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `harness/advertised-tools.test.ts` | 9 | `adam-harness/src/advertised_tools.rs` | 9 | ported |  |
 | `harness/ai-sdk-approval-resume.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `harness/approval-candidates.test.ts` | 13 | `adam-harness/src/approval_candidates.rs` | 13 | ported |  |
-| `harness/approval-delivery-coordinator.test.ts` | 9 | `adam-harness/src/approval_delivery_coordinator.rs` | 0 | missing | source ported, tests not |
+| `harness/approval-delivery-coordinator.test.ts` | 9 | `adam-harness/src/approval_delivery_coordinator.rs` | 9 | ported |  |
 | `harness/attachment-staging.integration.test.ts` | 25 | — | 0 | missing | no adam module cites this source |
 | `harness/attachment-staging.test.ts` | 14 | `adam-harness/src/attachment_staging.rs` | 13 | ported |  |
 | `harness/authorization.test.ts` | 11 | `adam-harness/src/authorization.rs` | 10 | ported |  |
@@ -626,8 +682,8 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/application/paths.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/attachments/data.test.ts` | 23 | `adam-channel/src/upload_policy.rs`, `adam-harness/src/attachment_staging.rs` | 0 | partial | no case maps by name; cited adam files hold 14 tests of their own. missing: "passes Uint8Array payloads through as Buffer copies"; "wraps ArrayBuffer payloads"; "returns Buffer inputs verbatim"; "decodes data-URL base64 payloads"; "decodes data-URL percent-encoded UTF-8 payloads"; +18 more |
 | `internal/attachments/errors.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `internal/attachments/refs.test.ts` | 18 | — | 0 | missing | no adam module cites this source |
-| `internal/attachments/sandbox-refs.test.ts` | 18 | — | 0 | missing | no adam module cites this source |
+| `internal/attachments/refs.test.ts` | 18 | `adam-protocol/src/stream_version.rs` | 2 | partial | missing: "builds an eve-attachment: URL with a v=1 version and a base64url JSON payload"; "omits size from the payload when unset"; "encodes typed params with numbers, booleans, and nested objects"; "rejects a non-integer size"; "rejects a negative size"; +11 more |
+| `internal/attachments/sandbox-refs.test.ts` | 18 | `adam-protocol/src/attachments.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "builds an eve-sandbox: URL carrying path, size, and media type as query params"; "percent-encodes path and media type so the URL round-trips through new URL()"; "accepts size = 0 (empty file)"; "throws RangeError when path is empty"; "throws RangeError when size is negative"; +13 more |
 | `internal/authored-definition/connection.test.ts` | 60 | `adam-connections/src/validate_authorization.rs` | 2 | partial | missing: "preserves protocolVersionDiscovery %s"; "rejects a non-boolean protocolVersionDiscovery: %j"; "accepts a valid definition with a getToken function"; "preserves a stable connection instance key"; "preserves the author's getToken reference"; +53 more |
 | `internal/authored-definition/core.test.ts` | 27 | `adam-discover/src/lowering.rs` | 0 | partial | no case maps by name; cited adam files hold 7 tests of their own. missing: "normalizes agent tool visibility"; "accepts provider-agnostic reasoning effort"; "accepts dynamic model definitions"; "rejects fallback-shaped dynamic models"; "rejects definition-level model metadata for dynamic models"; +22 more |
 | `internal/authored-definition/memory.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
@@ -664,7 +720,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/model-auth/vercel-cli.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/model-auth/vercel-team.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/model-auth/vercel.test.ts` | 6 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `internal/model-catalog.test.ts` | 7 | `adam-compiler/src/model_catalog.rs` | 0 | missing | source ported, tests not |
+| `internal/model-catalog.test.ts` | 7 | `adam-compiler/src/model_catalog.rs` | 7 | ported |  |
 | `internal/nitro/dev-client-address.test.ts` | 7 | `adam-runtime/src/local_dev_capability.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "round-trips a stamped address through signature verification"; "strips forged public copies before stamping"; "stamps Node request headers used by WebSocket upgrades"; "drops the metadata entirely when no secret or address is available"; "rejects a tampered address or signature"; +2 more |
 | `internal/nitro/dev-generation-artifacts.scenario.test.ts` | 12 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/dev-runtime-artifacts.integration.test.ts` | 22 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
@@ -705,8 +761,8 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/nitro/host/relocated-production.scenario.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/host/sandbox-shutdown-plugin.test.ts` | 9 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/host/schedule-task-routes.test.ts` | 4 | `adam-host/src/cron.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "registers virtual task handlers and cron entries for compiled schedules"; "does nothing when there are no registrations"; "removes only eve-owned task entries, virtual modules, and cron mappings"; "syncs registrations and reports whether the registration set changed" |
-| `internal/nitro/host/start-development-server.test.ts` | 36 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `internal/nitro/host/start-production-server.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
+| `internal/nitro/host/start-development-server.test.ts` | 36 | `adam-host/src/lib.rs`, `adam-host/src/serve.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
+| `internal/nitro/host/start-production-server.test.ts` | 4 | `adam-host/src/lib.rs`, `adam-host/src/serve.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/host/vercel-build-output-config.test.ts` | 6 | `adam-host/src/lib.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/routes/agent-info/build-agent-info-response.test.ts` | 5 | `adam-host/tests/host.rs` | 1 | partial | missing: "projects v4 exclusively from the effective compiled graph"; "reports selected memory and provider-tool wrapper provenance"; "derives kernel effects only from active framework-owned canonical slots"; "reports an authored webSearch sentinel as a prepared provider effect" |
 | `internal/nitro/routes/agent-info/load-agent-info-data.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
@@ -767,13 +823,13 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `protocol/baggage.test.ts` | 12 | `adam-protocol/src/baggage.rs` | 6 | partial | missing: "accepts W3C optional whitespace around separators"; "returns absent for "%s""; "fails closed for malformed Eve baggage %s"; "removes malformed authored Eve audience members"; "removes authored Eve assertions when there is no sampled record decision"; +1 more |
-| `protocol/cancel-turn.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `protocol/clear-session.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `protocol/compact-session.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `protocol/event-dedupe.test.ts` | 4 | `adam-protocol/src/event_dedupe.rs` | 3 | partial | missing: "admits events with no envelope at all" |
-| `protocol/event-id.test.ts` | 3 | `adam-protocol/src/event_id.rs` | 2 | partial | missing: "accepts ids this module mints" |
+| `protocol/cancel-turn.test.ts` | 4 | `adam-protocol/src/command_results.rs` | 0 | ported | hand-checked: all 4 cases asserted in `command_results.rs` `cancel_turn_response_is_strict` |
+| `protocol/clear-session.test.ts` | 2 | `adam-protocol/src/command_results.rs` | 0 | ported | hand-checked: consolidated in `command_results.rs` `maintenance_responses_accept_both_outcomes_and_require_a_session_id` |
+| `protocol/compact-session.test.ts` | 2 | `adam-protocol/src/command_results.rs` | 0 | ported | hand-checked: same shared `SessionMaintenanceResponse` test as clear-session |
+| `protocol/event-dedupe.test.ts` | 4 | `adam-protocol/src/event_dedupe.rs` | 3 | ported | hand-checked: the no-envelope case is folded into `admits_events_written_before_ids_existed_or_without_an_envelope` |
+| `protocol/event-id.test.ts` | 3 | `adam-protocol/src/event_id.rs` | 2 | ported | hand-checked: `prefixes_a_ulid` asserts `is_event_id` on a minted id |
 | `protocol/message.test.ts` | 31 | `adam-protocol/src/message.rs`, `adam-protocol/src/message_version.rs` | 12 | partial | missing: "strips repeated v24 zero offsets without adding stream markers"; "rejects a v25 append without its delta"; "creates turn.cancelled events"; "creates context.cleared events"; "creates result.completed events"; +14 more |
-| `protocol/traceparent.test.ts` | 9 | `adam-protocol/src/traceparent.rs` | 8 | partial | missing: "requires the transport trace identity" |
+| `protocol/traceparent.test.ts` | 9 | `adam-protocol/src/traceparent.rs` | 8 | ported | hand-checked: the transport-identity case is the last assertion of `ignores_unusable_state` |
 
 ### eve/public
 
@@ -854,7 +910,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/definitions/extension.test.ts` | 9 | `adam-definitions/src/extension.rs`, `adam-runtime/src/extension_config.rs` | 5 | partial | missing: "exposes the declared schema"; "rejects a config schema that validates asynchronously"; "has an empty config and undefined schema with no config declared"; "types the config reader from the schema" |
 | `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` | 0 | missing | source ported, tests not |
 | `public/definitions/state.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
-| `public/definitions/workspace-agent.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
+| `public/definitions/workspace-agent.test.ts` | 6 | `adam-definitions/src/subagent.rs` | 0 | missing | source ported, tests not |
 | `public/instrumentation/index.test.ts` | 5 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "compares instrumentation input to the compiler-stamped channel identity"; "returns false when the instrumentation channel kind does not match"; "accepts the DynamicResolveContext.channel shape (optional kind)"; "recognizes a separately evaluated copy of the authored channel"; "returns false for DynamicResolveContext.channel with undefined kind" |
 | `public/instrumentation/provider.test.ts` | 11 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "brands a provider-shaped declaration"; "preserves a provider trace policy"; "infers terminal handler events from union-typed discriminants"; "exposes durable input request and resolution events"; "exposes channel delivery lifecycle events"; +6 more |
 | `public/memory/file/backends/default.test.ts` | 12 | `adam-memory/src/file/backends/default.rs` | 2 | partial | missing: "caches the lazily selected backend for one provider"; "defers Vercel Blob selection until the first operation"; "uses Vercel Blob with a read-write token"; "prefers namespaced read-write credentials over generic Blob credentials"; "uses namespaced store identity with Vercel OIDC"; +5 more |
@@ -915,18 +971,18 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `runtime/connections/scoped-authorization.test.ts` | 6 | `adam-connections/src/scoped_authorization_tests.rs` | 5 | partial | missing: "uses localhost for a Vercel Connect callback at %s" |
 | `runtime/connections/validate-authorization.test.ts` | 29 | `adam-connections/src/authorization_context.rs`, `adam-connections/src/validate_authorization.rs` | 17 | partial | missing: "returns undefined for a getToken-only app-scoped definition"; "returns undefined for a getToken-only user-scoped definition"; "returns undefined for a getToken-only definition with credentialOwner"; "returns undefined for a getToken-only definition without principalType"; "returns undefined for a full three-method user-scoped definition"; +7 more |
 | `runtime/durable-compiled-artifacts-source.test.ts` | 4 | `adam-runtime/src/artifacts_source.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "preserves deployed artifact sources"; "persists a logical selector and resolves it from the admitted child generation"; "stores untagged development sources verbatim and resolves them without delivery context"; "rejects resolving a logical selector outside a generation-bound delivery" |
-| `runtime/hooks/registry.test.ts` | 2 | `adam-runtime/src/hook_registry.rs` | 0 | missing | source ported, tests not |
+| `runtime/hooks/registry.test.ts` | 2 | `adam-runtime/src/hook_registry.rs` | 2 | ported |  |
 | `runtime/input/types.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
 | `runtime/loaders/bundled-artifacts.test.ts` | 4 | `adam-runtime/src/runtime_session.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `runtime/local-dev-capability.test.ts` | 12 | `adam-runtime/src/local_dev_capability.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "publishes the authored app root and control origin, and restores them"; "is absent without both the dev environment and a local request"; "is scoped to a parent-verified loopback client"; "follows the request into nested authored execution contexts"; "survives durable workflow context serialization"; +7 more |
 | `runtime/prompt/compose.test.ts` | 4 | `adam-runtime/src/prompt.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "includes agent messaging instructions when subagents are available"; "instructs parents to rely on notifications instead of polling"; "describes steering as updating the existing task without cancellation"; "omits agent messaging instructions when subagents are unavailable" |
 | `runtime/resolve-connection.test.ts` | 1 | `adam-connections/src/dynamic_connections.rs` | 0 | partial | no case maps by name; cited adam files hold 10 tests of their own. missing: "preserves live MCP callbacks for request-time resolution" |
-| `runtime/resolve-dynamic-connection.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `runtime/resolve-dynamic-subagent.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `runtime/resolve-hook.test.ts` | 4 | `adam-runtime/src/resolve_hook.rs` | 0 | missing | source ported, tests not |
+| `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` | 0 | missing | source ported, tests not |
+| `runtime/resolve-dynamic-subagent.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` | 0 | missing | source ported, tests not |
+| `runtime/resolve-hook.test.ts` | 4 | `adam-runtime/src/resolve_hook.rs` | 3 | ported | this branch: 3/4; the non-function handler case is unrepresentable with typed handlers |
 | `runtime/resolve-tool.test.ts` | 2 | `adam-session/src/node_step.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "reattaches authored label callbacks"; "validates and reattaches the scoped key callback" |
-| `runtime/sandbox/keys.test.ts` | 11 | `adam-runtime/src/sandbox_keys.rs`, `adam-sandbox/src/template_build.rs` | 1 | partial | missing: "pins the vercel session key across deployments when only the OIDC token names the project"; "derives the same session key from the project id env var and the OIDC token claim"; "never scopes the session key by deployment id, even without a resolvable project id"; "keeps the session key stable across unrelated source and eve version changes"; "keeps unseeded bootstrap template and session keys stable across unrelated source changes"; +5 more |
-| `runtime/sandbox/registry.test.ts` | 2 | `adam-runtime/src/sandbox_registry.rs` | 0 | missing | source ported, tests not |
+| `runtime/sandbox/keys.test.ts` | 11 | `adam-runtime/src/sandbox_keys.rs` | 11 | ported |  |
+| `runtime/sandbox/registry.test.ts` | 2 | `adam-runtime/src/sandbox_registry.rs` | 2 | ported |  |
 | `runtime/skills/sandbox-access.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
 | `runtime/subagents/registry.test.ts` | 4 | `adam-runtime/src/lifecycles/dynamic_subagent_lifecycle.rs` | 1 | partial | missing: "registers a tool-disabled subagent without preparing a model tool"; "allows an authored wrapper to use a tool-disabled subagent name"; "rejects an authored tool that collides with a model-visible subagent" |
 | `runtime/task-input-response-route.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
@@ -967,7 +1023,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `services/dev-client/client-options.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
 | `services/dev-client/credential-gate.test.ts` | 6 | `adam-tui/src/remote_auth.rs` | 1 | partial | missing: "stays anonymous until an authoritative target is installed"; "rejects authority for a different origin without replacing current authority"; "permits an automation bypass only after origin verification"; "resolves the current token for every request"; "keeps a restored grant's failure when a retired request completes" |
 | `services/dev-client/request-headers.test.ts` | 13 | `adam-tui/src/remote_connection_types.rs` | 0 | partial | no case maps by name; cited adam files hold 5 tests of their own. missing: "returns a token whose owner and project match the verified target"; "forces a refresh for an explicitly selected project"; "reports a token minted for a different project"; "reports claims that do not match the Vercel OIDC schema"; "reports a token without a JWT payload"; +8 more |
-| `services/dev-client/runtime-artifacts.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
+| `services/dev-client/runtime-artifacts.test.ts` | 6 | `adam-client/src/dev_routes.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "returns the revision from a successful response"; "returns undefined on a non-2xx response"; "returns undefined when the fetch rejects"; "returns undefined on a malformed or empty body"; "posts to suspend and resume routes"; +1 more |
 | `services/dev-client/vercel-auth-error.test.ts` | 16 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 
 ### eve/setup
@@ -1084,19 +1140,19 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `shared/atomic-write-file.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `shared/atomic-write-file.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/chatgpt-model.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `shared/continuation-token.test.ts` | 2 | `adam-protocol/src/continuation_token.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "removes only the runtime channel namespace"; "preserves an unnamespaced token" |
+| `shared/continuation-token.test.ts` | 2 | `adam-protocol/src/continuation_token.rs` | 0 | ported | hand-checked: consolidated in `strips_the_first_namespace_segment_only` |
 | `shared/conversation-context.test.ts` | 13 | `adam-context/src/keys.rs`, `adam-protocol/src/conversation.rs` | 0 | missing | source ported, tests not |
 | `shared/empty-delivery.test.ts` | 3 | `adam-tasks/src/empty_delivery.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "recognizes a standalone sentinel with optional surrounding whitespace"; "preserves message content: %s"; "rejects absent, empty, and partial sentinels" |
 | `shared/errors.test.ts` | 14 | — | 0 | missing | no adam module cites this source |
-| `shared/eve-route-path.test.ts` | 5 | `adam-protocol/src/routes.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "maps an internal route onto a compact named-agent mount"; "appends an internal route to ordinary mounts unchanged"; "does not duplicate the protocol base"; "maps a compact named-agent route to its internal route"; "preserves ordinary and internal routes" |
+| `shared/eve-route-path.test.ts` | 5 | `adam-protocol/src/routes.rs` | 5 | ported |  |
 | `shared/extension-package-contract.test.ts` | 6 | `adam-definitions/src/extension.rs` | 0 | partial | no case maps by name; cited adam files hold 5 tests of their own. missing: "parses source and dist roots"; "accepts a dist-only published package"; "rejects missing or empty dist"; "rejects a present but invalid source"; "rejects invalid external dependency declarations"; +1 more |
 | `shared/forwarded-trace-policy.test.ts` | 6 | `adam-protocol/src/instrumentation.rs` | 1 | partial | missing: "distinguishes absence from malformed durable state"; "normalizes a valid assertion"; "rejects drop and malformed durable decisions"; "clears sampled flags for a malformed decision"; "handles the %s delivery audience" |
 | `shared/gateway-service-tier.test.ts` | 3 | `adam-setup/src/boxes/model_capabilities.rs` | 1 | partial | missing: "surfaces any other authored tier as custom"; "treats absent or malformed provider options as standard" |
 | `shared/git.test.ts` | 3 | `adam-self-modification/src/git.rs`, `adam-self-modification/src/identifiers.rs` | 2 | partial | missing: "uses a clean GitHub remote and brokers credentials only at the firewall" |
-| `shared/guards.test.ts` | 9 | `adam-protocol/src/json.rs` | 0 | missing | source ported, tests not |
+| `shared/guards.test.ts` | 9 | `adam-protocol/src/json.rs` | 7 | ported | this branch: JSON-applicable cases ported; isThenable / class-instance cases have no serde_json analogue |
 | `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` | 0 | missing | source ported, tests not |
-| `shared/instrumentation-decision.test.ts` | 2 | `adam-protocol/src/instrumentation.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "preserves absence and valid decisions"; "fails malformed durable state closed as drop" |
-| `shared/json.test.ts` | 17 | `adam-protocol/src/json.rs` | 0 | missing | source ported, tests not |
+| `shared/instrumentation-decision.test.ts` | 2 | `adam-protocol/src/instrumentation.rs` | 0 | ported | hand-checked: consolidated in `instrumentation.rs` `reads_decisions_and_fails_closed` |
+| `shared/json.test.ts` | 17 | `adam-protocol/src/json.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "compares nested JSON values independent of object key order"; "preserves JSON primitives"; "omits undefined object properties recursively"; "preserves null-prototype objects"; "preserves plain objects from another JavaScript realm"; +12 more |
 | `shared/map-concurrent.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/memory-state.test.ts` | 8 | `adam-context/src/memory_state.rs` | 7 | partial | missing: "canonicalizes private records independently" |
 | `shared/network-address.test.ts` | 8 | `adam-protocol/src/network_address.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "accepts the IPv4 loopback block, IPv6 loopback, and the localhost namespace"; "rejects wildcard binds, public hosts, and non-loopback IPs"; "accepts http(s) URLs on loopback hosts"; "rejects non-loopback hosts, non-http schemes, and junk"; "blocks non-public IPv4 and IPv6 address ranges"; +3 more |
@@ -1108,7 +1164,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `shared/skill-package.test.ts` | 7 | `adam-sandbox/src/workspace.rs` | 1 | partial | missing: "generates SKILL.md and sorts package files deterministically"; "rejects unsafe names and package-relative paths"; "writes generated and sibling files into the live skill package directory"; "removes only the resolved HOME package directory"; "removes /workspace/skills only when HOME is unavailable"; +1 more |
 | `shared/skill-paths.test.ts` | 8 | `adam-sandbox/src/workspace.rs` | 3 | partial | missing: "formats model-facing and fallback skill paths"; "expands a leading $HOME in model-supplied paths"; "does not treat lookalike variables or embedded $HOME as home paths"; "reads from /workspace/skills only when that root is selected"; "resolves model-facing seed paths before writing to the sandbox" |
 | `shared/ulid.test.ts` | 13 | `adam-protocol/src/event_id.rs`, `adam-protocol/src/ulid.rs` | 9 | partial | missing: "throws when Web Crypto is unavailable"; "stays monotonic when the clock moves backwards"; "isolates each generator's state from the others"; "accepts values this module mints" |
-| `shared/vercel-project.test.ts` | 6 | `adam-channel-auth/src/oidc.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "decodes owner and project claims"; "decodes missing or non-string claims as undefined fields"; "decodes values that are not JWTs to empty claims"; "prefers the VERCEL_PROJECT_ID env var"; "falls back to the OIDC token project claim"; +1 more |
+| `shared/vercel-project.test.ts` | 6 | `adam-runtime/src/vercel_project.rs` | 6 | ported |  |
 | `shared/vercel-services.integration.test.ts` | 12 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `shared/vercel-services.test.ts` | 9 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 
@@ -1293,7 +1349,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `tracing/otel-registration.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
 | `tracing/otel-registration.test.ts` | 12 | `adam-tracing/src/otel_registration.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "maps eve's option names onto the ones @vercel/otel accepts"; "omits the sampler entirely rather than passing undefined"; "filters the private registration span from authored processors"; "passes Vercel's automatic processor through"; "exports a unique span to every concrete destination"; +7 more |
 | `tracing/sampled-trace.test.ts` | 7 | `adam-tracing/src/sampled_trace.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "normalizes the explicit $decision.emit decision"; "maps false to the legacy drop behavior"; "maps true through the %s %s content ceiling"; "preserves unknown development content for a legacy true decision"; "fails closed when the policy throws"; +2 more |
-| `tracing/telemetry-budget.test.ts` | 5 | `adam-instrumentation/src/telemetry_budget.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "preserves a principal ID at the UTF-8 byte limit"; "omits malformed, empty, or oversized IDs"; "counts UTF-8 bytes without splitting characters"; "keeps surrogate pairs intact at every prefix and byte boundary"; "does not emit a surrogate split at the %i-byte prefix" |
+| `tracing/telemetry-budget.test.ts` | 5 | `adam-instrumentation/src/telemetry_budget.rs` | 5 | ported | this branch: 5/5 (it.each variants folded into loops) |
 | `tracing/vercel-runtime-span-exporter.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 
 ### eve/vue
