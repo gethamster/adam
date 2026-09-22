@@ -33,17 +33,11 @@ pub enum ExecutionOutcome {
 
 struct FlagWaker {
     woken: AtomicBool,
-    /// Signalled on every wake, so a body woken by something other than a journal event (a
-    /// non-durable future it awaits, e.g. a detached stream write) is re-polled promptly.
-    notify: tokio::sync::Notify,
 }
 
 impl ArcWake for FlagWaker {
     fn wake_by_ref(arc_self: &Arc<Self>) {
         arc_self.woken.store(true, Ordering::SeqCst);
-        // Only a waiting executor is signalled (no stored permit): wakes that land while the
-        // executor is busy are seen through `woken` at the top of its loop instead.
-        arc_self.notify.notify_waiters();
     }
 }
 
@@ -137,7 +131,6 @@ async fn execute_run_inner(
     };
     let flag = Arc::new(FlagWaker {
         woken: AtomicBool::new(true),
-        notify: tokio::sync::Notify::new(),
     });
     let body_waker = waker(Arc::clone(&flag));
     state.lock().body_waker = Some(body_waker.clone());
@@ -303,9 +296,6 @@ impl Executor {
             }
 
             let (has_steps, has_timers, next_timer, has_pending) = self.pending_summary();
-            if !has_pending && self.await_non_durable_wake().await {
-                continue;
-            }
             if !has_pending {
                 let error = WorkflowError::ReplayDivergence(
                     "Workflow body suspended without a pending durable operation.".into(),
@@ -319,11 +309,6 @@ impl Executor {
                 let park_after = self.engine.config().park_after;
                 let now = tokio::time::Instant::now();
                 let idle_since = *self.idle_since.get_or_insert(now);
-                // A body woken meanwhile (a non-durable future it awaits resolved) is re-polled
-                // first: parking now would drop that progress on the floor.
-                if self.flag.woken.load(Ordering::SeqCst) {
-                    continue;
-                }
                 if now.duration_since(idle_since) >= park_after {
                     let wake_at = if has_timers { next_timer } else { None };
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
@@ -379,9 +364,6 @@ impl Executor {
                     self.fire_due_timers().await?;
                     self.sync_events().await?;
                 }
-                () = self.flag.notify.notified() => {
-                    // The body was woken outside the journal; the loop re-polls it.
-                }
                 _ = lease_tick.tick() => {
                     let now = self.engine.clock().now();
                     if !store.renew_lease(self.run_id(), &self.lease.worker_id, now, lease_ms).await? {
@@ -404,23 +386,6 @@ impl Executor {
                 }
             }
         }
-    }
-
-    /// With no durable operation pending, a suspended body can only be waiting on a non-durable
-    /// future (a detached stream write, say). Waits for that future to wake the body, returning
-    /// `true` once it did, or `false` when it never does within
-    /// [`crate::EngineConfig::non_durable_wait_limit`].
-    async fn await_non_durable_wake(&mut self) -> bool {
-        let flag = Arc::clone(&self.flag);
-        let notified = flag.notify.notified();
-        tokio::pin!(notified);
-        // Registered before the flag check, so a wake between the two is not lost.
-        notified.as_mut().enable();
-        if flag.woken.load(Ordering::SeqCst) {
-            return true;
-        }
-        let limit = self.engine.config().non_durable_wait_limit;
-        tokio::time::timeout(limit, notified).await.is_ok()
     }
 
     /// Steps marked running whose task is gone.

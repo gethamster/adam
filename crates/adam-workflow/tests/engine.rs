@@ -828,68 +828,6 @@ async fn worker_executes_runs_and_wakes_parked_runs_on_resume() {
     }
 }
 
-/// A body that disposes a hook and then writes its stream (the session tier's terminal path:
-/// `inbox.dispose()` then `session.completed`) must not deadlock the executor. The executor
-/// materializes the dispose while the body's stream write is suspended mid-transaction; on the
-/// SQLite store both need the single writer permit, and the body is only re-polled by the very
-/// executor waiting on it, so the write must make progress without being polled.
-#[tokio::test]
-async fn a_stream_write_after_a_hook_dispose_does_not_deadlock_the_executor() {
-    for fixture in fixtures().await {
-        let registry = WorkflowRegistry::new();
-        let store = fixture.store.clone();
-        registry.register_fn(
-            workflow_id("adam", "dispose-then-write"),
-            move |ctx, _input| {
-                let store = store.clone();
-                Box::pin(async move {
-                    let hook = ctx.create_hook(HookOptions {
-                        token: Some("dispose-then-write".into()),
-                        ..Default::default()
-                    });
-                    let payload = hook.next().await?;
-                    hook.dispose();
-                    RunWritable::new(store, ctx.run_id(), None)
-                        .write("completed")
-                        .await?;
-                    Ok(payload)
-                })
-            },
-        );
-        let engine = engine(fixture.store.clone(), registry);
-        let worker = engine.spawn_worker();
-        let run = engine
-            .start(
-                &workflow_id("adam", "dispose-then-write"),
-                json!({}),
-                StartOptions::default(),
-            )
-            .await
-            .unwrap();
-        let mut resumed = false;
-        for _ in 0..200 {
-            if engine
-                .resume_hook("dispose-then-write", json!("go"))
-                .await
-                .is_ok()
-            {
-                resumed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(resumed, "{}", fixture.name);
-        let finished = run.wait_for_terminal(Duration::from_secs(20)).await;
-        assert_eq!(
-            finished.map(|run| run.status).ok(),
-            Some(RunStatus::Completed),
-            "{}",
-            fixture.name
-        );
-        worker.shutdown().await;
-    }
-}
-
 #[tokio::test]
 async fn worker_only_claims_runs_pinned_to_its_deployment() {
     for fixture in fixtures().await {
@@ -1180,14 +1118,7 @@ async fn unregistered_workflows_and_non_durable_waits_fail_loudly() {
                 Ok(json!(0))
             })
         });
-        let engine = Engine::new(
-            fixture.store.clone(),
-            registry,
-            EngineConfig {
-                non_durable_wait_limit: Duration::from_millis(200),
-                ..config()
-            },
-        );
+        let engine = engine(fixture.store.clone(), registry);
         let missing = engine
             .start(
                 &workflow_id("adam", "nope"),

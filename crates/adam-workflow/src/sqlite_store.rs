@@ -100,8 +100,7 @@ CREATE TABLE IF NOT EXISTS stream_chunks (
 );
 "#;
 
-/// The SQLite store. Clones share one pool, writer permit and notice channel.
-#[derive(Clone)]
+/// The SQLite store.
 pub struct SqliteStore {
     pool: SqlitePool,
     notices: broadcast::Sender<StoreNotice>,
@@ -124,26 +123,6 @@ pub struct SqliteStore {
     /// and its own deadlock detector aborts a genuine lock cycle instead of hanging, so it has no
     /// equivalent hazard.
     write_lock: Arc<Semaphore>,
-}
-
-/// Runs one write path on a task of its own.
-///
-/// A write holds the store's single writer permit (and a pooled connection) from `BEGIN
-/// IMMEDIATE` to commit. Workflow bodies call the store directly, and a body is only polled by
-/// its executor between the executor's own store calls: a transaction suspended inside an unpolled
-/// body would keep the permit while the executor waits on it, freezing every writer in the
-/// process. On its own task the transaction runs to commit whether or not its caller is polled.
-fn detached<T: Send + 'static>(
-    write: impl std::future::Future<Output = StoreResult<T>> + Send + 'static,
-) -> BoxFuture<'static, StoreResult<T>> {
-    Box::pin(async move {
-        match tokio::spawn(write).await {
-            Ok(result) => result,
-            Err(error) => Err(WorldError::Storage(format!(
-                "store write task failed: {error}"
-            ))),
-        }
-    })
 }
 
 fn storage(error: sqlx::Error) -> WorldError {
@@ -461,10 +440,8 @@ impl SqliteStore {
     }
 }
 
-/// The write paths, run by the [`WorldStore`] methods of the same name on a task of their own
-/// (see [`detached`]).
-impl SqliteStore {
-    fn create_event_attached<'a>(
+impl WorldStore for SqliteStore {
+    fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
         request: CreateEvent,
@@ -659,274 +636,6 @@ impl SqliteStore {
         })
     }
 
-    fn set_attributes_attached<'a>(
-        &'a self,
-        run_id: &'a str,
-        changes: Vec<AttributeChange>,
-        allow_reserved: bool,
-    ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
-        Box::pin(async move {
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            let mut run = Self::load_run(&mut *tx, run_id).await?;
-            let mut merged = run.attributes.clone();
-            apply_attribute_changes(&mut merged, &changes);
-            validate_attribute_changes(&changes, allow_reserved, merged.len())
-                .map_err(WorldError::InvalidRequest)?;
-            run.attributes = merged.clone();
-            run.updated_at = self.clock.now();
-            Self::write_run(&mut *tx, &run, None, false).await?;
-            tx.commit().await.map_err(storage)?;
-            Ok(merged)
-        })
-    }
-
-    fn stream_write_attached<'a>(
-        &'a self,
-        run_id: &'a str,
-        name: &'a str,
-        chunks: Vec<Bytes>,
-    ) -> BoxFuture<'a, StoreResult<u64>> {
-        Box::pin(async move {
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            if let Ok(run) = Self::load_run(&mut *tx, run_id).await
-                && run.expired_at.is_some()
-            {
-                return Err(WorldError::StreamExpired {
-                    run_id: run_id.to_string(),
-                    name: name.to_string(),
-                });
-            }
-            let row = sqlx::query(
-                "SELECT closed, chunk_count FROM streams WHERE run_id = ? AND name = ?",
-            )
-            .bind(run_id)
-            .bind(name)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(storage)?;
-            let (closed, count) = match row {
-                Some(row) => (
-                    row.try_get::<i64, _>("closed").map_err(storage)? != 0,
-                    row.try_get::<i64, _>("chunk_count").map_err(storage)? as u64,
-                ),
-                None => (false, 0),
-            };
-            if closed {
-                return Err(WorldError::EntityConflict(format!(
-                    "Stream \"{name}\" of run \"{run_id}\" is closed"
-                )));
-            }
-            let first = count;
-            let mut index = count;
-            for chunk in &chunks {
-                sqlx::query(
-                    "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
-                )
-                .bind(run_id)
-                .bind(name)
-                .bind(index as i64)
-                .bind(chunk.as_ref())
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-                index += 1;
-            }
-            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
-                .bind(run_id)
-                .bind(name)
-                .bind(index as i64)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            for i in first..index {
-                self.notify(StoreNotice::StreamChunk {
-                    run_id: run_id.to_string(),
-                    name: name.to_string(),
-                    index: i,
-                });
-            }
-            Ok(first)
-        })
-    }
-
-    fn claim_due_runs_attached<'a>(
-        &'a self,
-        worker_id: &'a str,
-        deployment_id: Option<&'a str>,
-        now: DateTime<Utc>,
-        lease_ms: i64,
-        limit: usize,
-    ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
-        Box::pin(async move {
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            let now_text = ts(now);
-            let rows = sqlx::query(
-                "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
-            )
-            .bind(&now_text)
-            .bind((limit * 4) as i64)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(storage)?;
-            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
-            let mut claimed = Vec::new();
-            for row in rows {
-                if claimed.len() >= limit {
-                    break;
-                }
-                let run_id: String = row.try_get("run_id").map_err(storage)?;
-                let run_deployment: String = row.try_get("deployment_id").map_err(storage)?;
-                if deployment_id.is_some_and(|id| run_deployment != id) {
-                    continue;
-                }
-                sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
-                    .bind(worker_id)
-                    .bind(ts(expires_at))
-                    .bind(&run_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage)?;
-                claimed.push(RunLease {
-                    run_id,
-                    worker_id: worker_id.to_string(),
-                    expires_at,
-                });
-            }
-            tx.commit().await.map_err(storage)?;
-            Ok(claimed)
-        })
-    }
-
-    fn claim_run_attached<'a>(
-        &'a self,
-        run_id: &'a str,
-        worker_id: &'a str,
-        now: DateTime<Utc>,
-        lease_ms: i64,
-    ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
-        Box::pin(async move {
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            let run = Self::load_run(&mut *tx, run_id).await?;
-            if run.is_terminal() || run.expired_at.is_some() {
-                return Ok(None);
-            }
-            let row =
-                sqlx::query("SELECT lease_worker, lease_expires_at FROM runs WHERE run_id = ?")
-                    .bind(run_id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(storage)?;
-            let owner: Option<String> = row.try_get("lease_worker").map_err(storage)?;
-            let expires: Option<DateTime<Utc>> =
-                parse_opt_ts(row.try_get("lease_expires_at").map_err(storage)?)?;
-            if owner.as_deref().is_some_and(|o| o != worker_id) && expires.is_some_and(|e| e > now)
-            {
-                return Ok(None);
-            }
-            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
-            sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
-                .bind(worker_id)
-                .bind(ts(expires_at))
-                .bind(run_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            Ok(Some(RunLease {
-                run_id: run_id.to_string(),
-                worker_id: worker_id.to_string(),
-                expires_at,
-            }))
-        })
-    }
-
-    fn release_lease_attached<'a>(
-        &'a self,
-        run_id: &'a str,
-        worker_id: &'a str,
-        wake_at: Option<DateTime<Utc>>,
-        seen_event_count: u64,
-    ) -> BoxFuture<'a, StoreResult<()>> {
-        Box::pin(async move {
-            let now = self.clock.now();
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            let Ok(run) = Self::load_run(&mut *tx, run_id).await else {
-                return Ok(());
-            };
-            // Events the worker never saw mean the run must run again right away.
-            let next_wake = if run.event_count > seen_event_count {
-                Some(now)
-            } else {
-                wake_at
-            };
-            sqlx::query("UPDATE runs SET lease_worker = NULL, lease_expires_at = NULL, wake_at = ?3 WHERE run_id = ?1 AND (lease_worker = ?2 OR lease_worker IS NULL)")
-                .bind(run_id)
-                .bind(worker_id)
-                .bind(opt_ts(next_wake))
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            if next_wake.is_some_and(|at| at <= now) {
-                self.notify(StoreNotice::RunDue {
-                    run_id: run_id.to_string(),
-                });
-            }
-            Ok(())
-        })
-    }
-
-    fn purge_run_attached<'a>(
-        &'a self,
-        run_id: &'a str,
-        now: DateTime<Utc>,
-    ) -> BoxFuture<'a, StoreResult<()>> {
-        Box::pin(async move {
-            let (mut tx, _write_permit) = self.write_transaction().await?;
-            sqlx::query(
-                "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
-            )
-            .bind(ts(now))
-            .bind(run_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage)?;
-            for table in [
-                "events",
-                "steps",
-                "waits",
-                "hooks",
-                "streams",
-                "stream_chunks",
-            ] {
-                sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
-                    .bind(run_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage)?;
-            }
-            tx.commit().await.map_err(storage)?;
-            Ok(())
-        })
-    }
-}
-
-impl WorldStore for SqliteStore {
-    fn create_event<'a>(
-        &'a self,
-        run_id: Option<&'a str>,
-        request: CreateEvent,
-        params: CreateEventParams,
-    ) -> BoxFuture<'a, StoreResult<EventResult>> {
-        let this = self.clone();
-        let run_id = run_id.map(str::to_owned);
-        detached(async move {
-            this.create_event_attached(run_id.as_deref(), request, params)
-                .await
-        })
-    }
-
     fn list_events<'a>(
         &'a self,
         run_id: &'a str,
@@ -1042,11 +751,18 @@ impl WorldStore for SqliteStore {
         changes: Vec<AttributeChange>,
         allow_reserved: bool,
     ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
-        let this = self.clone();
-        let run_id = run_id.to_owned();
-        detached(async move {
-            this.set_attributes_attached(&run_id, changes, allow_reserved)
-                .await
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            let mut run = Self::load_run(&mut *tx, run_id).await?;
+            let mut merged = run.attributes.clone();
+            apply_attribute_changes(&mut merged, &changes);
+            validate_attribute_changes(&changes, allow_reserved, merged.len())
+                .map_err(WorldError::InvalidRequest)?;
+            run.attributes = merged.clone();
+            run.updated_at = self.clock.now();
+            Self::write_run(&mut *tx, &run, None, false).await?;
+            tx.commit().await.map_err(storage)?;
+            Ok(merged)
         })
     }
 
@@ -1137,10 +853,68 @@ impl WorldStore for SqliteStore {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
-        let this = self.clone();
-        let run_id = run_id.to_owned();
-        let name = name.to_owned();
-        detached(async move { this.stream_write_attached(&run_id, &name, chunks).await })
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            if let Ok(run) = Self::load_run(&mut *tx, run_id).await
+                && run.expired_at.is_some()
+            {
+                return Err(WorldError::StreamExpired {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                });
+            }
+            let row = sqlx::query(
+                "SELECT closed, chunk_count FROM streams WHERE run_id = ? AND name = ?",
+            )
+            .bind(run_id)
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let (closed, count) = match row {
+                Some(row) => (
+                    row.try_get::<i64, _>("closed").map_err(storage)? != 0,
+                    row.try_get::<i64, _>("chunk_count").map_err(storage)? as u64,
+                ),
+                None => (false, 0),
+            };
+            if closed {
+                return Err(WorldError::EntityConflict(format!(
+                    "Stream \"{name}\" of run \"{run_id}\" is closed"
+                )));
+            }
+            let first = count;
+            let mut index = count;
+            for chunk in &chunks {
+                sqlx::query(
+                    "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
+                )
+                .bind(run_id)
+                .bind(name)
+                .bind(index as i64)
+                .bind(chunk.as_ref())
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+                index += 1;
+            }
+            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+                .bind(run_id)
+                .bind(name)
+                .bind(index as i64)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            for i in first..index {
+                self.notify(StoreNotice::StreamChunk {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                    index: i,
+                });
+            }
+            Ok(first)
+        })
     }
 
     fn stream_close<'a>(
@@ -1253,12 +1027,43 @@ impl WorldStore for SqliteStore {
         lease_ms: i64,
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
-        let this = self.clone();
-        let worker_id = worker_id.to_owned();
-        let deployment_id = deployment_id.map(str::to_owned);
-        detached(async move {
-            this.claim_due_runs_attached(&worker_id, deployment_id.as_deref(), now, lease_ms, limit)
-                .await
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            let now_text = ts(now);
+            let rows = sqlx::query(
+                "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
+            )
+            .bind(&now_text)
+            .bind((limit * 4) as i64)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage)?;
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            let mut claimed = Vec::new();
+            for row in rows {
+                if claimed.len() >= limit {
+                    break;
+                }
+                let run_id: String = row.try_get("run_id").map_err(storage)?;
+                let run_deployment: String = row.try_get("deployment_id").map_err(storage)?;
+                if deployment_id.is_some_and(|id| run_deployment != id) {
+                    continue;
+                }
+                sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
+                    .bind(worker_id)
+                    .bind(ts(expires_at))
+                    .bind(&run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                claimed.push(RunLease {
+                    run_id,
+                    worker_id: worker_id.to_string(),
+                    expires_at,
+                });
+            }
+            tx.commit().await.map_err(storage)?;
+            Ok(claimed)
         })
     }
 
@@ -1269,12 +1074,39 @@ impl WorldStore for SqliteStore {
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
-        let this = self.clone();
-        let run_id = run_id.to_owned();
-        let worker_id = worker_id.to_owned();
-        detached(async move {
-            this.claim_run_attached(&run_id, &worker_id, now, lease_ms)
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            let run = Self::load_run(&mut *tx, run_id).await?;
+            if run.is_terminal() || run.expired_at.is_some() {
+                return Ok(None);
+            }
+            let row =
+                sqlx::query("SELECT lease_worker, lease_expires_at FROM runs WHERE run_id = ?")
+                    .bind(run_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            let owner: Option<String> = row.try_get("lease_worker").map_err(storage)?;
+            let expires: Option<DateTime<Utc>> =
+                parse_opt_ts(row.try_get("lease_expires_at").map_err(storage)?)?;
+            if owner.as_deref().is_some_and(|o| o != worker_id) && expires.is_some_and(|e| e > now)
+            {
+                return Ok(None);
+            }
+            let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
+                .bind(worker_id)
+                .bind(ts(expires_at))
+                .bind(run_id)
+                .execute(&mut *tx)
                 .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            Ok(Some(RunLease {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                expires_at,
+            }))
         })
     }
 
@@ -1306,12 +1138,32 @@ impl WorldStore for SqliteStore {
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
-        let this = self.clone();
-        let run_id = run_id.to_owned();
-        let worker_id = worker_id.to_owned();
-        detached(async move {
-            this.release_lease_attached(&run_id, &worker_id, wake_at, seen_event_count)
+        Box::pin(async move {
+            let now = self.clock.now();
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            let Ok(run) = Self::load_run(&mut *tx, run_id).await else {
+                return Ok(());
+            };
+            // Events the worker never saw mean the run must run again right away.
+            let next_wake = if run.event_count > seen_event_count {
+                Some(now)
+            } else {
+                wake_at
+            };
+            sqlx::query("UPDATE runs SET lease_worker = NULL, lease_expires_at = NULL, wake_at = ?3 WHERE run_id = ?1 AND (lease_worker = ?2 OR lease_worker IS NULL)")
+                .bind(run_id)
+                .bind(worker_id)
+                .bind(opt_ts(next_wake))
+                .execute(&mut *tx)
                 .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            if next_wake.is_some_and(|at| at <= now) {
+                self.notify(StoreNotice::RunDue {
+                    run_id: run_id.to_string(),
+                });
+            }
+            Ok(())
         })
     }
 
@@ -1360,9 +1212,33 @@ impl WorldStore for SqliteStore {
         run_id: &'a str,
         now: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>> {
-        let this = self.clone();
-        let run_id = run_id.to_owned();
-        detached(async move { this.purge_run_attached(&run_id, now).await })
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            sqlx::query(
+                "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
+            )
+            .bind(ts(now))
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+            for table in [
+                "events",
+                "steps",
+                "waits",
+                "hooks",
+                "streams",
+                "stream_chunks",
+            ] {
+                sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
+                    .bind(run_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+            }
+            tx.commit().await.map_err(storage)?;
+            Ok(())
+        })
     }
 
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {

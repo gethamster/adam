@@ -34,9 +34,6 @@ pub struct EngineConfig {
     pub step_retry_delay: Duration,
     /// Maximum runs one worker executes concurrently.
     pub worker_concurrency: usize,
-    /// How long a body with no durable operation pending may stay suspended on a non-durable
-    /// future (a stream write) before the run fails as diverged.
-    pub non_durable_wait_limit: Duration,
 }
 
 impl Default for EngineConfig {
@@ -49,7 +46,6 @@ impl Default for EngineConfig {
             park_after: Duration::from_secs(30),
             step_retry_delay: Duration::from_millis(100),
             worker_concurrency: 64,
-            non_durable_wait_limit: Duration::from_secs(30),
         }
     }
 }
