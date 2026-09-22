@@ -4904,3 +4904,126 @@ async fn stages_non_inlinable_filepart_bytes_into_the_sandbox_and_hands_the_mode
         ])
     );
 }
+
+// --- streamed provider retries (`tool-loop-stream-retry.integration.test.ts`) -----------------
+
+fn retry_session() -> HarnessSession {
+    let mut session = test_session();
+    session.history = messages(json!([
+        user_message("Complete the long task."),
+        { "role": "assistant", "content": "Prior work is complete." },
+    ]));
+    session
+}
+
+fn overloaded_stream(partial: Option<&str>) -> Vec<ModelStreamPart> {
+    let mut parts = vec![ModelStreamPart::StreamStart {
+        warnings: Vec::new(),
+    }];
+    if let Some(partial) = partial {
+        parts.extend(text_parts(partial));
+    }
+    parts.push(ModelStreamPart::Error {
+        message: "Overloaded".into(),
+        error_type: Some("overloaded_error".into()),
+    });
+    parts
+}
+
+fn event_field(collector: &EventCollector, event_type: &str, field: &str) -> Vec<JsonValue> {
+    events_of(collector, event_type)
+        .into_iter()
+        .map(|event| event["data"][field].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn retries_an_overloaded_stream_and_preserves_prior_task_work() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(overloaded_stream(Some("Discard this partial response.")))
+        } else {
+            Ok(reply("Recovered answer.", FinishReason::Stop))
+        }
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Task,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(retry_session(), Some(user_input("Continue.")))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 2);
+    let StepNext::Done(done) = &result.next else {
+        panic!("expected done, got {:?}", result.next);
+    };
+    assert_eq!(done.output, json!("Recovered answer."));
+    assert_eq!(done.is_error, None);
+    let history = history_json(&result.session);
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "role": "assistant", "content": "Prior work is complete." }))
+    );
+    assert!(history.to_string().contains("Recovered answer."));
+    assert!(
+        !history
+            .to_string()
+            .contains("Discard this partial response.")
+    );
+    assert_eq!(
+        event_field(&collector, "message.appended", "messageDelta"),
+        vec![
+            json!("Discard this partial response."),
+            json!("Recovered answer.")
+        ]
+    );
+    assert_eq!(
+        event_field(&collector, "message.completed", "message"),
+        vec![json!("Recovered answer.")]
+    );
+    assert_eq!(events_of(&collector, "step.started").len(), 1);
+    assert_eq!(events_of(&collector, "step.completed").len(), 1);
+    for failed in ["step.failed", "turn.failed", "session.failed"] {
+        assert!(events_of(&collector, failed).is_empty(), "{failed}");
+    }
+}
+
+#[tokio::test]
+async fn fails_once_after_the_overloaded_retry_attempts_are_exhausted() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| Ok(overloaded_stream(None)));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Task,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(retry_session(), Some(user_input("Continue.")))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 3);
+    let StepNext::Done(done) = &result.next else {
+        panic!("expected done, got {:?}", result.next);
+    };
+    assert_eq!(done.is_error, Some(true));
+    assert_eq!(
+        done.output,
+        json!(
+            "The model provider is overloaded or timing out upstream of AI Gateway. This is transient — retry shortly, or switch models with `/model` in `eve dev`."
+        )
+    );
+    for failed in ["step.failed", "turn.failed", "session.failed"] {
+        assert_eq!(events_of(&collector, failed).len(), 1, "{failed}");
+    }
+}
