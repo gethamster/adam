@@ -223,9 +223,12 @@ impl HttpTransport for ReqwestTransport {
             .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
             .collect();
 
+        // Any failure while reading an opened body is a dropped connection: eve reconnects after
+        // a mid-stream `TypeError` whatever its message (`isStreamDisconnectError`), and hyper
+        // reports an abruptly closed chunked body as a body/decode error, not a connect error.
         let byte_stream = response
             .bytes_stream()
-            .map(|item| item.map_err(classify_reqwest_error));
+            .map(|item| item.map_err(|error| TransportError::Disconnected(error.to_string())));
         let body: ByteStream = if let Some(signal) = request.signal {
             Box::pin(abortable(byte_stream, signal))
         } else {
