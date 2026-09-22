@@ -9,9 +9,11 @@ use crate::channel::ChatSdkChannelState;
 
 /// `chatSdkInstrumentationMetadata(state)`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatSdkInstrumentationMetadata {
     pub adapter_name: Option<String>,
     pub channel_id: Option<String>,
+    #[serde(rename = "isDM")]
     pub is_dm: Option<bool>,
     pub thread_id: Option<String>,
 }
@@ -40,7 +42,7 @@ pub fn chat_sdk_audience(thread: Option<&SerializedThread>) -> ChannelAudience {
         Some(ChannelVisibility::Private) | Some(ChannelVisibility::External) => {
             ChannelAudience::Private
         }
-        None => ChannelAudience::Unknown,
+        Some(ChannelVisibility::Unknown) | None => ChannelAudience::Unknown,
     }
 }
 

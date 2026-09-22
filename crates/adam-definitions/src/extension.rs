@@ -381,3 +381,75 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `shared/extension-package-contract.test.ts`.
+
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn parse(value: Value) -> Option<Value> {
+        parse_extension_package_roots(&value).map(|roots| serde_json::to_value(roots).unwrap())
+    }
+
+    #[test]
+    fn parses_source_and_dist_roots() {
+        assert_eq!(
+            parse(json!({
+                "source": "extension",
+                "dist": "dist/extension",
+                "externalDependencies": ["sharp", "sharp", "@acme/runtime"],
+            })),
+            Some(json!({
+                "source": "extension",
+                "dist": "dist/extension",
+                "externalDependencies": ["sharp", "@acme/runtime"],
+            }))
+        );
+    }
+
+    #[test]
+    fn accepts_a_dist_only_published_package() {
+        assert_eq!(
+            parse(json!({ "dist": "dist/extension" })),
+            Some(json!({ "dist": "dist/extension" }))
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_empty_dist() {
+        assert_eq!(parse(json!({ "source": "extension" })), None);
+        assert_eq!(parse(json!({ "source": "extension", "dist": "" })), None);
+    }
+
+    #[test]
+    fn rejects_a_present_but_invalid_source() {
+        assert_eq!(
+            parse(json!({ "source": "", "dist": "dist/extension" })),
+            None
+        );
+        assert_eq!(
+            parse(json!({ "source": 7, "dist": "dist/extension" })),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_external_dependency_declarations() {
+        for external in [json!("sharp"), json!([""]), json!([7])] {
+            assert_eq!(
+                parse(json!({ "dist": "dist/extension", "externalDependencies": external })),
+                None
+            );
+        }
+    }
+
+    /// eve's `undefined` input is the absent-value case, which in adam is `Value::Null`.
+    #[test]
+    fn rejects_non_object_contracts() {
+        for contract in [json!("extension"), json!(["extension"]), Value::Null] {
+            assert_eq!(parse(contract), None);
+        }
+    }
+}

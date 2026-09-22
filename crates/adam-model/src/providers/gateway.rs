@@ -63,3 +63,63 @@ impl LanguageModel for GatewayModel {
         self.inner.stream(request)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `internal/gateway.test.ts`. eve's `resolveProviderHeaders` cases (the eve
+    //! user-agent for bare ids and gateway models, none for direct providers) are ported against
+    //! the harness's `build_gateway_attribution_headers` in `adam-harness`'s tool-loop tests.
+
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn point_at_the_gateway_origin() {
+        assert_eq!(
+            AI_GATEWAY_MODELS_URL,
+            "https://ai-gateway.vercel.sh/v1/models"
+        );
+        assert_eq!(
+            AI_GATEWAY_MODELS_CATALOG_URL,
+            "https://ai-gateway.vercel.sh/v1/models/catalog"
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_the_eve_product_token_as_the_user_agent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = "{\"data\":[]}";
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).to_ascii_lowercase()
+        });
+
+        crate::gateway_models::fetch_gateway_models_from(&url)
+            .await
+            .unwrap();
+        let request = server.join().unwrap();
+
+        let user_agent = request
+            .lines()
+            .find_map(|line| line.strip_prefix("user-agent: "))
+            .expect("a user-agent header");
+        assert!(user_agent.starts_with("eve/"), "{user_agent}");
+        assert!(user_agent.len() > "eve/".len());
+    }
+}
