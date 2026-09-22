@@ -118,3 +118,7 @@ async fn dispatch_raw_upgrade(
         namespace: None,
     })
 }
+
+#[cfg(test)]
+#[path = "websocket_upgrade_tests.rs"]
+mod websocket_upgrade_tests;

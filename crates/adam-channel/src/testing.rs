@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_protocol::{
-    CancelTurnResult, GetEventStreamOptions, SessionCommand, SessionCommandResult,
-    SessionSendCommandResult, StreamEvent,
+    CancelTurnResult, GetEventStreamOptions, ResetSessionResult, SessionCommand,
+    SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult, StreamEvent,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -38,6 +38,14 @@ pub struct RecordingRuntime {
     pub sends: Mutex<Vec<(String, JsonValue)>>,
     /// Continuation tokens of every cancel command.
     pub cancels: Mutex<Vec<String>>,
+    /// `(continuation token, serialized command)` for every continuation command of any kind.
+    pub commands: Mutex<Vec<(String, JsonValue)>>,
+    /// `(session id, serialized command)` for every fixed-session command.
+    pub session_commands: Mutex<Vec<(String, JsonValue)>>,
+    /// Addresses passed to `resolve_continuation`.
+    pub resolved: Mutex<Vec<String>>,
+    /// Session id every continuation resolves to (overrides `session_events`' default id).
+    pub resolve_to: Option<String>,
     /// Every `create_session` input (a send to an unowned address starts a run).
     pub created: Mutex<Vec<RunInput>>,
     /// When set, no session owns any address, so sends fall through to `create_session`.
@@ -82,6 +90,10 @@ impl Runtime for RecordingRuntime {
         continuation_token: &str,
         command: SessionCommand,
     ) -> Result<SessionCommandResult, BoxError> {
+        self.commands.lock().push((
+            continuation_token.to_string(),
+            serde_json::to_value(&command)?,
+        ));
         match command {
             SessionCommand::Send(send) => {
                 self.sends
@@ -105,22 +117,31 @@ impl Runtime for RecordingRuntime {
                     session_id: "session-1".to_string(),
                 }))
             }
-            _ => Err("the recording runtime only records sends and cancels".into()),
+            other => Ok(maintenance_result(&other, "session-1")),
         }
     }
 
     async fn dispatch_session(
         &self,
-        _session_id: &str,
-        _command: SessionCommand,
+        session_id: &str,
+        command: SessionCommand,
     ) -> Result<SessionCommandResult, BoxError> {
-        Err("the recording runtime does not dispatch fixed sessions".into())
+        self.session_commands
+            .lock()
+            .push((session_id.to_string(), serde_json::to_value(&command)?));
+        Ok(maintenance_result(&command, session_id))
     }
 
     async fn resolve_continuation(
         &self,
-        _continuation_token: &str,
+        continuation_token: &str,
     ) -> Result<Option<ResolvedContinuation>, BoxError> {
+        self.resolved.lock().push(continuation_token.to_string());
+        if let Some(session_id) = &self.resolve_to {
+            return Ok(Some(ResolvedContinuation {
+                session_id: session_id.clone(),
+            }));
+        }
         Ok(self.session_events.as_ref().map(|_| ResolvedContinuation {
             session_id: "session-1".to_string(),
         }))
@@ -140,6 +161,29 @@ impl Runtime for RecordingRuntime {
             .session_events
             .as_ref()
             .map_or(-1, |events| events.len() as i64 - 1))
+    }
+}
+
+/// An accepted answer for `command` against `session_id`.
+fn maintenance_result(command: &SessionCommand, session_id: &str) -> SessionCommandResult {
+    let session_id = session_id.to_string();
+    match command {
+        SessionCommand::Send(_) => SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+            session_id,
+            delivery_id: None,
+        }),
+        SessionCommand::Cancel(_) => {
+            SessionCommandResult::Cancel(CancelTurnResult::Accepted { session_id })
+        }
+        SessionCommand::Compact => {
+            SessionCommandResult::Compact(SessionMaintenanceResult::Accepted { session_id })
+        }
+        SessionCommand::Clear => {
+            SessionCommandResult::Clear(SessionMaintenanceResult::Accepted { session_id })
+        }
+        SessionCommand::Reset(_) => SessionCommandResult::Reset(ResetSessionResult::Reset {
+            previous_session_id: session_id,
+        }),
     }
 }
 
