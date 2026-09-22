@@ -527,6 +527,20 @@ impl SessionExecution {
                 continue;
             };
             turn.routed_to_children.lock().insert(sequence);
+            // eve's `routeDeliverToChildren` applies the task envelope (agent requests, task
+            // input requests, authorization events, terminal views) in the same pass: a
+            // background task's `agent-settled` must not wait for this turn's boundary.
+            let delivery = crate::session_workflow_tool_run::route_task_envelope(
+                cursor,
+                self.children.as_ref(),
+                delivery,
+            )
+            .await?;
+            if delivery.payloads.is_empty() {
+                queue.replace_delivery(sequence, None);
+                turn.admitted.lock().remove(&sequence);
+                continue;
+            }
             let routed = self
                 .children
                 .route_deliver_to_children(

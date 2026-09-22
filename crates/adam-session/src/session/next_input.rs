@@ -57,11 +57,22 @@ pub async fn next_turn_delivery(
     let mut fresh_sequence: Option<u64> = None;
     loop {
         for admission in queue.task_deliveries() {
+            // eve's `routeDeliverToChildren` applies the task envelope in the same pass.
+            let delivery = crate::session_workflow_tool_run::route_task_envelope(
+                cursor,
+                children,
+                admission.delivery.clone(),
+            )
+            .await?;
+            if delivery.payloads.is_empty() {
+                queue.replace_delivery(admission.sequence, None);
+                continue;
+            }
             let routed = children
                 .route_deliver_to_children(
                     cursor.serialized_context(),
                     cursor.session_state(),
-                    admission.delivery.clone(),
+                    delivery,
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;

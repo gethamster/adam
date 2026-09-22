@@ -24,7 +24,7 @@ async fn task_input_answer_accepted_complete_remote(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
     return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
+        "The `remote-loopback` dynamic subagent is omitted at session start (\"Dynamic subagent \"remote-loopback\" must return define_agent(...), define_remote_agent(...), or null. Dynamic remote auth and headers must be compiled by adam\"), so the root model's remote-loopback call never dispatches and the turn completes without a background task receipt. Needs dynamic remote-agent resolution with runtime auth/headers in adam-runtime.",
     ));
     let started = t.send_text("TASK-C8-REMOTE-HITL").await?;
     started
