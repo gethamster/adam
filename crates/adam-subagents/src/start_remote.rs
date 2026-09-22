@@ -169,3 +169,131 @@ fn remote_start_failure(
         session,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/start-remote.test.ts`.
+
+    use super::*;
+    use crate::http::testing::FakeRemoteHttp;
+    use adam_definitions::source_ref::ModuleSourceRef;
+    use adam_protocol::activity::{ActivityVersion1, ActivityWorkIdentityV1};
+    use adam_protocol::{ActivitySinkV1, JsonObject, SessionParent, SessionTurn};
+    use adam_runtime::subagent_registry::RuntimeRegisteredSubagent;
+    use adam_runtime::types::{ResolvedRuntimeDelegationNode, ResolvedRuntimeRemoteAgentNode};
+    use serde_json::json;
+
+    fn registry() -> RuntimeSubagentRegistry {
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry.subagents_by_node_id.insert(
+            "remoteAgents/research".into(),
+            RuntimeRegisteredSubagent {
+                definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                    name: "research".into(),
+                    node_id: "remoteAgents/research".into(),
+                    description: "Research remotely".into(),
+                    auth: None,
+                    forward_principal: false,
+                    headers: None,
+                    output_schema: None,
+                    path: "/eve/v1/session".into(),
+                    tool: None,
+                    url: "https://remote.example".into(),
+                    source: ModuleSourceRef::new("src", "agent/remote-agents/research"),
+                }),
+                prepared: None,
+            },
+        );
+        registry
+    }
+
+    #[tokio::test]
+    async fn derives_a_child_identity_when_no_task_owned_observer_is_supplied() {
+        let task_observer = ActivityObserverConfig {
+            sink: ActivitySinkV1 {
+                url: "https://parent.example/activity".into(),
+                version: ActivityVersion1,
+            },
+            work_identity: Some(ActivityWorkIdentityV1 {
+                call_id: None,
+                id: "work:task".into(),
+                kind: ActivityWorkKind::Task,
+                label: None,
+                name: Some("research-task".into()),
+                parent_id: Some("work:root".into()),
+                root_session_id: "root-session".into(),
+                root_turn_id: "root-turn".into(),
+                session_id: None,
+                turn_id: None,
+            }),
+        };
+        let mut message = JsonObject::new();
+        message.insert("message".into(), json!("Find it"));
+        let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
+            call_id: "call-remote".into(),
+            description: "Research remotely".into(),
+            input: message,
+            name: "remote_research".into(),
+            node_id: "remoteAgents/research".into(),
+            remote_agent_name: "research".into(),
+        };
+        let parent = SubagentParentContext {
+            conversation_id: Some("root-session".into()),
+            lineage: Some(SessionParent {
+                call_id: "call-remote".into(),
+                root_session_id: "root-session".into(),
+                session_id: "parent-session".into(),
+                turn: SessionTurn {
+                    id: "parent-turn".into(),
+                    sequence: 0,
+                },
+            }),
+            continuation_token: Some("parent-token".into()),
+            trace_context: None,
+            origin_audience: Some(adam_protocol::ChannelAudience::Unknown),
+        };
+        let session = HarnessSession {
+            session_id: "parent-session".into(),
+            ..Default::default()
+        };
+        let registry = registry();
+        let http = FakeRemoteHttp::constant(
+            200,
+            json!({"ok": true, "sessionId": "remote-session", "status": "accepted"}).to_string(),
+        );
+
+        let outcome = start_remote_subagent(StartRemoteSubagent {
+            action: &action,
+            auth: None,
+            registry: &registry,
+            callback_base_url: Some("https://parent.example"),
+            current_session: session.clone(),
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            initiator_auth: None,
+            parent: &parent,
+            activity_observer: Some(&task_observer),
+            task_activity_observer: None,
+            session: &session,
+            task_id: Some("task-1".into()),
+            http: &http,
+        })
+        .await;
+        assert!(
+            matches!(outcome, DispatchOutcome::Called { .. }),
+            "{outcome:?}"
+        );
+
+        let body = http.last_body().expect("create request body");
+        let observer = &body["activityObserver"];
+        assert_eq!(observer["sink"], json!(task_observer.sink));
+        let work = &observer["workIdentity"];
+        assert_eq!(work["callId"], json!("call-remote"));
+        assert_eq!(work["kind"], json!("remote-agent"));
+        assert_eq!(work["name"], json!("research"));
+        assert_eq!(work["parentId"], json!("work:task"));
+        assert_eq!(work["rootSessionId"], json!("root-session"));
+        assert_eq!(work["rootTurnId"], json!("root-turn"));
+        assert_eq!(body["callback"]["taskId"], json!("task-1"));
+    }
+}

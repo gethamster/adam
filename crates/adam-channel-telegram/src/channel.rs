@@ -124,19 +124,41 @@ impl From<TelegramMessageBody> for TelegramMessageInput {
 /// `conversation_id` resumes an existing thread; `initial_message` posts a seed message and
 /// starts a new thread from it. The two are mutually exclusive: supplying both errors.
 ///
-/// Ids are represented as `String` throughout (matching `TelegramChat.id: string`, which eve's
-/// own inbound parsing normalizes every chat/message id to internally) rather than porting the
-/// `number | string` union eve's low-level API additionally accepts from external callers.
+/// Ids are stored as `String` (matching `TelegramChat.id: string`); like eve's `readChatId`, the
+/// target accepts either a JSON number or a string for `chatId` / `conversationId`, and a missing
+/// `chatId` surfaces as the channel's own "requires target.chatId" error.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelegramReceiveTarget {
+    #[serde(default, deserialize_with = "deserialize_chat_id")]
     pub chat_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_chat_id")]
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub initial_message: Option<TelegramReceiveInitialMessage>,
     #[serde(default)]
     pub message_thread_id: Option<i64>,
+}
+
+/// eve `readChatId`: a finite number or non-empty string id, normalized to a string.
+fn read_chat_id(value: &JsonValue) -> Option<String> {
+    match value {
+        JsonValue::Number(number) => Some(number.to_string()),
+        JsonValue::String(text) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn deserialize_chat_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = <JsonValue as serde::Deserialize>::deserialize(de)?;
+    Ok(read_chat_id(&value).unwrap_or_default())
+}
+
+fn deserialize_optional_chat_id<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<String>, D::Error> {
+    let value = <JsonValue as serde::Deserialize>::deserialize(de)?;
+    Ok(read_chat_id(&value))
 }
 
 /// `string | TelegramMessageBody` initial-message input for [`TelegramReceiveTarget`].
@@ -677,12 +699,15 @@ async fn receive_telegram(
 
     if let Some(initial_message) = &target.initial_message {
         let shared_state = to_shared_state(&receive_state);
-        let handle = build_telegram_handle(runtime, shared_state, None);
+        let handle = build_telegram_handle(runtime, shared_state.clone(), None);
         let message: TelegramMessageInput = match initial_message {
             TelegramReceiveInitialMessage::Text(text) => TelegramMessageInput::Text(text.clone()),
             TelegramReceiveInitialMessage::Body(body) => TelegramMessageInput::Body(body.clone()),
         };
         handle.send_message(message).await?;
+        // eve's handle mutates `receiveState` in place: the posted message hydrates `chatType`
+        // and anchors group sessions under its message id before the token is derived.
+        receive_state = read_state(&shared_state);
     }
 
     let token = telegram_continuation_token_from_state(&receive_state);

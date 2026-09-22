@@ -144,16 +144,26 @@ impl ClientSession {
         &self,
         signal: Option<CancelSignal>,
     ) -> Result<SessionSnapshot, OpenStreamError> {
+        // eve's `signal.throwIfAborted()` before and after the read: the follower itself ends
+        // quietly on abort, so an aborted snapshot must not pass for a complete one.
+        let aborted =
+            |signal: &Option<CancelSignal>| signal.as_ref().is_some_and(CancelSignal::is_cancelled);
+        if aborted(&signal) {
+            return Err(OpenStreamError::Aborted);
+        }
         let mut events = Vec::new();
         let stream = self.read_stream(ReadStreamParams {
             start_index: 0,
             follow: Some(false),
-            signal,
+            signal: signal.clone(),
             ..Default::default()
         });
         futures::pin_mut!(stream);
         while let Some(event) = stream.next().await {
             events.push(event?);
+        }
+        if aborted(&signal) {
+            return Err(OpenStreamError::Aborted);
         }
         let count = events.len() as i64;
         Ok(SessionSnapshot {
@@ -513,9 +523,27 @@ async fn post_session_send(
                     return Err(SessionError::Client(error));
                 }
                 let wait_ms = delay_ms.min(deadline - now).max(1);
-                context.sleeper.sleep(Duration::from_millis(wait_ms)).await;
+                // eve's `sleep(ms, signal)`: aborting the send ends the backoff at once.
+                let sleep = context.sleeper.sleep(Duration::from_millis(wait_ms));
+                match &input.options().signal {
+                    Some(signal) => {
+                        futures::pin_mut!(sleep);
+                        let cancelled = signal.cancelled();
+                        futures::pin_mut!(cancelled);
+                        futures::future::select(sleep, cancelled).await;
+                    }
+                    None => sleep.await,
+                }
             }
             Err(other) => return Err(other),
+        }
+        if input
+            .options()
+            .signal
+            .as_ref()
+            .is_some_and(CancelSignal::is_cancelled)
+        {
+            return Err(crate::transport::TransportError::Aborted.into());
         }
         delay_ms = (delay_ms * 2).min(MAX_DELAY_MS);
     }

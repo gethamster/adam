@@ -149,3 +149,7 @@ mod tests {
         assert!(projection.metadata.get("audience").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "instrumentation_tests.rs"]
+mod eve_instrumentation_tests;

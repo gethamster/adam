@@ -701,6 +701,20 @@ mod eve_ports {
         assert_info_rejected(client.info(None).await);
     }
 
+    /// eve's `agentModel` declares `endpoint: modelEndpoint.optional()`: absent is valid (the
+    /// shape adam-host sends until it resolves endpoint status) while `null` is not (below).
+    #[tokio::test]
+    async fn accepts_a_model_without_an_endpoint_from_the_agent_info_route() {
+        let mut payload = valid_fixture();
+        payload["agent"]["model"]
+            .as_object_mut()
+            .unwrap()
+            .remove("endpoint");
+        assert!(payload["agent"]["model"].get("endpoint").is_none());
+        let info = info_of(payload).await.expect("absent endpoint is valid");
+        assert!(info.agent.model.endpoint.is_none());
+    }
+
     #[tokio::test]
     async fn rejects_an_invalid_model_endpoint_from_the_agent_info_route() {
         for endpoint in [

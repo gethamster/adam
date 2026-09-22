@@ -25,7 +25,7 @@ use crate::tools::start::SubagentStartTarget;
 
 /// Error codes the dispatch-action failure helpers mint (`execution/dispatch-action-failures.ts`).
 pub const SUBAGENT_UNAVAILABLE: &str = "SUBAGENT_UNAVAILABLE";
-pub const AGENT_ROOT_ONLY: &str = "AGENT_ROOT_ONLY";
+pub const RECURSIVE_AGENT_ROOT_ONLY: &str = "RECURSIVE_AGENT_ROOT_ONLY";
 
 /// One planned owner agent dispatch.
 #[derive(Clone, Debug, PartialEq)]
@@ -258,7 +258,7 @@ pub fn create_unavailable_dynamic_subagent_result(
     create_agent_error_result(
         action,
         SUBAGENT_UNAVAILABLE,
-        &format!("Agent \"{subagent_name}\" is no longer available."),
+        &format!("Subagent \"{subagent_name}\" is not available in the current session context."),
     )
 }
 
@@ -268,8 +268,8 @@ pub fn create_recursive_agent_root_only_result(
 ) -> SubagentDispatchFailure {
     create_agent_error_result(
         action,
-        AGENT_ROOT_ONLY,
-        "The agent tool is only available in the root session.",
+        RECURSIVE_AGENT_ROOT_ONLY,
+        "The built-in \"agent\" tool is only available to the root session.",
     )
 }
 
@@ -432,4 +432,131 @@ pub fn known_agent_ids(state: Option<&SessionStateMap>) -> Vec<String> {
         .into_iter()
         .map(|handle| handle.identity().id.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `execution/tools/subagent/invoke-preparation.test.ts`.
+
+    use super::*;
+    use crate::test_support::bundle_with;
+    use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
+    use adam_runtime::types::ResolvedRuntimeSubagentNode;
+    use serde_json::json;
+
+    fn local_action() -> RuntimeAgentDispatchRequest {
+        let mut input = JsonObject::new();
+        input.insert("message".into(), json!("Find it"));
+        RuntimeAgentDispatchRequest::SubagentCall {
+            call_id: "call-1".into(),
+            description: "Research".into(),
+            input,
+            name: "research".into(),
+            node_id: "subagents/research".into(),
+            subagent_name: "research".into(),
+        }
+    }
+
+    fn session(root_session_id: Option<&str>) -> HarnessSession {
+        HarnessSession {
+            continuation_token: "parent-token".into(),
+            root_session_id: root_session_id.map(str::to_string),
+            session_id: "parent".into(),
+            ..Default::default()
+        }
+    }
+
+    fn reject_code(plan: &OwnerAgentDispatchPlanEntry) -> Option<&str> {
+        match plan {
+            OwnerAgentDispatchPlanEntry::Reject { result } => {
+                result.output.get("code").and_then(JsonValue::as_str)
+            }
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_recursive_self_agent_starts_outside_the_root_session() {
+        let bundle = bundle_with(None, None, RuntimeSubagentRegistry::default()).await;
+        let action = RuntimeAgentDispatchRequest::SubagentCall {
+            call_id: "call-1".into(),
+            description: "Research".into(),
+            input: JsonObject::new(),
+            name: "agent".into(),
+            node_id: ROOT_RUNTIME_AGENT_NODE_ID.into(),
+            subagent_name: "agent".into(),
+        };
+        let plan = plan_agent_dispatch(
+            &action,
+            &bundle,
+            &ContextContainer::new(),
+            None,
+            &session(Some("root")),
+        );
+        assert_eq!(
+            reject_code(&plan),
+            Some("RECURSIVE_AGENT_ROOT_ONLY"),
+            "{plan:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_dynamic_target_omitted_from_the_current_selection() {
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry
+            .dynamic_node_ids
+            .insert("subagents/research".into());
+        let bundle = bundle_with(None, None, registry).await;
+        let plan = plan_agent_dispatch(
+            &local_action(),
+            &bundle,
+            &ContextContainer::new(),
+            None,
+            &session(None),
+        );
+        assert_eq!(reject_code(&plan), Some("SUBAGENT_UNAVAILABLE"), "{plan:?}");
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_a_fresh_start_for_an_unknown_agent_id() {
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry.subagents_by_node_id.insert(
+            "subagents/research".into(),
+            RuntimeRegisteredSubagent {
+                definition: ResolvedRuntimeDelegationNode::Subagent(ResolvedRuntimeSubagentNode {
+                    name: "research".into(),
+                    node_id: "subagents/research".into(),
+                    description: Some("Research".into()),
+                    dynamic: None,
+                    tool: None,
+                    source: adam_definitions::source_ref::ModuleSourceRef::new(
+                        "src",
+                        "agent/subagents/research",
+                    ),
+                }),
+                prepared: None,
+            },
+        );
+        let bundle = bundle_with(None, None, registry).await;
+        let mut action = local_action();
+        if let RuntimeAgentDispatchRequest::SubagentCall { input, .. } = &mut action {
+            input.insert("agentId".into(), json!("unknown"));
+        }
+        let plan = plan_agent_dispatch(
+            &action,
+            &bundle,
+            &ContextContainer::new(),
+            Some(&[]),
+            &session(None),
+        );
+        match plan {
+            OwnerAgentDispatchPlanEntry::Start {
+                target:
+                    SubagentStartTarget::Local {
+                        action: planned, ..
+                    },
+            } => assert_eq!(planned, action),
+            other => panic!("expected a fresh local start, got {other:?}"),
+        }
+    }
 }

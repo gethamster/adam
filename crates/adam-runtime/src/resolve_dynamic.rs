@@ -320,3 +320,7 @@ pub fn normalize_resolved_dynamic_subagent_definition(
         source,
     })
 }
+
+#[cfg(test)]
+#[path = "resolve_dynamic_tests.rs"]
+mod tests;

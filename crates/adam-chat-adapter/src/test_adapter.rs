@@ -41,6 +41,7 @@ struct TestAdapterState {
     posted: Vec<PostedMessage>,
     edited: Vec<EditedMessage>,
     typing_statuses: Vec<Option<String>>,
+    marked_read: Vec<(String, String)>,
     posted_count: u64,
 }
 
@@ -100,6 +101,11 @@ impl TestAdapter {
 
     pub fn edited(&self) -> Vec<EditedMessage> {
         self.state.lock().edited.clone()
+    }
+
+    /// Every `mark_read(thread_id, message_id)` call.
+    pub fn marked_read(&self) -> Vec<(String, String)> {
+        self.state.lock().marked_read.clone()
     }
 
     pub fn typing_statuses(&self) -> Vec<Option<String>> {
@@ -306,7 +312,11 @@ impl ChatAdapter for TestAdapter {
         Ok(())
     }
 
-    async fn mark_read(&self, _thread_id: &str, _message_id: &str) -> ChatResult<()> {
+    async fn mark_read(&self, thread_id: &str, message_id: &str) -> ChatResult<()> {
+        self.state
+            .lock()
+            .marked_read
+            .push((thread_id.to_string(), message_id.to_string()));
         Ok(())
     }
 }

@@ -94,10 +94,13 @@ pub fn try_get_pending_input_batches(
     state: Option<&SessionStateMap>,
 ) -> HarnessResult<Vec<PendingInputBatch>> {
     let batches: Vec<PendingInputBatch> = match state_entry(state, PENDING_INPUT_BATCHES_KEY) {
-        Some(JsonValue::Array(entries)) => entries
-            .iter()
-            .filter_map(coerce_pending_input_batch)
-            .collect(),
+        Some(JsonValue::Array(entries)) => {
+            entries.iter().try_for_each(assert_known_request_kinds)?;
+            entries
+                .iter()
+                .filter_map(coerce_pending_input_batch)
+                .collect()
+        }
         _ => state_entry(state, LEGACY_PENDING_INPUT_BATCH_KEY)
             .and_then(coerce_pending_input_batch)
             .into_iter()
@@ -105,6 +108,23 @@ pub fn try_get_pending_input_batches(
     };
     assert_unique_request_ids(&batches)?;
     Ok(batches)
+}
+
+/// eve's resolver throws on a request kind it cannot route rather than treating the request as a
+/// question; a typed decode would otherwise drop the whole batch silently.
+fn assert_known_request_kinds(batch: &JsonValue) -> HarnessResult<()> {
+    let requests = batch.get("requests").and_then(JsonValue::as_array);
+    for request in requests.into_iter().flatten() {
+        if let Some(kind) = request.get("kind").and_then(JsonValue::as_str)
+            && serde_json::from_value::<adam_protocol::InputRequestKind>(JsonValue::from(kind))
+                .is_err()
+        {
+            return Err(HarnessError::type_error(format!(
+                "Unhandled pending input request kind: {kind}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn assert_unique_request_ids(batches: &[PendingInputBatch]) -> HarnessResult<()> {
@@ -465,5 +485,25 @@ mod tests {
             .expect_err("duplicate ids are refused");
 
         assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
+    }
+
+    #[test]
+    fn rejects_an_unknown_request_kind_instead_of_routing_it_as_a_question() {
+        let mut request = serde_json::to_value(question("unknown-kind", "call-unknown")).unwrap();
+        request["kind"] = json!("future-input-kind");
+        let mut state = SessionStateMap::new();
+        state.insert(
+            PENDING_INPUT_BATCHES_KEY.into(),
+            json!([{ "requests": [request], "responseMessages": [] }]),
+        );
+        let persisted = session(Some(state));
+
+        let error = resolve_pending_input(false, None, None, &persisted, None)
+            .expect_err("an unknown kind is refused");
+
+        assert_eq!(
+            error.to_string(),
+            "Unhandled pending input request kind: future-input-kind"
+        );
     }
 }
