@@ -38,8 +38,9 @@ adam::agent! {
             Ok::<_, anyhow::Error>(e2e_config::e2e_model_selection(MODEL_NAME))
         },
     }),
-    // A mock instance is not in the gateway catalog, so its context window is authored.
-    model_context_window_tokens: 200_000,
+    // A mock instance is not in the gateway catalog; `e2e_model_selection` returns its context
+    // window from the resolver selection (a dynamic model rejects a sibling
+    // `model_context_window_tokens`, as eve's normalizer does).
     reasoning: "high",
     limits: { session_timeout_ms: 3_600_000 },
 }
