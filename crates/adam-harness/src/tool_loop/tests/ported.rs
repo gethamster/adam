@@ -2243,3 +2243,336 @@ async fn sets_the_eve_user_agent_for_explicit_gateway_model_objects() {
         "{user_agent}"
     );
 }
+
+// --- appendMissingToolResultMessages ----------------------------------------------------------
+
+fn messages(value: JsonValue) -> Vec<ModelMessage> {
+    serde_json::from_value(value).unwrap()
+}
+
+fn tool_parts(value: JsonValue) -> Vec<ToolContentPart> {
+    serde_json::from_value(value).unwrap()
+}
+
+fn search_result() -> JsonValue {
+    json!({
+        "type": "tool-result",
+        "toolCallId": "toolu_1",
+        "toolName": "web_search",
+        "output": { "type": "json", "value": { "winner": "OKC" } },
+    })
+}
+
+#[test]
+fn skips_synthesized_results_for_provider_executed_calls_already_answered_inline() {
+    let mut inline_result = search_result();
+    inline_result["providerExecuted"] = json!(true);
+    let assistant = json!({
+        "role": "assistant",
+        "content": [
+            {
+                "type": "tool-call",
+                "toolCallId": "toolu_1",
+                "toolName": "web_search",
+                "input": { "query": "2025 NBA Finals" },
+                "providerExecuted": true,
+            },
+            inline_result,
+        ],
+    });
+    let result = append_missing_tool_result_messages(
+        &tool_parts(json!([{
+            "type": "tool-result",
+            "toolCallId": "toolu_1",
+            "toolName": "web_search",
+            "output": { "type": "error-text", "value": "Failed to parse tool-call arguments" },
+        }])),
+        &messages(json!([assistant.clone()])),
+    );
+    assert_eq!(result, messages(json!([assistant])));
+}
+
+#[test]
+fn still_backfills_calls_with_no_result_anywhere() {
+    let assistant = json!({
+        "role": "assistant",
+        "content": [{ "type": "tool-call", "toolCallId": "toolu_2", "toolName": "web_search", "input": {} }],
+    });
+    let backfill = json!({
+        "type": "tool-result",
+        "toolCallId": "toolu_2",
+        "toolName": "web_search",
+        "output": { "type": "error-text", "value": "invalid input" },
+    });
+    let result = append_missing_tool_result_messages(
+        &tool_parts(json!([backfill.clone()])),
+        &messages(json!([assistant.clone()])),
+    );
+    assert_eq!(
+        result,
+        messages(json!([assistant, { "role": "tool", "content": [backfill] }]))
+    );
+}
+
+#[test]
+fn dedupes_against_results_already_in_tool_messages() {
+    let tool_message = json!({ "role": "tool", "content": [search_result()] });
+    let result = append_missing_tool_result_messages(
+        &tool_parts(json!([search_result()])),
+        &messages(json!([tool_message.clone()])),
+    );
+    assert_eq!(result, messages(json!([tool_message])));
+}
+
+// --- boundary event failures ------------------------------------------------------------------
+
+type EmitHook = dyn Fn(&StreamEventBody) -> HarnessResult<()> + Send + Sync;
+
+/// An emit function that records every event, then lets `hook` reject it.
+fn hooked_emit(
+    collector: &StdArc<EventCollector>,
+    hook: impl Fn(&StreamEventBody) -> HarnessResult<()> + Send + Sync + 'static,
+) -> HandleEventFn {
+    let collector = StdArc::clone(collector);
+    let hook: StdArc<EmitHook> = StdArc::new(hook);
+    Arc::new(move |event, _messages| {
+        let collector = StdArc::clone(&collector);
+        let hook = StdArc::clone(&hook);
+        Box::pin(async move {
+            let verdict = hook(&event);
+            collector.events.lock().push(event);
+            verdict
+        })
+    })
+}
+
+fn boundary_denied(message: &str) -> HarnessError {
+    HarnessError::boundary_hook(HarnessError::message(message))
+}
+
+fn events_of(collector: &EventCollector, event_type: &str) -> Vec<JsonValue> {
+    collector
+        .events
+        .lock()
+        .iter()
+        .filter(|event| event.event_type() == event_type)
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect()
+}
+
+async fn parks_a_failed_boundary_and_accepts_the_next_turn(boundary: &'static str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let collector = EventCollector::new();
+    let denied = StdArc::new(AtomicBool::new(true));
+    let model = ScriptedModel::new(|_, _| Ok(reply("recovered", FinishReason::Stop)));
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    let gate = StdArc::clone(&denied);
+    config.handle_event = Some(hooked_emit(&collector, move |event| {
+        if gate.load(Ordering::SeqCst) && event.event_type() == boundary {
+            return Err(boundary_denied("admission denied"));
+        }
+        Ok(())
+    }));
+    let harness = ToolLoopHarness::new(config);
+    let mut session = test_session();
+    session.output_schema = Some(object(json!({ "type": "object" })));
+
+    let result = harness
+        .run_step(session, Some(user_input("Denied request")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(
+        result.settled_turn,
+        Some(SettledTurn {
+            output: json!("admission denied"),
+            is_error: Some(true),
+            usage: None,
+        })
+    );
+    assert_eq!(result.session.output_schema, None);
+    assert_eq!(model.calls(), 0);
+    let failed = events_of(&collector, "turn.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["data"]["turnId"], json!("turn_0"));
+    assert_eq!(failed[0]["data"]["sequence"], json!(0));
+    assert_eq!(failed[0]["data"]["code"], json!("EVENT_HANDLER_FAILED"));
+    let types = collector.types();
+    assert!(types.contains(&"session.waiting"), "{types:?}");
+    assert!(!types.contains(&"session.failed"), "{types:?}");
+    assert_eq!(
+        get_harness_emission_state(result.session.state.as_ref()),
+        HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 1,
+            step_index: 0,
+            turn_id: String::new(),
+        }
+    );
+
+    denied.store(false, Ordering::SeqCst);
+    let restored: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
+    let recovered = harness
+        .run_step(restored, Some(user_input("Try again")))
+        .await
+        .unwrap();
+    assert!(recovered.next.is_park(), "{:?}", recovered.next);
+    let completed = events_of(&collector, "turn.completed");
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["data"]["turnId"], json!("turn_1"));
+    assert_eq!(completed[0]["data"]["sequence"], json!(1));
+    assert_eq!(events_of(&collector, "session.started").len(), 1);
+}
+
+#[tokio::test]
+async fn parks_a_failed_turn_started_and_accepts_the_next_turn() {
+    parks_a_failed_boundary_and_accepts_the_next_turn("turn.started").await;
+}
+
+#[tokio::test]
+async fn parks_a_failed_step_started_and_accepts_the_next_turn() {
+    parks_a_failed_boundary_and_accepts_the_next_turn("step.started").await;
+}
+
+#[tokio::test]
+async fn fails_the_current_later_step_without_invoking_another_model() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.handle_event = Some(hooked_emit(&collector, |event| {
+        if event.event_type() == "step.started" {
+            return Err(boundary_denied("step budget exhausted"));
+        }
+        Ok(())
+    }));
+    let session = set_harness_emission_state(
+        &test_session(),
+        &HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 2,
+            step_index: 3,
+            turn_id: "turn_2".into(),
+        },
+    );
+
+    let result = ToolLoopHarness::new(config)
+        .run_step(session, None)
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    let second = serde_json::to_value(&collector.events.lock()[1]).unwrap();
+    assert_eq!(second["type"], json!("step.failed"));
+    assert_eq!(second["data"]["stepIndex"], json!(3));
+    assert_eq!(second["data"]["turnId"], json!("turn_2"));
+    assert_eq!(model.calls(), 0);
+}
+
+#[tokio::test]
+async fn lets_a_failed_failure_handler_escalate() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.handle_event = Some(hooked_emit(&collector, |event| match event.event_type() {
+        "turn.started" => Err(boundary_denied("admission denied")),
+        "turn.failed" => Err(HarnessError::message("failure handler failed")),
+        _ => Ok(()),
+    }));
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("failure handler failed"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn keeps_task_failures_terminal() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let mut config = scripted_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
+    config.handle_event = Some(hooked_emit(&collector, |event| {
+        if event.event_type() == "turn.started" {
+            return Err(boundary_denied("task denied"));
+        }
+        Ok(())
+    }));
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("task denied"), "{error}");
+    assert!(!collector.types().contains(&"session.waiting"));
+}
+
+#[tokio::test]
+async fn keeps_runtime_preamble_failures_terminal() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.handle_event = Some(hooked_emit(&collector, |event| {
+        if event.event_type() == "turn.started" {
+            return Err(HarnessError::message("memory recall failed"));
+        }
+        Ok(())
+    }));
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, HarnessError::Message(message) if message == "memory recall failed"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn preserves_explicit_cancellation_from_a_boundary_handler() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.handle_event = Some(hooked_emit(&collector, |_| Err(HarnessError::turn_cancelled())));
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, HarnessError::TurnCancelled { .. }),
+        "{error:?}"
+    );
+}
