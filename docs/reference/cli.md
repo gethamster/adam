@@ -153,8 +153,11 @@ adam integration list [--json]
 adam integration setup slack [--non-interactive --answer key=value ...] [--force] [-y]
 ```
 
-`adam add` installs a registry item (relative addresses use the official adam registry) and runs
-any setup it declares. `adam registry add-mapping` records a namespace mapping in `Cargo.toml`.
+`adam add` installs a registry item (relative addresses use the official adam registry): it checks
+the item's adam-version requirement, adds its crate dependencies to `Cargo.toml`, writes its files
+transactionally (`--overwrite` replaces existing ones), and lists any setup flows the item
+declares. Run those with `adam integration setup <kind>`; `/add` in the terminal UI runs them for
+you. `adam registry add-mapping` records a namespace mapping in `Cargo.toml`.
 `adam integration setup <kind>` runs a built-in setup flow directly; with `--non-interactive`,
 supply answers with repeatable `--answer key=value`. Do not put secrets in command-line answers.
 

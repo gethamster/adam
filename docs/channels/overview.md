@@ -79,8 +79,8 @@ agent/
     intake.rs
 ```
 
-Author the file by hand (there is no `adam add channel/<name>` registry command yet — see the
-[CLI reference](../reference/cli)).
+Author the file by hand, or install a cataloged channel with `adam add channel/<name>` (or `/add`
+in the terminal UI) — see [Add Integrations](../install-integrations).
 
 ## The eve HTTP channel (default)
 
