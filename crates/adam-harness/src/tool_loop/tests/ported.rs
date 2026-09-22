@@ -14,6 +14,7 @@ type Script =
 
 /// A scripted model: `script(request, call_index)` produces the stream parts for each call.
 struct ScriptedModel {
+    provider: &'static str,
     script: Box<Script>,
     requests: PlMutex<Vec<ModelRequest>>,
 }
@@ -25,7 +26,17 @@ impl ScriptedModel {
         + Sync
         + 'static,
     ) -> StdArc<Self> {
+        Self::with_provider("eve-mock", script)
+    }
+    fn with_provider(
+        provider: &'static str,
+        script: impl Fn(&ModelRequest, usize) -> Result<Vec<ModelStreamPart>, ModelError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> StdArc<Self> {
         StdArc::new(Self {
+            provider,
             script: Box::new(script),
             requests: PlMutex::new(Vec::new()),
         })
@@ -37,7 +48,7 @@ impl ScriptedModel {
 
 impl LanguageModel for ScriptedModel {
     fn provider(&self) -> &str {
-        "eve-mock"
+        self.provider
     }
     fn model_id(&self) -> &str {
         "test-model"
@@ -2179,5 +2190,56 @@ async fn emits_assistant_tool_events_in_response_order_when_a_step_completes_aft
                 "turnId": "turn_0",
             }),
         ]
+    );
+}
+
+// --- gateway app attribution headers ----------------------------------------------------------
+
+async fn first_request_headers(
+    provider: &'static str,
+    identity: bool,
+) -> std::collections::BTreeMap<String, String> {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::with_provider(provider, |_, _| Ok(reply("hi", FinishReason::Stop)));
+    let mut cfg = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    cfg.handle_event = None;
+    if identity {
+        cfg.runtime_identity = Some(adam_protocol::RuntimeIdentity {
+            agent_id: "my-agent".into(),
+            agent_name: Some("My Agent".into()),
+            eve_version: "0.0.0".into(),
+            build: None,
+        });
+    }
+    let harness = ToolLoopHarness::new(cfg);
+    harness
+        .run_step(test_session(), Some(user_input("hi")))
+        .await
+        .unwrap();
+    model.requests.lock()[0].headers.clone()
+}
+
+#[tokio::test]
+async fn does_not_set_attribution_headers_for_non_gateway_model_objects() {
+    let headers = first_request_headers("anthropic.messages", true).await;
+
+    assert!(headers.is_empty(), "{headers:?}");
+}
+
+/// Also `internal/gateway.test.ts`'s "returns the eve user-agent for gateway model instances".
+#[tokio::test]
+async fn sets_the_eve_user_agent_for_explicit_gateway_model_objects() {
+    let headers = first_request_headers("gateway", false).await;
+
+    assert_eq!(headers.len(), 1, "{headers:?}");
+    let user_agent = &headers["user-agent"];
+    assert!(
+        user_agent.starts_with("eve/") && user_agent.len() > 4,
+        "{user_agent}"
     );
 }
