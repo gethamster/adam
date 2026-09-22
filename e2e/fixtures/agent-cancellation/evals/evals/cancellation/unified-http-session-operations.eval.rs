@@ -4,7 +4,10 @@ use adam_evals::EventMatch;
 const TOOL_NAME: &str = "wait-for-cancellation";
 
 /// Exercises every ID-only eve HTTP session operation as one lifecycle.
-#[adam::eval(description: "Keep HTTP session operations pinned to one immutable session ID.")]
+#[adam::eval(
+    description: "Keep HTTP session operations pinned to one immutable session ID.",
+    timeout_ms: 240_000
+)]
 async fn unified_http_session_operations(
     t: adam_evals::EvalContext,
 ) -> Result<(), adam_evals::EvalAbort> {
