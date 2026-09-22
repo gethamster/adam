@@ -194,17 +194,18 @@ Runs `cargo build` for the agent crate, then freezes the compiled manifest (the 
 ## `adam start`
 
 ```bash
-adam start [--release] [--port <port>] [--bind <host:port>] [--no-build]
+adam start [--release] [--host <host>] [--port <port>] [--bind <host:port>] [--no-build]
 ```
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--release` | flag | off | Build with the release profile |
-| `--port <port>` | number | the binary's default | Port to listen on |
-| `--bind <host:port>` | string | none | Bind address; overrides `--port` |
-| `--no-build` | flag | off | Skip freezing the compiled manifest and run the built binary as-is |
+| `--host <host>` | string | loopback | Host interface to bind |
+| `--port <port>` | number | `$PORT`, then 3000 | Port to listen on |
+| `--bind <host:port>` | string | none | Bind address; overrides `--host` and `--port` |
+| `--no-build` | flag | off | Skip `cargo build` and freezing the compiled manifest; run the already-built binary as-is |
 
-Builds the agent, then runs the built binary's own `serve` subcommand in the foreground.
+Builds the agent, then replaces itself with the built binary's own `serve` subcommand (on Unix, so `SIGTERM` reaches the server and drains it).
 
 ## `adam dev`
 

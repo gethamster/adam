@@ -171,16 +171,59 @@ fn cargo() -> String {
 /// manifest, then hand the process over to the agent binary's own runtime entry point. `adam dev`
 /// itself now runs through [`crate::dev`]'s supervisor (proxy, watcher, rebuild transaction),
 /// which drives [`crate::dev::worker::Worker`] instead of this one-shot foreground handoff.
+///
+/// On Unix the CLI process is replaced by the agent (`exec`), so `SIGTERM`/`SIGINT` from a
+/// supervisor reach the server directly and trigger its drain, instead of killing `adam` and
+/// orphaning the server.
 pub fn exec_serve(executable: &Path, app_root: &Path, args: &[String]) -> anyhow::Result<i32> {
-    let status = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("serve")
         .args(args)
         .arg("--app-root")
         .arg(app_root)
-        .stdin(Stdio::inherit())
-        .status()
-        .with_context(|| format!("failed to run {}", executable.display()))?;
-    Ok(status.code().unwrap_or(1))
+        .stdin(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        Err(anyhow!("failed to run {}: {error}", executable.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command
+            .status()
+            .with_context(|| format!("failed to run {}", executable.display()))?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
+/// The already-built binary `adam start --no-build` runs: `<target dir>/<debug|release>/<package>`
+/// under the workspace's cargo target directory.
+pub fn built_executable(app_root: &Path, package: &str, release: bool) -> anyhow::Result<PathBuf> {
+    let output = Command::new(cargo())
+        .current_dir(app_root)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("failed to run cargo metadata")?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("cargo metadata did not return JSON")?;
+    let target_directory = metadata["target_directory"]
+        .as_str()
+        .ok_or_else(|| anyhow!("cargo metadata reported no target directory"))?;
+    let executable = PathBuf::from(target_directory)
+        .join(if release { "release" } else { "debug" })
+        .join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+    if !executable.is_file() {
+        return Err(anyhow!(
+            "{} does not exist; run `adam build{}` first or drop --no-build.",
+            executable.display(),
+            if release { " --release" } else { "" }
+        ));
+    }
+    Ok(executable)
 }
 
 #[cfg(test)]

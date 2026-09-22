@@ -294,10 +294,13 @@ enum Command {
         /// Build with the release profile
         #[arg(long)]
         release: bool,
-        /// Port to listen on
+        /// Host interface to bind (defaults to loopback)
+        #[arg(long)]
+        host: Option<String>,
+        /// Port to listen on (defaults to $PORT, then 3000)
         #[arg(long)]
         port: Option<String>,
-        /// Bind address (host:port); overrides --port
+        /// Bind address (host:port); overrides --host and --port
         #[arg(long)]
         bind: Option<String>,
         /// Skip freezing the compiled manifest and run the built binary as-is
@@ -685,6 +688,7 @@ fn main() {
         Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
         Some(Command::Start {
             release,
+            host,
             port,
             bind,
             no_build,
@@ -692,6 +696,7 @@ fn main() {
             root: root.clone(),
             release,
             port,
+            host,
             bind,
             no_build,
         }),
