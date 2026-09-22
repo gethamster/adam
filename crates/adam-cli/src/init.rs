@@ -670,12 +670,20 @@ fn scaffold_or_install_failure(
 /// app may start unrelated processes."
 fn spawn_dev(target: &Path, onboard: bool) -> std::io::Result<std::process::ExitStatus> {
     let exe = std::env::current_exe()?;
+    // `dev`'s only positional is a server URL; the project is handed over as the working
+    // directory (eve's init → dev handoff runs `dev` inside the new project), plus `--cwd` so
+    // project resolution never depends on the inherited directory.
+    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let mut command = Command::new(exe);
-    command.arg("dev");
+    command
+        .current_dir(&target)
+        .arg("--cwd")
+        .arg(&target)
+        .arg("dev");
     if onboard {
         command.arg("--onboard");
     }
-    command.arg(target).status()
+    command.status()
 }
 
 /// Reports `tryInitializeGit`'s result the way eve's `runInitCommand` does: a skip is silent

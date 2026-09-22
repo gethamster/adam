@@ -16,10 +16,10 @@ use adam_context::keys::{
 use adam_context::{ContextReaderExt, deserialize_context, scoped, serialize_context, share};
 use adam_harness::active_turn_id::active_turn_id;
 use adam_harness::emission_state::is_harness_between_turns;
-use adam_harness::messages::{coalesce_turn_inputs, mark_framework_step_input};
+use adam_harness::messages::coalesce_turn_inputs;
 use adam_harness::turn_cancellation::throw_if_turn_aborted;
 use adam_harness::types::{HarnessSession, StepInput, StepResult};
-use adam_protocol::{RunMode, UserContent, UserMessageKind};
+use adam_protocol::{RunMode, UserContent};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_tasks::{
     CohortPhase, TaskDeliveryPhase, resolve_initiating_task_context, resolve_task_delivery_context,
@@ -272,13 +272,16 @@ pub async fn run_session_step(
                 default_deliver_result(payload)
             };
             if let Some(result) = outcome {
-                // `markBackgroundTaskStepInput`: a task-produced message keeps its provenance.
-                let result = if background_task_delivery_id.is_some() && result.message.is_some() {
-                    mark_framework_step_input(result, UserMessageKind::ExecutionBackgroundTask)
-                } else {
-                    result
-                };
-                results.push(result);
+                // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
+                // messages with the `execution.background_task` framework kind.
+                results.push(
+                    if adam_tasks::delivery_context::background_task_delivery_id(delivery).is_some()
+                    {
+                        adam_tasks::delivery_context::mark_background_task_step_input(result)
+                    } else {
+                        result
+                    },
+                );
             }
         }
         resolved = results

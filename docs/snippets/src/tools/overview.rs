@@ -130,8 +130,46 @@ pub fn auto_policy() -> adam::Approval {
     })
 }
 
+/// `agent/tools/search_docs.rs`: input constraints the model sees in the advertised schema and
+/// adam enforces before `execute` runs ("When the model sends invalid input").
+pub mod search_docs {
+    use adam::prelude::*;
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    pub struct Input {
+        /// The search query; must contain a non-space character.
+        #[schemars(length(min = 1), regex(pattern = r"\S"))]
+        pub query: String,
+    }
+
+    #[derive(Debug, Serialize, JsonSchema)]
+    pub struct Output {
+        pub hits: Vec<String>,
+    }
+
+    /// Search the product documentation.
+    #[adam::tool]
+    pub async fn search_docs(
+        input: Input,
+        _ctx: &dyn ToolContext,
+    ) -> Result<Output, anyhow::Error> {
+        Ok(Output {
+            hits: vec![format!("Results for {}", input.query)],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn constrained_input_schema_carries_min_length_and_pattern() {
+        let schema = serde_json::to_value(schemars::schema_for!(super::search_docs::Input))
+            .expect("schema serializes");
+        let query = &schema["properties"]["query"];
+        assert_eq!(query["minLength"], 1);
+        assert_eq!(query["pattern"], "\\S");
+    }
+
     use super::*;
 
     #[test]

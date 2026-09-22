@@ -1,20 +1,37 @@
 ---
 title: "Running Evals"
-description: "How evals run today without an adam eval subcommand: RunOptions, exit codes, artifacts, and CI guidance."
+description: "The adam eval CLI: flags, filters, exit codes, artifacts, and how to wire evals into CI."
 ---
 
-eve's `eve eval` discovers every `.eval.ts` file under `evals/`, boots a local dev server (or targets a remote one), runs the evals concurrently, and prints a per-eval summary. adam's runner does the same work — it is a complete, real library, `adam_evals` — but **`adam-cli` does not have an `eval` subcommand yet**. `adam-cli` today implements exactly `init`, `build`, `start`, `dev`, `info`, `set` (see the [CLI reference](../reference/cli)); there is no `adam eval` you can type. This page documents how evals actually run in this workspace right now, and what's still missing.
+`adam eval` discovers every `.eval.rs` file under `evals/`, builds and starts a local copy of the agent (or targets a remote one), runs the evals concurrently, and prints a per-eval summary.
 
-## How an eval package runs today
+```bash
+adam eval                        # run all discovered evals locally
+adam eval weather smoke          # run selected evals (an id, or a directory prefix)
+adam eval --url https://<app>    # target a remote app instead of a local host
+adam eval --tag fast             # only evals carrying a tag
+adam eval --exclude-tag slow     # skip evals carrying a tag
+adam eval --strict               # soft below-threshold assertions also fail the exit code
+adam eval --timeout 60000        # per-eval timeout in milliseconds
+adam eval --max-concurrency 4    # cap concurrent eval executions (default 8)
+adam eval --junit .adam/junit.xml  # write JUnit XML
+adam eval --list                 # print discovered evals without running
+adam eval --verbose              # stream per-eval logs and workflow run IDs
+adam eval --json                 # machine-readable output
+adam eval --skip-report          # skip config and eval-defined reporters (e.g. Braintrust)
+```
 
-An `evals/` directory is compiled into its own small binary, the same way an agent's `agent/` directory is compiled by `adam build`:
+Positional ids match exactly or by directory prefix: `adam eval weather` runs `evals/weather.eval.rs` and every eval under `evals/weather/`.
 
-1. A sibling package (for example `evals/` next to `agent/`, with its own `Cargo.toml` and `build.rs`) calls `adam_build::evals()` from its `build.rs`. That scans `evals/**/*.eval.rs` plus the required `evals/evals.config.rs` and writes `adam_evals_modules.rs` into `OUT_DIR`, containing a `#[path]` module per eval file, a `pub static ADAM_EVAL_FILES: &[adam_evals::LinkedEvalFile]` table, and `pub fn adam_eval_config() -> adam_evals::EvalConfig`.
-2. The package's `src/main.rs` includes that generated file (`include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));`) and parses its own CLI arguments into `adam_evals::RunOptions`, then calls `adam_evals::run(options).await`.
+Tag filters compose: `--tag` keeps evals carrying at least one listed tag, then `--exclude-tag` drops any eval carrying an excluded tag. A `--tag` filter that matches nothing is a configuration error (exit `2`), but a run where `--exclude-tag` removes every match succeeds with nothing executed.
 
-This is the same `OUT_DIR`-generated-`include!` pattern `adam::main!()` and `adam::extension!()` use, so — like those two macros — it can't be exercised from a plain library crate like `docs-snippets`; it needs a real `build.rs` that ran `adam_build::evals()`. No example `evals/` package ships in this workspace yet (`e2e/fixtures/hello` and `examples/weather-agent` are agent packages only, with no `evals/` sibling), so there is nothing to point at for the full generated-binary shape beyond the `adam_build::evals()` doc comment in `crates/adam-build/src/evals.rs`.
+## How `adam eval` runs
 
-What *is* real and directly usable without any of that scaffolding is the `RunOptions`/`run` API itself:
+An `evals/` directory is compiled into its own small binary, the same way an agent's `agent/` directory is compiled by `adam build`. The evals package (`evals/Cargo.toml`) has a `build.rs` that calls `adam_build::evals()`, which scans `evals/**/*.eval.rs` plus the required `evals/evals.config.rs` and generates the table of linked eval files. `adam eval` builds that package and runs it with your flags. The first time it runs without an `evals/src/main.rs`, it writes one: it parses the same flags into `adam_evals::cli::RunOptions` and, when `--url` is absent, builds and spawns the agent binary itself as the eval target. That file is never overwritten afterwards, so you can edit it.
+
+The e2e fixtures under `e2e/fixtures/*/evals/` are complete examples of this shape. To run one fixture's evals by hand from this repository, run its evals binary from the fixture directory with a fresh store: `cd e2e/fixtures/<fixture> && ADAM_DB=/tmp/<fixture>.db cargo run -q -p <fixture>-evals`.
+
+The same run is available as a library call when you drive evals from your own binary:
 
 ```rust
 let mut options = RunOptions::new(app_root, ADAM_EVAL_FILES);
@@ -29,19 +46,11 @@ options.verbose = true;
 let outcome = adam_evals::run(options).await;
 ```
 
-`ADAM_EVAL_FILES` is the generated table from step 1; everything else on `RunOptions` is a plain field you set yourself, matching the flags eve's `eve eval` takes on the command line:
-
-```bash
-eve eval                       # eve, for comparison — not an adam command
-eve eval weather               # run one eval, or every eval under evals/weather/
-eve eval --url https://<app>   # target an existing server or deployment
-```
-
-Positional ids in `options.eval_ids` match exactly or by directory prefix: `"weather"` selects `evals/weather.eval.rs` and every eval under `evals/weather/`. `options.url` targets a remote deployment instead of spawning a local server (`options.spawn`, an `adam_evals::spawn::SpawnTargetOptions`, controls how the local binary is built and started when `url` is absent — see [Targets](./targets)). Tag filters compose the same way eve's do: `tags` keeps evals carrying at least one listed tag, then `exclude_tags` drops any eval carrying an excluded tag. A `tags` filter that matches nothing is a configuration error (exit `2`), but a run where `exclude_tags` removes every match succeeds with nothing executed.
+`options.url` targets a remote deployment; otherwise `options.spawn` (an `adam_evals::spawn::SpawnTargetOptions`) controls how the local binary is built and started — see [Targets](./targets).
 
 ## Exit codes
 
-`RunOutcome { exit_code: i32, summary: Option<EvalRunSummary> }` is what `adam_evals::run` returns; a future `adam eval` subcommand would use `exit_code` as its process exit status.
+`adam eval` exits with the run's `exit_code` (`RunOutcome { exit_code, summary }` from the library):
 
 | Code | Means                                                                           |
 | ---- | -------------------------------------------------------------------------------- |
@@ -49,9 +58,9 @@ Positional ids in `options.eval_ids` match exactly or by directory prefix: `"wea
 | `1`  | Any eval failed (a failed gate, an execution error, or a strict threshold miss)  |
 | `2`  | Configuration error (no evals discovered, no evals matching a tag filter, missing `evals.config.rs`, target health/info failure) |
 
-An eval that calls `t.skip(reason)` is reported as skipped, does not count as passed or failed, and never changes the exit code. `summary` is `None` for `--list`-equivalent listing and for configuration errors, `Some(EvalRunSummary)` otherwise.
+An eval that calls `t.skip(reason)` is reported as skipped, does not count as passed or failed, and never changes the exit code. `summary` is `None` for `--list` and for configuration errors, `Some(EvalRunSummary)` otherwise.
 
-With `options.verbose = true`, each `t.log()` line is prefixed with its eval id as it streams. Use captured session ids (`EvalRunSummary.results[].result.session_id`) to find the corresponding runs in your workflow provider.
+With `--verbose`, each `t.log()` line is prefixed with its eval id as it streams. Use captured session ids (`EvalRunSummary.results[].result.session_id`) to find the corresponding runs in your workflow provider.
 
 ## Artifacts
 
@@ -61,18 +70,21 @@ The runner's console reporter prints failed assertions and their messages inline
 
 A solid CI invocation is strict and machine-reportable:
 
-```rust
-options.strict = true;
-options.junit = Some(PathBuf::from(".adam/junit.xml"));
+```bash
+adam eval --strict --junit .adam/junit.xml
 ```
 
-- `strict` turns soft threshold misses into failures, so score regressions block the merge.
-- `junit` gives the CI provider per-eval annotations; upload the captured `EvalTaskResult` event streams yourself as a failure artifact if you want the equivalent of eve's `.eve/evals/` directory.
+- `--strict` turns soft threshold misses into failures, so score regressions block the merge.
+- `--junit` gives the CI provider per-eval annotations. adam does not write eve's `.eve/evals/` artifact directory; to keep the full event streams as a failure artifact, serialize `EvalRunSummary` from your own evals binary.
 
-Evals run against a live model, so the CI environment must provide the model-provider credentials. Against a deployed app, set `options.url` instead of `options.spawn`.
+Evals run against a live model unless the fixture agent uses a [deterministic fixture model](./overview#deterministic-fixture-models), so the CI environment must provide the model-provider credentials. Against a deployed app, add `--url`:
+
+```bash
+adam eval --strict --url "$DEPLOY_URL" --junit .adam/junit.xml
+```
 
 ## What to read next
 
-- [Targets](./targets): what `options.url` and `options.spawn` interact with
+- [Targets](./targets): what `--url` and the spawned local target interact with
 - [Reporters](./reporters): Braintrust, Datadog, and JUnit output
-- [CLI reference](../reference/cli): the rest of the `adam` CLI, and the gap this page documents
+- [CLI reference](../reference/cli#adam-eval): every `adam eval` flag

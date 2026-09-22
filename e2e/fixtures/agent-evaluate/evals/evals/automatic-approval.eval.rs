@@ -1,5 +1,6 @@
 //! Port of `automatic-approval.eval.ts`. Both turns route to `openai-small` (neither prompt
-//! mentions "difficult"), scripted in `mock.json`'s `openai-small` queue entries 1-4.
+//! mentions "difficult"), answered by the
+//! programmatic responder in `agent/agent.rs`.
 
 use adam_evals::assertions::EvalAssertions;
 use adam_evals::r#match::{InputRequestMatchOptions, ToolCallMatchOptions};

@@ -66,6 +66,7 @@ pub mod workflow_callback_url;
 pub mod workflow_errors;
 pub mod workflow_registry;
 pub mod workflow_runtime;
+pub mod workflow_webhook_route;
 
 pub use child_session_runtime::{
     CHILD_SESSION_RUNTIME_KEY, ChildSessionRuntime, RootOnlyChildSessionRuntime, RoutedDelivery,
@@ -89,7 +90,8 @@ pub use sandbox_provider::{
 pub use session::entry::workflow_entry;
 pub use session::event_sink::{NoSessionEventSinkExtensions, SessionEventSinkExtensions};
 pub use session::instrumentation::{
-    BindSessionInstrumentationInput, BoundSessionInstrumentation, SessionInstrumentationInstaller,
+    BindSessionInstrumentationInput, BoundSessionInstrumentation,
+    PublishBackgroundTaskSettlementsInput, SessionInstrumentationInstaller,
     install_session_instrumentation, reset_session_instrumentation,
     session_instrumentation_installer,
 };

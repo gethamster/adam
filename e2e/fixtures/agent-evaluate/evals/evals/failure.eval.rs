@@ -1,6 +1,6 @@
 //! Port of `failure.eval.ts`. The routing evaluator (`src/routing.rs`) sees "service
 //! unavailable" in the routing state and fails before any chat model or tool ever runs, so this
-//! eval needs no `mock.json` entries at all.
+//! eval never reaches the chat responder.
 
 use adam_evals::assertions::EvalAssertions;
 use adam_evals::r#match::{EventMatch, ValueMatcher};

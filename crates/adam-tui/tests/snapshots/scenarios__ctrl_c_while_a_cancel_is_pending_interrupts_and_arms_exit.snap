@@ -1,0 +1,36 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== cancellation requested ===
+
+│ long task
+
+│ /cancel
+   ⎿  Turn cancellation requested.
+
+  ⏺ Cancelling turn… · Ctrl+C to stop waiting, then again to exit
+
+⠋ Thinking
+
+❯
+
+
+=== interrupted, exit armed ===
+
+│ long task
+
+│ /cancel
+   ⎿  Turn cancellation requested.
+
+Press Ctrl+C again to exit
+
+❯
+
+
+=== final ===
+
+│ long task
+
+│ /cancel
+   ⎿  Turn cancellation requested.

@@ -418,16 +418,13 @@ impl ClientSession {
             while let Some(event) = inner.next().await {
                 let event = event?;
                 event_count += 1;
-                // eve advances the cursor in the generator's `finally`, which also runs when the
-                // consumer stops at the boundary and closes the stream. A dropped Rust stream runs
-                // nothing after its last `yield`, so advance past every event read before
-                // handing it out; otherwise the next turn re-reads this one from the old index.
+                // eve advances the cursor in a `finally`; a dropped Rust generator never resumes
+                // past its `yield`, so advance per event before handing it out.
                 stream_index.fetch_max(initial_stream_index + event_count, Ordering::SeqCst);
                 if let Some(delivery_id) = &delivery_id {
                     let matches = event.meta.as_ref().and_then(|m| m.delivery_ids.as_ref()).is_some_and(|ids| ids.contains(delivery_id));
                     let terminal = matches!(event.body, StreamEventBody::SessionFailed(_) | StreamEventBody::SessionCompleted);
                     if !matches && terminal && (!started || matches!(event.body, StreamEventBody::SessionCompleted)) {
-                        stream_index.fetch_max(initial_stream_index + event_count, Ordering::SeqCst);
                         Err(OpenStreamError::Other("The session ended before the accepted message reached its turn boundary.".into()))?;
                     }
                     if !started && !matches {
@@ -446,7 +443,6 @@ impl ClientSession {
                     break;
                 }
             }
-            stream_index.fetch_max(initial_stream_index + event_count, Ordering::SeqCst);
             if delivery_id.is_some() && !reached_boundary {
                 Err(OpenStreamError::Other("The response stream ended before the accepted message reached its turn boundary.".into()))?;
             }
@@ -676,50 +672,39 @@ mod tests {
     #[tokio::test]
     async fn a_consumer_that_stops_at_the_boundary_still_advances_the_stream_index() {
         let transport = ScriptedTransport::with_handler(|request| {
-            if request.url.contains("/stream") {
+            if request.url.contains("/eve/v1/session") && !request.url.contains("/stream") {
+                ScriptedResponse::json(
+                    200,
+                    serde_json::json!({"sessionId": "sess_1", "deliveryId": "delivery_1"}),
+                )
+            } else {
                 ScriptedResponse::ndjson(
                     200,
                     vec![("x-eve-stream-version".into(), "25".into())],
                     vec![
-                        r#"{"type":"approval.settled","data":{"outcome":"approved","requestId":"r1","responderPrincipalId":"p","sequence":1,"stepIndex":0,"turnId":""},"meta":{"at":"a"}}"#,
-                        r#"{"type":"turn.completed","data":{"sequence":2,"turnId":""},"meta":{"at":"b"}}"#,
-                        r#"{"type":"session.waiting","data":{"continuationToken":"c","wait":"next-user-message"},"meta":{"at":"c"}}"#,
+                        r#"{"type":"turn.started","data":{"sequence":1,"turnId":"t1"},"meta":{"at":"a","deliveryIds":["delivery_1"]}}"#,
+                        r#"{"type":"message.completed","data":{"finishReason":"stop","message":"hi","sequence":2,"stepIndex":0,"turnId":"t1"},"meta":{"at":"b","deliveryIds":["delivery_1"]}}"#,
+                        r#"{"type":"session.completed","meta":{"at":"c","deliveryIds":["delivery_1"]}}"#,
                     ],
                 )
-            } else {
-                ScriptedResponse::json(200, serde_json::json!({"sessionId": "sess_1"}))
             }
         });
-        let session = ClientSession::from_state(
+        let (response, session) = ClientSession::create(
             context(transport),
-            ClientSessionState {
-                session_id: "sess_1".into(),
-                stream_index: 0,
-            },
-        );
-        let response = session
-            .respond(
-                vec![InputResponse {
-                    option_id: Some("approve".into()),
-                    request_id: "r1".into(),
-                    text: None,
-                }],
-                RespondTurnOptions::default(),
-            )
-            .await
-            .unwrap();
+            UserContent::Text("hi".into()),
+            SendTurnOptions::default(),
+        )
+        .await
+        .unwrap();
         let mut events = response.events();
-        let mut count = 0;
+        // Like eve's `for await ... break`, stop at the boundary and drop the iterator without
+        // polling it to completion: the cursor must still cover every consumed event.
         while let Some(event) = events.next().await {
-            let event = event.unwrap();
-            count += 1;
-            if matches!(event.body, StreamEventBody::SessionWaiting(_)) {
-                // The consumer is done with the turn and drops the stream without polling again.
+            if event.unwrap().is_current_turn_boundary_event() {
                 break;
             }
         }
         drop(events);
-        assert_eq!(count, 3);
         assert_eq!(session.state().stream_index, 3);
     }
 }

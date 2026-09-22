@@ -14,8 +14,11 @@ use crate::prompt_command_handler::{
     create_prompt_command_handler,
 };
 use crate::prompt_commands::{PromptCommand, parse_prompt_command};
+use futures::StreamExt;
+
 use crate::runner::{
-    AgentTUIRenderer, AgentTUISessionOptions, RunnerOptions, ScriptedTurnSource, TurnSource,
+    AgentTUIInputResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
+    AgentTUIStreamOutcome, AgentTUIStreamResult, RunnerOptions, ScriptedTurnSource, TurnSource,
 };
 
 /// Runs the TUI until the user exits.
@@ -23,48 +26,102 @@ use crate::runner::{
 /// eve's `#run()` is one long loop: read a prompt, decide whether it is a slash command or a
 /// turn, dispatch it, render the stream, and go round again. This is that loop.
 pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
-    // A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a
-    // prepared startup surface) keeps it; otherwise the runner opens the real one over the
-    // screen it was given.
-    let renderer: Arc<dyn AgentTUIRenderer> =
-        match options.renderer.clone() {
-            Some(renderer) => renderer,
-            None => {
-                let screen = options
-                    .screen
-                    .take()
-                    .ok_or_else(|| TuiError::Other("no screen was supplied".to_string()))?;
-                let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
-                    crate::terminal_renderer::TerminalRendererOptions {
-                        screen,
-                        theme: options.theme,
-                        display: options.display.clone(),
-                        ambient: options.ambient.clone(),
-                        render_markdown: true,
-                        capture_foreign_output: !options.target.is_remote(),
-                        available_prompt_commands: options.available_prompt_commands.clone(),
-                    },
-                ));
-                // A scripted run feeds its keys in up front, so the prompt reader finds them
-                // already queued and the whole scenario replays without a live terminal.
-                if let Some(input) = options.input.clone() {
-                    for event in input.remaining() {
-                        match event {
-                            crate::mock::InputEvent::Key(key) => terminal
-                                .push_key(crate::stream_format::terminal_key_from_event(key)),
-                            crate::mock::InputEvent::Paste(text) => terminal
-                                .push_key(crate::stream_format::terminal_key_from_paste(&text)),
-                            // Checkpoints and resizes are scenario-harness markers, not keys: the
-                            // scenario records the screen at each one itself.
-                            crate::mock::InputEvent::Checkpoint(..)
-                            | crate::mock::InputEvent::Resize(..)
-                            | crate::mock::InputEvent::OscReply(..) => {}
-                        }
-                    }
+    let (renderer, _input) = open_renderer(&mut options)?;
+    drive(renderer, options).await
+}
+
+/// The live key reader attached to a runner-built renderer, torn down when the run ends
+/// (eve's `#stop`: detach the stdin listener, then leave raw mode).
+///
+/// Field order is drop order: the reader task is aborted before the terminal mode is restored,
+/// so nothing reads stdin once the terminal is back in cooked mode.
+struct InputAttachment {
+    reader: Option<tokio::task::JoinHandle<()>>,
+    _mode: Option<crate::screen::HostTerminalMode>,
+}
+
+impl Drop for InputAttachment {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+/// Picks the renderer the run paints through and wires its key source.
+///
+/// A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a prepared
+/// startup surface) keeps it and feeds it itself. Otherwise the runner opens a
+/// [`crate::terminal_renderer::TerminalRenderer`] over the supplied screen — or the host's
+/// stdout when none was supplied — and attaches exactly one key source, eve's single stdin
+/// listener: a scripted [`crate::mock::MockUserInput`] queued up front, else the injected
+/// [`RunnerOptions::events`] stream, else the host terminal's own events (in raw mode). The
+/// live sources run on a reader task that queues each key for whichever reader is active —
+/// the prompt editor, or the setup pump while a dispatched command has a question parked.
+fn open_renderer(
+    options: &mut RunnerOptions,
+) -> TuiResult<(Arc<dyn AgentTUIRenderer>, InputAttachment)> {
+    let mut attachment = InputAttachment {
+        reader: None,
+        _mode: None,
+    };
+    if let Some(renderer) = options.renderer.clone() {
+        return Ok((renderer, attachment));
+    }
+    let screen: Box<dyn crate::screen::Screen + Send> = match options.screen.take() {
+        Some(screen) => screen,
+        None => Box::new(crate::screen::TerminalScreen::stdout(options.theme.color)),
+    };
+    let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
+        crate::terminal_renderer::TerminalRendererOptions {
+            screen,
+            theme: options.theme,
+            display: options.display.clone(),
+            ambient: options.ambient.clone(),
+            render_markdown: true,
+            capture_foreign_output: !options.target.is_remote(),
+            available_prompt_commands: options.available_prompt_commands.clone(),
+        },
+    ));
+    if let Some(input) = options.input.clone() {
+        // A scripted run feeds its keys in up front, so the prompt reader finds them already
+        // queued and the whole scenario replays without a live terminal.
+        for event in input.remaining() {
+            match event {
+                crate::mock::InputEvent::Key(key) => {
+                    terminal.push_key(crate::stream_format::terminal_key_from_event(key));
                 }
-                terminal
+                crate::mock::InputEvent::Paste(text) => {
+                    terminal.push_key(crate::stream_format::terminal_key_from_paste(&text));
+                }
+                // Checkpoints and resizes are scenario-harness markers, not keys: the scenario
+                // records the screen at each one itself.
+                crate::mock::InputEvent::Checkpoint(..)
+                | crate::mock::InputEvent::Resize(..)
+                | crate::mock::InputEvent::OscReply(..) => {}
+            }
+        }
+    } else {
+        let events = match options.events.take() {
+            Some(events) => events,
+            None => {
+                attachment._mode = Some(crate::screen::HostTerminalMode::enter());
+                crate::terminal_input::host_event_stream()
             }
         };
+        // Live before the reader task first runs, so a prompt read that starts first waits
+        // for its first key instead of seeing an exhausted source.
+        terminal.open_input();
+        let reader = terminal.clone();
+        attachment.reader = Some(tokio::spawn(async move {
+            reader.attach_input(events).await;
+        }));
+    }
+    Ok((terminal, attachment))
+}
+
+/// The loop body proper, over an already-opened renderer.
+async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> TuiResult<()> {
     let turns: Arc<dyn TurnSource> = options
         .turns
         .clone()
@@ -75,6 +132,7 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
         apply_model: None,
         model_change_refusal: None,
         model_flow: None,
+        model_catalog: options.model_catalog.clone(),
     });
     let title = crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target)
         .unwrap_or_else(|| "adam".to_string());
@@ -123,12 +181,21 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
         ..AgentTUISessionOptions::default()
     };
 
+    // A prompt produced by mid-turn input (eve's `prompt = takeQueuedPrompt()`), submitted
+    // directly as the next turn without reading the prompt again.
+    let mut queued_prompt: Option<String> = None;
     loop {
         if renderer.exit_requested() {
             break;
         }
-        let Some(prompt) = renderer.read_prompt(session.clone()).await else {
-            break;
+        let prompt = match queued_prompt.take() {
+            Some(prompt) => prompt,
+            None => {
+                let Some(prompt) = renderer.read_prompt(session.clone()).await else {
+                    break;
+                };
+                prompt
+            }
         };
         session.initial_draft = None;
 
@@ -174,35 +241,152 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
         }
 
         renderer.flush_delayed_dev_build_errors();
-        let events = match turns.send(&prompt).await {
-            Ok(events) => events,
-            Err(error) => {
-                renderer
-                    .render_command_result(&error.to_string(), crate::runner::ResultTone::Error);
-                continue;
-            }
-        };
-        if let Some(session_id) = turns.session_id() {
-            renderer.set_session_id(&session_id);
-        }
-        let mut turn = session.clone();
-        turn.submitted_prompt = Some(prompt);
-        turn.continue_session = true;
-        renderer.render_stream(events, turn).await;
-
-        // eve drains mid-turn input at a clean boundary and submits it as the next turn without
-        // reading the prompt again.
-        while let Some(queued) = renderer.take_queued_prompt() {
-            let events = turns.send(&queued).await.unwrap_or_default();
-            let mut turn = session.clone();
-            turn.submitted_prompt = Some(queued);
-            turn.continue_session = true;
-            renderer.render_stream(events, turn).await;
+        match run_turn(renderer.as_ref(), &turns, &session, prompt).await {
+            TurnEnd::Exit => break,
+            TurnEnd::Interrupted | TurnEnd::AwaitingPrompt => {}
+            // eve drains mid-turn input only across a clean turn boundary and submits it as the
+            // next turn; an interrupted turn leaves it for the next prompt to restore as a draft.
+            TurnEnd::Clean => queued_prompt = renderer.take_queued_prompt(),
         }
     }
 
     renderer.shutdown();
     Ok(())
+}
+
+/// How one dispatched prompt — its turn plus any human-input rounds it parked on — ended.
+enum TurnEnd {
+    /// The stream(s) reached a clean boundary; queued mid-turn input may run next.
+    Clean,
+    /// The user interrupted a stream.
+    Interrupted,
+    /// Every parked question was dismissed; the turn stays parked until the next message.
+    AwaitingPrompt,
+    /// The user interrupted a human-input request: the TUI exits (eve's runner `return`s on
+    /// an interrupted approval or question).
+    Exit,
+}
+
+/// What a turn dispatch sends: the user's prompt, or answers to parked requests.
+enum TurnRequest {
+    Prompt(String),
+    Responses(Vec<AgentTUIInputResponse>),
+}
+
+/// Opens one turn as a live stream.
+///
+/// A source that streams natively ([`TurnSource::stream_turn`]) is used as-is. Otherwise the
+/// dispatch itself becomes the stream — the renderer owns the keys from the moment the prompt
+/// is sent, so Esc / Ctrl+C / typed text reach it while the source is still working — with the
+/// source's [`TurnSource::cancel`] as the cooperative cancel. A failed dispatch surfaces as the
+/// stream's error event (eve's `renderStream` catch → error block).
+fn open_turn(turns: &Arc<dyn TurnSource>, request: TurnRequest) -> AgentTUIStreamResult {
+    let streamed = match &request {
+        TurnRequest::Prompt(prompt) => turns.stream_turn(prompt),
+        TurnRequest::Responses(responses) => turns.stream_respond(responses.clone()),
+    };
+    if let Some(mut result) = streamed {
+        if result.cancel.is_none() {
+            let source = turns.clone();
+            result.cancel = Some(Arc::new(move || source.cancel()));
+        }
+        return result;
+    }
+    let source = turns.clone();
+    let dispatch = async move {
+        let outcome = match &request {
+            TurnRequest::Prompt(prompt) => source.send(prompt).await,
+            TurnRequest::Responses(responses) => source.respond(responses.clone()).await,
+        };
+        match outcome {
+            Ok(events) => futures::stream::iter(events),
+            Err(error) => futures::stream::iter(vec![AgentTUIStreamEvent::Error {
+                error_text: error.to_string(),
+                hint: None,
+                detail: None,
+            }]),
+        }
+    };
+    let events = futures::stream::once(dispatch).flatten();
+    let mut result = AgentTUIStreamResult::from_stream(Box::pin(events));
+    let source = turns.clone();
+    result.cancel = Some(Arc::new(move || source.cancel()));
+    result
+}
+
+/// eve's per-prompt turn loop: stream the turn, then answer whatever it parked on — each tool
+/// approval, then each question — and resume with the answers until the turn stops parking.
+async fn run_turn(
+    renderer: &dyn AgentTUIRenderer,
+    turns: &Arc<dyn TurnSource>,
+    session: &AgentTUISessionOptions,
+    prompt: String,
+) -> TurnEnd {
+    let mut request = TurnRequest::Prompt(prompt);
+    loop {
+        let mut options = session.clone();
+        if let TurnRequest::Prompt(prompt) = &request {
+            options.submitted_prompt = Some(prompt.clone());
+        }
+        options.continue_session = true;
+        let outcome = renderer
+            .render_stream_result(open_turn(turns, request), options)
+            .await;
+        if let Some(session_id) = turns.session_id() {
+            renderer.set_session_id(&session_id);
+        }
+        if outcome == AgentTUIStreamOutcome::Interrupted {
+            return TurnEnd::Interrupted;
+        }
+
+        let pending = turns.pending_input();
+        if pending.is_empty() {
+            return TurnEnd::Clean;
+        }
+        let mut responses: Vec<AgentTUIInputResponse> = Vec::new();
+        for approval in pending.approvals {
+            let request_id = approval.approval_id.clone();
+            let response = renderer.read_tool_approval(approval, session.clone()).await;
+            if renderer.exit_requested() {
+                return TurnEnd::Exit;
+            }
+            responses.push(AgentTUIInputResponse {
+                request_id,
+                option_id: Some(
+                    if response.approved {
+                        "approve"
+                    } else {
+                        "cancel"
+                    }
+                    .to_string(),
+                ),
+                text: None,
+            });
+        }
+        for question in pending.questions {
+            let request_id = question.request_id.clone();
+            let response = renderer
+                .read_input_question(question, session.clone())
+                .await;
+            if renderer.exit_requested() {
+                return TurnEnd::Exit;
+            }
+            // A dismissed question sends nothing; the server records it as ignored when the
+            // user's next message resumes the turn.
+            let Some(response) = response else {
+                continue;
+            };
+            responses.push(AgentTUIInputResponse {
+                request_id,
+                option_id: response.option_id,
+                text: response.text,
+            });
+        }
+        if responses.is_empty() {
+            return TurnEnd::AwaitingPrompt;
+        }
+        request = TurnRequest::Responses(responses);
+    }
 }
 
 /// Performs one parsed slash command.

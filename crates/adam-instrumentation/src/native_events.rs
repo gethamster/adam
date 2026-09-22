@@ -231,6 +231,7 @@ pub fn action_terminal_event(
             crate::lifecycle::InstrumentationActionCompletedEvent {
                 accepted_at_ms,
                 idempotency_key: correlation.idempotency_key,
+                outcome: crate::lifecycle::InstrumentationActionCompletedOutcome::Completed,
                 output: InstrumentationActionOutput::Result {
                     output: if captures_outputs { output } else { None },
                 },
@@ -281,6 +282,7 @@ pub fn background_task_settlement_event(
                 crate::lifecycle::InstrumentationActionCompletedEvent {
                     accepted_at_ms: Some(accepted_at_ms),
                     idempotency_key: correlation.idempotency_key,
+                    outcome: crate::lifecycle::InstrumentationActionCompletedOutcome::Completed,
                     output: InstrumentationActionOutput::Result {
                         output: if captures_outputs { output } else { None },
                     },

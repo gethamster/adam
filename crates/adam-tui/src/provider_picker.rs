@@ -1,11 +1,15 @@
 //! Port of eve's `cli/dev/tui/provider-picker.ts`: the provider-only picker with masked async
 //! key validation.
 //!
-//! The request/choice/phase types below are the real seam `setup_flow` programs against, parked
-//! on the live `crate::tui_prompter::TuiPrompter` `crate::terminal_renderer` holds — see
-//! `crate::model_picker`'s module doc for the real gap this leaves (no terminal paint/key path
-//! answers a parked request yet).
+//! The request/choice/phase types below are the seam `setup_flow` programs against, parked on
+//! the live `crate::tui_prompter::TuiPrompter` `crate::terminal_renderer` holds and answered by
+//! `crate::setup_flow_pump`. Key validation is eve's cancellable async phase: Enter moves the
+//! field to `validating` and starts [`ValidateProviderKey`]'s future; the pump keeps reading keys
+//! and repainting while it runs, Esc drops it (eve's `AbortController.abort()`) and clears the
+//! field back to `editing`, and the outcome lands as `invalid` (with the message) or submits.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::setup_panel::SetupPanelOption;
@@ -36,10 +40,33 @@ pub enum ProviderKeyValidation {
     },
 }
 
-/// The gateway key-validation seam (eve's `opts.validateInlineKey`): checks a typed key before
-/// the picker will submit it. Boxed so [`ProviderPickerRequest`] stays one concrete type across
-/// a real gateway call and a scripted test double.
-pub type ValidateProviderKey = Arc<dyn Fn(&str) -> ProviderKeyValidation + Send + Sync>;
+/// The in-flight check [`ValidateProviderKey`] hands back (eve's `Promise<GatewayKeyValidation>`).
+///
+/// The pump polls it concurrently with the key stream, so the picker keeps repainting and
+/// accepting Esc while it runs. Dropping it is the cancellation: where eve's renderer calls
+/// `AbortController.abort()` on the signal it passed to `validateInlineKey`, adam's pump drops
+/// the future the moment the field leaves `validating` (Esc clears it, or the question is torn
+/// down), which is how a Rust future is aborted.
+pub type ProviderKeyValidationFuture =
+    Pin<Box<dyn Future<Output = ProviderKeyValidation> + Send + 'static>>;
+
+/// The gateway key-validation seam (eve's `opts.validateInlineKey`): starts checking a typed key
+/// before the picker will submit it. Calling it only builds the future; the pump drives it.
+/// Boxed so [`ProviderPickerRequest`] stays one concrete type across a real gateway call and a
+/// scripted test double.
+pub type ValidateProviderKey = Arc<dyn Fn(&str) -> ProviderKeyValidationFuture + Send + Sync>;
+
+/// Wraps a synchronous check as a [`ValidateProviderKey`] whose future is immediately ready —
+/// for test doubles and for callers whose check never blocks.
+pub fn validate_key_with<F>(check: F) -> ValidateProviderKey
+where
+    F: Fn(&str) -> ProviderKeyValidation + Send + Sync + 'static,
+{
+    Arc::new(move |key: &str| {
+        let outcome = check(key);
+        Box::pin(std::future::ready(outcome)) as ProviderKeyValidationFuture
+    })
+}
 
 /// What the provider picker was asked for (eve's `ProviderPickerRequest`).
 #[derive(Clone, Default)]

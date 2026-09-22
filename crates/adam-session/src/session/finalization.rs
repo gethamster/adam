@@ -29,6 +29,7 @@ pub enum SessionTerminalOutcome {
 
 /// Everything finalization needs from the owner.
 pub struct SessionFinalizationContext<'a> {
+    pub ctx: &'a adam_workflow::WorkflowCtx,
     pub caller: Option<TurnCaller>,
     pub serialized_context: &'a adam_protocol::JsonObject,
     pub session_state: Option<&'a DurableSessionState>,
@@ -57,11 +58,16 @@ pub async fn finalize_session(
     }
     match outcome {
         SessionTerminalOutcome::Expired => {
-            emit_terminal_session_completion(context.serialized_context, context.session_writable)
-                .await?;
+            emit_terminal_session_completion(
+                context.ctx,
+                context.serialized_context,
+                context.session_writable,
+            )
+            .await?;
         }
         SessionTerminalOutcome::Failed { error, turn_id } => {
             emit_terminal_session_failure(
+                context.ctx,
                 context.serialized_context,
                 context.session_writable,
                 error,

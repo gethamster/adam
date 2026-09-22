@@ -31,7 +31,8 @@ adam::agent! {
             Ok::<_, anyhow::Error>(e2e_config::e2e_model_selection(MODEL_NAME))
         },
     }),
-    model_context_window_tokens: 200_000,
+    // `e2e_model_selection` returns the mock's context window from the resolver selection (a
+    // dynamic model rejects a sibling `model_context_window_tokens`, as eve's normalizer does).
     limits: { session_timeout_ms: 3_600_000 },
 }
 
@@ -40,7 +41,8 @@ fn results_after_last_user(request: &MockModelRequest) -> usize {
     match last_user {
         Some(index) => request.messages[index + 1..]
             .iter()
-            .filter(|m| m.role == "tool")
+            // A tool-approval response rides in its own `tool` message with no result text.
+            .filter(|m| m.role == "tool" && !m.text.is_empty())
             .count(),
         None => 0,
     }

@@ -23,6 +23,7 @@
 
 pub mod agent_header;
 pub mod blocks;
+pub mod client_turns;
 pub mod clipboard;
 pub mod command_typeahead;
 pub mod dev_rebuild_status;
@@ -37,6 +38,7 @@ pub mod markdown;
 pub mod mcp_connection_status;
 pub mod message_queue;
 pub mod mock;
+pub mod model_catalog;
 pub mod model_picker;
 pub mod prompt_command_handler;
 pub mod prompt_commands;
@@ -66,6 +68,7 @@ pub mod stream_format;
 pub mod subagent_pump;
 pub mod target;
 pub mod terminal_background;
+pub mod terminal_input;
 pub mod terminal_renderer;
 pub mod terminal_text;
 pub mod theme;

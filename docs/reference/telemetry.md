@@ -10,10 +10,14 @@ headers, error messages, environment variables, file paths, or file contents), w
 inspect the batch before it's sent.
 
 adam has no CLI telemetry collection at all, by design: the project plan drops every Vercel
-dependency (self-hosted deploy, no Vercel-hosted service to report to), and `adam-cli`
-(`crates/adam-cli/src/main.rs`) has no `telemetry` subcommand, no network calls, and no installed-
-or session-identifier generation. There is nothing to disable, and nothing to configure — running
-`adam` commands never makes an outbound network request on its own behalf.
+dependency (self-hosted deploy, no Vercel-hosted service to report to), and `adam-cli` makes no
+telemetry network calls and generates no installation or session identifiers. Running `adam`
+commands never makes an outbound network request on its own behalf.
+
+For compatibility with scripts written against eve, `adam telemetry status|enable|disable` exist
+and record a machine-level preference in `~/.adam/telemetry.json`, so a check gets a truthful
+answer. The preference has no other effect, and eve's hidden `flush` command is accepted as a
+no-op.
 
 This intentionally departs from a straight port: eve's telemetry pipeline exists to help Vercel
 improve a hosted product; adam has no equivalent operator to send data to, and self-hosted tooling

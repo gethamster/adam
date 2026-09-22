@@ -79,4 +79,62 @@ mod tests {
         let truncated = truncate_telemetry_text(&text, 5);
         assert!(String::from_utf8(truncated.into_bytes()).is_ok());
     }
+
+    // ---- eve `tracing/telemetry-budget.test.ts` ----
+
+    const GRINNING: char = '\u{1f600}';
+
+    #[test]
+    fn preserves_a_principal_id_at_the_utf8_byte_limit() {
+        for id in ["x".repeat(1024), GRINNING.to_string().repeat(256)] {
+            assert_eq!(bounded_principal_id(Some(&id)), Some(id.clone()));
+        }
+    }
+
+    /// eve also omits non-string ids (`undefined`, `null`, `123`); `Option<&str>` covers the
+    /// absent case and the type system the rest.
+    #[test]
+    fn omits_malformed_empty_or_oversized_ids() {
+        assert_eq!(bounded_principal_id(None), None);
+        for id in [
+            String::new(),
+            "x".repeat(1025),
+            GRINNING.to_string().repeat(257),
+        ] {
+            assert_eq!(bounded_principal_id(Some(&id)), None, "{} bytes", id.len());
+        }
+    }
+
+    #[test]
+    fn counts_utf8_bytes_without_splitting_characters() {
+        let text = GRINNING.to_string().repeat(1000);
+        let truncated = truncate_telemetry_text(&text, 100);
+        assert!(telemetry_byte_length(&truncated) <= 100);
+        assert!(!truncated.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn keeps_surrogate_pairs_intact_at_every_prefix_and_byte_boundary() {
+        let text = format!("ab{GRINNING}cd").repeat(20);
+        for max_bytes in 0..=telemetry_byte_length(&text) + 1 {
+            let truncated = truncate_telemetry_text(&text, max_bytes);
+            assert!(
+                telemetry_byte_length(&truncated) <= max_bytes,
+                "{max_bytes}"
+            );
+            assert!(!truncated.contains('\u{fffd}'), "{max_bytes}");
+        }
+    }
+
+    #[test]
+    fn does_not_emit_a_surrogate_split_at_the_byte_prefix() {
+        for max_bytes in [16, 17, 32, 4096] {
+            let text = format!("{}{GRINNING}tail", "a".repeat(max_bytes));
+            assert_eq!(
+                truncate_telemetry_text(&text, max_bytes),
+                format!("{}{MARKER}", "a".repeat(max_bytes - MARKER.len())),
+                "{max_bytes}"
+            );
+        }
+    }
 }

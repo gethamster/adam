@@ -42,7 +42,7 @@ pub async fn cancel_all_indexed_session_tasks(
     let cancel = ChildRuntimeTaskCancel { children };
     let mut views = Vec::with_capacity(entries.len());
     for entry in &entries {
-        match cancel_owned_task(ctx, cursor, Some(&cancel), entry).await {
+        match cancel_owned_task(ctx, Some(&mut *cursor), Some(&cancel), entry).await {
             Ok(view) => views.push(view),
             Err(error) => tracing::error!(
                 parent_session_id = %session_id,

@@ -12,14 +12,21 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use adam_protocol::json::JsonValue;
 use adam_tui::blocks::{Block, BlockKind};
 use adam_tui::env::Ambient;
 use adam_tui::log_display_mode::LogDisplayMode;
 use adam_tui::mock::MockScreen;
-use adam_tui::model_picker::{ModelChoice, ModelSettingsRequest};
-use adam_tui::provider_picker::{ProviderChoice, ProviderPickerRequest};
+use adam_tui::model_picker::{
+    ALL_REASONING_LEVELS, ModelCapabilities, ModelChoice, ModelSettingsRequest, ReasoningEffort,
+    ReasoningSetting,
+};
+use adam_tui::provider_picker::{
+    ProviderChoice, ProviderKeyValidation, ProviderKeyValidationFuture, ProviderPickerRequest,
+    ValidateProviderKey, validate_key_with,
+};
 use adam_tui::runner::{
     AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
     AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
@@ -1059,6 +1066,51 @@ fn a_cheap_turn_closes_without_a_coda() {
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 
+/// A terminal resize reflows the committed transcript, not only the live region: every committed
+/// block is re-rendered at the new width and the screen is reprinted (eve's
+/// `#rebuildCommittedTranscript` + `#replayTranscript`), so no scrollback row stays wrapped for
+/// the old width.
+#[test]
+fn a_resize_reflows_the_committed_transcript() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    run_turn(
+        &renderer,
+        "describe the deploy pipeline",
+        vec![
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some(
+                    "The pipeline builds the agent bundle, uploads it to the preview \
+                     environment, runs the smoke evals against it and only then promotes the \
+                     deployment to production."
+                        .into(),
+                ),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ],
+    );
+    renderer.begin_prompt(None);
+    screen.checkpoint("at 100 columns");
+
+    renderer.resize(48, 40);
+    screen.checkpoint("reflowed to 48 columns");
+    let widest = screen
+        .grid()
+        .to_text()
+        .lines()
+        .map(unicode_width::UnicodeWidthStr::width)
+        .max()
+        .unwrap_or_default();
+    assert!(widest <= 48, "a row is still wider than the terminal");
+    assert!(screen.contains("promotes the"));
+
+    // A height-only change keeps the reflowed transcript and just repaints.
+    renderer.resize(48, 30);
+    screen.checkpoint("shorter terminal");
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
 /// An expensive turn earns its coda.
 #[test]
 fn an_expensive_turn_renders_its_coda() {
@@ -1430,5 +1482,1020 @@ fn escape_clears_the_provider_key_before_it_cancels_the_picker() {
     });
     screen.checkpoint("key cleared, picker still open");
     assert!(!screen.contains("sk-typed"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Provider key validation as a cancellable async phase (eve's `#readProviderPicker`).
+// ---------------------------------------------------------------------------------------------
+
+/// A key check that never finishes and records when the pump drops it — the Rust counterpart of
+/// eve's `AbortController` firing.
+struct PendingCheck {
+    dropped: Arc<AtomicBool>,
+}
+
+impl std::future::Future for PendingCheck {
+    type Output = ProviderKeyValidation;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for PendingCheck {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+fn never_settling_validator(dropped: Arc<AtomicBool>) -> ValidateProviderKey {
+    Arc::new(move |_key: &str| {
+        Box::pin(PendingCheck {
+            dropped: dropped.clone(),
+        }) as ProviderKeyValidationFuture
+    })
+}
+
+/// While the key check runs the picker paints eve's `validating` phase: the key stays masked,
+/// the caret is gone, and the footer offers only `esc to clear`.
+#[test]
+fn the_provider_picker_paints_validating_while_the_key_check_runs() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let dropped = Arc::new(AtomicBool::new(false));
+    let request = provider_picker_request(Some(never_settling_validator(dropped.clone())));
+
+    renderer.push_key(TerminalKey::Enter); // choose the provider, opening the key field
+    for key in typed("sk-slow") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // start the check
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_provider_picker(request));
+        futures::pin_mut!(pending);
+        assert!(
+            futures::future::poll_immediate(&mut pending)
+                .await
+                .is_none(),
+            "the picker stays open while the key is being checked"
+        );
+    });
+    screen.checkpoint("key check in flight");
+    assert!(screen.contains("validating"));
+    assert!(!screen.contains("sk-slow"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// Esc during `validating` aborts the check (the pump drops its future) and returns the field to
+/// an empty `editing`; the pump keeps reading keys, so a retyped key validates and submits.
+#[test]
+fn escape_aborts_the_provider_key_check_and_editing_resumes() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let dropped = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let slow = never_settling_validator(dropped.clone());
+    let validator: ValidateProviderKey = {
+        let calls = calls.clone();
+        Arc::new(move |key: &str| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                slow(key)
+            } else {
+                Box::pin(std::future::ready(ProviderKeyValidation::Valid))
+            }
+        })
+    };
+    let request = provider_picker_request(Some(validator));
+
+    renderer.push_key(TerminalKey::Enter); // choose the provider
+    for key in typed("sk-slow") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // start the first (never-settling) check
+    renderer.push_key(TerminalKey::Escape); // abort it; the field clears
+    for key in typed("sk-good") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // the second check accepts
+
+    let choice =
+        futures::executor::block_on(drive_setup(&renderer, flow.read_provider_picker(request)))
+            .expect("the retyped key settles the picker");
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "Esc drops the in-flight check"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(choice.provider, "openai");
+    assert_eq!(choice.api_key.as_deref(), Some("sk-good"));
+}
+
+/// A rejected key lands on eve's `invalid` phase with the gateway's message; the typed key stays
+/// in the field for editing.
+#[test]
+fn a_rejected_provider_key_paints_invalid_with_the_message() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let request = provider_picker_request(Some(validate_key_with(|_key| {
+        ProviderKeyValidation::Invalid {
+            message: "AI Gateway rejected this key.".into(),
+        }
+    })));
+
+    renderer.push_key(TerminalKey::Enter);
+    for key in typed("sk-bad") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter);
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_provider_picker(request));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("key rejected");
+    assert!(screen.contains("AI Gateway rejected this key."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model picker: provider-default reasoning, unknown vs known capabilities.
+// ---------------------------------------------------------------------------------------------
+
+fn known_reasoning_request() -> ModelSettingsRequest {
+    ModelSettingsRequest {
+        models: vec![ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            capabilities: Some(ModelCapabilities {
+                reasoning: true,
+                reasoning_levels: ALL_REASONING_LEVELS.to_vec(),
+                fast_mode: false,
+            }),
+            ..ModelChoice::default()
+        }],
+        current_model: Some("openai/gpt-5".into()),
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
+    }
+}
+
+/// A catalog model with known reasoning capabilities: the reasoning page leads with `Provider
+/// default` (distinct from the explicit `None` level) and offers the provider's levels.
+#[test]
+fn the_model_picker_reasoning_page_offers_the_provider_default() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+
+    renderer.push_key(TerminalKey::Enter); // keep the model; no Fast tier, so reasoning is next
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_model_picker(known_reasoning_request()));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("reasoning page");
+    assert!(screen.contains("Provider default"));
+    assert!(screen.contains("Extra high"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// Enter on the preselected `Provider default` row settles without an explicit level, and
+/// picking `None` settles the explicit no-reasoning level instead.
+#[test]
+fn the_model_picker_settles_provider_default_and_explicit_none_differently() {
+    let renderer = Arc::new(renderer(scenario_screen()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::Enter);
+    let result = futures::executor::block_on(drive_setup(
+        &renderer,
+        flow.read_model_picker(known_reasoning_request()),
+    ))
+    .expect("settled");
+    assert_eq!(result.reasoning, ReasoningSetting::ProviderDefault);
+
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::Down); // Provider default -> None
+    renderer.push_key(TerminalKey::Enter);
+    let result = futures::executor::block_on(drive_setup(
+        &renderer,
+        flow.read_model_picker(known_reasoning_request()),
+    ))
+    .expect("settled");
+    assert_eq!(
+        result.reasoning,
+        ReasoningSetting::Level(ReasoningEffort::None)
+    );
+}
+
+/// eve's `capabilitiesFor` returning `undefined`: an authored model the catalog does not list
+/// keeps its row, and the reasoning page only offers to keep the authored level or clear it back
+/// to the provider default.
+#[test]
+fn unknown_capabilities_only_offer_the_authored_reasoning_level() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let request = ModelSettingsRequest {
+        models: vec![ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            ..ModelChoice::default()
+        }],
+        current_model: Some("acme/legacy".into()),
+        current_reasoning: ReasoningSetting::Level(ReasoningEffort::High),
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
+    };
+
+    renderer.push_key(TerminalKey::Enter); // keep the off-catalog current model
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_model_picker(request));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("reasoning page with unknown capabilities");
+    assert!(screen.contains("Provider default"));
+    assert!(screen.contains("High"));
+    assert!(!screen.contains("Medium"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 19. The live key path — eve's stdin listener (`#attachInput`/`#feedRaw`) feeding whichever
+//     reader is active: the prompt editor, then the setup pump while `/model` has its picker
+//     parked. Keys arrive over time through an injected terminal event stream, never through
+//     `push_key`, so every wait below is the real "block until the next key" path.
+// ---------------------------------------------------------------------------------------------
+
+/// A crossterm key press, as the host terminal's event stream reports it.
+fn key_event(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+) -> std::io::Result<crossterm::event::Event> {
+    Ok(crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(code, modifiers),
+    ))
+}
+
+/// Yields to the runner until `screen` shows `text`, bounded so a regression fails instead of
+/// hanging.
+async fn wait_for_screen(screen: &MockScreen, text: &str) {
+    for _ in 0..10_000 {
+        if screen.contains(text) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("screen never showed {text:?}:\n{}", screen.snapshot());
+}
+
+/// `/model` typed into a live terminal completes: the prompt editor takes the command, the
+/// dispatch parks the model picker, the setup pump paints it and then *waits* — the event
+/// stream stays silent while the test checks the screen — and the Enter that eventually arrives
+/// selects the model and settles the command. Before the pump blocked on its key source it gave
+/// up on the first empty read, so the parked picker never saw that Enter.
+#[tokio::test]
+async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-live-model-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    std::fs::write(
+        root.join("agent.rs"),
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+    // Offline: the catalog is unavailable, so the picker offers eve's static shortlist.
+    options.model_catalog = Some(adam_tui::model_catalog::fixed_model_catalog(None));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        // The picker parks and paints; no key is pending, so the pump must wait for one.
+        wait_for_screen(&screen, "openai/gpt-5").await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            screen.contains("openai/gpt-5"),
+            "the picker stays open while no key arrives:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("model picker waiting for a key");
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "Model settings are already up to date.").await;
+        screen.checkpoint("model selected");
+        // Back at the prompt: Ctrl+D on the empty draft exits.
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let _ = std::fs::remove_dir_all(&root);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A pinned AI Gateway listing entry, as eve's `select-model.test.ts` catalog builds them.
+fn catalog_model(
+    id: &str,
+    name: &str,
+    released: f64,
+    tags: &[&str],
+) -> adam_model::gateway_models::GatewayCatalogModel {
+    adam_model::gateway_models::GatewayCatalogModel {
+        id: id.to_string(),
+        name: name.to_string(),
+        model_type: "language".to_string(),
+        owned_by: id.split('/').next().unwrap_or_default().to_string(),
+        released: Some(released),
+        tags: Some(tags.iter().map(|tag| (*tag).to_string()).collect()),
+        pricing: None,
+    }
+}
+
+/// Bare `/model` lists the AI Gateway catalog (eve's `runModelFlow` → `modelOptionsFromCatalog`):
+/// the authored model leads as "Current model" because the catalog does not list it, the curated
+/// shortlist follows, then the rest newest-first; models without `web-search` never show. Picking
+/// a catalog row rewrites the authored model.
+#[tokio::test]
+async fn bare_model_lists_the_gateway_catalog_and_switches_to_a_listed_model() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-model-catalog-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    let agent_file = root.join("agent.rs");
+    std::fs::write(
+        &agent_file,
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+    options.model_catalog = Some(adam_tui::model_catalog::fixed_model_catalog(Some(vec![
+        catalog_model("zai/glm-4.6", "GLM 4.6", 300.0, &["web-search"]),
+        catalog_model(
+            "anthropic/claude-opus-4.8",
+            "Claude Opus 4.8",
+            100.0,
+            &["web-search"],
+        ),
+        catalog_model("xai/grok-5", "Grok 5", 400.0, &["web-search"]),
+        catalog_model("google/gemma-2", "Gemma 2", 500.0, &[]),
+    ])));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "GLM 4.6").await;
+        assert!(!screen.contains("Gemma 2"), "{}", screen.snapshot());
+        screen.checkpoint("catalog listed");
+        // Row 0 is the authored model; row 1 is the curated Claude Opus 4.8.
+        press(KeyCode::Down, KeyModifiers::NONE);
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        for _ in 0..10_000 {
+            let source = std::fs::read_to_string(&agent_file).unwrap_or_default();
+            if source.contains("anthropic/claude-opus-4.8") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        screen.checkpoint("model switched");
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let source = std::fs::read_to_string(&agent_file).expect("read agent.rs");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        source.contains("\"anthropic/claude-opus-4.8\""),
+        "the picked catalog model is authored:\n{source}"
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Live input while a turn runs and while it is parked on human input, driven through the
+// injected terminal event stream (`RunnerOptions::events`) exactly as a real terminal's keys
+// arrive — eve's `terminal-renderer.test.ts` streaming-key, approval and question cases.
+// ---------------------------------------------------------------------------------------------
+
+type KeySender = futures::channel::mpsc::UnboundedSender<std::io::Result<crossterm::event::Event>>;
+
+/// One scripted turn: an optional gate the send waits on, then its events.
+type GatedTurn = (
+    Option<futures::channel::oneshot::Receiver<()>>,
+    Vec<AgentTUIStreamEvent>,
+);
+
+/// A turn source whose sends can be held open until the test releases them, so keys arrive
+/// while the turn is still running.
+#[derive(Default)]
+struct GatedTurnSource {
+    turns: parking_lot::Mutex<std::collections::VecDeque<GatedTurn>>,
+    prompts: parking_lot::Mutex<Vec<String>>,
+    cancels: AtomicUsize,
+}
+
+impl GatedTurnSource {
+    /// Queues a turn that only completes once the returned sender fires (or is dropped).
+    fn gated(&self, events: Vec<AgentTUIStreamEvent>) -> futures::channel::oneshot::Sender<()> {
+        let (release, gate) = futures::channel::oneshot::channel();
+        self.turns.lock().push_back((Some(gate), events));
+        release
+    }
+
+    /// Queues a turn that completes at once.
+    fn ready(&self, events: Vec<AgentTUIStreamEvent>) {
+        self.turns.lock().push_back((None, events));
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().clone()
+    }
+
+    fn cancels(&self) -> usize {
+        self.cancels.load(Ordering::SeqCst)
+    }
+}
+
+impl adam_tui::runner::TurnSource for GatedTurnSource {
+    fn send<'a>(
+        &'a self,
+        prompt: &'a str,
+    ) -> adam_tui::runner::RendererFuture<'a, adam_tui::errors::TuiResult<Vec<AgentTUIStreamEvent>>>
+    {
+        self.prompts.lock().push(prompt.to_string());
+        let (gate, events) = self.turns.lock().pop_front().unwrap_or_default();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            Ok(events)
+        })
+    }
+
+    fn cancel(&self) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A live runner over `turns`, reading keys from the returned sender.
+fn live_runner(
+    screen: &MockScreen,
+    turns: Arc<dyn adam_tui::runner::TurnSource>,
+) -> (KeySender, RunnerOptions) {
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(local_target());
+    options.turns = Some(turns);
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+    options.model_catalog = Some(adam_tui::model_catalog::fixed_model_catalog(None));
+    (keys, options)
+}
+
+fn press(keys: &KeySender, code: crossterm::event::KeyCode) {
+    keys.unbounded_send(key_event(code, crossterm::event::KeyModifiers::NONE))
+        .expect("send key");
+}
+
+fn press_ctrl(keys: &KeySender, character: char) {
+    keys.unbounded_send(key_event(
+        crossterm::event::KeyCode::Char(character),
+        crossterm::event::KeyModifiers::CONTROL,
+    ))
+    .expect("send key");
+}
+
+fn type_keys(keys: &KeySender, text: &str) {
+    for character in text.chars() {
+        press(keys, crossterm::event::KeyCode::Char(character));
+    }
+}
+
+/// Yields until `condition` holds, bounded so a regression fails instead of hanging.
+async fn wait_until(what: &str, screen: &MockScreen, condition: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("never saw {what}:\n{}", screen.snapshot());
+}
+
+/// Lets the runner settle whatever the last key started.
+async fn settle() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn expensive_finish() -> AgentTUIStreamEvent {
+    AgentTUIStreamEvent::Finish {
+        usage: Some(AgentTUIStreamUsage {
+            input_tokens: Some(25_000),
+            output_tokens: Some(700),
+        }),
+    }
+}
+
+/// eve's "cancels the turn on the first empty-queue Esc": Esc while a turn runs requests
+/// cooperative cancellation (the queue panel says so), and the stream still reaches its
+/// boundary — the settled coda reads `Cancelled` and the prompt comes back.
+#[tokio::test]
+async fn escape_mid_turn_cancels_the_running_turn() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = Arc::new(GatedTurnSource::default());
+    let release = turns.gated(vec![
+        AgentTUIStreamEvent::AssistantDelta {
+            id: "a1".into(),
+            delta: "Partial answer".into(),
+        },
+        AgentTUIStreamEvent::TurnCancelled,
+        expensive_finish(),
+    ]);
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "long task");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "│ long task").await;
+        press(&keys, KeyCode::Esc);
+        wait_until("the cancel request", &screen, || turns.cancels() == 1).await;
+        wait_for_screen(&screen, "Cancelling turn…").await;
+        screen.checkpoint("cancel requested mid-turn");
+        release.send(()).expect("release the turn");
+        wait_for_screen(&screen, "Cancelled").await;
+        settle().await;
+        screen.checkpoint("turn settled as cancelled");
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(turns.prompts(), vec!["long task"]);
+    assert_eq!(turns.cancels(), 1);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's "queues a mid-turn Enter into the pinned panel and drains it as the next prompt": text
+/// typed while a turn runs edits the inert draft, Enter queues it above the prompt, and the
+/// runner submits it as the next turn once the running one reaches a clean boundary.
+#[tokio::test]
+async fn typed_text_mid_turn_queues_and_runs_as_the_next_turn() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = Arc::new(GatedTurnSource::default());
+    let release = turns.gated(vec![AgentTUIStreamEvent::AssistantComplete {
+        id: "a1".into(),
+        text: Some("First answer.".into()),
+    }]);
+    turns.ready(vec![AgentTUIStreamEvent::AssistantComplete {
+        id: "a2".into(),
+        text: Some("Follow-up answer.".into()),
+    }]);
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "long task");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "│ long task").await;
+        type_keys(&keys, "follow-up question");
+        wait_for_screen(&screen, "❯ follow-up question").await;
+        screen.checkpoint("draft typed mid-turn");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Queue").await;
+        screen.checkpoint("draft queued");
+        release.send(()).expect("release the turn");
+        wait_for_screen(&screen, "Follow-up answer.").await;
+        settle().await;
+        screen.checkpoint("queued message ran as the next turn");
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(turns.prompts(), vec!["long task", "follow-up question"]);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's "runs a mid-turn /cancel as a control" + "interrupts a pending /cancel on Ctrl+C and
+/// arms the next press to exit": `/cancel` typed mid-turn requests cancellation instead of
+/// queueing; Ctrl+C while that cancel is pending abandons the stream, the prompt returns armed,
+/// and one more Ctrl+C exits.
+#[tokio::test]
+async fn ctrl_c_while_a_cancel_is_pending_interrupts_and_arms_exit() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = Arc::new(GatedTurnSource::default());
+    // Held for the whole test: the turn never completes on its own.
+    let _release = turns.gated(vec![AgentTUIStreamEvent::Finish { usage: None }]);
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "long task");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "│ long task").await;
+        type_keys(&keys, "/cancel");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Turn cancellation requested.").await;
+        assert_eq!(turns.cancels(), 1);
+        screen.checkpoint("cancellation requested");
+        press_ctrl(&keys, 'c');
+        wait_for_screen(&screen, "Press Ctrl+C again to exit").await;
+        screen.checkpoint("interrupted, exit armed");
+        press_ctrl(&keys, 'c');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(turns.prompts(), vec!["long task"]);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A turn source whose turn streams live and accepts steering (eve's `result.steer`).
+struct SteerableTurnSource {
+    events:
+        parking_lot::Mutex<Option<futures::channel::mpsc::UnboundedReceiver<AgentTUIStreamEvent>>>,
+    steered: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+impl adam_tui::runner::TurnSource for SteerableTurnSource {
+    fn send<'a>(
+        &'a self,
+        _prompt: &'a str,
+    ) -> adam_tui::runner::RendererFuture<'a, adam_tui::errors::TuiResult<Vec<AgentTUIStreamEvent>>>
+    {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn stream_turn(&self, _prompt: &str) -> Option<adam_tui::runner::AgentTUIStreamResult> {
+        let events = self.events.lock().take()?;
+        let mut result = adam_tui::runner::AgentTUIStreamResult::from_stream(Box::pin(events));
+        let steered = self.steered.clone();
+        result.steer = Some(Arc::new(move |message: String| {
+            steered.lock().push(message);
+            Box::pin(std::future::ready(Ok(())))
+        }));
+        Some(result)
+    }
+}
+
+/// eve's "steers each Enter message without cancelling the turn": with a steerable stream,
+/// Enter sends the mid-turn draft into the running turn — echoed in the steering gutter — rather
+/// than queueing it.
+#[tokio::test]
+async fn enter_mid_turn_steers_a_steerable_stream() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let (events, receiver) = futures::channel::mpsc::unbounded();
+    let steered = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let turns = Arc::new(SteerableTurnSource {
+        events: parking_lot::Mutex::new(Some(receiver)),
+        steered: steered.clone(),
+    });
+    let (keys, options) = live_runner(&screen, turns);
+
+    let driver = async {
+        type_keys(&keys, "long task");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "│ long task").await;
+        type_keys(&keys, "go north");
+        press(&keys, KeyCode::Enter);
+        wait_until("the steer", &screen, || steered.lock().len() == 1).await;
+        settle().await;
+        assert!(!screen.contains("Queue"), "{}", screen.snapshot());
+        screen.checkpoint("steered mid-turn");
+        events
+            .unbounded_send(AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some("Heading north.".into()),
+            })
+            .expect("event");
+        drop(events);
+        wait_for_screen(&screen, "Heading north.").await;
+        settle().await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(*steered.lock(), vec!["go north".to_string()]);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+fn approval_turn() -> Vec<AgentTUIStreamEvent> {
+    vec![
+        AgentTUIStreamEvent::ToolCall {
+            tool_call_id: "call_1".into(),
+            tool_name: "bash".into(),
+            input: json(serde_json::json!({ "command": "rm -rf build" })),
+        },
+        AgentTUIStreamEvent::ToolApprovalRequest {
+            approval_id: "ap_1".into(),
+            tool_call_id: "call_1".into(),
+        },
+    ]
+}
+
+fn approval_pending() -> adam_tui::runner::PendingTurnInput {
+    adam_tui::runner::PendingTurnInput {
+        approvals: vec![adam_tui::runner::AgentTUIToolApprovalRequest {
+            approval_id: "ap_1".into(),
+            tool_call_id: "call_1".into(),
+            tool_name: "bash".into(),
+            title: None,
+            input: json(serde_json::json!({ "command": "rm -rf build" })),
+        }],
+        questions: Vec::new(),
+    }
+}
+
+/// eve's `readToolApproval` from keys: a turn parked on an approval shows `Approve bash?  (y/n)`;
+/// a typed `y` approves, the runner posts `approve` and renders the resumed turn.
+#[tokio::test]
+async fn a_tool_approval_is_approved_from_the_keyboard() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = Arc::new(
+        ScriptedTurnSource::new(vec![
+            approval_turn(),
+            vec![
+                AgentTUIStreamEvent::ToolResult {
+                    tool_call_id: "call_1".into(),
+                    output: json(serde_json::json!({ "exitCode": 0 })),
+                },
+                AgentTUIStreamEvent::AssistantComplete {
+                    id: "a1".into(),
+                    text: Some("Build directory removed.".into()),
+                },
+            ],
+        ])
+        .with_pending_input(vec![approval_pending()]),
+    );
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "clean up");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Approve bash?  (y/n)").await;
+        screen.checkpoint("approval pending");
+        type_keys(&keys, "y");
+        wait_for_screen(&screen, "Build directory removed.").await;
+        settle().await;
+        screen.checkpoint("approved and resumed");
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(
+        turns.responses(),
+        vec![vec![adam_tui::runner::AgentTUIInputResponse {
+            request_id: "ap_1".into(),
+            option_id: Some("approve".into()),
+            text: None,
+        }]]
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's "marks a tool block denied when the user rejects the approval": `n` denies, the call's
+/// row settles as denied at once, and the runner posts `cancel`.
+#[tokio::test]
+async fn a_tool_approval_is_denied_from_the_keyboard() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = Arc::new(
+        ScriptedTurnSource::new(vec![
+            approval_turn(),
+            vec![AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some("Understood, leaving it.".into()),
+            }],
+        ])
+        .with_pending_input(vec![approval_pending()]),
+    );
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "clean up");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "(y/n)").await;
+        // Bracketed-paste text is never an approval action.
+        keys.unbounded_send(Ok(crossterm::event::Event::Paste("y".into())))
+            .expect("paste");
+        type_keys(&keys, "n");
+        wait_for_screen(&screen, "Understood, leaving it.").await;
+        settle().await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(
+        turns.responses(),
+        vec![vec![adam_tui::runner::AgentTUIInputResponse {
+            request_id: "ap_1".into(),
+            option_id: Some("cancel".into()),
+            text: None,
+        }]]
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+fn deploy_question(allow_freeform: bool) -> AgentTUIInputQuestion {
+    AgentTUIInputQuestion {
+        request_id: "req_1".into(),
+        prompt: "Which environment should I deploy to?".into(),
+        display: AgentTUIInputDisplay::Select,
+        options: vec![
+            AgentTUIInputOption {
+                id: "production".into(),
+                label: "Production".into(),
+                description: Some("Live traffic".into()),
+                style: AgentTUIInputOptionStyle::Danger,
+            },
+            AgentTUIInputOption {
+                id: "preview".into(),
+                label: "Preview".into(),
+                description: Some("A throwaway URL".into()),
+                style: AgentTUIInputOptionStyle::Primary,
+            },
+        ],
+        allow_freeform,
+    }
+}
+
+fn question_turns(question: AgentTUIInputQuestion, reply: &str) -> Arc<ScriptedTurnSource> {
+    Arc::new(
+        ScriptedTurnSource::new(vec![
+            Vec::new(),
+            vec![AgentTUIStreamEvent::AssistantComplete {
+                id: "a1".into(),
+                text: Some(reply.into()),
+            }],
+        ])
+        .with_pending_input(vec![adam_tui::runner::PendingTurnInput {
+            approvals: Vec::new(),
+            questions: vec![question],
+        }]),
+    )
+}
+
+/// eve's question overlay from keys: arrows move the cursor, Enter picks the row under it, the
+/// answer settles under the question in the transcript, and the runner posts the option.
+#[tokio::test]
+async fn a_question_option_is_picked_with_the_arrow_keys() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = question_turns(deploy_question(false), "Deploying to preview.");
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "ship it");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Which environment should I deploy to?").await;
+        press(&keys, KeyCode::Down);
+        settle().await;
+        screen.checkpoint("cursor on the second option");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Deploying to preview.").await;
+        settle().await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(
+        turns.responses(),
+        vec![vec![adam_tui::runner::AgentTUIInputResponse {
+            request_id: "req_1".into(),
+            option_id: Some("preview".into()),
+            text: None,
+        }]]
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's freeform row: its number moves focus into the inline editor, typed text is the answer.
+#[tokio::test]
+async fn a_freeform_answer_is_typed_on_the_question_row() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = question_turns(deploy_question(true), "Deploying to staging.");
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "ship it");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Which environment should I deploy to?").await;
+        type_keys(&keys, "3staging");
+        wait_for_screen(&screen, "staging").await;
+        settle().await;
+        screen.checkpoint("typing a freeform answer");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Deploying to staging.").await;
+        settle().await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert_eq!(
+        turns.responses(),
+        vec![vec![adam_tui::runner::AgentTUIInputResponse {
+            request_id: "req_1".into(),
+            option_id: None,
+            text: Some("staging".into()),
+        }]]
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's "dismisses the question with Esc": no answer travels, the question is recorded
+/// compactly, and the runner returns to the prompt without resuming the turn.
+#[tokio::test]
+async fn escape_dismisses_a_question_and_returns_to_the_prompt() {
+    use crossterm::event::KeyCode;
+    let screen = scenario_screen();
+    let turns = question_turns(deploy_question(false), "never");
+    let (keys, options) = live_runner(&screen, turns.clone());
+
+    let driver = async {
+        type_keys(&keys, "ship it");
+        press(&keys, KeyCode::Enter);
+        wait_for_screen(&screen, "Which environment should I deploy to?").await;
+        press(&keys, KeyCode::Esc);
+        wait_for_screen(&screen, "Dismissed.").await;
+        settle().await;
+        screen.checkpoint("dismissed");
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert!(turns.responses().is_empty());
     insta::assert_snapshot!(screen.transcript_snapshot());
 }

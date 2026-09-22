@@ -55,48 +55,69 @@ Everything is optional. `judge` sets the default model for [LLM-as-judge](./judg
 
 ## Deterministic fixture models
 
-Use `adam_evals::mock_model` when an eval fixture needs to exercise adam's runtime without calling a model provider. A static fixture can be one line:
+Use `adam::models::mock_fn` when an eval fixture needs to exercise adam's runtime without calling a model provider. It is adam's form of eve's `mockModel`: it registers a responder under a name and returns the authored model that resolves to it. A static fixture can be one line:
 
 ```rust title="agent/agent.rs"
+use adam::models::MockModelRequest;
+
 adam::agent! {
-    model: adam_evals::mock_model(Some("A deterministic reply")),
+    model: adam::models::mock_fn("fixture", |_: &MockModelRequest| "A deterministic reply"),
     model_context_window_tokens: 200_000,
 }
 ```
 
-Pass a callback (`adam_evals::mock_model::mock_model_with`) when the reply depends on the conversation. The callback receives an adam-owned view of the prompt, including `last_user_message`, `user_messages`, `user_message_count`, available `tools`, and prior `tool_results`:
+A mock model has no gateway catalog entry, so author `model_context_window_tokens` next to it.
+
+The responder is a function of the request, so it can branch on the conversation. It receives an adam-owned view of the prompt: `messages`, `last_user_message`, `user_messages`, `user_message_count`, the available `tools`, and prior `tool_results`:
 
 ```rust title="agent/agent.rs"
-adam_evals::mock_model::mock_model_with(|request: MockModelRequest| -> MockModelResponse {
+adam::agent! {
+    model: adam::models::mock_fn("turn-aware", respond),
+    model_context_window_tokens: 200_000,
+}
+
+fn respond(request: &MockModelRequest) -> String {
     format!(
         "Turn {}: {}",
         request.user_message_count,
-        request.last_user_message.unwrap_or_default()
+        request.last_user_message.as_deref().unwrap_or_default()
     )
-    .into()
-});
+}
 ```
 
-The callback may return a full `MockModelResponse { text, tool_calls, usage }` for deterministic tool loops or explicit token counts:
+A responder may return plain text (`&str` or `String`), a full `MockModelResponse { text, tool_calls, usage }` for deterministic tool loops or explicit token counts, or a `Result` whose `Err` fails the model call the way a throwing eve responder does:
 
 ```rust title="agent/agent.rs"
-adam_evals::mock_model::mock_model_with(|request: MockModelRequest| -> MockModelResponse {
-    if request.tool_results.is_empty() {
-        MockModelResponse {
-            text: None,
+use adam::models::{MockModelRequest, MockModelResponse, MockModelToolCall};
+
+adam::agent! {
+    model: adam::models::mock_fn("weather-fixture", respond),
+    model_context_window_tokens: 200_000,
+}
+
+fn respond(request: &MockModelRequest) -> MockModelResponse {
+    match request.tool_results.iter().find(|result| result.name == "get_weather") {
+        None => MockModelResponse {
             tool_calls: vec![MockModelToolCall::new(
                 "get_weather",
                 serde_json::json!({ "city": "Brooklyn" }),
             )],
-            usage: None,
-        }
-    } else {
-        format!("Weather: {:?}", request.tool_results[0].output).into()
+            ..Default::default()
+        },
+        Some(result) => format!("Weather: {}", result.output).into(),
     }
-});
+}
 ```
 
-`mock_model(None)` uses eve's `"Mock response"` default text. It handles both generated and streamed responses, derives deterministic response metadata, and estimates token usage. Because the model is part of the agent definition, use it for a dedicated fixture agent; it remains mocked whether that fixture runs locally or as a deployed eval target. (This is a separate mechanism from `adam::models::mock("name")`, the general-purpose JSON-scripted model seam used outside evals — see [the CLI/model reference](../reference/rust-api) — pick whichever fits the fixture: `adam_evals::mock_model` needs no external script file.)
+The name is the model id (the provider is `eve-mock`), so it plays the role of eve's `modelId` option. The responder is an `Fn`, not `FnMut`: a reply must depend only on the request, so a replayed durable step gets the same reply. Where an eve fixture keeps mutable state between calls, derive the same value from the request instead (for example, count the assistant messages already in `messages`). Registering the same name again replaces the earlier responder. Set `ADAM_MOCK_CAPTURE` to append every request the model sees to a file while debugging a fixture.
+
+`mock_fn` handles both generated and streamed responses, derives deterministic response metadata, and estimates token usage when you do not supply `usage`. Because the model is part of the agent definition, use it for a dedicated fixture agent; it remains mocked whether that fixture runs locally or as a deployed eval target. The e2e fixtures `agent-evaluate`, `agent-memory`, and `agent-agent-tool-controls` use it end to end.
+
+Related seams:
+
+- `adam::models::mock("name")` resolves a model registered elsewhere, such as a JSON-scripted catalog loaded from `ADAM_MOCK_SCRIPT`. A catalog entry with the same name as a `mock_fn` responder replaces it, so a fixture should use one or the other.
+- `adam_evals::mock_model(Some(text))` and `adam_evals::mock_model::mock_model_with(respond)` build an unregistered `MockModel` for code that drives a language model directly, such as a unit test or an `EvaluationModel::Model(..)`, rather than an agent's `model:` field.
+- For a deterministic judge, see [`mock_evaluation_model`](./judge#deterministic-judges-for-fixtures).
 
 ## The `t` context
 
@@ -140,7 +161,13 @@ Use `await t.require(value, assertion)` for a gate that must pass before the scr
 
 ## Run evals
 
-There is no `adam eval` subcommand in `adam-cli` yet (`adam-cli` currently implements `init`, `build`, `start`, `dev`, `info`, `set` — see the [CLI reference](../reference/cli)). The runner itself is a complete, real library, `adam_evals`: a hand-written `evals/` package binary calls `adam_evals::run(RunOptions::new(app_root, ADAM_EVAL_FILES))`, where `ADAM_EVAL_FILES` comes from a `build.rs` that calls `adam_build::evals()`. See [Running evals](./running) for the exact shape and what's missing today.
+```bash
+adam eval                  # run every discovered eval against a local copy of the agent
+adam eval weather          # one eval, or everything under evals/weather/
+adam eval --url https://<app>
+```
+
+`adam eval` builds the `evals/` package (its `build.rs` calls `adam_build::evals()`) and runs it; the runner underneath is the `adam_evals` library. See [Running evals](./running) for flags, exit codes, and CI.
 
 ## A good baseline
 

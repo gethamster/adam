@@ -14,14 +14,15 @@ use adam_definitions::sandbox::RuntimeSandboxSession;
 use adam_definitions::skill::SkillHandle;
 use adam_definitions::tool::{
     AgentInput, ToolContext, ToolError, ToolInputRequest, ToolInputResponse, ToolOutcome,
-    WorkflowAgentMetadata, WorkflowToolContext,
+    WebhookOptions, WebhookRequest, WorkflowAgentMetadata, WorkflowStepFn, WorkflowToolContext,
+    WorkflowWebhook,
 };
 use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{
     JsonValue, WorkflowToolRequest, WorkflowToolRunOutcome, WorkflowToolRunRef,
     WorkflowToolRunRequestMessage,
 };
-use adam_workflow::WorkflowCtx;
+use adam_workflow::{HookHandle, HookOptions, WorkflowCtx};
 use futures::StreamExt;
 
 use crate::tools::registry::read_registered_workflow;
@@ -324,5 +325,137 @@ impl WorkflowToolContext for WorkflowBodyContext {
                 .await
                 .map_err(|error| ToolError::message(error.to_string()))
         })
+    }
+    fn create_webhook(
+        &self,
+        options: WebhookOptions,
+    ) -> Result<Box<dyn WorkflowWebhook>, ToolError> {
+        Ok(Box::new(create_body_webhook(&self.ctx, options)))
+    }
+    fn step(
+        &self,
+        name: &str,
+        input: JsonValue,
+        body: WorkflowStepFn,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        let future = self.ctx.step(name, input, move |_step, input| {
+            let body = body.clone();
+            async move {
+                body(input)
+                    .await
+                    .map_err(|error| adam_workflow::StepError::Failed(error.to_string()))
+            }
+        });
+        Box::pin(async move {
+            future
+                .await
+                .map_err(|error| ToolError::message(error.to_string()))
+        })
+    }
+}
+
+/// Route path the workflow engine serves webhooks under (`WORKFLOW_WEBHOOK_ROUTE_PATTERN`).
+pub const WORKFLOW_WEBHOOK_PATH_PREFIX: &str = "/.well-known/workflow/v1/webhook/";
+
+/// `createWebhook` (`workflow-core-shim.ts`): a durable hook flagged `isWebhook`, its static
+/// `respondWith` stored in the hook metadata, and its public URL minted from the deployment
+/// origin.
+pub fn create_body_webhook(ctx: &WorkflowCtx, options: WebhookOptions) -> BodyWebhook {
+    let metadata = options
+        .respond_with
+        .map(|respond_with| serde_json::json!({ "respondWith": respond_with }));
+    let hook = ctx.create_hook(HookOptions {
+        metadata,
+        is_webhook: true,
+        ..HookOptions::default()
+    });
+    let base = crate::workflow_callback_url::callback_base_url().unwrap_or_default();
+    let url = workflow_webhook_url(&base, hook.token());
+    BodyWebhook { hook, url }
+}
+
+/// `${baseUrl}/.well-known/workflow/v1/webhook/${encodeURIComponent(token)}`.
+pub fn workflow_webhook_url(base_url: &str, token: &str) -> String {
+    format!(
+        "{}{WORKFLOW_WEBHOOK_PATH_PREFIX}{}",
+        base_url.trim_end_matches('/'),
+        encode_uri_component(token)
+    )
+}
+
+fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// A webhook a workflow body opened.
+pub struct BodyWebhook {
+    hook: HookHandle,
+    url: String,
+}
+
+impl WorkflowWebhook for BodyWebhook {
+    fn token(&self) -> &str {
+        self.hook.token()
+    }
+    fn url(&self) -> &str {
+        &self.url
+    }
+    fn get_conflict(&self) -> BoxFuture<'_, Result<Option<String>, ToolError>> {
+        Box::pin(async move {
+            self.hook
+                .get_conflict()
+                .await
+                .map_err(|error| ToolError::message(error.to_string()))
+        })
+    }
+    fn next(&self) -> BoxFuture<'_, Result<WebhookRequest, ToolError>> {
+        Box::pin(async move {
+            let payload = self
+                .hook
+                .next()
+                .await
+                .map_err(|error| ToolError::message(error.to_string()))?;
+            serde_json::from_value(payload).map_err(|error| {
+                ToolError::message(format!("Malformed webhook request payload: {error}"))
+            })
+        })
+    }
+    fn dispose(&self) {
+        self.hook.dispose();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mints_the_sdks_webhook_url_under_the_deployment_origin() {
+        assert_eq!(
+            workflow_webhook_url("https://agent.example/", "hk_abc"),
+            "https://agent.example/.well-known/workflow/v1/webhook/hk_abc"
+        );
+        assert_eq!(
+            workflow_webhook_url("", "a b/c"),
+            "/.well-known/workflow/v1/webhook/a%20b%2Fc"
+        );
     }
 }

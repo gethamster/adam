@@ -1,13 +1,18 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 343
 expression: screen.transcript_snapshot()
 ---
 === question answered ===
+
+? Which environment should I deploy to?
+   ⎿  Preview
 
 ⠋ Thinking
 
 
 === final ===
+
+? Which environment should I deploy to?
+   ⎿  Preview
 
 ⠋ Thinking

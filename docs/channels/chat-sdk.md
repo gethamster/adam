@@ -65,8 +65,8 @@ this bridge — it dispatches the turn on the webhook that is currently running
 (`crates/adam-channel-chat/src/channel.rs` keeps the active `from` operations in a
 `tokio::task_local!` for exactly this reason).
 
-Deploy once the channel file is in place. adam has no `adam deploy` yet (see
-[Deployment](../guides/deployment/overview)) — build and run the binary yourself:
+Deploy once the channel file is in place with `adam deploy` (see
+[Deployment](../guides/deployment/overview)), or build and run the binary yourself:
 
 ```bash
 adam build --release

@@ -706,12 +706,28 @@ pub enum InstrumentationActionOutcome {
     Rejected,
 }
 
+/// The literal `outcome: "completed"` an [`InstrumentationActionCompletedEvent`] carries
+/// (eve types it as the string literal `"completed"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstrumentationActionCompletedOutcome {
+    #[default]
+    Completed,
+}
+
+impl From<InstrumentationActionCompletedOutcome> for InstrumentationActionOutcome {
+    fn from(_: InstrumentationActionCompletedOutcome) -> Self {
+        InstrumentationActionOutcome::Completed
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentationActionCompletedEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_at_ms: Option<f64>,
     pub idempotency_key: String,
+    pub outcome: InstrumentationActionCompletedOutcome,
     pub output: InstrumentationActionOutput,
     pub scope: InstrumentationAttemptScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1126,5 +1142,42 @@ impl From<Vec<InstrumentationProviderDefinition>> for InstrumentationHooksInput 
 impl From<InstrumentationDispatchGroups> for InstrumentationHooksInput {
     fn from(value: InstrumentationDispatchGroups) -> Self {
         InstrumentationHooksInput::Groups(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_completed_carries_the_literal_completed_outcome() {
+        let event = InstrumentationEvent::ActionCompleted(InstrumentationActionCompletedEvent {
+            accepted_at_ms: None,
+            idempotency_key: "k".into(),
+            outcome: InstrumentationActionCompletedOutcome::Completed,
+            output: InstrumentationActionOutput::Result { output: None },
+            scope: InstrumentationAttemptScope {
+                channel_audience: None,
+                attempt_id: "a1".into(),
+                attempt_index: 0,
+                function_id: None,
+                root_session_id: None,
+                session_id: "s1".into(),
+                step_index: 0,
+                turn_id: "t1".into(),
+            },
+            usage: None,
+        });
+        let wire = serde_json::to_value(&event).expect("serializes");
+        assert_eq!(wire["type"], serde_json::json!("action.completed"));
+        assert_eq!(wire["outcome"], serde_json::json!("completed"));
+        assert_eq!(
+            serde_json::from_value::<InstrumentationEvent>(wire.clone()).expect("round-trips"),
+            event
+        );
+
+        let mut failed = wire;
+        failed["outcome"] = serde_json::json!("failed");
+        assert!(serde_json::from_value::<InstrumentationEvent>(failed).is_err());
     }
 }

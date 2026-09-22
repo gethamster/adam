@@ -79,7 +79,7 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    skipped: both runtime gaps are fixed — bundled sources now seed from the resolved app root and `SkillsProvider` binds
    `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
    `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
-   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) agent-workflow-tools 15/15 (no skips).
 4. **Mock model**: framework-authored user messages (skills/agents reminders) no longer count toward the scripted
    step index (adam-model mock.rs), which made authored skills work end to end: agent-skills 5/6 (`prompt-prefix`
    still gets no `capture_prompt` call — check its queue against the injected prefix message), extensions 10/10,
@@ -91,19 +91,52 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    channel metadata is projected onto new sessions, narrower dynamic-tool scopes shadow wider ones); and the evals eve runs against a programmatic `mockModel({respond})`
    (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
    programmatic-mock seam.
-5. **TUI**: setup panels/pickers are now painted and key-driven (`setup_flow_pump.rs`, raced against the bridge
-   dispatch in `run_loop.rs`) and `run_wizard` runs on `--onboard`. Still missing vs eve: planner batch navigation
-   (back/skip), the model picker's fixed/pick + external-routing + custom-tier pages, the provider picker's async
-   key-validation phase and two-stage Esc, and buffering keys pressed between questions; no scenario snapshots
-   for the setup panels yet. `crates/adam-cli/src/setup_tui_bridge.rs` uses a narrow `unsafe` lifetime extension for the prompter
-   adapter — replace with an owned renderer handle.
+5. **TUI**: setup panels/pickers are painted and key-driven from a real terminal. Landed: planner batch navigation
+   (back/skip), model-picker page gating (fixed/pick, external routing, custom tier), provider-default reasoning tier
+   and known-vs-unknown capabilities, the provider picker's cancellable async key-validation phase and two-stage Esc,
+   key buffering between questions, scenario snapshots for all of these (#15 and before), and the setup bridge in
+   `crates/adam-cli/src/setup_tui_bridge.rs` no longer uses `unsafe` (a channel of renderer calls served inside the
+   bridge call). The live input path is wired too: `run_loop.rs` opens stdout plus raw mode/bracketed paste
+   (`screen::HostTerminalMode`) and spawns a reader over `crossterm`'s `EventStream` (`terminal_input.rs`,
+   `TerminalRenderer::attach_input`, eve's `#attachInput`/`#feedRaw`) that queues keys for whichever reader is
+   active — the prompt editor, or the setup pump while `/login`, `/add`, `/deploy`, `/model` or the `--onboard`
+   wizard has a question parked. `next_key` now awaits the next key on a live source (no 10ms idle give-up), and
+   the idle pump also wakes when a question parks (`TuiPrompter::question_opened`); covered by
+   `a_live_terminal_drives_model_selection_through_the_setup_pump` (injected event stream, not `push_key`) (#18).
+   #20 added key input during turns (steer/queue/Esc+Ctrl+C cancel), y/n tool approvals and keyboard question
+   answers, the AI Gateway catalog behind bare `/model`, and transcript reflow on resize.
+   **The TUI is now connected to the running agent**: `crates/adam-tui/src/client_turns.rs` ports eve's runner
+   session plumbing (`#streamTurn`, `#createTUIStreamResult`, `#requestTurnCancellation` with 8×250ms retries,
+   `#recoverFailedSession`, `#resetCurrentSession`) and `eveEventsToTUIStream` as `ClientTurnSource` +
+   `EveStreamTranslator` over an `adam-client` `ClientSession` (create → `send` with `turnPolicy: "queue"` →
+   `respond` for approvals/questions, mid-turn `steer` through `SteeringStream`); `TurnSource::stream_respond`
+   streams resumed turns live. `AdamTuiBridge::tui_options` hands it the supervisor's public proxy URL (fixed
+   across rebuild/swap, so a structural rebuild is invisible to the session), builds a Remote target for a
+   non-loopback `adam dev <url>` (no `/login /add /deploy`), and backs `/traces` with the local spool
+   (`crates/adam-cli/src/tui_trace_store.rs`). `adam init`'s dev handoff now passes the project via cwd/`--cwd`
+   (it used to pass the path as the URL positional). Tests: 18 translator/session tests in
+   `client_turns_tests.rs` (eve's `runner.test.ts` failure-cascade, reused-step-index, replay-guard,
+   rejected-result, gateway-hint cases plus create/queue, session.failed recovery, approval round trip, reset,
+   resume over a scripted transport), and `crates/adam-cli/tests/dev_tui_live.rs` (`#[ignore]`d: real `adam dev`
+   on `hello` asserting the mock reply in the transcript, and on `agent-tools-hitl` approving `guarded-echo`
+   with `y`; `DevOptions::worker_env` passes `ADAM_MOCK_SCRIPT`/`ADAM_DB` to the worker).
+   Still missing vs eve: the subagent child-stream pump (`SubagentPump`, needs a `SubagentView` on
+   `TerminalRenderer`), connection-authorization panels (`authorization.required/completed`), the idle session
+   follow (`#followIdleSession`: server-initiated turns while the prompt is open), registry handoff from
+   tool results, and `/traces` summarizes instead of opening the full-screen viewer. Remote vs local is a
+   loopback heuristic, not eve's `isActiveDevelopmentServerForApp` probe.
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
-   (`agent-tools/schema-validation`). `WorkflowToolContext` has no `create_webhook` primitive (`webhook-deploy`).
-8. Extension config never reaches `extension::config()` at runtime (`ctx.extension_config::<C>()` unwired in
-   adam-runtime); `seed_files` is passed empty in `crates/adam-sandbox/src/lazy_backend.rs:128`.
+   (`agent-tools/schema-validation`).
+8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound
+   at hydration (`adam-runtime/src/resolve_agent_graph.rs` → `extension_config::bind_extension_mount_configs`,
+   `commit 321aca0`, #11) and read via `ctx.extension_config::<C>()` (`adam-extension/src/config_access.rs`).
+   `lazy_backend.rs:128`'s `seed_files: vec![]` is the `delegates_prewarm_and_create` unit-test fixture; production
+   prewarm passes real seeds from `adam-session/src/sandbox_provider.rs` `collect_seed_files` (`commit 8515ea4`).
+   Stale templates built before seeding are now rotated by `adam_sandbox::template_build`
+   (`SANDBOX_TEMPLATE_BUILD_VERSION`, base-image identity, docker seed-hash label).
 9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by
    agents this session but left **untracked** (stability unverified) — re-record deliberately with `xtask conformance`.
 10. `docs/PARITY.md` needs the sub-audit evidence folded in (channels, connections, catalog, authoring, runtime core,
@@ -137,3 +170,20 @@ resolve without paying for full DWARF. On top of that:
 - `.cargo/config.toml` already exists and does not set `incremental = false` — several sessions' fixture-eval
   loops (`cargo run -q -p <f>-evals`) rely on incremental rebuilds staying fast, so don't add it there. Prefer
   `CARGO_INCREMENTAL=0` per-session (above) when disk is tight instead of disabling incremental workspace-wide.
+
+## Postgres e2e world triage — complete (2026-09-22)
+
+Every e2e fixture (except `agent-background-tools` and `fixture-tasks`, owned elsewhere) was run
+against a fresh `postgres:16` database (`ADAM_POSTGRES_URL`, one `CREATE DATABASE` per fixture) and
+every failure was re-run against a fresh sqlite `ADAM_DB`. **No Postgres-specific failure was
+found**: each fixture that fails on Postgres fails identically on sqlite, and every fixture that
+passes on sqlite passes on Postgres (row counts confirmed the Postgres store was really in use).
+The per-fixture Postgres-vs-sqlite table lives in PR #7. The remaining failures were shared
+runtime/fixture gaps, not store bugs. Several are already fixed on main: agent-evaluate boot
+(dynamic-model `modelContextWindowTokens` config rejection, #14; agent-tools-hitl and
+agent-tools-hitl-openai hit the same boot error), extensions/dist-extensions build
+(#13, `xtask prepare-extensions`), agent-schedules `schedules.N.binding` info-route error (#17), and
+agent-memory `custom-provider` (#12/#14). Still open as shared (non-store) gaps at triage time:
+compaction envelope/measured, session token-limit, session-timeout rollover, subagents-hitl,
+agent-model `catalog-cache`, agent-cancellation's four evals, agent-tools-sandbox `hook-stop`. `xtask conformance --world postgres`'s
+first-fixture JSON-parse EOF was not investigated (out of scope).

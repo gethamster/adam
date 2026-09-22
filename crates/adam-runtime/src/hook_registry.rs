@@ -76,3 +76,58 @@ impl RuntimeHookRegistry {
         self.stream_events_by_type.is_empty() && self.stream_events_wildcard.is_empty()
     }
 }
+
+/// eve `runtime/hooks/registry.test.ts`.
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use adam_definitions::hook::HookDefinition;
+
+    use super::*;
+
+    fn noop() -> HookHandler {
+        Arc::new(|_event, _ctx| Box::pin(async { Ok(()) }))
+    }
+
+    fn make_hook(slug: &str, events: &[&str]) -> ResolvedHookDefinition {
+        let events: BTreeMap<HookEventKey, HookHandler> = events
+            .iter()
+            .map(|key| (HookEventKey::parse(key).expect("known key"), noop()))
+            .collect();
+        ResolvedHookDefinition {
+            slug: slug.to_string(),
+            definition: Arc::new(HookDefinition { events }),
+            source: adam_definitions::source_ref::ModuleSourceRef::new(
+                format!("hooks/{slug}.ts"),
+                format!("hooks/{slug}.ts"),
+            ),
+        }
+    }
+
+    #[test]
+    fn splits_typed_and_wildcard_stream_event_subscribers() {
+        let registry =
+            create_runtime_hook_registry(&[make_hook("audit", &["message.completed", "*"])]);
+        let typed: Vec<&str> = registry
+            .stream_events_by_type
+            .get("message.completed")
+            .map(|bucket| bucket.iter().map(|entry| entry.event_type).collect())
+            .unwrap_or_default();
+        assert_eq!(typed, vec!["message.completed"]);
+        let wildcard: Vec<&str> = registry
+            .stream_events_wildcard
+            .iter()
+            .map(|entry| entry.event_type)
+            .collect();
+        assert_eq!(wildcard, vec!["*"]);
+    }
+
+    #[test]
+    fn returns_flat_empty_buckets() {
+        let registry = create_empty_hook_registry();
+        assert_eq!(registry.stream_events_by_type.len(), 0);
+        assert!(registry.stream_events_wildcard.is_empty());
+    }
+}

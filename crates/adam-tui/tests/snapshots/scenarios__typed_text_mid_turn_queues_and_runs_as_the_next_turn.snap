@@ -1,0 +1,47 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== draft typed mid-turn ===
+
+│ long task
+
+⠋ Thinking
+
+❯ follow-up question
+
+
+=== draft queued ===
+
+│ long task
+
+  ↑ Queue 1/5 · esc or ctrl+c steers with the next message
+  └ follow-up question
+
+⠋ Thinking
+
+❯
+
+
+=== queued message ran as the next turn ===
+
+│ long task
+
+▲ First answer.
+
+│ follow-up question
+
+▲ Follow-up answer.
+
+❯
+
+
+=== final ===
+
+│ long task
+
+▲ First answer.
+
+│ follow-up question
+
+▲ Follow-up answer.
