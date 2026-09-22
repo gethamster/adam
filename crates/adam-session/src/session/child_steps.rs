@@ -1,10 +1,11 @@
 //! The journaled boundary to the child-session runtime.
 //!
-//! Every [`ChildSessionRuntime`] call that does work (rehydrating the run context and its compiled
-//! bundle, writing the session stream, resuming a hook, starting or cancelling a child, posting a
-//! callback) is a `"use step"` function in eve (`cancel-descendant-turns-step.ts`,
-//! `terminate-child-sessions-step.ts`, `cancel-indexed-session-tasks-step.ts`,
-//! `proxied-deliver-step.ts`, `subagents/parent-notification.ts`, `subagents/callback-step.ts`,
+//! Every [`ChildSessionRuntime`](crate::child_session_runtime::ChildSessionRuntime) call that does
+//! work (rehydrating the run context and its compiled bundle, writing the session stream, resuming
+//! a hook, starting or cancelling a child, posting a callback) is a `"use step"` function in eve
+//! (`cancel-descendant-turns-step.ts`, `terminate-child-sessions-step.ts`,
+//! `cancel-indexed-session-tasks-step.ts`, `proxied-deliver-step.ts`,
+//! `subagents/parent-notification.ts`, `subagents/callback-step.ts`,
 //! `subagents/event-proxy-step.ts`, `execution/tools/subagent/{invoke-step,task-cancel}.ts`). The
 //! session workflow body calls them only through the wrappers here, so each runs inside a
 //! `ctx.step` whose inputs and outputs are serializable and journaled:
