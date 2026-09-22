@@ -962,8 +962,12 @@ impl TerminalRenderer {
                     // bridge call may not touch the setup flow at all (most commands don't), so
                     // this must not look like a resolved question to the caller — just stop
                     // painting the panel and let the future stay pending until the dispatch it
-                    // was raced against wins.
-                    self.set_setup_panel(None);
+                    // was raced against wins. A question that is still parked stays painted (it is
+                    // still open, as a scripted scenario's final frame should show); with none
+                    // parked the panel is cleared.
+                    if current.is_none() {
+                        self.set_setup_panel(None);
+                    }
                     std::future::pending::<()>().await;
                     unreachable!("pending future never resolves");
                 };

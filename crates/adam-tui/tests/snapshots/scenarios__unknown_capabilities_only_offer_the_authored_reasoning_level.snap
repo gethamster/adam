@@ -1,0 +1,16 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== reasoning page with unknown capabilities ===
+
+? Select reasoning
+  Provider default  Use the model's default reasoning
+› High  More thinking for harder tasks
+
+
+=== final ===
+
+? Select reasoning
+  Provider default  Use the model's default reasoning
+› High  More thinking for harder tasks
