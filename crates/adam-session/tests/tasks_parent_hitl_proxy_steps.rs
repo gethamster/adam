@@ -69,7 +69,7 @@ fn request_delivery(request_id: &str) -> TaskInputRequestDelivery {
         action: ToolCallActionRequest {
             call_id: "call-1".to_string(),
             input: adam_protocol::JsonObject::new(),
-            kind: ToolCallKind::default(),
+            kind: ToolCallKind,
             tool_name: "export".to_string(),
         },
         allow_freeform: None,

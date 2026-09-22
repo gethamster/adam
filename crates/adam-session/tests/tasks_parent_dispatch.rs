@@ -59,7 +59,7 @@ mod task_control_actions {
         let action = ToolCallActionRequest {
             call_id: "call-1".to_string(),
             input: JsonObject::new(),
-            kind: ToolCallKind::default(),
+            kind: ToolCallKind,
             tool_name: "task_cancel".to_string(),
         };
         assert!(is_task_control_action(&action));
@@ -70,7 +70,7 @@ mod task_control_actions {
         let action = ToolCallActionRequest {
             call_id: "call-1".to_string(),
             input: JsonObject::new(),
-            kind: ToolCallKind::default(),
+            kind: ToolCallKind,
             tool_name: "task_update".to_string(),
         };
         assert!(!is_task_control_action(&action));
