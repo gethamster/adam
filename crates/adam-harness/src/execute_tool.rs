@@ -155,6 +155,69 @@ pub struct HarnessToolDefinition {
     pub workflow_id: Option<String>,
 }
 
+/// Validates a tool call's arguments against the tool's advertised `inputSchema` (JSON Schema),
+/// mirroring the AI SDK's `parseToolCall` step that eve's harness relies on: the model's tool
+/// call is parsed against the tool's `inputSchema` (`safeParseJSON({ text, schema })`, zod's
+/// `safeParse` for eve's zod schemas) and a failed parse throws `InvalidToolInputError`, which
+/// marks the call `invalid` so it never reaches `execute`, never becomes an `action.requested`
+/// / `action.result` (eve `harness/emission.ts` `emitToolCall` / `case "tool-error"`), and is
+/// answered with a synthesized `tool-error` the model sees on its next step. adam tools carry a
+/// plain JSON Schema rather than a zod schema, so this stage enforces the same structural
+/// constraints (`type`, `required`, `pattern`, `minLength`, ...) with the `jsonschema` crate.
+///
+/// Returns `None` when the input satisfies the schema, or `Some(message)` otherwise, where
+/// `message` is the full AI SDK error text (see [`invalid_tool_input_message`]). An empty schema
+/// (`{}`, the default for tools that declare no constraints) and a schema that does not compile
+/// never reject: there is nothing enforceable, just as the AI SDK skips validation for a schema
+/// without a `validate` function.
+pub fn validate_tool_input_schema(
+    tool_name: &str,
+    schema: &JsonObject,
+    input: &JsonValue,
+) -> Option<String> {
+    if schema.is_empty() {
+        return None;
+    }
+    let schema_value = JsonValue::Object(schema.clone());
+    let validator = jsonschema::validator_for(&schema_value).ok()?;
+    let issues: Vec<JsonValue> = validator
+        .iter_errors(input)
+        .map(|error| {
+            let path: Vec<JsonValue> = error
+                .instance_path()
+                .segments()
+                .map(|segment| match segment {
+                    jsonschema::paths::LocationSegment::Property(name) => {
+                        JsonValue::String(name.into_owned())
+                    }
+                    jsonschema::paths::LocationSegment::Index(index) => JsonValue::from(index),
+                })
+                .collect();
+            serde_json::json!({ "path": path, "message": error.to_string() })
+        })
+        .collect();
+    if issues.is_empty() {
+        return None;
+    }
+    let cause = serde_json::to_string_pretty(&issues).unwrap_or_default();
+    Some(invalid_tool_input_message(tool_name, input, &cause))
+}
+
+/// The text of the `tool-error` the AI SDK synthesizes for a schema-invalid tool call, which is
+/// what eve's model sees as the `error-text` tool result on its next step:
+/// `getErrorMessage(new InvalidToolInputError({ toolName, cause: TypeValidationError }))`, i.e.
+/// `Error.prototype.toString()` of the outer error (`"<name>: <message>"`) whose message embeds
+/// the `TypeValidationError`'s own `toString()`. `cause` stands in for zod's issue list (a
+/// pretty-printed JSON array of `{ path, message }` issues, like `ZodError.message`).
+pub fn invalid_tool_input_message(tool_name: &str, input: &JsonValue, cause: &str) -> String {
+    let value = serde_json::to_string(input).unwrap_or_default();
+    format!(
+        "AI_InvalidToolInputError: Invalid input for tool {tool_name}: \
+         AI_TypeValidationError: Type validation failed: Value: {value}.\n\
+         Error message: {cause}"
+    )
+}
+
 impl HarnessToolDefinition {
     /// A definition with the required fields and every optional hook absent.
     pub fn new(
@@ -218,5 +281,112 @@ impl std::fmt::Debug for HarnessToolDefinition {
             .field("workflow_id", &self.workflow_id)
             .field("runtime_action", &self.runtime_action)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_protocol::JsonObject;
+    use serde_json::json;
+
+    use super::validate_tool_input_schema;
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            other => panic!("expected an object, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_schema_never_rejects() {
+        assert_eq!(
+            validate_tool_input_schema("t", &JsonObject::new(), &json!({ "anything": 1 })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_conforming_input_passes() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string", "minLength": 1 } },
+            "required": ["value"],
+        }));
+        assert_eq!(
+            validate_tool_input_schema("t", &schema, &json!({ "value": "ok" })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_required_property_is_rejected_with_a_message() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string" } },
+            "required": ["value"],
+        }));
+        let message = validate_tool_input_schema("lookup", &schema, &json!({}))
+            .expect("missing required property must be rejected");
+        assert_eq!(
+            message,
+            "AI_InvalidToolInputError: Invalid input for tool lookup: AI_TypeValidationError: \
+             Type validation failed: Value: {}.\nError message: [\n  {\n    \"path\": [],\n    \
+             \"message\": \"\\\"value\\\" is a required property\"\n  }\n]"
+        );
+    }
+
+    /// Nested violations carry their instance path (zod's `issue.path`), one issue per failure.
+    #[test]
+    fn nested_violations_report_every_issue_with_its_path() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": {
+                "items": { "type": "array", "items": { "type": "integer" } },
+                "name": { "type": "string" },
+            },
+        }));
+        let message =
+            validate_tool_input_schema("t", &schema, &json!({ "items": [1, "two"], "name": 3 }))
+                .expect("type violations must be rejected");
+        let (_, issues) = message.split_once("Error message: ").unwrap();
+        let issues: serde_json::Value = serde_json::from_str(issues).unwrap();
+        let paths: Vec<&serde_json::Value> = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| &issue["path"])
+            .collect();
+        assert!(paths.contains(&&json!(["items", 1])), "{paths:?}");
+        assert!(paths.contains(&&json!(["name"])), "{paths:?}");
+    }
+
+    /// A schema that does not compile has nothing enforceable; the call is never rejected (and
+    /// the stage never panics, unlike `jsonschema::validate`).
+    #[test]
+    fn a_schema_that_does_not_compile_never_rejects() {
+        let schema = object(json!({ "type": "not-a-type" }));
+        assert_eq!(
+            validate_tool_input_schema("t", &schema, &json!({ "value": 1 })),
+            None
+        );
+    }
+
+    /// The `dynamic-tools/schema-validation` fixture's `pattern: "\\S"` condition (eve's
+    /// `z.string().trim().min(1)`, "non-blank after trim"): a whitespace-only string is
+    /// rejected, a string with any non-whitespace character passes untouched (the schema
+    /// validates the raw value; it does not trim it).
+    #[test]
+    fn a_whitespace_only_string_fails_a_non_whitespace_pattern() {
+        let schema = object(json!({
+            "type": "object",
+            "properties": { "value": { "type": "string", "pattern": "\\S" } },
+            "required": ["value"],
+        }));
+        assert!(validate_tool_input_schema("t", &schema, &json!({ "value": " " })).is_some());
+        assert_eq!(
+            validate_tool_input_schema("t", &schema, &json!({ "value": "  normalized  " })),
+            None
+        );
     }
 }

@@ -672,6 +672,10 @@ async fn drive(
                 invalid,
                 provider_metadata,
             } => {
+                // The model layer marks a call `invalid` itself only when its argument text is not
+                // JSON; every later rejection (unknown tool, non-object, schema) has parsed input,
+                // which the AI SDK keeps on the invalid call instead of the raw text.
+                let parse_failed = invalid.is_some();
                 let mut call = StepToolCall {
                     tool_call_id: tool_call_id.clone(),
                     tool_name: tool_name.clone(),
@@ -695,11 +699,26 @@ async fn drive(
                         "Invalid input for tool {tool_name}: expected a JSON object."
                     ));
                 }
+                if !provider_executed
+                    && call.invalid.is_none()
+                    && let Some(tool) = &tool
+                    && let Some(schema) = tool.spec.input_schema()
+                    && let Some(message) =
+                        crate::execute_tool::validate_tool_input_schema(&tool_name, schema, &input)
+                {
+                    call.invalid = Some(message);
+                }
                 assistant_parts.push(AssistantContentPart::ToolCall {
                     tool_call_id: tool_call_id.clone(),
                     tool_name: tool_name.clone(),
-                    input: if call.invalid.is_some() {
+                    input: if parse_failed {
                         JsonValue::String(raw_input.clone())
+                    } else if call.invalid.is_some()
+                        && !(input.is_object() || input.is_array() || input.is_null())
+                    {
+                        // AI SDK `toResponseMessages`: an invalid call whose parsed input is
+                        // not an object replays as `{}`.
+                        JsonValue::Object(JsonObject::new())
                     } else {
                         input.clone()
                     },
@@ -717,7 +736,11 @@ async fn drive(
                     let error = StepToolError {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
-                        input: JsonValue::String(raw_input.clone()),
+                        input: if parse_failed {
+                            JsonValue::String(raw_input.clone())
+                        } else {
+                            input.clone()
+                        },
                         error: message.clone(),
                         provider_executed: false,
                     };
@@ -1348,6 +1371,150 @@ mod tests {
             result.invalid_input_tool_call_ids.contains("call-bad"),
             "{:?}",
             result.invalid_input_tool_call_ids
+        );
+    }
+
+    /// Ports eve's `harness/tool-call-action.test.ts` pre-execute Standard Schema rejection: a
+    /// well-formed JSON object that violates the tool's own `inputSchema` constraints (here
+    /// `minLength`) is rejected the same way as an unknown tool name or non-object input —
+    /// `execute` never runs and the call is excluded from `actions.requested`/`action.result`
+    /// (see `marks_a_tool_call_with_non_object_input_invalid_and_skips_execution` above and
+    /// `crates/adam-harness/src/step_hooks.rs::emit_step_actions`).
+    #[tokio::test]
+    async fn marks_a_tool_call_that_violates_its_input_schema_invalid_and_skips_execution() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(
+                    json!({ "value": "unreachable" }),
+                ))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "" })),
+                id: Some("call-blank".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "a schema-invalid call must not execute");
+        assert!(
+            result.invalid_input_tool_call_ids.contains("call-blank"),
+            "{:?}",
+            result.invalid_input_tool_call_ids
+        );
+        assert!(result.tool_results.is_empty());
+
+        // AI SDK `parseToolCall` keeps the parsed input on the invalid call, and
+        // `toResponseMessages` replays it as the assistant tool-call input.
+        let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = &result.response_messages[0]
+        else {
+            panic!(
+                "expected an assistant message: {:?}",
+                result.response_messages
+            );
+        };
+        assert!(parts.iter().any(|part| matches!(
+            part,
+            AssistantContentPart::ToolCall { tool_call_id, input, .. }
+                if tool_call_id == "call-blank" && *input == json!({ "value": "" })
+        )));
+
+        // The synthesized tool error (`getErrorMessage(InvalidToolInputError)`) is what the model
+        // sees as the call's `error-text` result on its next step.
+        let ModelMessage::Tool { content, .. } = &result.response_messages[1] else {
+            panic!("expected a tool message: {:?}", result.response_messages);
+        };
+        let [
+            ToolContentPart::ToolResult {
+                tool_call_id,
+                output: ToolResultOutput::ErrorText { value },
+                ..
+            },
+        ] = content.as_slice()
+        else {
+            panic!("expected one error-text tool result: {content:?}");
+        };
+        assert_eq!(tool_call_id, "call-blank");
+        assert!(
+            value.starts_with(
+                "AI_InvalidToolInputError: Invalid input for tool schema_validate: \
+                 AI_TypeValidationError: Type validation failed: Value: {\"value\":\"\"}.\n\
+                 Error message: [\n  {\n    \"path\": [\n      \"value\"\n    ],"
+            ),
+            "{value}"
+        );
+        let error = result
+            .content
+            .iter()
+            .find_map(|part| match part {
+                StepContentPart::ToolError(error) => Some(error),
+                _ => None,
+            })
+            .expect("a tool-error content part");
+        assert_eq!(error.input, json!({ "value": "" }));
+        assert_eq!(&error.error, value);
+    }
+
+    /// A JSON object that satisfies the tool's `inputSchema` is never marked invalid and reaches
+    /// `execute` normally — the validation stage only rejects, it never blocks well-formed calls.
+    #[tokio::test]
+    async fn a_tool_call_that_satisfies_its_input_schema_executes_normally() {
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(|input: JsonValue, _options| {
+            Box::pin(async move { Ok(NormalizedToolOutcome::Value(input)) })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "normalized" })),
+                id: Some("call-ok".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(result.invalid_input_tool_call_ids.is_empty());
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(
+            result.tool_results[0].output,
+            json!({ "value": "normalized" })
         );
     }
 
