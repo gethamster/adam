@@ -778,3 +778,212 @@ impl From<adam_context::ContextError> for ApprovalDeliveryKind {
 
 #[allow(dead_code)]
 fn _assert_error(_: HarnessError) {}
+
+/// eve `harness/approval-delivery-coordinator.test.ts`, "text approval replay preparation".
+#[cfg(test)]
+mod replay_preparation_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::pending_input_batches::append_pending_input_batch;
+
+    fn request(request_id: &str, kind: &str) -> InputRequest {
+        serde_json::from_value(json!({
+            "action": { "callId": "call-1", "input": { "marker": "durable" },
+                        "kind": "tool-call", "toolName": "gate" },
+            "allowFreeform": false,
+            "display": "confirmation",
+            "kind": kind,
+            "options": [
+                { "id": "approve", "label": "Approve" },
+                { "id": "cancel", "label": "Cancel" }
+            ],
+            "prompt": "Approve tool call: gate",
+            "requestId": request_id
+        }))
+        .unwrap()
+    }
+
+    fn approval() -> InputRequest {
+        request("approval-1", "tool-approval")
+    }
+
+    fn session_with_requests(
+        requests: Vec<InputRequest>,
+        response_auth_required_request_ids: Option<Vec<String>>,
+    ) -> HarnessSession {
+        append_pending_input_batch(
+            &HarnessSession {
+                continuation_token: "test".into(),
+                session_id: "session-1".into(),
+                ..HarnessSession::default()
+            },
+            None,
+            None,
+            requests,
+            response_auth_required_request_ids,
+            Vec::new(),
+        )
+    }
+
+    fn step_input(value: serde_json::Value) -> StepInput {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn prepares(session: &HarnessSession, input: serde_json::Value) -> bool {
+        should_prepare_approval_replay_tools(0, session, Some(&step_input(input)))
+    }
+
+    #[test]
+    fn prepares_a_matching_text_approval() {
+        for message in ["approve", "APPROVE", "1"] {
+            let session = session_with_requests(vec![approval()], None);
+            assert!(
+                prepares(&session, json!({ "message": message })),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_prepare_tools_for() {
+        for message in ["cancel", "unrelated follow-up"] {
+            let session = session_with_requests(vec![approval()], None);
+            assert!(
+                !prepares(&session, json!({ "message": message })),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_treat_a_question_option_named_approve_as_tool_approval() {
+        let session = session_with_requests(vec![request("approval-1", "question")], None);
+        assert!(!prepares(&session, json!({ "message": "approve" })));
+    }
+
+    #[test]
+    fn does_not_bypass_responder_authorization_with_text() {
+        let session = session_with_requests(vec![approval()], Some(vec!["approval-1".into()]));
+        assert!(!prepares(&session, json!({ "message": "approve" })));
+    }
+
+    #[test]
+    fn does_not_interpret_text_when_multiple_batches_are_pending() {
+        let session = append_pending_input_batch(
+            &session_with_requests(vec![approval()], None),
+            None,
+            None,
+            vec![request("approval-2", "tool-approval")],
+            None,
+            Vec::new(),
+        );
+        assert!(!prepares(&session, json!({ "message": "approve" })));
+    }
+
+    // ---- describe("coordinateApprovalDelivery") ----
+
+    fn responder(principal_id: &str) -> SessionAuthContext {
+        serde_json::from_value(json!({
+            "attributes": {},
+            "authenticator": "test",
+            "issuer": "test",
+            "principalId": principal_id,
+            "principalType": "user"
+        }))
+        .unwrap()
+    }
+
+    fn parked_session() -> HarnessSession {
+        session_with_requests(vec![approval()], Some(vec!["approval-1".into()]))
+    }
+
+    async fn recover_settlement(outcome: ApprovalSettlementOutcome) -> ApprovalDeliveryResult {
+        let parked = parked_session();
+        let settled = settle_direct_approval_response(
+            &responder("user-1"),
+            outcome,
+            "approval-1",
+            100,
+            parked.state.as_ref(),
+        );
+        coordinate_approval_delivery(
+            101,
+            &parked.with_state(settled.state),
+            None,
+            &HarnessToolMap::new(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn recovers_an_allowed_settlement_before_its_synthetic_response_is_consumed() {
+        let result = recover_settlement(ApprovalSettlementOutcome::Allowed).await;
+        assert_eq!(result.kind, ApprovalDeliveryKind::Continue);
+        assert_eq!(
+            result.step_input.and_then(|input| input.input_responses),
+            Some(vec![InputResponse {
+                option_id: Some("approve".into()),
+                request_id: "approval-1".into(),
+                text: None,
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn recovers_a_cancelled_settlement_before_its_synthetic_response_is_consumed() {
+        let result = recover_settlement(ApprovalSettlementOutcome::Cancelled).await;
+        assert_eq!(result.kind, ApprovalDeliveryKind::Continue);
+        assert_eq!(
+            result.step_input.and_then(|input| input.input_responses),
+            Some(vec![InputResponse {
+                option_id: Some("cancel".into()),
+                request_id: "approval-1".into(),
+                text: None,
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn forwards_an_unrelated_message_while_a_response_authorized_approval_remains_pending() {
+        let message_auth = responder("user-2");
+        let input = step_input(json!({
+            "message": "What else can you help with?",
+            "messageAuth": message_auth
+        }));
+        let result = coordinate_approval_delivery(
+            100,
+            &parked_session(),
+            Some(&input),
+            &HarnessToolMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.kind, ApprovalDeliveryKind::Continue);
+        assert!(result.feedback.is_empty());
+        let forwarded = result.step_input.unwrap();
+        assert_eq!(
+            forwarded.message,
+            Some(UserContent::Text("What else can you help with?".into()))
+        );
+        assert_eq!(forwarded.message_auth, Some(Some(message_auth)));
+        let pending: Vec<String> = get_pending_input_batches(result.session.state.as_ref())
+            .iter()
+            .flat_map(|batch| batch.requests.iter().map(|r| r.request_id.clone()))
+            .collect();
+        assert_eq!(pending, vec!["approval-1".to_string()]);
+    }
+
+    #[test]
+    fn preserves_an_explicit_cancellation_over_approval_text() {
+        let session = session_with_requests(vec![approval()], None);
+        assert!(!prepares(
+            &session,
+            json!({
+                "message": "approve",
+                "inputResponses": [{ "optionId": "cancel", "requestId": "approval-1" }]
+            })
+        ));
+    }
+}
