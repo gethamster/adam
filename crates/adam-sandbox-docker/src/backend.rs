@@ -12,7 +12,10 @@ use adam_definitions::sandbox::{
     SandboxTemplateNotProvisionedError,
 };
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
-use adam_sandbox::{build_sandbox_session, create_logging_sandbox_session, seed_workspace};
+use adam_sandbox::{
+    TemplateBuildKeyInput, build_sandbox_session, create_logging_sandbox_session,
+    seed_files_fingerprint, seed_workspace, template_build_key,
+};
 use bollard::Docker;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
@@ -28,10 +31,15 @@ use crate::network::{apply_network_policy, ensure_policy_networks, initial_netwo
 pub const BACKEND_NAME: &str = "docker";
 /// The base image `sandbox/Dockerfile` (repo root) builds; `adam build`/`docker build` produce
 /// it before this backend is used. Prewarmed templates are committed as
-/// `adam-sandbox-template:<templateKey>`.
+/// `adam-sandbox-template:<templateKey>-b<build hash>`, where the build hash covers the base
+/// image id and adam's template build procedure (see [`adam_sandbox::template_build`]).
 pub const BASE_IMAGE: &str = "adam-sandbox-base:latest";
 const TEMPLATE_IMAGE_PREFIX: &str = "adam-sandbox-template";
 const WORKSPACE_DIR: &str = "/workspace";
+/// Image label recording the exact seed files a template was built from.
+const SEED_HASH_LABEL: &str = "adam.sandbox.seed-hash";
+/// Image label recording the runtime template key a template was built for.
+const TEMPLATE_KEY_LABEL: &str = "adam.sandbox.template-key";
 
 /// The `use(options?)` closure `SandboxBootstrapContext` hands a `bootstrap` hook.
 type UseTemplateFn = Arc<
@@ -55,8 +63,50 @@ impl DockerBackend {
         })
     }
 
-    fn template_image(template_key: &str) -> String {
-        format!("{TEMPLATE_IMAGE_PREFIX}:{}", sanitize_tag(template_key))
+    /// The committed template image for `template_key` built from the base image `base_id`.
+    fn template_image(template_key: &str, base_id: &str) -> String {
+        format!(
+            "{TEMPLATE_IMAGE_PREFIX}:{}",
+            Self::template_tag(template_key, base_id)
+        )
+    }
+
+    fn template_tag(template_key: &str, base_id: &str) -> String {
+        sanitize_tag(&template_build_key(TemplateBuildKeyInput {
+            template_key,
+            backend_name: BACKEND_NAME,
+            base: Some(base_id),
+        }))
+    }
+
+    /// The base image's content id, which every template built from it is keyed by: rebuilding
+    /// `adam-sandbox-base:latest` in place must not reuse templates built from the old base.
+    async fn base_image_id(&self) -> Result<String, BoxError> {
+        match self.docker.inspect_image(BASE_IMAGE).await {
+            Ok(image) => Ok(image.id.unwrap_or_else(|| BASE_IMAGE.to_string())),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Err(base_image_missing()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The seed fingerprint label of an existing image (empty when unlabelled), `None` when the
+    /// image does not exist.
+    async fn image_seed_hash(&self, image: &str) -> Result<Option<String>, BoxError> {
+        match self.docker.inspect_image(image).await {
+            Ok(inspect) => Ok(Some(
+                inspect
+                    .config
+                    .and_then(|config| config.labels)
+                    .and_then(|labels| labels.get(SEED_HASH_LABEL).cloned())
+                    .unwrap_or_default(),
+            )),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn container_name(session_key: &str) -> String {
@@ -132,7 +182,8 @@ impl SandboxBackend for DockerBackend {
             if running.is_none() {
                 let image = match &input.template_key {
                     Some(template_key) => {
-                        let image = Self::template_image(template_key);
+                        let image =
+                            Self::template_image(template_key, &self.base_image_id().await?);
                         if !self.image_exists(&image).await? {
                             return Err(Box::new(SandboxTemplateNotProvisionedError {
                                 backend_name: BACKEND_NAME.to_string(),
@@ -200,13 +251,18 @@ impl SandboxBackend for DockerBackend {
     ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
         Box::pin(async move {
             let docker = self.docker.clone();
-            let image = Self::template_image(&input.template_key);
-            if self.image_exists(&image).await? {
+            let base_id = self.base_image_id().await?;
+            let tag = Self::template_tag(&input.template_key, &base_id);
+            let image = format!("{TEMPLATE_IMAGE_PREFIX}:{tag}");
+            let seed_hash = seed_files_fingerprint(&input.seed_files);
+            // The runtime key already covers the compiled seed tree; the label check also catches
+            // a template built from different seeds under the same key (e.g. one committed while
+            // prewarm dropped its seed files) and rebuilds it rather than reusing it.
+            if self.image_seed_hash(&image).await?.as_deref() == Some(seed_hash.as_str()) {
                 return Ok(SandboxBackendPrewarmResult { reused: true });
             }
 
-            ensure_base_image(&docker).await?;
-            let container_name = format!("adam-sbx-prewarm-{}", sanitize_tag(&input.template_key));
+            let container_name = format!("adam-sbx-prewarm-{tag}");
             if self.container_running(&container_name).await?.is_some() {
                 docker
                     .remove_container(
@@ -285,10 +341,16 @@ impl SandboxBackend for DockerBackend {
                     CommitContainerOptions {
                         container: Some(container_name.clone()),
                         repo: Some(TEMPLATE_IMAGE_PREFIX.to_string()),
-                        tag: Some(sanitize_tag(&input.template_key)),
+                        tag: Some(tag.clone()),
                         ..Default::default()
                     },
-                    bollard::models::ContainerConfig::default(),
+                    bollard::models::ContainerConfig {
+                        labels: Some(HashMap::from([
+                            (SEED_HASH_LABEL.to_string(), seed_hash),
+                            (TEMPLATE_KEY_LABEL.to_string(), input.template_key.clone()),
+                        ])),
+                        ..Default::default()
+                    },
                 )
                 .await?;
             docker
@@ -311,11 +373,15 @@ async fn ensure_base_image(docker: &Docker) -> Result<(), BoxError> {
     if docker.inspect_image(BASE_IMAGE).await.is_ok() {
         return Ok(());
     }
-    Err(format!(
+    Err(base_image_missing())
+}
+
+fn base_image_missing() -> BoxError {
+    format!(
         "the \"{BASE_IMAGE}\" image is not built. Run `docker build -t {BASE_IMAGE} sandbox/` \
          (from the repo root, see sandbox/Dockerfile) before serving traffic."
     )
-    .into())
+    .into()
 }
 
 struct DockerSandboxHandle {
@@ -655,43 +721,39 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn prewarm_then_create_reuses_the_committed_template() {
-        let Some(backend) = require_docker().await else {
-            return;
-        };
+    #[test]
+    fn template_tags_rotate_with_the_base_image_and_keep_the_runtime_key() {
+        let tag = DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:aaa");
+        assert!(tag.starts_with("eve-sbx-tpl-docker-s-h-b"), "{tag}");
+        assert_eq!(
+            tag,
+            DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:aaa")
+        );
+        assert_ne!(
+            tag,
+            DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:bbb"),
+            "rebuilding the base image in place must not reuse old templates"
+        );
+        assert!(tag.len() <= 128, "docker tags are at most 128 characters");
+    }
 
-        let template_key = format!("test-tpl-{}", uuid_like());
-        let first = backend
-            .prewarm(SandboxBackendPrewarmInput {
-                template_key: template_key.clone(),
-                bootstrap: None,
-                log: None,
-                runtime_context: runtime_context(),
-                seed_files: vec![adam_definitions::sandbox::SandboxSeedFile {
-                    path: "seed.txt".into(),
-                    content: Bytes::from_static(b"seeded-in-docker"),
-                }],
-            })
-            .await
-            .unwrap();
-        assert!(!first.reused);
+    fn seed_input(template_key: &str, content: &'static [u8]) -> SandboxBackendPrewarmInput {
+        SandboxBackendPrewarmInput {
+            template_key: template_key.to_string(),
+            bootstrap: None,
+            log: None,
+            runtime_context: runtime_context(),
+            seed_files: vec![adam_definitions::sandbox::SandboxSeedFile {
+                path: "seed.txt".into(),
+                content: Bytes::from_static(content),
+            }],
+        }
+    }
 
-        let second = backend
-            .prewarm(SandboxBackendPrewarmInput {
-                template_key: template_key.clone(),
-                bootstrap: None,
-                log: None,
-                runtime_context: runtime_context(),
-                seed_files: vec![],
-            })
-            .await
-            .unwrap();
-        assert!(second.reused);
-
+    async fn read_seed(backend: &DockerBackend, template_key: &str) -> Option<String> {
         let handle = backend
             .create(SandboxBackendCreateInput {
-                template_key: Some(template_key.clone()),
+                template_key: Some(template_key.to_string()),
                 session_key: format!("test-{}", uuid_like()),
                 existing_metadata: None,
                 tags: None,
@@ -707,21 +769,70 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(read.as_deref(), Some("seeded-in-docker"));
-
         handle
             .delete(SandboxDeleteOptions::default())
             .await
             .unwrap();
+        read
+    }
+
+    #[tokio::test]
+    async fn prewarm_then_create_reuses_the_committed_template() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+
+        let template_key = format!("test-tpl-{}", uuid_like());
+        let image =
+            DockerBackend::template_image(&template_key, &backend.base_image_id().await.unwrap());
+        let first = backend
+            .prewarm(seed_input(&template_key, b"seeded-in-docker"))
+            .await
+            .unwrap();
+        assert!(!first.reused);
+        let first_id = backend.docker.inspect_image(&image).await.unwrap().id;
+
+        // Same key, same seeds: the committed template is reused.
+        let second = backend
+            .prewarm(seed_input(&template_key, b"seeded-in-docker"))
+            .await
+            .unwrap();
+        assert!(second.reused);
+        assert_eq!(
+            read_seed(&backend, &template_key).await.as_deref(),
+            Some("seeded-in-docker")
+        );
+
+        // Same key, different seeds (a template built from stale seeds): rebuilt, not reused.
+        let third = backend
+            .prewarm(seed_input(&template_key, b"reseeded"))
+            .await
+            .unwrap();
+        assert!(!third.reused);
+        assert_eq!(
+            read_seed(&backend, &template_key).await.as_deref(),
+            Some("reseeded")
+        );
+
+        let remove = || {
+            Some(bollard::query_parameters::RemoveImageOptions {
+                force: true,
+                ..Default::default()
+            })
+        };
         backend
             .docker
-            .remove_image(
-                &DockerBackend::template_image(&template_key),
-                None::<bollard::query_parameters::RemoveImageOptions>,
-                None,
-            )
+            .remove_image(&image, remove(), None)
             .await
             .ok();
+        if let Some(first_id) = first_id {
+            // The rebuild re-tagged the image; the first build is left dangling.
+            backend
+                .docker
+                .remove_image(&first_id, remove(), None)
+                .await
+                .ok();
+        }
     }
 
     #[tokio::test]

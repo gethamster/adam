@@ -292,6 +292,54 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    /// eve `keys.test.ts`: "rotates the session key when the sandbox content changes". The
+    /// template key rotates with it: the content hash is the hash of the compiled workspace and
+    /// skills tree the prewarm seed files are materialized from.
+    #[test]
+    fn rotates_the_template_and_session_keys_when_the_seeded_content_changes() {
+        let session = RuntimeSession::new("test");
+        let source = RuntimeCompiledArtifactsSource::Bundled;
+        let keys = |plan: RuntimeSandboxTemplatePlan| {
+            create_runtime_sandbox_keys(
+                &session,
+                CreateRuntimeSandboxKeysInput {
+                    backend_name: "docker",
+                    compiled_artifacts_source: &source,
+                    node_id: "__root__",
+                    session_id: "sess-1",
+                    source_id: "sandbox",
+                    template_plan: &plan,
+                },
+            )
+        };
+        for (before, after) in [
+            (
+                RuntimeSandboxTemplatePlan::WorkspaceContent {
+                    content_hash: Some("a".repeat(64)),
+                },
+                RuntimeSandboxTemplatePlan::WorkspaceContent {
+                    content_hash: Some("b".repeat(64)),
+                },
+            ),
+            (
+                RuntimeSandboxTemplatePlan::Bootstrap {
+                    content_hash: Some("a".repeat(64)),
+                    revalidation_key: None,
+                    source_hash: "src".into(),
+                },
+                RuntimeSandboxTemplatePlan::Bootstrap {
+                    content_hash: Some("b".repeat(64)),
+                    revalidation_key: None,
+                    source_hash: "src".into(),
+                },
+            ),
+        ] {
+            let (before, after) = (keys(before), keys(after));
+            assert_ne!(before.template_key, after.template_key);
+            assert_ne!(before.session_key, after.session_key);
+        }
+    }
+
     fn sandbox_definition(bootstrap: bool, source_hash: Option<&str>) -> ResolvedSandboxDefinition {
         ResolvedSandboxDefinition {
             backend: None,
