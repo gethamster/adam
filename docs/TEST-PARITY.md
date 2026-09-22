@@ -47,19 +47,19 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/approval | 1 | 0 | 0 | 1 | 0 | 3 | 0 |
 | eve/channel | 14 | 6 | 4 | 4 | 0 | 112 | 56 |
 | eve/cli | 101 | 26 | 34 | 40 | 1 | 1339 | 409 |
-| eve/client | 18 | 1 | 11 | 6 | 0 | 200 | 13 |
+| eve/client | 18 | 17 | 1 | 0 | 0 | 200 | 162 |
 | eve/compiler | 16 | 8 | 3 | 5 | 0 | 117 | 87 |
 | eve/connections | 1 | 0 | 1 | 0 | 0 | 13 | 2 |
 | eve/context | 19 | 3 | 13 | 3 | 0 | 193 | 101 |
 | eve/discover | 10 | 9 | 1 | 0 | 0 | 102 | 97 |
-| eve/evals | 30 | 0 | 25 | 5 | 0 | 224 | 29 |
+| eve/evals | 30 | 7 | 18 | 5 | 0 | 224 | 59 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 11 | 56 | 75 | 2 | 1086 | 101 |
 | eve/harness | 56 | 30 | 11 | 15 | 0 | 871 | 503 |
 | eve/instrumentation | 22 | 1 | 14 | 7 | 0 | 191 | 3 |
 | eve/internal | 142 | 1 | 24 | 54 | 63 | 1107 | 28 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
-| eve/protocol | 8 | 6 | 2 | 0 | 0 | 67 | 31 |
+| eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
 | eve/public | 105 | 49 | 24 | 20 | 12 | 1282 | 788 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
 | eve/runtime | 36 | 6 | 18 | 11 | 1 | 320 | 121 |
@@ -73,9 +73,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tasks | 7 | 4 | 3 | 0 | 0 | 27 | 23 |
 | eve/test (package-level) | 81 | 0 | 1 | 68 | 12 | 443 | 1 |
 | eve/tools | 12 | 1 | 4 | 7 | 0 | 59 | 6 |
-| eve/tracing | 26 | 1 | 16 | 8 | 1 | 250 | 17 |
+| eve/tracing | 26 | 5 | 11 | 8 | 2 | 250 | 37 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 213 | 375 | 366 | 102 | 9523 | 2910 |
+| **all** | 1056 | 242 | 351 | 360 | 103 | 9523 | 3134 |
 
 
 ## Cheapest next ports
@@ -297,10 +297,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `client/agent-host.test.ts` | 5 | `adam-client/src/agent_host.rs` | 5 | ported | hand-checked: all 5 cases ported by name in `agent_host.rs` `eve_ports` |
 | `client/client-error.test.ts` | 3 | `adam-client/src/client_error.rs` | 3 | ported | hand-checked: all 3 cases ported by name in `client_error.rs` `eve_ports` |
-| `client/client.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
+| `client/client.integration.test.ts` | 1 | `adam-client/tests/client_integration.rs` | 1 | ported | this branch: ported against two local HTTP/1.1 servers. Porting found: `ReqwestTransport` ignored `redirect` and always followed, so a credential-bearing `redirect: manual` request reached another origin; manual/error now use a non-following client |
 | `client/client.test.ts` | 20 | `adam-client/src/client.rs`, `adam-client/src/agent_info.rs` | 19 | ported | hand-checked: 19 cases ported in `client.rs` `eve_ports` (the three endpoint `it.each` rows in one test); "keeps an in-flight remote request on one credential snapshot after rollback" belongs to the dev-client credential gate (`services/dev-client`), not this crate. Porting found: info/health errors dropped response headers; null/strict model endpoints were accepted; shape issues lacked field paths |
-| `client/eve-agent-store.test.ts` | 43 | `adam-client/src/eve_agent_store.rs` | 0 | partial | no case maps by name; cited adam files hold 6 tests of their own. missing: "settles a send aborted during preparation without creating a session"; "aborts a send waiting for prewarm without cancelling shared session creation"; "aborts prewarm transport on %s"; "reports a standalone creation failure and allows another prewarm"; "rejects prewarm when the first send it joined fails to create a session"; +38 more |
-| `client/message-reducer.test.ts` | 29 | `adam-client/src/session.rs` | 1 | partial | missing: "accumulates message and reasoning deltas without a start marker"; "uses the canonical completion after an interrupted attempt"; "projects streamed tool input and upgrades it to the validated request"; "projects workflow tool requests as named tool parts"; "removes an unfinished streamed tool input when the turn is cancelled"; +23 more |
+| `client/eve-agent-store.test.ts` | 43 | `adam-client/tests/eve_agent_store.rs`, `adam-client/src/eve_agent_store.rs` | 8 | partial | this branch: 8 cases ported (split-message reconnect incl. both v21/v24 `it.each` rows in one test, initialEvents fold, pre-v20 id-less event, re-admit after reset, live terminal failure, queued cancellation, idle `no_active_turn`). The other 35 drive store features adam's `AgentStore` does not implement: `prewarm()` (14), session resume/hydration (13), `prepareSend`/`setCallbacks` (4), `detachEveAgentStore` and reset-during-dispatch races (4). Porting found: the store had no `#seenEvents` deduper, so a live stream re-delivering the hydrated prefix duplicated events |
+| `client/message-reducer.test.ts` | 29 | `adam-client/src/message_reducer_eve_ports.rs` | 29 | ported | this branch: all 29 cases ported by name; events are built from eve's wire JSON and parts compared as eve's UIMessage JSON |
 | `client/message-response.test.ts` | 3 | `adam-client/src/message_response.rs` | 3 | ported | hand-checked: all 3 cases ported in `message_response.rs` `eve_ports`; porting found `cancel()` lacked eve's single guarded cancellation and post-boundary `no_active_turn` |
 | `client/open-stream.test.ts` | 6 | `adam-client/src/open_stream.rs` | 5 | ported | hand-checked: 5 cases ported in `open_stream.rs` `eve_ports` (the `it.each` rows folded per test); "cancels an opened response body when the stream follower closes" is JS `ReadableStream.cancel` bookkeeping (dropping the Rust body closes it) |
 | `client/optimistic-message-submissions.test.ts` | 6 | `adam-client/src/optimistic_message_submissions.rs` | 6 | ported | hand-checked: all 6 cases ported in `optimistic_message_submissions.rs` `eve_ports` (the optimistic `it.each` folded into one loop) |
@@ -308,9 +308,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `client/session-correlation-reconnect.test.ts` | 5 | `adam-client/tests/session_correlation.rs` | 5 | ported | hand-checked: all 5 cases ported by name; header forwarding is asserted on every transport request instead of counting `resolveHeaders` calls |
 | `client/session-correlation.test.ts` | 5 | `adam-client/tests/session_correlation.rs` | 5 | ported | hand-checked: all 5 cases ported by name (steer/queue `it.each` in one loop); fixtures add the `sessionId` eve's protocol requires on `session.failed` |
 | `client/session-utils.test.ts` | 3 | `adam-client/src/session_utils.rs` | 3 | ported | hand-checked: all 3 cases ported by name in `session_utils.rs` `eve_ports` |
-| `client/session.test.ts` | 44 | `adam-client/src/session.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "cancels an accepted turn before its stream settles with freshly resolved auth"; "sends tasks in the cancel body and uses signal only for fetch"; "snapshots the session from the start through one pinned durable tail"; "returns a completed stream cursor without resetting the handle"; "returns a failed stream cursor without resetting the handle"; +39 more |
+| `client/session.test.ts` | 44 | `adam-client/tests/session.rs` | 44 | ported | this branch: all 44 cases ported by name (`it.each` rows folded into loops; fake timers become `FakeSleeper`'s recorded backoffs). Porting found: `snapshot()` returned an empty snapshot for an aborted signal instead of rejecting, and the `session_not_ready` backoff ignored the send's abort signal |
 | `client/sessions.test.ts` | 4 | `adam-client/src/sessions.rs` | 3 | ported | hand-checked: 3 cases ported in `sessions.rs` `eve_ports`; "returns structured output when fetch instrumentation clones the live stream" exercises a JS `Response.clone()` tee |
-| `client/stream-follow.integration.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
+| `client/stream-follow.integration.test.ts` | 7 | `adam-client/tests/stream_follow_integration.rs` | 7 | ported | this branch: all 7 cases ported over real sockets (reqwest against a local chunked HTTP/1.1 server). Porting found: an abruptly dropped chunked body surfaced as a non-retryable decode error; body read errors are now disconnects, as eve treats any mid-stream TypeError |
 | `client/stream-version.test.ts` | 3 | `adam-protocol/src/stream_version.rs` | 3 | ported |  |
 | `client/url.test.ts` | 12 | `adam-client/src/url.rs` | 12 | ported | hand-checked: all 12 cases ported by name in `url.rs` `eve_ports` |
 
