@@ -56,6 +56,7 @@ pub mod expect;
 pub mod judge;
 pub mod loaders;
 pub mod r#match;
+pub mod mock_evaluation_model;
 pub mod mock_model;
 pub mod registry;
 pub mod runner;
@@ -108,6 +109,11 @@ pub use target::EvalTargetHandle;
 pub use mock_model::{
     MockModelCatalog, MockModelMessage, MockModelRequest, MockModelResponse, MockModelTool,
     MockModelToolCall, MockModelToolResult, MockModelUsage,
+};
+
+pub use mock_evaluation_model::{
+    MockEvaluationQuestionType, MockEvaluationRequest, MockEvaluationResponse,
+    mock_evaluation_model,
 };
 
 pub use runner::reporters::{

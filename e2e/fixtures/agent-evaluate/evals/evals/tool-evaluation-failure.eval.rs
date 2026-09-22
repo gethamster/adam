@@ -1,5 +1,6 @@
 //! Port of `tool-evaluation-failure.eval.ts`. Routes to `openai-small` (no "difficult" in the
-//! prompt), scripted in `mock.json`'s `openai-small` queue entries 7-8.
+//! prompt), answered by the
+//! programmatic responder in `agent/agent.rs`.
 
 use adam_evals::assertions::EvalAssertions;
 use adam_evals::r#match::ToolCallMatchOptions;

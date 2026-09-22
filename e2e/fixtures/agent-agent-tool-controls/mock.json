@@ -1,32 +1,4 @@
 {
-  "root-agent-tool-disabled": [
-    {
-      "whenUserMessageIncludes": "Verify the root agent tool surface.",
-      "toolCalls": [
-        {
-          "name": "invoke-self",
-          "input": {}
-        }
-      ]
-    },
-    {
-      "whenUserMessageIncludes": "Verify the root agent tool surface.",
-      "text": "INTERNAL-ROOT-COPY-OK"
-    },
-    {
-      "whenUserMessageIncludes": "E2E_INTERNAL_ROOT_COPY",
-      "text": "INTERNAL-ROOT-COPY-OK"
-    },
-    {
-      "whenUserMessageIncludes": "E2E_INSPECT_WORKFLOW_AGENTS",
-      "toolCalls": [
-        {
-          "name": "inspect-agents",
-          "input": {}
-        }
-      ]
-    }
-  ],
   "agent-tool-controls-operator": [
     {
       "text": "AUTO-ROUTER-OPERATOR"
