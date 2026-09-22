@@ -5027,3 +5027,191 @@ async fn fails_once_after_the_overloaded_retry_attempts_are_exhausted() {
         assert_eq!(events_of(&collector, failed).len(), 1, "{failed}");
     }
 }
+
+// --- model request envelope accounting (`tool-loop-request-envelope.integration.test.ts`) -----
+
+fn envelope_session() -> HarnessSession {
+    let mut session = test_session();
+    session.agent.system = "You are a test assistant.".into();
+    session.agent.model_reference.as_mut().unwrap().model.id = "task".into();
+    let mut summary = model_reference();
+    summary.model.id = "summary".into();
+    session.agent.compaction_model_reference = Some(summary);
+    session.compaction = CompactionConfig {
+        recent_window_size: 0,
+        threshold: 10_000,
+        ..CompactionConfig::default()
+    };
+    session
+}
+
+fn set_tenant_instructions(ctx: &adam_context::SharedContext, repetitions: usize) -> String {
+    let content = "tenant business policy ".repeat(repetitions);
+    let mut instructions = indexmap::IndexMap::new();
+    instructions.insert(
+        "tenant".to_string(),
+        messages(json!([{ "role": "system", "content": content }])),
+    );
+    ctx.lock().set(
+        &adam_context::keys::SESSION_DYNAMIC_INSTRUCTIONS_KEY,
+        instructions,
+    );
+    content
+}
+
+/// A harness whose `summary` reference resolves to `summary` and everything else to `task`.
+fn envelope_harness(
+    task: &StdArc<ScriptedModel>,
+    summary: &StdArc<ScriptedModel>,
+) -> ToolLoopHarness {
+    let task: SharedModel = task.clone();
+    let summary: SharedModel = summary.clone();
+    let resolve: ResolveModelFn = Arc::new(move |reference, _instance| {
+        let model = if reference.model.id == "summary" {
+            summary.clone()
+        } else {
+            task.clone()
+        };
+        Box::pin(async move { Ok(model) })
+    });
+    let mut config =
+        ToolLoopHarnessConfig::new(RunMode::Conversation, HarnessToolMap::new(), resolve);
+    config.clock = Arc::new(TestClock);
+    config.deployment_host = None;
+    ToolLoopHarness::new(config)
+}
+
+fn request_text(request: &ModelRequest) -> String {
+    let system: Vec<&str> = request.system.iter().map(|m| m.content.as_str()).collect();
+    format!(
+        "{}\n{}",
+        system.join("\n"),
+        serde_json::to_string(&request.messages).unwrap()
+    )
+}
+
+#[tokio::test]
+async fn preserves_provider_usage_for_stable_instructions_and_compacts_when_they_grow() {
+    let ctx = context_with(|_| {});
+    set_tenant_instructions(&ctx, 600);
+    let task = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Done.");
+        parts.push(finish(FinishReason::Stop, usage(8_000, 0)));
+        Ok(parts)
+    });
+    let summary =
+        ScriptedModel::new(|_, _| Ok(reply("Earlier work is summarized.", FinishReason::Stop)));
+    let harness = envelope_harness(&task, &summary);
+
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(envelope_session(), Some(user_input("First task."))),
+    )
+    .await
+    .unwrap();
+    let second = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(first.session.clone(), Some(user_input("Second task."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.calls(), 0);
+    assert_eq!(
+        second.session.compaction.last_known_input_tokens,
+        Some(8_000)
+    );
+    assert_eq!(
+        crate::request_envelope::get_request_envelope_tokens(&second.session),
+        crate::request_envelope::get_request_envelope_tokens(&first.session)
+    );
+
+    let policy = set_tenant_instructions(&ctx, 1_400);
+    let third = adam_context::scoped(
+        ctx,
+        harness.run_step(second.session, Some(user_input("Third task."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.calls(), 1);
+    assert_eq!(task.calls(), 3);
+    let text = request_text(&task.requests.lock()[2]);
+    assert!(text.contains(&policy));
+    assert!(text.contains("Earlier work is summarized."));
+    assert!(!history_json(&third.session).to_string().contains(&policy));
+}
+
+#[tokio::test]
+async fn does_not_let_a_persisted_announcement_mask_later_instruction_growth() {
+    let announcement = "Available skill description ".repeat(600);
+    let ctx = skills_context(&announcement);
+    let task = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Done.");
+        parts.push(finish(FinishReason::Stop, usage(8_000, 0)));
+        Ok(parts)
+    });
+    let summary =
+        ScriptedModel::new(|_, _| Ok(reply("Earlier work is summarized.", FinishReason::Stop)));
+    let harness = envelope_harness(&task, &summary);
+
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(envelope_session(), Some(user_input("First task."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.calls(), 0);
+    assert!(
+        history_json(&first.session)
+            .to_string()
+            .contains("Available skill description")
+    );
+
+    set_tenant_instructions(&ctx, 600);
+    adam_context::scoped(
+        ctx,
+        harness.run_step(first.session, Some(user_input("Second task."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.calls(), 1);
+}
+
+#[tokio::test]
+async fn rechecks_instructions_added_before_an_empty_response_retry() {
+    let ctx = context_with(|_| {});
+    let grow = ctx.clone();
+    let task = ScriptedModel::new(move |_, index| {
+        if index == 0 {
+            set_tenant_instructions(&grow, 1_400);
+            Ok(reply("", FinishReason::Stop))
+        } else {
+            Ok(reply("Recovered after compaction.", FinishReason::Stop))
+        }
+    });
+    let summary =
+        ScriptedModel::new(|_, _| Ok(reply("Checkpoint before retry.", FinishReason::Stop)));
+    let harness = envelope_harness(&task, &summary);
+    let mut session = envelope_session();
+    session.compaction.last_known_input_tokens = Some(8_000);
+    session.compaction.last_known_prompt_message_count = Some(1);
+    session.history = messages(json!([user_message("Earlier task.")]));
+
+    let result = adam_context::scoped(
+        ctx,
+        harness.run_step(session, Some(user_input("Continue."))),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(summary.calls(), 1);
+    assert_eq!(task.calls(), 2);
+    assert!(request_text(&task.requests.lock()[1]).contains("Checkpoint before retry."));
+    let last = history_json(&result.session)
+        .as_array()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_eq!(last["role"], json!("assistant"));
+    assert!(last["content"].is_array(), "{last}");
+}
