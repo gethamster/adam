@@ -3,6 +3,7 @@
 
 pub mod cargo;
 pub mod coding_agent_env;
+pub mod install_diagnostics;
 pub mod open_url;
 pub mod process_abort;
 pub mod process_output;
@@ -18,6 +19,7 @@ pub use cargo::{
 pub use coding_agent_env::{
     CODING_AGENT_ENV_MARKERS, in_coding_agent, without_coding_agent_markers,
 };
+pub use install_diagnostics::{InstallDiagnostics, InstallDiagnosticsResult};
 pub use open_url::{open_url, open_url_for_user, parse_web_url};
 pub use process_abort::{ABORT_KILL_GRACE, AbortableExit, terminate, wait_with_abort};
 pub use process_output::{
