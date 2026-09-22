@@ -52,7 +52,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/connections | 1 | 0 | 1 | 0 | 0 | 13 | 2 |
 | eve/context | 19 | 3 | 13 | 3 | 0 | 193 | 101 |
 | eve/discover | 10 | 9 | 1 | 0 | 0 | 102 | 97 |
-| eve/evals | 30 | 7 | 18 | 5 | 0 | 224 | 59 |
+| eve/evals | 30 | 8 | 17 | 5 | 0 | 224 | 74 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 11 | 56 | 75 | 2 | 1086 | 101 |
 | eve/harness | 56 | 30 | 11 | 15 | 0 | 871 | 503 |
@@ -73,9 +73,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tasks | 7 | 4 | 3 | 0 | 0 | 27 | 23 |
 | eve/test (package-level) | 81 | 0 | 1 | 68 | 12 | 443 | 1 |
 | eve/tools | 12 | 1 | 4 | 7 | 0 | 59 | 6 |
-| eve/tracing | 26 | 5 | 11 | 8 | 2 | 250 | 37 |
+| eve/tracing | 26 | 9 | 8 | 7 | 2 | 250 | 74 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 242 | 351 | 360 | 103 | 9523 | 3134 |
+| **all** | 1056 | 247 | 347 | 359 | 103 | 9523 | 3186 |
 
 
 ## Cheapest next ports
@@ -400,7 +400,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `evals/loaders/yaml.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `evals/mock-model.test.ts` | 6 | `adam-model/src/mock.rs` | 1 | partial | missing: "returns a deterministic default response"; "accepts a static response and streams it"; "gives responders a normalized prompt and supports identity and usage overrides"; "keeps framework scaffolding out of authored user messages"; "supports deterministic tool-call loops" |
 | `evals/runner/artifacts.test.ts` | 3 | `adam-evals/src/runner/artifacts.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "persists trace contexts in summary, index, and detail artifacts"; "persists skipped counts and reasons in every JSON artifact"; "keeps assertion diagnostics in the run summary" |
-| `evals/runner/derive-run-facts.test.ts` | 22 | `adam-evals/src/assertions/run.rs`, `adam-evals/src/runner/derive_run_facts.rs` | 7 | partial | missing: "returns empty facts for no events"; "preserves framework skill input in the eval tool-call view"; "uses the normalized failed lifecycle status for error results"; "derives pending tool calls from HITL input requests"; "pairs HITL tool calls with resumed results by call id"; +10 more |
+| `evals/runner/derive-run-facts.test.ts` | 22 | `adam-evals/src/runner/derive_run_facts_eve_ports.rs` | 22 | ported | this branch: all 22 cases ported by name over eve's wire-JSON fixtures |
 | `evals/runner/discover.integration.test.ts` | 21 | — | 0 | missing | no adam module cites this source |
 | `evals/runner/execute-eval.test.ts` | 6 | `adam-evals/src/runner/execute_eval.rs`, `adam-evals/src/runner/verdict.rs` | 2 | partial | missing: "passes when every assertion passed and forwards the recorded assertions"; "fails when the test body threw (executeTask reports an error)"; "marks execution errors as failed with the error recorded"; "prefers the CLI timeout override over the eval timeout" |
 | `evals/runner/execute-task.test.ts` | 26 | `adam-evals/src/session_cleanup.rs`, `adam-evals/tests/runner.rs` | 2 | partial | missing: "creates accepted sessions without consuming events and reuses them for sends"; "creates a fresh session for each send in one request and continues through the returned session"; "creates independent sessions concurrently and does not expose failed creations"; "cleans up a prewarmed session when the eval times out before sending"; "settles when an eval ignores its timeout signal"; +19 more |
@@ -1330,10 +1330,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `tracing/agent-telemetry-contract.integration.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
 | `tracing/agent-trace-context-store.test.ts` | 9 | `adam-instrumentation-runtime/src/agent_trace_context_store.rs` | 8 | partial | missing: "removes terminal state" |
 | `tracing/agent-trace-retention.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `tracing/agent-trace-span-processor.test.ts` | 6 | `adam-tracing/src/agent_trace_span_processor.rs` | 0 | missing | source ported, tests not |
+| `tracing/agent-trace-span-processor.test.ts` | 6 | `adam-tracing/src/agent_trace_span_processor_eve_ports.rs` | 6 | ported | this branch: all 6 cases ported by name over real SDK spans. Porting found: `on_start` never read the starting span, so a trace became owned only at `on_end`. `release_conversation` missed live traces, and children never saw `on_start`. It now reads `Span::exported_data` as eve's `onStart` reads `span.attributes` |
 | `tracing/batch-span-processor.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
 | `tracing/content-attributes.test.ts` | 8 | `adam-tracing/src/content_attributes.rs` | 8 | ported | hand-checked: all 8 cases ported by name in `content_attributes.rs` `eve_ports` |
-| `tracing/content-span-processor.test.ts` | 20 | `adam-tracing/src/content_span_processor.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "forwards the span untouched when the destination declined nothing"; "forwards a copy without what the destination declined"; "drops the span when its policy throws"; "drops the span when a redaction decision names no direction"; "drops the span when one decision combines emission and redaction"; +15 more |
+| `tracing/content-span-processor.test.ts` | 20 | `adam-tracing/src/content_span_processor_eve_ports.rs` | 14 | ported | this branch: 14 cases ported by name (the audience `it.each` folded into one loop). Not portable: the 4 JS `Proxy` facade cases (`on_end` receives an owned `SpanData`, and `on_start` receives a live span shared by every processor), a decision that combines `emit` and `redact` (unrepresentable in the typed enum), and the `releaseConversation` passthrough. Porting found: a panicking span or attribute policy unwound through the export pipeline, where eve's try/catch drops the span or attribute |
 | `tracing/conversation-context.test.ts` | 5 | `adam-tracing/src/conversation_context.rs` | 5 | ported | hand-checked: all 5 cases ported in `eve_ports` (the lone-surrogate assertion is unrepresentable in a Rust `&str`) |
 | `tracing/install-instrumentation-runtime.test.ts` | 5 | `adam-instrumentation-runtime/src/install_instrumentation_runtime.rs` | 1 | partial | missing: "flushes and shuts down the registered tracer provider"; "materializes settled invocations without draining authored providers or the exporter"; "releases conversation traces after %s for %s"; "isolates authored state from an internal provider with the same name" |
 | `tracing/local-instrumentation-runtime-conflict.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
@@ -1341,8 +1341,8 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `tracing/local-trace-reader.test.ts` | 6 | `adam-tracing/src/local_trace_reader.rs`, `adam-tui/src/trace_store.rs`, `adam-tui/src/traces/trace_conversation.rs` +1 | 0 | adapted | hand-checked: eve's cases parse OTLP `resourceSpans` segments; adam's local spool writes one flat JSON segment per span, so the cases do not port 1:1 |
 | `tracing/local-trace-retention.integration.test.ts` | 11 | — | 0 | missing | no adam module cites this source |
 | `tracing/local-trace-retention.test.ts` | 6 | `adam-tracing/src/local_trace_retention.rs` | 2 | partial | missing: "bounds the store by age, size, and a keep-newest floor by default"; "reads each bound from the environment"; "keeps tracing enabled for any other EVE_TRACES value"; "falls back to the default rather than throwing on an unparseable value" |
-| `tracing/local-traces.test.ts` | 7 | `adam-tracing/src/local_traces.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "reports whether the released session owned any traces"; "is a span processor, so it composes wherever one goes"; "is inert outside a development worker"; "preserves the authored policy by default"; "preserves the authored policy when EVE_TRACES_CONTENT=on"; +2 more |
-| `tracing/otel-declaration.test.ts` | 15 | `adam-tracing/src/otel_declaration.rs` | 0 | partial | no case maps by name; cited adam files hold 5 tests of their own. missing: "declares settings without registering anything"; "passes declared processors through untouched"; "wraps an exporter in a batching processor, after any declared ones"; "rejects removed destination content options"; "declares the Agent Runs runtime processor"; +10 more |
+| `tracing/local-traces.test.ts` | 7 | `adam-tracing/src/local_traces_eve_ports.rs`, `adam-instrumentation-runtime/src/local_instrumentation_runtime.rs` | 7 | ported | this branch: 6 cases ported by name; `localTracePolicy` is hand-checked against `the_local_policy_admits_every_trace` (the `defaultEveAudience` half lives in adam-channel-eve). Porting found the `agent-trace-span-processor` ownership bug below |
+| `tracing/otel-declaration.test.ts` | 15 | `adam-tracing/src/otel_declaration_eve_ports.rs` | 10 | ported | this branch: 10 cases ported by name. Not portable: `traceExporter` batching (adam destinations take processors), the removed `recordInputs`/`recordOutputs` options (a Rust type error), `agentRunsIntegration` (Vercel), and the 2 `instrumentations` cases (Node module patching) |
 | `tracing/otel-registration.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
 | `tracing/otel-registration.test.ts` | 12 | `adam-tracing/src/otel_registration.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "maps eve's option names onto the ones @vercel/otel accepts"; "omits the sampler entirely rather than passing undefined"; "filters the private registration span from authored processors"; "passes Vercel's automatic processor through"; "exports a unique span to every concrete destination"; +7 more |
 | `tracing/sampled-trace.test.ts` | 7 | `adam-tracing/src/sampled_trace.rs`, `adam-instrumentation/src/trace_policy.rs` | 6 | ported | hand-checked: 6 cases ported in `trace_policy.rs` `eve_ports`; "fails closed when policy error reporting also throws" has no analogue (the reporter is an infallible `FnOnce`) |
