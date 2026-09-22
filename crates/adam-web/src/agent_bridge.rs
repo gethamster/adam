@@ -10,9 +10,9 @@
 //! primitive on top (`useSyncExternalStore`, a Vue `shallowRef`, a Svelte store). This module is
 //! adam's version of that shared, non-framework-specific layer.
 //!
-//! Scope note (matches `adam_client::eve_agent_store`'s own): `prewarm()` and `resume()` (both
-//! about reattaching to a session that already has a turn in flight) are not implemented, the
-//! same deferral `AgentStore` itself documents for `resume()`/`prepareSend`.
+//! `initial_session` is passed through as the store-owned `initialSession` (eve's
+//! `useEveAgent({ initialSession })`), not as an external session, so `reset()` starts a fresh
+//! conversation exactly as eve's hooks do.
 
 use std::sync::Arc;
 
@@ -77,24 +77,21 @@ impl AgentBridge {
     /// Builds a bridge bound to `client` (its resolved host/auth/header/transport
     /// configuration — see [`Client::sessions`]).
     pub fn new(client: &Client, options: AgentBridgeOptions) -> Result<Self, AgentBridgeError> {
-        let session = match options.initial_session {
-            // `ClientSessions::attach` is the only public constructor for a fixed-ID
-            // `ClientSession` (`ClientSession::from_state` itself is crate-private) and performs
-            // no I/O, matching eve's synchronous `client.sessions.attach(...)`.
-            Some(state) => Some(
-                client
-                    .sessions
-                    .attach(state.session_id, Some(state.stream_index))?,
-            ),
-            None => None,
-        };
+        if let Some(state) = &options.initial_session {
+            // Validates the cursor exactly as eve's synchronous `client.sessions.attach(...)`
+            // does (a non-empty session id), without performing I/O.
+            client
+                .sessions
+                .attach(state.session_id.clone(), Some(state.stream_index))?;
+        }
         let store = AgentStore::new(
             client.sessions.context(),
             default_message_reducer(),
             EveAgentStoreInit {
-                session,
+                initial_session: options.initial_session,
                 initial_events: options.initial_events,
                 optimistic: options.optimistic,
+                ..EveAgentStoreInit::default()
             },
         );
         Ok(Self { store })
@@ -103,16 +100,16 @@ impl AgentBridge {
     /// Registers a notification callback, called after every state change. Returns a
     /// subscription id for [`AgentBridge::unsubscribe`].
     pub async fn subscribe(&self, callback: impl Fn() + Send + Sync + 'static) -> u64 {
-        self.store.subscribe(callback).await
+        self.store.subscribe(callback)
     }
 
     pub async fn unsubscribe(&self, id: u64) {
-        self.store.unsubscribe(id).await;
+        self.store.unsubscribe(id);
     }
 
     /// Pulls the current, immutable projected state.
     pub async fn snapshot(&self) -> BridgeSnapshot {
-        self.store.snapshot().await
+        self.store.snapshot()
     }
 
     /// Sends a message, creating a session first if this bridge has none attached yet. While a
@@ -145,6 +142,17 @@ impl AgentBridge {
     /// same [`AgentBridge`]/subscription stays valid — subscribers are notified once with the
     /// cleared snapshot, matching eve's `reset()` mutating its store in place.
     pub async fn reset(&self) {
-        self.store.reset().await;
+        self.store.reset();
+    }
+
+    /// Creates the session before the first message (eve's `prewarm()`).
+    pub async fn prewarm(&self) -> Result<(), StoreError> {
+        self.store.prewarm().await
+    }
+
+    /// Replays the attached `initial_session` and follows a turn still in flight (eve's
+    /// `resume()`).
+    pub async fn resume(&self) -> Result<(), StoreError> {
+        self.store.resume().await
     }
 }
