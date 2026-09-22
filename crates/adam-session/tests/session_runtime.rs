@@ -1060,6 +1060,8 @@ mod entry_integration {
     }
 
     #[tokio::test]
+    // The harness engine runs on the wall clock; the 25ms deadline has to actually pass.
+    #[allow(clippy::disallowed_methods)]
     async fn completes_an_expired_conversation_and_lets_its_channel_start_a_fresh_session() {
         install_bundle().await;
         let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(25));

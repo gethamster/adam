@@ -48,8 +48,7 @@ fn assert_matches(actual: &JsonValue, expected: &JsonValue, path: &str) {
 #[ignore = "parity gap: adam-tasks WorkflowToolRunOrigin/WorkflowToolRunAddress and adam-protocol \
             ActivityWorkIdentityV1 drop additive fields (futureOrigin, futureAddress, \
             futureActivity) that eve's registry carries verbatim"]
-fn preserves_task_extensions_through_parsing_replayed_creation_and_duplicate_terminal_deliveries()
-{
+fn preserves_task_extensions_through_parsing_replayed_creation_and_duplicate_terminal_deliveries() {
     let metadata = json!({ "kind": "tool", "name": "research" });
     let activity = json!({
         "id": "work",

@@ -252,9 +252,11 @@ impl SessionExecution {
                         serialized_context: journal.serialized_context,
                         session_state: journal.session_state,
                     };
-                    let result = Box::pin(run_session_step(&input, &deps, &workflow_ctx))
-                        .await
-                        .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    let result = match &deps.step_runner {
+                        Some(runner) => runner(input).await,
+                        None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
+                    }
+                    .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
                     // eve's turn step tags the run with the title it derived for a top-level
                     // session's first message (`setEveAttributes({ "$eve.title": title })`).
                     if prior_title.is_none()
