@@ -13,7 +13,7 @@ use adam_harness::active_turn_id::active_turn_id;
 use adam_harness::messages::coalesce_deliveries;
 use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
 use adam_protocol::{
-    DeliverHookPayload, RuntimeActionResult, SessionCapabilities, WorkflowToolRunOwner,
+    DeliverHookPayload, JsonValue, RuntimeActionResult, SessionCapabilities, WorkflowToolRunOwner,
 };
 use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_tool_run;
 use adam_workflow::WorkflowCtx;
@@ -41,6 +41,9 @@ use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
 const TASK_MODE_WAIT_ERROR_MESSAGE: &str =
     "Task mode cannot wait for follow-up input (`next: null`).";
+
+/// The serialized-context slot of the session title (`SessionTitleKey`).
+const SESSION_TITLE_CONTEXT_KEY: &str = "eve.sessionTitle";
 
 /// What an in-flight wait observed.
 enum RuntimeEvent {
@@ -230,7 +233,7 @@ impl SessionExecution {
         let workflow_ctx = self.ctx.clone();
         let value = self
             .inbox
-            .with_pump(self.ctx.step("turnStep", payload, move |_step, payload| {
+            .with_pump(self.ctx.step("turnStep", payload, move |step, payload| {
                 let deps = deps.clone();
                 let abort = abort.clone();
                 let steering = steering.clone();
@@ -238,6 +241,10 @@ impl SessionExecution {
                 async move {
                     let journal: TurnStepJournalInput = serde_json::from_value(payload)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let prior_title = journal
+                        .serialized_context
+                        .get(SESSION_TITLE_CONTEXT_KEY)
+                        .cloned();
                     let input = TurnStepInput {
                         abort,
                         steering,
@@ -248,6 +255,27 @@ impl SessionExecution {
                     let result = Box::pin(run_session_step(&input, &deps, &workflow_ctx))
                         .await
                         .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    // eve's turn step tags the run with the title it derived for a top-level
+                    // session's first message (`setEveAttributes({ "$eve.title": title })`).
+                    if prior_title.is_none()
+                        && let Some(title) = result
+                            .fields
+                            .serialized_context
+                            .get(SESSION_TITLE_CONTEXT_KEY)
+                            .and_then(JsonValue::as_str)
+                    {
+                        step.engine()
+                            .set_attributes(
+                                &step.run_id,
+                                vec![adam_workflow::AttributeChange {
+                                    key: crate::eve_workflow_attributes::TITLE_ATTRIBUTE.into(),
+                                    value: Some(title.to_string()),
+                                }],
+                                true,
+                            )
+                            .await
+                            .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    }
                     serde_json::to_value(result)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))
                 }
