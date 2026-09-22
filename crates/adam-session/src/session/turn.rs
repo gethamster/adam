@@ -427,7 +427,7 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
     ) -> SessionResult<()> {
-        for payload in self.inbox.drain() {
+        for payload in self.inbox.drain()? {
             self.admit(turn, cursor, queue, &payload).await?;
         }
         Ok(())

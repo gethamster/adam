@@ -83,7 +83,7 @@ pub async fn next_turn_delivery(
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
                 expected_attempt_ids: options.expected_attempt_ids.clone(),
-                fresh_sequence: if inbox.has_pending() {
+                fresh_sequence: if inbox.has_pending()? {
                     None
                 } else {
                     fresh_sequence
