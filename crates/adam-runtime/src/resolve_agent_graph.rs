@@ -46,6 +46,9 @@ pub async fn resolve_runtime_agent_graph(
 ) -> Result<ResolvedAgentGraphBundle, ResolveAgentError> {
     validate_compiled_module_map(manifest, module_map)
         .map_err(|error| ResolveAgentError::new(error.to_string()))?;
+    // eve binds each mount's config while hydrating the module map, before any tool, hook or
+    // connection of the extension can read `extension.config`.
+    crate::extension_config::bind_extension_mount_configs(manifest, module_map)?;
     let mut nodes_by_node_id: HashMap<String, Arc<ResolvedRuntimeAgentNode>> = HashMap::new();
     let child_node_ids_by_parent_node_id = create_child_node_ids_by_parent_node_id(manifest);
     let subagent_nodes_by_id: HashMap<&str, &CompiledSubagentNode> = manifest
