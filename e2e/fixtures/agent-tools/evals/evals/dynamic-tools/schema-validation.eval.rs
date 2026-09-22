@@ -1,24 +1,52 @@
+use adam_evals::EvalAssertions;
+// Dynamic tool replay preserves input transformations and validation across turns. Ported 1:1
+// from eve's evals/dynamic-tools/schema-validation.eval.ts: eve's `inputSchema` is
+// `z.object({ value: z.string().trim().min(1) })`, so zod both trims the value and rejects the
+// call before `execute` runs when the trimmed result is blank. adam's tool schema is plain JSON
+// Schema rather than zod, so agent/tools/dynamic-schema-validation.rs expresses the same
+// "non-blank after trim" condition with a `pattern: "\\S"` constraint instead (see that file's
+// comment). adam-harness validates a tool call's arguments against the tool's `inputSchema`
+// before dispatch (crates/adam-harness/src/execute_tool.rs's `validate_tool_input_schema`, wired
+// into crates/adam-harness/src/model_call.rs's tool-call loop) and marks a schema-invalid call
+// `invalid`, which excludes it from `action.requested` / `action.result` — so a blank call never
+// reaches `execute` and never counts as "called", matching eve's pre-execute zod rejection.
+use adam_evals::{EventMatch, ToolCallMatchOptions, ValueMatcher};
+
+const MESSAGE: &str = "Call `schema_validate` with value \"  normalized  \", including the \
+    surrounding spaces, and report its returned value.";
+
 #[adam::eval(
     description: "Dynamic tool replay preserves input transformations and validation across turns."
 )]
 async fn schema_validation(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "eve's inputSchema is `z.object({ value: z.string().trim().min(1) })`: zod both trims \
-         the value and rejects the call BEFORE `execute` runs when the trimmed result is blank, \
-         and the eval's final assertion (`invalid.notCalledTool(\"schema_validate\")`) depends on \
-         that pre-execute rejection never appearing as a recorded tool call. CONFIRMED (traced \
-         `crates/adam-harness/src/model_call.rs`'s `invalid` flag and \
-         `crates/adam-harness/src/step_hooks.rs::emit_step_actions`): adam has no JSON-Schema \
-         constraint enforcement stage at all — `invalid` is only set for an unknown tool name or \
-         non-object input, never for `minLength`/`required`/`pattern`-style constraint failures, \
-         and there is no `jsonschema`-crate dependency anywhere in the workspace. \
-         `HarnessToolDefinition.input_schema` (`crates/adam-harness/src/execute_tool.rs`) is \
-         advertised to the model but never enforced pre-dispatch. So \
-         `agent/tools/dynamic-schema-validation.rs`'s hand-rolled trim+reject-inside-`execute` \
-         approximation always produces a well-formed `actions.requested` entry, which would make \
-         `invalid.notCalledTool(\"schema_validate\")` fail outright (not flake) if un-skipped as-is. \
-         This is a genuine, not-yet-ported adam-harness gap (real JSON-Schema constraint \
-         validation with pre-execute rejection excluded from `actions.requested`), not a \
-         real-model/network limitation — left skipped pending that feature.",
-    ))
+    let first = t.send_text(MESSAGE).await?;
+    let session = first.session.clone();
+    first.expect_ok()?;
+    first.called_tool(
+        "schema_validate",
+        ToolCallMatchOptions::default().output(serde_json::json!({ "value": "normalized" })),
+    );
+
+    let second = session.send_text(MESSAGE).await?;
+    second.expect_ok()?;
+    second.called_tool(
+        "schema_validate",
+        ToolCallMatchOptions::default().output(serde_json::json!({ "value": "normalized" })),
+    );
+
+    let invalid = session
+        .send_text(
+            "Alice is checking a blank form submission. Call `schema_validate` with value \" \" \
+             (one space). If the tool reports a validation error, include \"Blank value \
+             rejected\" in your explanation. Do not retry.",
+        )
+        .await?;
+    invalid.expect_ok()?;
+    invalid.event(EventMatch::new("step.completed").data(ValueMatcher::object([(
+        "finishReason",
+        ValueMatcher::from("tool-calls"),
+    )])));
+    invalid.not_called_tool("schema_validate");
+    invalid.message_includes("Blank value rejected");
+    Ok(())
 }
