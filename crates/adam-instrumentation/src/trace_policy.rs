@@ -194,3 +194,144 @@ mod tests {
         assert_eq!(decision, DROP_INSTRUMENTATION);
     }
 }
+
+/// Ports of eve `tracing/sampled-trace.test.ts` ("resolveTracePolicyDecision"). eve's "fails
+/// closed when policy error reporting also throws" has no Rust analogue: the reporter is an
+/// infallible `FnOnce(&str)`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    fn content_context(
+        audience: ChannelAudience,
+        environment: ConversationEnvironment,
+    ) -> TraceCaptureContext {
+        TraceCaptureContext {
+            agent_name: "weather".into(),
+            audience,
+            environment,
+        }
+    }
+    fn record(content_in: bool, content_out: bool) -> InstrumentationDecision {
+        InstrumentationDecision::Record {
+            record_inputs: content_in,
+            record_outputs: content_out,
+        }
+    }
+    fn ceilings() -> [(ChannelAudience, ConversationEnvironment, bool); 5] {
+        [
+            (
+                ChannelAudience::Public,
+                ConversationEnvironment::Production,
+                true,
+            ),
+            (
+                ChannelAudience::Private,
+                ConversationEnvironment::Production,
+                false,
+            ),
+            (
+                ChannelAudience::Unknown,
+                ConversationEnvironment::Production,
+                false,
+            ),
+            (
+                ChannelAudience::Unknown,
+                ConversationEnvironment::Development,
+                true,
+            ),
+            (
+                ChannelAudience::Unknown,
+                ConversationEnvironment::Preview,
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn normalizes_the_explicit_emit_decision() {
+        let private = content_context(
+            ChannelAudience::Private,
+            ConversationEnvironment::Production,
+        );
+        assert_eq!(
+            resolve_trace_policy_decision(TracePolicyDecision::Drop, &private),
+            DROP_INSTRUMENTATION
+        );
+        for (inputs, outputs) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                resolve_trace_policy_decision(
+                    TracePolicyDecision::Emit {
+                        record_inputs: inputs,
+                        record_outputs: outputs
+                    },
+                    &private
+                ),
+                record(inputs, outputs)
+            );
+        }
+    }
+
+    #[test]
+    fn maps_false_to_the_legacy_drop_behavior() {
+        let public = content_context(ChannelAudience::Public, ConversationEnvironment::Production);
+        assert_eq!(
+            resolve_trace_policy_decision(TracePolicyDecision::from(false), &public),
+            DROP_INSTRUMENTATION
+        );
+    }
+
+    #[test]
+    fn maps_true_through_the_content_ceiling() {
+        for (audience, environment, content) in ceilings() {
+            assert_eq!(
+                resolve_trace_policy_decision(
+                    TracePolicyDecision::from(true),
+                    &content_context(audience, environment)
+                ),
+                record(content, content),
+                "{audience:?} {environment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_unknown_development_content_for_a_legacy_true_decision() {
+        assert_eq!(
+            resolve_trace_policy_decision(
+                TracePolicyDecision::from(true),
+                &content_context(
+                    ChannelAudience::Unknown,
+                    ConversationEnvironment::Development
+                )
+            ),
+            record(true, true)
+        );
+    }
+
+    #[test]
+    fn fails_closed_when_the_policy_throws() {
+        let policy: TraceCapturePolicy = Arc::new(|_| Err("boom".to_string()));
+        assert_eq!(
+            resolve_trace_policy(
+                Some(&policy),
+                &content_context(ChannelAudience::Public, ConversationEnvironment::Production),
+                |_| {}
+            ),
+            DROP_INSTRUMENTATION
+        );
+    }
+
+    #[test]
+    fn emits_the_default_trace_with_the_expected_content() {
+        for (audience, environment, content) in ceilings() {
+            assert_eq!(
+                resolve_trace_policy(None, &content_context(audience, environment), |_| {
+                    panic!("no error expected")
+                }),
+                record(content, content),
+                "{audience:?} {environment:?}"
+            );
+        }
+    }
+}
