@@ -821,7 +821,7 @@ pub mod mock {
 ///
 /// eve's fixtures compute each mock reply from the live request — the last user message, the
 /// tools on offer, the tool results already in the prompt — with an authored closure. The JSON
-/// catalog in [`mock`](self::mock) can only replay a pre-recorded, positional queue, so it cannot
+/// catalog in [`mock`](mod@self::mock) can only replay a pre-recorded, positional queue, so it cannot
 /// branch on request content, echo a tool result it has never seen, or count the calls a session
 /// has made. [`mock_fn`] is that closure's Rust authoring surface:
 ///
@@ -845,7 +845,7 @@ pub mod mock {
 /// that read mutable session state, such as `agent-evaluate`'s routing counter, derive the same
 /// value from the prompt instead — see that fixture's `src/routing.rs`). The model is registered
 /// in the process-local mock registry under `name`, exactly like a catalog entry, and the
-/// returned [`StaticModel`](adam_definitions::agent::StaticModel) references it; an
+/// returned `StaticModel` references it; an
 /// `ADAM_MOCK_SCRIPT` catalog entry with the same name would replace it, so a fixture should not
 /// author both.
 pub mod programmatic {
