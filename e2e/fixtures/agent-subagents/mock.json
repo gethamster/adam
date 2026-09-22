@@ -12,6 +12,10 @@
       "whenUserMessageIncludes": "conditional-marker"
     },
     {
+      "text": "conditional-marker is working in the background.",
+      "whenUserMessageIncludes": "conditional-marker"
+    },
+    {
       "text": "conditional-marker replied DYNAMIC_SUBAGENT_ENABLED.",
       "whenUserMessageIncludes": "conditional-marker"
     },

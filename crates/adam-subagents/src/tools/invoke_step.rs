@@ -19,11 +19,12 @@ use adam_harness::turn_tag_state::{
     TokenUsageDelta, accumulate_session_usage, get_turn_usage_state, set_turn_usage_state,
 };
 use adam_harness::types::HarnessSession;
+use adam_protocol::activity::ActivityWorkIdentityV1;
 use adam_protocol::stable_workflow_names::workflow_entry_workflow_id;
 use adam_protocol::{
-    AgentTurnOutcome, AgentTurnResult, JsonValue, StreamEventBody, SubagentCalledInput,
-    SubagentChildResult, SubagentCompletedData, SubagentDispatchFailure, SubagentRemoteInfo,
-    create_subagent_called_event,
+    ActivityObserverConfig, AgentTurnOutcome, AgentTurnResult, JsonValue, StreamEventBody,
+    SubagentCalledInput, SubagentChildResult, SubagentCompletedData, SubagentDispatchFailure,
+    SubagentRemoteInfo, create_subagent_called_event,
 };
 use adam_runtime::runtime_context_keys::CompiledBundle;
 use adam_tasks::workflow_tool_runs::find_background_workflow_tool_run;
@@ -102,8 +103,41 @@ pub fn create_task_claim_error(
     }
 }
 
+/// The work identity a task-owned invocation reports its child's activity under
+/// (`dispatchTaskAgentInvocationStep`): the recorded `activityWorkIdentity` of the background task
+/// that owns the invocation, when that task is a generated subagent task. Authored background
+/// workflows' nested agents report under their own derived child identity instead.
+pub fn task_activity_work_identity(
+    session: &HarnessSession,
+    task_id: Option<&str>,
+) -> Option<ActivityWorkIdentityV1> {
+    let entry = find_background_workflow_tool_run(session.state.as_ref(), task_id?)
+        .ok()
+        .flatten()?;
+    if entry.task.metadata.kind != "subagent" {
+        return None;
+    }
+    entry.task.activity_work_identity
+}
+
+/// The observer a task-owned child reports to (`dispatchAgentInvocation`'s
+/// `taskActivityObserver`): the parent's observer sink, bound to the task's own work identity.
+/// `None` unless the parent is observed *and* the task recorded a work identity.
+pub fn task_activity_observer(
+    activity_observer: Option<&ActivityObserverConfig>,
+    activity_work_identity: Option<&ActivityWorkIdentityV1>,
+) -> Option<ActivityObserverConfig> {
+    Some(ActivityObserverConfig {
+        sink: activity_observer?.sink.clone(),
+        work_identity: Some(activity_work_identity?.clone()),
+    })
+}
+
 /// Everything one owner-scoped dispatch needs.
 pub struct DispatchAgentInvocation<'a> {
+    /// The owning task's recorded work identity ([`task_activity_work_identity`]); the dispatch
+    /// binds it to the parent's observer sink for the child it reaches.
+    pub activity_work_identity: Option<ActivityWorkIdentityV1>,
     pub bundle: &'a CompiledBundle,
     pub ctx: &'a ContextContainer,
     pub callback_base_url: Option<&'a str>,
@@ -136,6 +170,7 @@ pub async fn dispatch_agent_invocation(
     input: DispatchAgentInvocation<'_>,
 ) -> AgentInvocationDispatchResult {
     let DispatchAgentInvocation {
+        activity_work_identity,
         bundle,
         ctx,
         entry,
@@ -164,6 +199,13 @@ pub async fn dispatch_agent_invocation(
             action, agent_id, ..
         } => (action.clone(), Some(agent_id.clone())),
         OwnerAgentDispatchPlanEntry::Start { target } => (target.action().clone(), None),
+    };
+    let task_activity_observer = {
+        use adam_context::ContextReaderExt;
+        task_activity_observer(
+            ctx.get(&adam_context::keys::ACTIVITY_OBSERVER_KEY),
+            activity_work_identity.as_ref(),
+        )
     };
     let (call_id, node_id, delegation_name, _) = read_dispatch_action(&action);
     let (call_id, node_id, delegation_name) = (
@@ -238,7 +280,7 @@ pub async fn dispatch_agent_invocation(
                 }
             };
             let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
-                activity_observer: None,
+                activity_observer: task_activity_observer.clone(),
                 action: &action,
                 auth: {
                     use adam_context::ContextReaderExt;

@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
+use adam_context::ContextKey;
 use adam_context::keys::{CAPABILITIES_KEY, MODE_KEY};
-use adam_context::{ContextReaderExt, deserialize_context};
 use adam_protocol::inbox::{SESSION_INBOX_CONTEXT_KEY, session_command_hook_token};
 use adam_protocol::{
     ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, JsonObject, JsonValue,
@@ -15,7 +15,7 @@ use adam_protocol::{
 };
 use adam_workflow::{JsonValue as WorkflowJson, WorkflowCtx, WorkflowError};
 
-use crate::child_session_runtime::{ChildSessionRuntime, child_session_runtime};
+use crate::child_session_runtime::{ChildSessionRuntime, process_child_session_runtime};
 use crate::create_session_step::{CreateSessionStepInput, create_session_step};
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_id};
@@ -49,22 +49,28 @@ async fn run_session_entry(
     let session_writable = ctx.writable(None);
     let inbox = SessionInbox::new(ctx.clone(), &session_id);
 
-    let container = deserialize_context(serialized_context.clone()).await?;
-    let mode = container
-        .get(&MODE_KEY)
-        .copied()
-        .unwrap_or(RunMode::Conversation);
-    let capabilities = container.get(&CAPABILITIES_KEY).copied();
-    let children: Arc<dyn ChildSessionRuntime> = child_session_runtime(&container);
-    let continuation_token = container
-        .get(&adam_context::keys::CONTINUATION_TOKEN_KEY)
-        .cloned()
-        .unwrap_or_default();
-    drop(container);
+    // The body reads the handful of plain fields it needs straight off the serialized context,
+    // exactly like eve's `bootInitialOwner` (`serializedContext["eve.mode"]`, ...). Deserializing
+    // the whole context here would rehydrate `eve.bundle` — a lazy, process-wide compiled-bundle
+    // load — inside the workflow body: a body that finds another caller's load in flight
+    // suspends on a non-durable future, which the executor reports as a replay divergence and
+    // fails the session before it records a single event. The bundle is loaded by the steps that
+    // need it (`createSession`, the turn step), never by the body.
+    let mode = read_serialized_key(&serialized_context, &MODE_KEY).unwrap_or(RunMode::Conversation);
+    let capabilities = read_serialized_key(&serialized_context, &CAPABILITIES_KEY);
+    let continuation_token = read_serialized_key(
+        &serialized_context,
+        &adam_context::keys::CONTINUATION_TOKEN_KEY,
+    )
+    .unwrap_or_default();
+    // The child-session runtime key is transient: it never survives serialization, so the
+    // rehydrated container could only ever fall back to the process-wide runtime.
+    let children: Arc<dyn ChildSessionRuntime> = process_child_session_runtime();
 
     if input.input.message.is_none() && mode != RunMode::Conversation {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -83,6 +89,7 @@ async fn run_session_entry(
     {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -108,6 +115,7 @@ async fn run_session_entry(
             return Ok(WorkflowEntryResult::default());
         }
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -136,6 +144,7 @@ async fn run_session_entry(
         Err(error) => {
             inbox.dispose();
             return Err(fail_session(
+                &ctx,
                 &serialized_context,
                 None,
                 &session_writable,
@@ -154,6 +163,7 @@ async fn run_session_entry(
     {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             Some(&created),
             &session_writable,
@@ -185,6 +195,17 @@ async fn run_session_entry(
         deps: TurnStepDependencies::new(session_writable),
     };
     run_prepared_session(&ctx, boot, inbox).await
+}
+
+/// Reads one plain (codec-free) context value straight off the serialized context.
+fn read_serialized_key<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
+    serialized_context: &JsonObject,
+    key: &ContextKey<T>,
+) -> Option<T> {
+    serialized_context
+        .get(key.name())
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
 /// Stamps the session's own identity onto the serialized context.

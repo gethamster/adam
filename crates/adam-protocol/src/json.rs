@@ -43,3 +43,49 @@ pub fn read_non_empty_string(value: Option<&JsonValue>) -> Option<&str> {
 pub fn js_length(s: &str) -> usize {
     s.encode_utf16().count()
 }
+
+/// eve `shared/guards.test.ts`, for the guards that have a JSON-value counterpart. The
+/// `isThenable` cases and the class-instance cases of `isObject`/`isPlainRecord` have no Rust
+/// analogue (a `serde_json::Value` is never a promise, `Error` or `Map`).
+#[cfg(test)]
+mod guards_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn is_object_accepts_plain_objects() {
+        assert!(is_json_object_value(&json!({})));
+        assert!(is_json_object_value(&json!({ "a": 1 })));
+    }
+
+    #[test]
+    fn is_object_rejects_null_primitives_and_arrays() {
+        for value in [
+            json!(null),
+            json!("s"),
+            json!(0),
+            json!(true),
+            json!([]),
+            json!([1, 2]),
+        ] {
+            assert!(!is_json_object_value(&value), "{value}");
+        }
+        assert_eq!(as_json_object(&json!([])), None);
+    }
+
+    #[test]
+    fn is_non_empty_string_accepts_strings_with_at_least_one_character() {
+        for value in ["a", " ", "multi word"] {
+            assert_eq!(read_non_empty_string(Some(&json!(value))), Some(value));
+        }
+        assert_eq!(read_non_empty_string(Some(&json!("value"))), Some("value"));
+    }
+
+    #[test]
+    fn is_non_empty_string_rejects_empty_strings_non_strings_and_nullish_values() {
+        for value in [json!(""), json!(null), json!(0), json!(["a"])] {
+            assert_eq!(read_non_empty_string(Some(&value)), None, "{value}");
+        }
+        assert_eq!(read_non_empty_string(None), None);
+    }
+}

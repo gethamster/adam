@@ -30,7 +30,23 @@ impl SessionError {
     pub fn message(message: impl Into<String>) -> Self {
         SessionError::Message(message.into())
     }
+    /// Wraps a boxed error, keeping a turn cancellation anywhere in its cause chain (eve's
+    /// `isTurnCancellation` walks `cause`) classified as [`SessionError::TurnCancelled`].
     pub fn from_box(error: BoxError) -> Self {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        while let Some(cause) = current {
+            if let Some(harness) = cause.downcast_ref::<adam_harness::HarnessError>()
+                && adam_harness::turn_cancellation::is_turn_cancellation(harness)
+            {
+                return SessionError::TurnCancelled;
+            }
+            if let Some(session) = cause.downcast_ref::<SessionError>()
+                && session.is_turn_cancellation()
+            {
+                return SessionError::TurnCancelled;
+            }
+            current = cause.source();
+        }
         SessionError::Other(error)
     }
     /// Whether a command target is inactive: the addressed session is gone rather than failing
@@ -101,3 +117,18 @@ impl From<&str> for SessionError {
 }
 
 pub type SessionResult<T> = Result<T, SessionError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxed_harness_turn_cancellations_stay_turn_cancellations() {
+        let declined: BoxError = Box::new(adam_harness::HarnessError::session_limit_declined());
+        assert!(SessionError::from_box(declined).is_turn_cancellation());
+        let cancelled: BoxError = Box::new(adam_harness::HarnessError::turn_cancelled());
+        assert!(SessionError::from_box(cancelled).is_turn_cancellation());
+        let failed: BoxError = Box::new(adam_harness::HarnessError::message("boom"));
+        assert!(!SessionError::from_box(failed).is_turn_cancellation());
+    }
+}

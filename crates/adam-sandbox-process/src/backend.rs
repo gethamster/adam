@@ -56,6 +56,18 @@ fn sanitize_key(key: &str) -> String {
         .collect()
 }
 
+/// The directory a template is stored under: the runtime key plus adam's template build
+/// version, so a template built by an older prewarm procedure is never reused.
+fn template_dir_name(template_key: &str) -> String {
+    sanitize_key(&adam_sandbox::template_build_key(
+        adam_sandbox::TemplateBuildKeyInput {
+            template_key,
+            backend_name: BACKEND_NAME,
+            base: None,
+        },
+    ))
+}
+
 impl SandboxBackend for ProcessBackend {
     fn name(&self) -> &str {
         BACKEND_NAME
@@ -71,7 +83,7 @@ impl SandboxBackend for ProcessBackend {
 
             if !session_dir.exists() {
                 if let Some(template_key) = &input.template_key {
-                    let template_dir = root.join("templates").join(sanitize_key(template_key));
+                    let template_dir = root.join("templates").join(template_dir_name(template_key));
                     if !template_dir.exists() {
                         return Err(Box::new(SandboxTemplateNotProvisionedError {
                             backend_name: BACKEND_NAME.to_string(),
@@ -106,7 +118,7 @@ impl SandboxBackend for ProcessBackend {
             let root = scratch_root(&input.runtime_context.app_root);
             let template_dir = root
                 .join("templates")
-                .join(sanitize_key(&input.template_key));
+                .join(template_dir_name(&input.template_key));
             if template_dir.exists() {
                 return Ok(SandboxBackendPrewarmResult { reused: true });
             }

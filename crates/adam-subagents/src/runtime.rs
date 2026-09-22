@@ -1037,6 +1037,14 @@ impl SubagentChildRuntime {
         let inherited_conversation = { container.get(&CONVERSATION_CONTEXT_KEY).cloned() };
         let conversation_id = { container.get(&CONVERSATION_ID_KEY).cloned() };
         let activity_observer = { container.get(&ACTIVITY_OBSERVER_KEY).cloned() };
+        // `dispatchTaskAgentInvocationStep`: a generated subagent task's child reports under the
+        // task's recorded work identity, bound to the parent's observer sink.
+        let activity_work_identity =
+            crate::tools::invoke_step::task_activity_work_identity(&session, task_id);
+        let task_activity_observer = crate::tools::invoke_step::task_activity_observer(
+            activity_observer.as_ref(),
+            activity_work_identity.as_ref(),
+        );
 
         let parent = subagent_parent_context(
             invocation_id,
@@ -1056,6 +1064,7 @@ impl SubagentChildRuntime {
         let config_for_start = self.config.clone();
 
         let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
+            activity_work_identity,
             bundle: &bundle,
             ctx: &container,
             callback_base_url: self.config.callback_base_url.as_deref(),
@@ -1121,7 +1130,8 @@ impl SubagentChildRuntime {
                                     sandbox_session_id: None,
                                     self_agent: source.is_runtime(),
                                     parent: &parent,
-                                    activity_observer,
+                                    // `startSubagent`: `taskActivityObserver ?? activityObserver`.
+                                    activity_observer: task_activity_observer.or(activity_observer),
                                     session: &current_session,
                                     source,
                                     task_id: None,
@@ -1150,7 +1160,7 @@ impl SubagentChildRuntime {
                                 initiator_auth: initiator_auth.as_ref(),
                                 parent: &parent,
                                 activity_observer: activity_observer.as_ref(),
-                                task_activity_observer: None,
+                                task_activity_observer: task_activity_observer.as_ref(),
                                 session: &current_session,
                                 task_id: None,
                                 http: config_for_start.http.as_ref(),
@@ -1315,6 +1325,12 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
     crate::execute_workflow::register_subagent_tool_execute_workflow();
     crate::workflow_delegate::install_workflow_agent_delegate();
     crate::workflow_delegate::install_background_agent_steerer();
+    adam_session::tasks::child::install_task_activity_submitter(Arc::new(
+        crate::submit_activity::HttpTaskActivitySubmitter::new(
+            runtime.config().engine.clone(),
+            runtime.config().http.clone(),
+        ),
+    ));
     set_installed_subagent_tier_config(runtime.config().clone());
     runtime
 }

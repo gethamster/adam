@@ -42,6 +42,14 @@ pub trait ToolAuthorization: Send + Sync {
     ) -> BoxFuture<'static, Result<ToolOutcome, ToolError>> {
         future
     }
+    /// Maps an error raised by code holding this capability (an approval response policy's
+    /// `ctx.auth.get_token`) into an authorization challenge, recovering the scope this
+    /// capability recorded (eve throws a `ScopedAuthorizationRequiredError` carrying it; Rust
+    /// returns the plain `Required` error, so the scope stays with the capability). `None` when
+    /// the error is not an authorization request of this capability.
+    fn handle_error<'a>(&'a self, _error: &BoxError) -> BoxFuture<'a, Option<AuthorizationSignal>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Creates authorization capabilities and starts interactive authorization for policy errors.
@@ -218,15 +226,96 @@ pub fn build_approval_response_auth(
     responder: &SessionAuthContext,
     scope: &str,
 ) -> Arc<dyn ApprovalResponseAuth> {
-    Arc::new(ApprovalResponseAuthImpl {
-        auth: create_authorization_context(scope, Some(responder.clone())),
-        scope: scope.to_string(),
-    })
+    build_approval_response_authorization(responder, scope).0
+}
+
+/// [`build_approval_response_auth`], also returning the underlying capability so the caller can
+/// map the responder's authorization errors with [`handle_approval_response_policy_error`].
+pub fn build_approval_response_authorization(
+    responder: &SessionAuthContext,
+    scope: &str,
+) -> (Arc<dyn ApprovalResponseAuth>, Arc<dyn ToolAuthorization>) {
+    let auth = create_authorization_context(scope, Some(responder.clone()));
+    (
+        Arc::new(ApprovalResponseAuthImpl {
+            auth: Arc::clone(&auth),
+            scope: scope.to_string(),
+        }),
+        auth,
+    )
 }
 
 /// Starts authorization requested by an approval response authorizer.
 pub async fn handle_approval_response_policy_error(
     error: &BoxError,
+    authorization: Option<&Arc<dyn ToolAuthorization>>,
 ) -> Option<AuthorizationSignal> {
+    if let Some(authorization) = authorization
+        && let Some(signal) = authorization.handle_error(error).await
+    {
+        return Some(signal);
+    }
     factory()?.handle_authorization_error(error).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capability that recorded one `Required` scope and maps it to a challenge.
+    struct RecordingAuthorization;
+
+    impl ToolAuthorization for RecordingAuthorization {
+        fn get_token(
+            &self,
+            _provider: ToolAuthProvider,
+            _options: Option<ToolAuthOptions>,
+        ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+            Box::pin(async { Err(ConnectionAuthError::required("candidate:fixture-oauth")) })
+        }
+        fn require_auth(
+            &self,
+            _provider: ToolAuthProvider,
+            _options: Option<ToolAuthOptions>,
+        ) -> ConnectionAuthError {
+            ConnectionAuthError::required("candidate:fixture-oauth")
+        }
+        fn handle_error<'a>(
+            &'a self,
+            error: &BoxError,
+        ) -> BoxFuture<'a, Option<AuthorizationSignal>> {
+            let recorded = matches!(
+                error.downcast_ref::<ConnectionAuthError>(),
+                Some(ConnectionAuthError::Required(_))
+            );
+            Box::pin(async move { recorded.then(|| AuthorizationSignal::new(Vec::new())) })
+        }
+    }
+
+    /// eve's approval responder throws the scoped error itself; adam's `get_token` returns a
+    /// plain `ConnectionAuthError`, so the coordinator hands it back to the capability the
+    /// authorizer ran with (agent-evaluate `automatic-approval`, agent-tools-hitl
+    /// `authorized-response-oauth*`). Without a capability, and with no factory installed, the
+    /// error maps to nothing.
+    #[tokio::test]
+    async fn maps_an_approval_authorizers_required_error_through_its_capability() {
+        let auth: Arc<dyn ToolAuthorization> = Arc::new(RecordingAuthorization);
+        let error: BoxError = Box::new(ConnectionAuthError::required("candidate:fixture-oauth"));
+        assert!(
+            handle_approval_response_policy_error(&error, Some(&auth))
+                .await
+                .is_some()
+        );
+        let other: BoxError = "boom".into();
+        assert!(
+            handle_approval_response_policy_error(&other, Some(&auth))
+                .await
+                .is_none()
+        );
+        assert!(
+            handle_approval_response_policy_error(&error, None)
+                .await
+                .is_none()
+        );
+    }
 }

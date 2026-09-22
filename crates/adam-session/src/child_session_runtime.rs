@@ -338,8 +338,14 @@ pub fn child_session_runtime(ctx: &ContextContainer) -> Arc<dyn ChildSessionRunt
     use adam_context::ContextReaderExt;
     ctx.get(&CHILD_SESSION_RUNTIME_KEY)
         .cloned()
-        .or_else(default_child_session_runtime)
-        .unwrap_or_else(|| Arc::new(RootOnlyChildSessionRuntime))
+        .unwrap_or_else(process_child_session_runtime)
+}
+
+/// The process-wide child-session runtime (see [`default_child_session_runtime`]), falling back
+/// to the root-only implementation. What [`child_session_runtime`] answers for any container
+/// rehydrated from a serialized context, without having to deserialize one.
+pub fn process_child_session_runtime() -> Arc<dyn ChildSessionRuntime> {
+    default_child_session_runtime().unwrap_or_else(|| Arc::new(RootOnlyChildSessionRuntime))
 }
 
 /// The process-wide child-session runtime, used when the durable context carries none.

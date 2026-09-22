@@ -417,8 +417,9 @@ impl BackgroundToolExecutionScope {
             parent_turn_id: &parent_turn_id,
             session: &self.initial_session,
         });
-        task.task.activity_work_identity =
-            activity_observer.and_then(|observer| observer.work_identity);
+        task.task.activity_work_identity = activity_observer
+            .as_ref()
+            .and_then(|observer| observer.work_identity.clone());
         let task_id = task.task.task_id.clone();
 
         // The record joins the ledger before anything external happens, so a failure between
@@ -555,6 +556,7 @@ impl BackgroundToolExecutionScope {
                 usage: None,
                 state: adam_protocol::TaskViewState::Working,
             }),
+            activity_observer,
         };
         let payload = serde_json::to_value(&run_input)
             .map_err(|error| ToolError::message(error.to_string()))?;

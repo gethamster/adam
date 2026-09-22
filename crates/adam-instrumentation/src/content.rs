@@ -276,6 +276,7 @@ mod tests {
         let event = InstrumentationEvent::ActionCompleted(InstrumentationActionCompletedEvent {
             accepted_at_ms: None,
             idempotency_key: "k".into(),
+            outcome: crate::lifecycle::InstrumentationActionCompletedOutcome::Completed,
             output: InstrumentationActionOutput::Result {
                 output: Some(serde_json::json!({"secret": true})),
             },

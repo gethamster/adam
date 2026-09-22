@@ -1,8 +1,8 @@
 //! Port of eve's `cli/dev/tui/tui.ts`: the entry point `adam dev` calls.
 //!
 //! [`TuiOptions`] and [`run_tui`] are the surface `adam-cli` programs against; [`run_tui`] wires
-//! [`crate::runner`] to [`adam_client`]'s `AgentStore` for real (not a seam stub — see
-//! `tests/scenarios.rs` for the scripted end-to-end coverage). `setup` defaults to
+//! [`crate::runner`] to the target's server through [`crate::client_turns::ClientTurnSource`]
+//! (an `adam-client` session) unless the caller supplies its own `turns`. `setup` defaults to
 //! [`unavailable_bridge`]; `adam-cli`'s `AdamTuiBridge` passes a real
 //! `adam_cli::setup_tui_bridge::AdamSetupTuiBridge` instead.
 
@@ -10,8 +10,11 @@ use std::sync::Arc;
 
 use crate::env::Ambient;
 use crate::errors::TuiResult;
+use crate::runner::TurnSource;
+use crate::screen::Screen;
 use crate::setup_bridge::{SharedSetupBridge, unavailable_bridge};
 use crate::target::DevelopmentTuiTarget;
+use crate::terminal_input::TerminalEventStream;
 use crate::theme::Theme;
 use crate::trace_store::{SharedTraceStore, unavailable_trace_store};
 use crate::types::TuiDisplayOptions;
@@ -37,6 +40,14 @@ pub struct TuiOptions {
     pub setup: SharedSetupBridge,
     /// The `/traces` seam. Defaults to [`unavailable_trace_store`].
     pub traces: SharedTraceStore,
+    /// Where turns come from. `None` opens a
+    /// [`crate::client_turns::ClientTurnSource`] against `target`'s server URL with `headers`.
+    pub turns: Option<Arc<dyn TurnSource>>,
+    /// The surface to paint on. `None` opens the real terminal.
+    pub screen: Option<Box<dyn Screen + Send>>,
+    /// A terminal event source to read keys from in place of the host terminal's. `None` puts
+    /// the host terminal in raw mode and reads its own events.
+    pub events: Option<TerminalEventStream>,
 }
 
 impl std::fmt::Debug for TuiOptions {
@@ -64,6 +75,9 @@ impl TuiOptions {
             ambient: Ambient::system(),
             setup: unavailable_bridge(),
             traces: unavailable_trace_store(),
+            turns: None,
+            screen: None,
+            events: None,
         }
     }
 
@@ -105,7 +119,18 @@ impl TuiOptions {
 /// crashing the command.
 pub async fn run_tui(options: TuiOptions) -> TuiResult<()> {
     let command_target = options.command_target();
+    let turns = options.turns.unwrap_or_else(|| {
+        Arc::new(crate::client_turns::ClientTurnSource::for_server(
+            options.target.server_url(),
+            options.headers.clone(),
+            options.ambient.sleeper.clone(),
+            !options.target.is_remote(),
+        ))
+    });
     let mut runner_options = crate::runner::RunnerOptions::new(options.target);
+    runner_options.turns = Some(turns);
+    runner_options.screen = options.screen;
+    runner_options.events = options.events;
     runner_options.display = options.display;
     runner_options.headers = options.headers;
     runner_options.initial_input = options.initial_input;

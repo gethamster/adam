@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use adam_definitions::tool::WorkflowAgentMetadata;
 use adam_protocol::{
-    JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn, TaskView,
-    WorkflowToolExecution, WorkflowToolRunOwner,
+    ActivityObserverConfig, JsonObject, JsonValue, SessionAuth, SessionParent, SessionTurn,
+    TaskView, WorkflowToolExecution, WorkflowToolRunOwner,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,11 @@ pub struct WorkflowToolRunInput {
     /// owner advances it through `apply_task_transition` and reports it to the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_view: Option<TaskView>,
+    /// The background task's own activity observer (`BackgroundWorkflowToolRunInput
+    /// .activityObserver`, from `deriveBackgroundTaskActivityObserver`): the owner reports the
+    /// task's `work.started` through it when it claims its inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_observer: Option<ActivityObserverConfig>,
 }
 
 fn blocking() -> WorkflowToolExecution {

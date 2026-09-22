@@ -7,7 +7,9 @@ use adam_harness::proxy_input_requests::{
     ProxyInputRequest, clear_proxy_input_requests_for_task, create_task_input_request_id,
     upsert_proxy_input_request_state,
 };
-use adam_protocol::{InputRequest, JsonObject, TaskInputRequestDelivery, TaskView};
+use adam_protocol::{
+    ActivityObserverConfig, InputRequest, JsonObject, TaskInputRequestDelivery, TaskView,
+};
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_tasks::workflow_tool_runs::{find_background_workflow_tool_run, read_workflow_task_view};
 
@@ -147,7 +149,8 @@ pub fn record_task_input_request(
 ///
 /// Every accepted view releases the task's child lease and its proxy input routes, records the
 /// view on the task registry, and emits `subagent.completed` for a completed subagent task. The
-/// accepted views then settle the instrumentation of the actions that admitted them.
+/// accepted views then settle their tasks' activity on the parent's observer and the
+/// instrumentation of the actions that admitted them.
 pub async fn record_terminal_task_views(
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
@@ -183,6 +186,7 @@ async fn settle_background_task_actions(
     if views.is_empty() {
         return Ok(());
     }
+    submit_background_task_activity(cursor, views).await;
     // A deployment with no instrumentation installed pays one `Option` read.
     let Some(installer) = crate::session::instrumentation::session_instrumentation_installer()
     else {
@@ -216,6 +220,52 @@ async fn settle_background_task_actions(
             Ok(())
         }
     }
+}
+
+/// Reports each accepted terminal view as its task's `work.settled` to the parent's activity
+/// observer, addressed by the work identity the task recorded at dispatch (the activity half of
+/// `settleBackgroundTaskActions`). Best-effort: without an installed submitter, an observer, or a
+/// recorded identity, nothing is submitted.
+async fn submit_background_task_activity(cursor: &SessionStateCursor, views: &[TaskView]) {
+    let Some(submitter) = crate::tasks::child::notify::task_activity_submitter() else {
+        return;
+    };
+    let Some(observer) = cursor
+        .serialized_context()
+        .get(adam_context::keys::ACTIVITY_OBSERVER_KEY.name())
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ActivityObserverConfig>(value).ok())
+    else {
+        return;
+    };
+    let state = read_durable_session(cursor.session_state())
+        .ok()
+        .and_then(|durable| durable.state);
+    let settled_at = crate::tasks::child::notify::activity_timestamp(submitter.now());
+    let events = views
+        .iter()
+        .flat_map(|view| {
+            let work_identity = find_background_workflow_tool_run(state.as_ref(), &view.task_id)
+                .ok()
+                .flatten()
+                .and_then(|entry| entry.task.activity_work_identity);
+            let task_observer = ActivityObserverConfig {
+                sink: observer.sink.clone(),
+                work_identity,
+            };
+            crate::tasks::child::notify::project_task_activity(
+                Some(&task_observer),
+                &settled_at,
+                view,
+            )
+        })
+        .collect();
+    crate::tasks::child::notify::submit_activity(
+        Some(&observer.sink),
+        events,
+        Some(submitter.as_ref()),
+    )
+    .await;
 }
 
 /// Binds the installed runtime to the parent session and publishes the settlements. Resolves the

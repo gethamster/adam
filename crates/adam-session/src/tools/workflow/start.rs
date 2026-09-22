@@ -72,6 +72,7 @@ pub async fn start_workflow_task(
         execution: WorkflowToolExecution::Blocking,
         task_id: None,
         initial_view: None,
+        activity_observer: None,
     };
     let payload = serde_json::to_value(&run_input)?;
     let started = ctx

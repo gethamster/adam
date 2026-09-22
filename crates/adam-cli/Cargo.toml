@@ -43,6 +43,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+url.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
@@ -55,9 +56,9 @@ parking_lot.workspace = true
 chrono.workspace = true
 notify = "8"
 schemars.workspace = true
-url.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
 insta.workspace = true
+crossterm.workspace = true
