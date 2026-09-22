@@ -14,13 +14,9 @@ use crate::task_shared::{require_background_task_id, wait_for_task_notification}
 #[adam::eval(
     description: "A background child no longer advertises task_update, and its final tool report still reaches the parent."
 )]
-#[allow(unreachable_code)]
 async fn task_lifecycle_complete_accepted_nonterminal_child_tool_surface(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
-    ));
     let started = t
         .send_text("Alice asks Bob to summarize the available tools for a background task.")
         .await?;

@@ -191,6 +191,10 @@ impl MockModel {
     }
 }
 
+/// `TASK_DELIVERY_CONTEXT_LABEL` (`tasks/delivery-context.ts`, `adam_tasks`): the runtime-authored
+/// task-state context a background task wake carries.
+const TASK_DELIVERY_CONTEXT_LABEL: &str = "[Task state]";
+
 /// True when text is framework scaffolding rather than authored input.
 pub fn is_framework_scaffolding(message: &str) -> bool {
     let text = message.trim();
@@ -269,27 +273,29 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
-    // Authored-instruction reminders (skills/agents content loaded onto the session) are not
-    // authored turns: eve's scripted responders key off the human's messages, so they must not
-    // shift a scripted queue's step index. Unlike eve, these carry arbitrary authored text with
-    // no recognizable prefix `is_framework_scaffolding` could match, so they are excluded by
-    // their `UserMessageKind` instead. Every other framework-authored kind (background-task
-    // notifications, continuations, retries, task-state snippets, ...) stays visible, matching
-    // eve's `createRequest`, which does not filter by kind at all — only `isFrameworkScaffolding`
-    // narrows the derived `userMessages` below.
+    // Context reminders (`ContextInstruction` / `ContextState`: authored instructions, skills
+    // announcements, context-state snapshots) are not authored turns: eve's scripted responders
+    // key off the human's messages, so they must not shift a scripted queue's step index. Unlike
+    // eve, these carry arbitrary authored text with no recognizable prefix
+    // `is_framework_scaffolding` could match, so they are excluded by their `UserMessageKind`
+    // instead, except the runtime-authored `[Task state]` context. Execution-kind messages
+    // (background-task notifications, continuations, retries) stay visible, matching eve's
+    // `createRequest`; only `isFrameworkScaffolding` narrows the derived `userMessages` below.
     messages.extend(
         request
             .messages
             .iter()
             .filter(|message| {
-                // Context reminders (skills/agents announcements, context-state snapshots) are
-                // not authored turns and must not shift a scripted queue; execution-kind
-                // framework messages (background-task notifications, continuations, retries)
-                // are real turns the responder must see, exactly as eve's mock does.
+                // Context reminders (authored instructions, skills announcements, context-state
+                // snapshots) are not authored turns and must not shift a scripted queue. The
+                // runtime-authored `[Task state]` context rides the same kinds but is task state a
+                // responder reads (eve's fixture-tasks mock keys its reports off it), so it stays
+                // visible, as do execution-kind messages (background-task notifications,
+                // continuations, retries), exactly as eve's mock sees them.
                 !matches!(
                     message.user_kind(),
                     Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-                )
+                ) || extract_message_text(message).starts_with(TASK_DELIVERY_CONTEXT_LABEL)
             })
             .map(|message| MockModelMessage {
                 role: message.role().to_string(),
