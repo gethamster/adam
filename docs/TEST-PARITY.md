@@ -494,9 +494,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `execution/session-callback-request.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `execution/session-inbox/inbox.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `execution/session-inbox/inbox.test.ts` | 20 | `adam-session/src/session/hook_tokens.rs`, `adam-session/src/tools/workflow/owner_inbox.rs` | 2 | partial | missing: "notifies delivery observers promptly and replays unread deliveries on subscription"; "multiplexes the stable session inbox and continuation alias"; "pushes cancellation to interrupt handlers without consuming messages awaiting a committed boundary"; "retains tool traffic and gated callbacks in the same stable queue"; "keeps a pushed cancellation queued for the consumer"; +13 more |
-| `execution/session-inbox/protocol.test.ts` | 2 | `adam-session/src/session_inbox/protocol.rs` | 1 | partial | missing: "accepts only current delivery and control kinds" |
+| `execution/session-inbox/protocol.test.ts` | 2 | `adam-session/src/session_inbox/protocol.rs` | 2 | ported | this branch |
 | `execution/session-inbox/release-step.test.ts` | 4 | `adam-session/tests/session_steps.rs` | 4 | ported | this branch: real-engine port (store fault injection) |
-| `execution/session-inbox/resume.test.ts` | 5 | `adam-session/src/session_inbox/resume.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "resumes the current owner while preserving public session identity"; "resolves a saved public address through the stable token"; "does not hydrate metadata until an accepted alias caller asks for identity"; "never reads metadata for a known session address"; "does not substitute the executor for missing session identity" |
+| `execution/session-inbox/resume.test.ts` | 5 | `adam-session/tests/session_steps.rs` | 5 | ported | this branch: real-engine port; metadata laziness reduces to the identity contract (adam's resume returns metadata inline); fixed the accepted-identity error message |
 | `execution/session-limit-cancellation.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `execution/session-reset.integration.test.ts` | 1 | `adam-session/tests/session_runtime.rs` | 0 | partial | no case maps by name; cited adam files hold 11 tests of their own. missing: "releases a parked continuation token and initializes a fresh sandbox" |
 | `execution/session-workflow-tool-run.test.ts` | 1 | `adam-session/src/child_session_runtime.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "settles the agent request once and treats workflow completion as an ordinary tool result" |
@@ -1196,10 +1196,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `tasks/delivery-context.test.ts` | 10 | `adam-tasks/tests/delivery.rs` | 10 | ported |  |
-| `tasks/delivery-policy.test.ts` | 4 | `adam-tasks/tests/delivery.rs` | 2 | partial | missing: "resolves %s"; "keeps %s mandatory" |
+| `tasks/delivery-policy.test.ts` | 4 | `adam-tasks/tests/delivery.rs` | 4 | ported | hand-checked: `resolves %s` and `keeps %s mandatory` rows are table-driven in `resolves_delivery_policies_by_phase` / `keeps_structured_output_and_child_sessions_mandatory` |
 | `tasks/json.test.ts` | 2 | `adam-tasks/tests/json_and_tokens.rs` | 1 | partial | missing: "preserves the broad task-control output contract" |
 | `tasks/session-task-cohorts.test.ts` | 3 | `adam-tasks/tests/delivery.rs` | 3 | ported |  |
-| `tasks/task-inbox-token.test.ts` | 2 | `adam-tasks/tests/json_and_tokens.rs` | 1 | partial | missing: "rejects executor-specific suffixes" |
+| `tasks/task-inbox-token.test.ts` | 2 | `adam-tasks/tests/json_and_tokens.rs` | 2 | ported | hand-checked: both cases in `reads_an_ordinary_task_token_and_rejects_executor_suffixes` |
 | `tasks/transitions.test.ts` | 3 | `adam-tasks/tests/transitions.rs` | 3 | ported |  |
 | `tasks/types.test.ts` | 3 | `adam-tasks/tests/transitions.rs` | 3 | ported |  |
 

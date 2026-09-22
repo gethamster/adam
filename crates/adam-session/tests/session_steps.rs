@@ -7,6 +7,7 @@
 //! - `execution/session/timeout-workflow.test.ts` → [`timeout_workflow`]
 //! - `execution/session-inbox/release-step.test.ts` → [`release_step`]
 //! - `execution/continuation-conflict-step.test.ts` → [`continuation_conflict_step`]
+//! - `execution/session-inbox/resume.test.ts` → [`resume`]
 //!
 //! Where eve asserts on a mocked `resumeHook` / `cancelRun` / `events.create` call, the evidence
 //! here is the store's ordered append log ([`support::observed_store::ObservedStore`]): a
@@ -675,5 +676,165 @@ mod continuation_conflict_step {
         let error = outcome.expect_err("the vanished alias surfaces");
         assert!(error.to_string().contains(ALIAS), "{error}");
         assert_eq!(world.store.cancellations_of("wrun_collector").len(), 1);
+    }
+}
+
+mod resume {
+    //! `execution/session-inbox/resume.test.ts`
+    //!
+    //! eve's receipt exposes `sessionId` as a lazily-hydrated promise so an alias caller that
+    //! never asks for identity never reads hook metadata. adam's engine returns the resumed hook's
+    //! metadata with the resume itself (no extra read), so the laziness cases reduce to the
+    //! observable contract: the identity comes from the known address when there is one and from
+    //! the owner's hook metadata otherwise, and a missing identity fails after acceptance.
+
+    use super::*;
+    use adam_protocol::inbox::session_command_hook_token;
+    use adam_session::session_inbox::resume::{SessionAddress, resume_session_inbox};
+
+    /// A run owning the physical inbox hook for `token`, with the given hook metadata.
+    async fn seed_hook(
+        world: &support::World,
+        run_id: &str,
+        token: String,
+        metadata: Option<JsonValue>,
+    ) {
+        support::start_ctx(&world.engine, run_id, move |ctx| {
+            let token = token.clone();
+            let metadata = metadata.clone();
+            async move {
+                let hook = ctx.create_hook(adam_workflow::ctx::HookOptions {
+                    token: Some(session_inbox_hook_token(&token)),
+                    metadata,
+                    is_system: true,
+                    ..Default::default()
+                });
+                hook.get_conflict().await?;
+                hook.next().await?;
+                Ok(JsonValue::Null)
+            }
+        })
+        .await;
+        support::pump(&world.engine, run_id).await;
+    }
+
+    #[tokio::test]
+    async fn resumes_the_current_owner_while_preserving_public_session_identity() {
+        let world = world();
+        let token = session_command_hook_token("session-1");
+        seed_hook(
+            &world,
+            "owner-2",
+            token.clone(),
+            Some(json!({ "sessionId": "session-1" })),
+        )
+        .await;
+        let receipt = resume_session_inbox(
+            &world.engine,
+            &SessionAddress::Token(token.clone()),
+            json!({ "kind": "clear" }),
+        )
+        .await
+        .expect("resume succeeds");
+        assert_eq!(receipt.owner_run_id, "owner-2");
+        assert_eq!(receipt.session_id, "session-1");
+        let resumes = world.store.resumes_of(&session_inbox_hook_token(&token));
+        assert_eq!(resumes.len(), 1);
+        assert_eq!(resumes[0].payload, Some(json!({ "kind": "clear" })));
+    }
+
+    #[tokio::test]
+    async fn resolves_a_saved_public_address_through_the_stable_token() {
+        let world = world();
+        let token = session_command_hook_token("session-1");
+        seed_hook(
+            &world,
+            "owner-2",
+            token.clone(),
+            Some(json!({ "sessionId": "session-1" })),
+        )
+        .await;
+        resume_session_inbox(
+            &world.engine,
+            &SessionAddress::session("session-1"),
+            json!({ "kind": "compact" }),
+        )
+        .await
+        .expect("resume succeeds");
+        let resumes = world.store.resumes_of(&session_inbox_hook_token(&token));
+        assert_eq!(resumes.len(), 1);
+        assert_eq!(resumes[0].payload, Some(json!({ "kind": "compact" })));
+    }
+
+    #[tokio::test]
+    async fn does_not_hydrate_metadata_until_an_accepted_alias_caller_asks_for_identity() {
+        // The alias's identity comes from the owning hook's metadata, not the executor run id.
+        let world = world();
+        seed_hook(
+            &world,
+            "successor",
+            "channel:alias".into(),
+            Some(json!({ "sessionId": "anchor" })),
+        )
+        .await;
+        let receipt = resume_session_inbox(
+            &world.engine,
+            &SessionAddress::Token("channel:alias".into()),
+            json!({ "kind": "clear" }),
+        )
+        .await
+        .expect("resume succeeds");
+        assert_eq!(receipt.owner_run_id, "successor");
+        assert_eq!(receipt.session_id, "anchor");
+        assert_eq!(
+            world
+                .store
+                .resumes_of(&session_inbox_hook_token("channel:alias"))
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn never_reads_metadata_for_a_known_session_address() {
+        // The owner's metadata names a different session; a known address wins regardless.
+        let world = world();
+        seed_hook(
+            &world,
+            "successor",
+            session_command_hook_token("anchor"),
+            Some(json!({ "sessionId": "not-the-anchor" })),
+        )
+        .await;
+        let receipt = resume_session_inbox(
+            &world.engine,
+            &SessionAddress::session("anchor"),
+            json!({ "kind": "clear" }),
+        )
+        .await
+        .expect("resume succeeds");
+        assert_eq!(receipt.session_id, "anchor");
+    }
+
+    #[tokio::test]
+    async fn does_not_substitute_the_executor_for_missing_session_identity() {
+        let world = world();
+        seed_hook(&world, "successor", "alias".into(), None).await;
+        let error = resume_session_inbox(
+            &world.engine,
+            &SessionAddress::Token("alias".into()),
+            json!({ "kind": "clear" }),
+        )
+        .await
+        .expect_err("a missing identity is not replaced by the executor run id");
+        assert!(error.to_string().contains("command accepted"), "{error}");
+        // The command itself was delivered exactly once.
+        assert_eq!(
+            world
+                .store
+                .resumes_of(&session_inbox_hook_token("alias"))
+                .len(),
+            1
+        );
     }
 }
