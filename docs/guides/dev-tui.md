@@ -16,6 +16,15 @@ restores the terminal when it exits. The transcript remains in your terminal scr
 exit. Run `/help` in the UI to see the commands available in the current session. In a
 non-interactive terminal, use `adam dev --no-ui` to serve without the UI.
 
+> **Known gap: chat turns are not connected yet.** The terminal UI's input, setup panels,
+> pickers, approval and question handling, and slash commands are implemented and tested, but
+> `adam dev` does not yet hand the UI a live session: `adam_tui::run_tui` runs with no turn
+> source, so a message typed at the prompt does not reach the agent server. Until that wiring
+> lands, talk to a running `adam dev` with [`adam invoke --url`](../reference/cli#adam-invoke),
+> over the [eve channel](../channels/eve) HTTP routes, or through a configured channel. The
+> `/traces` viewer is also not yet backed by the local trace store inside the UI; use
+> [`adam traces`](../reference/cli#adam-traces) instead.
+
 ## Commands
 
 | Command | Description |
@@ -95,8 +104,8 @@ your model and settings unchanged. A successful login or model change takes effe
 prompt. Dynamic or custom model expressions (`adam::dynamic!(model { .. })`) must be edited in
 `agent.rs`.
 
-Bare `/model` currently lists only the model authored in `agent.rs`, because adam cannot yet list
-a provider's model catalog; pass a model ID (`/model provider/model-id`) to switch to another one.
+Bare `/model` lists the gateway model catalog (featured models first, then newest first) and falls
+back to a short static list when the catalog cannot be fetched.
 
 ## Add an integration
 
@@ -119,7 +128,14 @@ setup; files already installed remain in the project.
 ## Work with the agent
 
 Type a message and press `Enter` to send it. When the agent asks a question or requests tool
-approval, respond in the prompt shown by the UI.
+approval, respond in the prompt shown by the UI:
+
+- **Tool approval.** The prompt row reads `· Approve <tool>?  (y/n)`. Type `y` to approve or `n`
+  to deny ("Denied by user."). Pasted text never approves or denies.
+- **Question.** Move through the options with the arrow keys, `j`/`k`, or `Ctrl+P`/`Ctrl+N`, or
+  press an option's number; `Enter` answers. The freeform row opens an inline editor. `Esc` clears
+  freeform text first, then dismisses the question without answering. A question with no options
+  is answered in the prompt editor. Answers are recorded under the question as `⎿ <label>`.
 
 The activity line shows **Thinking** while the model reasons or waits to respond, **Generating**
 while it writes a response or tool input, and **Running** while tools execute. A blinking dot and
@@ -131,9 +147,14 @@ output begins, the runtime interrupts pending model generation and continues the
 your correction. Executing tools finish safely. After output begins, steering applies at the next
 workflow boundary and preserves streamed text.
 
-Slash commands wait until the turn ends, except `/cancel`, which cancels directly. If the session
-does not support steering, messages queue for the next turn. At an idle prompt, press `Ctrl+C`
-twice to exit.
+Text you type during a turn appears as a dim draft under the activity line. Slash commands wait
+until the turn ends, except `/cancel`, which cancels directly. If the session does not support
+steering, messages queue for the next turn (up to five, shown in a `Queue n/5` panel). Press `Esc`
+or `Ctrl+C` to cancel a turn with no queued messages; with queued messages, these keys select the
+oldest message for steering. If a cancellation does not settle, press `Ctrl+C` again to stop
+waiting; the UI returns to the prompt and asks you to press `Ctrl+C` once more to exit, and any
+undelivered queued messages come back as the draft. At an idle prompt, the first `Ctrl+C` clears
+the input and the second exits.
 
 | Key | Action |
 | --- | --- |
@@ -146,12 +167,8 @@ twice to exit.
 | `Ctrl+L` | Cycle log display modes. |
 | `Ctrl+R` | Redraw the screen. |
 
-> **Known gap.** Keys are read from the live terminal at the prompt and in setup panels
-> (`/login`, `/add`, `/deploy`, `/model`, and onboarding), but not yet while a turn streams. Until
-> that lands, `Esc`/`Ctrl+C` mid-turn and the in-turn `ask`/tool-approval panels are not
-> key-driven from a real terminal; use `/cancel` after the turn, or answer through
-> [`adam invoke --resume`](../reference/cli#adam-invoke). Resizing the terminal repaints the live
-> region but does not reflow earlier transcript output.
+Resizing the terminal re-wraps the committed transcript at the new width; a height-only resize
+just repaints.
 
 ## Logs and traces
 

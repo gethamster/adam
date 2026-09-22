@@ -27,7 +27,7 @@ cargo install adam-cli # once, or use a checkout's `cargo run -p adam-cli --`
 adam init my-agent
 ```
 
-The command creates the project, installs dependencies (`cargo fetch`), initializes Git, and opens the terminal UI (`adam dev --onboard`). adam reuses an available model connection or opens `/login`. Once connected, type your first message. Channel and integration setup is optional; use `/add` when you need it.
+The command creates the project, installs dependencies (`cargo fetch`), initializes Git, and opens the terminal UI (`adam dev --onboard`). adam reuses an available model connection or opens `/login`. Channel and integration setup is optional; use `/add` when you need it.
 
 The project looks like this:
 
@@ -78,7 +78,7 @@ cd my-agent
 adam dev
 ```
 
-`adam dev` builds the agent, serves it on `http://localhost:2000` (or `$PORT`) behind a local proxy, and opens an interactive session where you can send messages to your agent. It watches your files: edits under `agent/` are classified and, when they need a rebuild, a new worker is built, health-checked, and swapped in without dropping the session. Edit `agent/instructions.md` to change the agent's behavior and `agent/agent.rs` to configure its model. See [Terminal UI](./guides/dev-tui.md) for commands and keys, and `adam dev --no-ui` to serve without the UI.
+`adam dev` builds the agent, serves it on `http://localhost:2000` (or `$PORT`) behind a local proxy, and opens the terminal UI. (The UI does not yet send chat turns to the server — see the [known gap](./guides/dev-tui.md); meanwhile use `adam invoke --url http://localhost:2000 "hello"`.) It watches your files: edits under `agent/` are classified and, when they need a rebuild, a new worker is built, health-checked, and swapped in without dropping the session. Edit `agent/instructions.md` to change the agent's behavior and `agent/agent.rs` to configure its model. See [Terminal UI](./guides/dev-tui.md) for commands and keys, and `adam dev --no-ui` to serve without the UI.
 
 To check what adam discovered without starting a server:
 
