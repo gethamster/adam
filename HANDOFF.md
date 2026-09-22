@@ -71,9 +71,12 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
    open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
    tool results than others), `unified-http-session-operations` and `reset-channel-session` (pre-existing,
-   non-mock assertions), `agent-tools/dynamic-tools/*` (ten evals): the mock catalog entry `eve-mock/agent-tools` always answers with
-   `streamed-action` instead of the eval's dynamic tool — the fixture's mock.json needs eval-scoped markers like
-   agent-cancellation's now has (`recursive-client-result` is fixed and green), and the evals eve runs against a programmatic `mockModel({respond})`
+   non-mock assertions), three `agent-tools` evals after its mock.json was made eval-scoped (19/29 pass now): `dynamic-tools/model-output`
+   (`ToolDefinition::new` stamps a durable descriptor for `execute` only; a tool that also sets `to_model_output` is
+   rejected — stamp it too), `dynamic-tools/callback-identity` (session.started dynamic-tool resolution does not see
+   the channel kind/metadata for channel-originated sessions), `dynamic-tools/overwrite` (a `turn.started` tool must
+   shadow a same-named `session.started` tool; the session-scoped one wins); plus `ScriptedReply::echo_tool_result`
+   in `crates/adam/src/models.rs` is deserialized but never applied; and the evals eve runs against a programmatic `mockModel({respond})`
    (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
    programmatic-mock seam.
 5. **TUI**: `terminal_renderer.rs`'s paint loop has no setup-panel/picker rendering and no key dispatch to
