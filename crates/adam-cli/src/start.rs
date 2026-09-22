@@ -7,13 +7,17 @@
 
 use std::path::Path;
 
-use crate::project::{adam_compile, cargo_build, exec_serve, resolve_project};
+use crate::project::{
+    adam_compile, built_executable, cargo_build, exec_serve, package_name, resolve_project,
+};
 use crate::ui::{Theme, Tone, render_tagged_line};
 
 pub struct StartOptions {
     pub root: String,
     pub release: bool,
     pub port: Option<String>,
+    /// Host interface to bind (`eve start --host`).
+    pub host: Option<String>,
     pub bind: Option<String>,
     /// Skip `cargo build`/`adam-compile` and run the binary that is already built.
     pub no_build: bool,
@@ -23,11 +27,18 @@ pub fn run(options: StartOptions) -> anyhow::Result<i32> {
     let theme = Theme::detect();
     let project = resolve_project(&options.root)?;
     let app_root = Path::new(&project.app_root);
-    let executable = cargo_build(app_root, options.release, false)?;
-    if !options.no_build {
+    let executable = if options.no_build {
+        built_executable(app_root, &package_name(app_root)?, options.release)?
+    } else {
+        let executable = cargo_build(app_root, options.release, false)?;
         adam_compile(&executable, app_root)?;
-    }
+        executable
+    };
     let mut args: Vec<String> = Vec::new();
+    if let Some(host) = &options.host {
+        args.push("--host".into());
+        args.push(host.clone());
+    }
     if let Some(port) = &options.port {
         args.push("--port".into());
         args.push(port.clone());

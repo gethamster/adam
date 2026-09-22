@@ -8,7 +8,12 @@ use anyhow::anyhow;
 
 use crate::ui::{Theme, Tone, render_tagged_line};
 
-pub fn init(root: &str, target: Option<String>, yes: bool) -> anyhow::Result<i32> {
+pub fn init(
+    root: &str,
+    target: Option<String>,
+    yes: bool,
+    adam_path: Option<String>,
+) -> anyhow::Result<i32> {
     if yes {
         eprintln!("warning: --yes has no effect for adam extension init.");
     }
@@ -21,7 +26,17 @@ pub fn init(root: &str, target: Option<String>, yes: bool) -> anyhow::Result<i32
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "extension".to_string());
-    match init_extension(&target_dir, InitOptions { crate_name }) {
+    let adam_path = adam_path.map(|path| {
+        let path = PathBuf::from(path);
+        std::path::absolute(&path).unwrap_or(path)
+    });
+    match init_extension(
+        &target_dir,
+        InitOptions {
+            crate_name,
+            adam_path,
+        },
+    ) {
         Ok(outcome) => {
             println!(
                 "{}",

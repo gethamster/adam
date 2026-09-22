@@ -24,8 +24,8 @@ Browse and search catalogs with `adam registry`:
 ```bash
 adam registry list [--registry <source>] [--json]
 adam registry search browser [--registry <source>] [--limit <n>] [--json]
-adam registry show @acme/my-extension [--json]
-adam registry add-mapping @acme=https://example.com/r/{name}.json
+adam registry view @acme/my-extension [--json]
+adam registry add @acme=https://example.com/r/{name}.json
 ```
 
 You can still install an integration by hand: add its crate to `Cargo.toml`, write the matching slot file under `agent/channels/`, `agent/connections/`, `agent/instrumentation/`, or `agent/extensions/` ([Channels](./channels/overview.md) and [Extensions](./extensions.md) show the patterns), and set any required environment variables.

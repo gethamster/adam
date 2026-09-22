@@ -26,3 +26,4 @@ pub mod telemetry;
 pub mod traces;
 pub mod tui_trace_store;
 pub mod ui;
+pub mod url_target;

@@ -10,7 +10,8 @@ services:
     ports:
       - "{{ port }}:{{ port }}"
     env_file:
-      - .env.local
+      - path: .env.local
+        required: false
     volumes:
       - adam-state:/var/lib/adam/state
 volumes:

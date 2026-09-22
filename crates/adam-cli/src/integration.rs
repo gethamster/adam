@@ -1,7 +1,7 @@
 //! `adam integration setup <kind>` (`register-integration-commands.ts`) and `adam integration
-//! list` (a read of `adam-catalog`; not part of eve's CLI surface, added because the setup
-//! subcommand needs a way to discover `<kind>` values -- eve's equivalent lives in its docs
-//! gallery, which adam has no CLI-reachable analog of yet).
+//! list` (not part of eve's CLI surface, added because the setup subcommand needs a way to
+//! discover `<kind>` values: it lists the built-in setup flows, whose kinds are what `setup`
+//! accepts).
 //!
 //! eve's hidden `integration connect <slug> <service>` is Vercel Connect-specific
 //! (creation type/connection method/principal type for a Vercel-hosted OAuth broker) and has no
@@ -9,8 +9,6 @@
 //! design with no CLI-driven "connect" step yet. Not ported; see the crate's final report.
 
 use std::path::Path;
-
-use adam_catalog::catalog;
 
 use crate::bridge::{IntegrationSetupOptions, SetupBridge};
 use crate::project::resolve_project;
@@ -26,17 +24,58 @@ pub fn setup(
     bridge.integration_setup(Path::new(&project.app_root), kind, &options)
 }
 
+/// The built-in setup flows `adam integration setup <kind>` accepts, as `(kind, label, hint)`
+/// in canonical picker order (`SETUP_INTEGRATIONS`). These are registry setup names such as
+/// `file-memory` or `web`, not integration-catalog slugs.
+pub fn setup_kinds() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    adam_setup::integrations::setup_integrations()
+        .into_iter()
+        .map(|integration| (integration.kind, integration.label, integration.hint))
+        .collect()
+}
+
 pub fn list(json: bool) -> anyhow::Result<i32> {
-    let entries = catalog().entries();
+    let kinds = setup_kinds();
     if json {
-        println!("{}", serde_json::to_string_pretty(entries)?);
+        let value: Vec<_> = kinds
+            .iter()
+            .map(|(kind, label, hint)| serde_json::json!({ "kind": kind, "label": label, "hint": hint }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(0);
     }
     let theme = Theme::detect();
-    let rows: Vec<Row> = entries
+    let rows: Vec<Row> = kinds
         .iter()
-        .map(|entry| Row::new(&entry.slug, format!("{} — {}", entry.name, entry.tagline)))
+        .map(|(kind, label, hint)| {
+            let text = match hint {
+                Some(hint) => format!("{label} — {hint}"),
+                None => (*label).to_string(),
+            };
+            Row::new(kind, text)
+        })
         .collect();
-    println!("{}", render_section(&theme, "Integrations", &rows));
+    println!(
+        "{}",
+        render_section(&theme, "Integration setup flows", &rows)
+    );
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_kind_resolves_to_a_setup_flow() {
+        let kinds = setup_kinds();
+        assert!(kinds.iter().any(|(kind, ..)| *kind == "file-memory"));
+        assert!(kinds.iter().any(|(kind, ..)| *kind == "slack"));
+        for (kind, ..) in kinds {
+            assert!(
+                adam_setup::integrations::setup_integration(kind).is_ok(),
+                "{kind}"
+            );
+        }
+    }
 }
