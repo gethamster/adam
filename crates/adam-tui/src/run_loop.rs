@@ -23,48 +23,102 @@ use crate::runner::{
 /// eve's `#run()` is one long loop: read a prompt, decide whether it is a slash command or a
 /// turn, dispatch it, render the stream, and go round again. This is that loop.
 pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
-    // A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a
-    // prepared startup surface) keeps it; otherwise the runner opens the real one over the
-    // screen it was given.
-    let renderer: Arc<dyn AgentTUIRenderer> =
-        match options.renderer.clone() {
-            Some(renderer) => renderer,
-            None => {
-                let screen = options
-                    .screen
-                    .take()
-                    .ok_or_else(|| TuiError::Other("no screen was supplied".to_string()))?;
-                let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
-                    crate::terminal_renderer::TerminalRendererOptions {
-                        screen,
-                        theme: options.theme,
-                        display: options.display.clone(),
-                        ambient: options.ambient.clone(),
-                        render_markdown: true,
-                        capture_foreign_output: !options.target.is_remote(),
-                        available_prompt_commands: options.available_prompt_commands.clone(),
-                    },
-                ));
-                // A scripted run feeds its keys in up front, so the prompt reader finds them
-                // already queued and the whole scenario replays without a live terminal.
-                if let Some(input) = options.input.clone() {
-                    for event in input.remaining() {
-                        match event {
-                            crate::mock::InputEvent::Key(key) => terminal
-                                .push_key(crate::stream_format::terminal_key_from_event(key)),
-                            crate::mock::InputEvent::Paste(text) => terminal
-                                .push_key(crate::stream_format::terminal_key_from_paste(&text)),
-                            // Checkpoints and resizes are scenario-harness markers, not keys: the
-                            // scenario records the screen at each one itself.
-                            crate::mock::InputEvent::Checkpoint(..)
-                            | crate::mock::InputEvent::Resize(..)
-                            | crate::mock::InputEvent::OscReply(..) => {}
-                        }
-                    }
+    let (renderer, _input) = open_renderer(&mut options)?;
+    drive(renderer, options).await
+}
+
+/// The live key reader attached to a runner-built renderer, torn down when the run ends
+/// (eve's `#stop`: detach the stdin listener, then leave raw mode).
+///
+/// Field order is drop order: the reader task is aborted before the terminal mode is restored,
+/// so nothing reads stdin once the terminal is back in cooked mode.
+struct InputAttachment {
+    reader: Option<tokio::task::JoinHandle<()>>,
+    _mode: Option<crate::screen::HostTerminalMode>,
+}
+
+impl Drop for InputAttachment {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+/// Picks the renderer the run paints through and wires its key source.
+///
+/// A caller that supplied its own renderer (the scripted scenarios, `adam-cli` wiring a prepared
+/// startup surface) keeps it and feeds it itself. Otherwise the runner opens a
+/// [`crate::terminal_renderer::TerminalRenderer`] over the supplied screen — or the host's
+/// stdout when none was supplied — and attaches exactly one key source, eve's single stdin
+/// listener: a scripted [`crate::mock::MockUserInput`] queued up front, else the injected
+/// [`RunnerOptions::events`] stream, else the host terminal's own events (in raw mode). The
+/// live sources run on a reader task that queues each key for whichever reader is active —
+/// the prompt editor, or the setup pump while a dispatched command has a question parked.
+fn open_renderer(
+    options: &mut RunnerOptions,
+) -> TuiResult<(Arc<dyn AgentTUIRenderer>, InputAttachment)> {
+    let mut attachment = InputAttachment {
+        reader: None,
+        _mode: None,
+    };
+    if let Some(renderer) = options.renderer.clone() {
+        return Ok((renderer, attachment));
+    }
+    let screen: Box<dyn crate::screen::Screen + Send> = match options.screen.take() {
+        Some(screen) => screen,
+        None => Box::new(crate::screen::TerminalScreen::stdout(options.theme.color)),
+    };
+    let terminal = Arc::new(crate::terminal_renderer::TerminalRenderer::new(
+        crate::terminal_renderer::TerminalRendererOptions {
+            screen,
+            theme: options.theme,
+            display: options.display.clone(),
+            ambient: options.ambient.clone(),
+            render_markdown: true,
+            capture_foreign_output: !options.target.is_remote(),
+            available_prompt_commands: options.available_prompt_commands.clone(),
+        },
+    ));
+    if let Some(input) = options.input.clone() {
+        // A scripted run feeds its keys in up front, so the prompt reader finds them already
+        // queued and the whole scenario replays without a live terminal.
+        for event in input.remaining() {
+            match event {
+                crate::mock::InputEvent::Key(key) => {
+                    terminal.push_key(crate::stream_format::terminal_key_from_event(key));
                 }
-                terminal
+                crate::mock::InputEvent::Paste(text) => {
+                    terminal.push_key(crate::stream_format::terminal_key_from_paste(&text));
+                }
+                // Checkpoints and resizes are scenario-harness markers, not keys: the scenario
+                // records the screen at each one itself.
+                crate::mock::InputEvent::Checkpoint(..)
+                | crate::mock::InputEvent::Resize(..)
+                | crate::mock::InputEvent::OscReply(..) => {}
+            }
+        }
+    } else {
+        let events = match options.events.take() {
+            Some(events) => events,
+            None => {
+                attachment._mode = Some(crate::screen::HostTerminalMode::enter());
+                crate::terminal_input::host_event_stream()
             }
         };
+        // Live before the reader task first runs, so a prompt read that starts first waits
+        // for its first key instead of seeing an exhausted source.
+        terminal.open_input();
+        let reader = terminal.clone();
+        attachment.reader = Some(tokio::spawn(async move {
+            reader.attach_input(events).await;
+        }));
+    }
+    Ok((terminal, attachment))
+}
+
+/// The loop body proper, over an already-opened renderer.
+async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> TuiResult<()> {
     let turns: Arc<dyn TurnSource> = options
         .turns
         .clone()

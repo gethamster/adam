@@ -419,3 +419,27 @@ fn rejects_invalid_registry_state() {
         );
     }
 }
+
+#[test]
+fn marks_task_produced_input_before_delivery_results_are_coalesced() {
+    use adam_protocol::{StepInput, UserContent, UserMessageKind};
+
+    let marked = mark_background_task_step_input(StepInput {
+        message: Some(UserContent::text("Task completed.")),
+        ..Default::default()
+    });
+    assert_eq!(
+        marked.framework_message_kind,
+        Some(UserMessageKind::ExecutionBackgroundTask)
+    );
+    assert_eq!(marked.message, Some(UserContent::text("Task completed.")));
+
+    let context_only = StepInput {
+        context: Some(vec!["Task state".into()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        mark_background_task_step_input(context_only.clone()),
+        context_only
+    );
+}

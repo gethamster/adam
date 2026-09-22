@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_channel::BoxError;
-use adam_context::tool_context::{BuildBaseToolContextInput, build_base_tool_context};
 use adam_definitions::context::CancelToken;
-use adam_definitions::tool::{ToolDefinition, ToolError, ToolExecution};
+use adam_definitions::tool::{ToolDefinition, ToolExecution};
 use adam_harness::execute_tool::{
-    FrameworkAction, HarnessToolDefinition, ToolExecuteOptions, ToolExecutionMode,
+    FrameworkAction, HarnessRuntimeActionDefinition, HarnessToolDefinition, PreparedDispatchTarget,
+    ToolExecutionMode,
 };
 use adam_harness::types::{HarnessToolMap, ResolveModelFn, ToolLoopHarnessConfig};
 use adam_harness::{HarnessError, ToolLoopHarness};
@@ -24,6 +24,9 @@ use adam_runtime::model::{RuntimeModelResolutionScope, resolve_runtime_model_ref
 use adam_runtime::skills::LOAD_SKILL_TOOL_NAME;
 use adam_runtime::tool_registry::find_registered_runtime_tool;
 use adam_runtime::turn::{PreparedRuntimeTool, PreparedRuntimeToolKind};
+use adam_tools::tools::task_cancel::{
+    TASK_CANCEL_DESCRIPTION, task_cancel_input_schema, task_views_output_schema,
+};
 
 use crate::compaction::preserve_framework_state_on_compaction;
 use crate::error::SessionResult;
@@ -140,6 +143,9 @@ fn resolve_harness_tool_definition_body(
     definition.behavior = prepared.behavior.clone();
     definition.node_id = prepared.node_id.clone();
     definition.root_only = prepared.root_only;
+    if apply_task_control_definition(&mut definition, prepared) {
+        return Some(definition);
+    }
     if let Some(task) = &prepared.task {
         definition.workflow_id = Some(task.workflow_id.clone());
         definition.node_id = task.node_id.clone().or(definition.node_id);
@@ -222,6 +228,29 @@ fn resolve_harness_tool_definition_body(
     Some(definition)
 }
 
+/// `createRegisteredHarnessToolDefinition` swaps a framework task control for
+/// `createTaskToolHarnessDefinitions()`'s entry (`execution/tools/tasks.ts`), keeping only the
+/// compiled behavior: no executor, and `runtimeAction: { kind: "task-control" }`, which is what
+/// makes the harness defer the call to the owning session's coordination batch instead of
+/// leaving it unanswered. Returns whether `prepared` was a task control.
+fn apply_task_control_definition(
+    definition: &mut HarnessToolDefinition,
+    prepared: &PreparedRuntimeTool,
+) -> bool {
+    if !matches!(
+        prepared.dispatch_target(),
+        Some(PreparedDispatchTarget::TaskCancel)
+    ) {
+        return false;
+    }
+    definition.description = TASK_CANCEL_DESCRIPTION.to_string();
+    definition.input_schema = task_cancel_input_schema();
+    definition.output_schema = Some(task_views_output_schema());
+    definition.runtime_action = Some(HarnessRuntimeActionDefinition::TaskControl);
+    definition.execute = None;
+    true
+}
+
 /// Selects the harness-facing `execute` for one authored tool.
 ///
 /// Inline tools run in the step with a context bound to the active scope. Durable tools
@@ -242,20 +271,11 @@ fn resolve_authored_execute(
         | ToolExecution::Background { .. }
         | ToolExecution::Native => return None,
     };
-    let tool_name = name.to_string();
-    Some(Arc::new(move |input, options: ToolExecuteOptions| {
-        let execute = execute.clone();
-        let tool_name = tool_name.clone();
-        Box::pin(async move {
-            let ctx = build_base_tool_context(BuildBaseToolContextInput {
-                abort: Some(options.abort.clone()),
-                tool_call_id: options.tool_call_id.clone(),
-                tool_name: tool_name.clone(),
-            })
-            .map_err(|error| ToolError::message(error.to_string()))?;
-            execute(input, Arc::new(ctx)).await
-        })
-    }))
+    // Source-backed tools get a token-aware context whose providers use tool-qualified auth
+    // scopes (`createToolExecuteWithAuth({ execute, scope: def.name })`).
+    Some(adam_harness::tool_auth::create_tool_execute_with_auth(
+        name, execute,
+    ))
 }
 
 fn create_runtime_model_resolver(
@@ -385,5 +405,51 @@ pub fn instrumentation_environment() -> &'static str {
         Some("development") => "development",
         Some("preview") => "preview",
         _ => "production",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_tools::tools::task_cancel::TASK_CANCEL_TOOL_NAME;
+    use serde_json::json;
+
+    fn prepared(handling: serde_json::Value) -> PreparedRuntimeTool {
+        serde_json::from_value(json!({
+            "kind": "authored-tool",
+            "name": TASK_CANCEL_TOOL_NAME,
+            "description": "",
+            "inputSchema": null,
+            "behavior": { "availability": ["root-session"], "handling": handling },
+            "logicalPath": "tools/task_cancel",
+            "sourceId": "framework:tools/task_cancel",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_framework_task_control_becomes_a_task_control_runtime_action() {
+        let prepared = prepared(json!({ "kind": "dispatch", "target": { "kind": "task-cancel" } }));
+        let mut definition =
+            HarnessToolDefinition::new(TASK_CANCEL_TOOL_NAME, "", Default::default());
+        assert!(apply_task_control_definition(&mut definition, &prepared));
+        assert_eq!(
+            definition.runtime_action,
+            Some(HarnessRuntimeActionDefinition::TaskControl)
+        );
+        assert_eq!(definition.description, TASK_CANCEL_DESCRIPTION);
+        assert_eq!(definition.input_schema, task_cancel_input_schema());
+        assert!(definition.execute.is_none());
+    }
+
+    #[test]
+    fn other_dispatch_targets_are_left_alone() {
+        let prepared = prepared(json!({
+            "kind": "dispatch",
+            "target": { "kind": "workflow-tool-call", "workflowId": "wf" },
+        }));
+        let mut definition = HarnessToolDefinition::new("other", "", Default::default());
+        assert!(!apply_task_control_definition(&mut definition, &prepared));
+        assert_eq!(definition.runtime_action, None);
     }
 }

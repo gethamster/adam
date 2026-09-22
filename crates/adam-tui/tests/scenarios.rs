@@ -12,14 +12,21 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use adam_protocol::json::JsonValue;
 use adam_tui::blocks::{Block, BlockKind};
 use adam_tui::env::Ambient;
 use adam_tui::log_display_mode::LogDisplayMode;
 use adam_tui::mock::MockScreen;
-use adam_tui::model_picker::{ModelChoice, ModelSettingsRequest};
-use adam_tui::provider_picker::{ProviderChoice, ProviderPickerRequest};
+use adam_tui::model_picker::{
+    ALL_REASONING_LEVELS, ModelCapabilities, ModelChoice, ModelSettingsRequest, ReasoningEffort,
+    ReasoningSetting,
+};
+use adam_tui::provider_picker::{
+    ProviderChoice, ProviderKeyValidation, ProviderKeyValidationFuture, ProviderPickerRequest,
+    ValidateProviderKey, validate_key_with,
+};
 use adam_tui::runner::{
     AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
     AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
@@ -1430,5 +1437,355 @@ fn escape_clears_the_provider_key_before_it_cancels_the_picker() {
     });
     screen.checkpoint("key cleared, picker still open");
     assert!(!screen.contains("sk-typed"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Provider key validation as a cancellable async phase (eve's `#readProviderPicker`).
+// ---------------------------------------------------------------------------------------------
+
+/// A key check that never finishes and records when the pump drops it — the Rust counterpart of
+/// eve's `AbortController` firing.
+struct PendingCheck {
+    dropped: Arc<AtomicBool>,
+}
+
+impl std::future::Future for PendingCheck {
+    type Output = ProviderKeyValidation;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for PendingCheck {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+fn never_settling_validator(dropped: Arc<AtomicBool>) -> ValidateProviderKey {
+    Arc::new(move |_key: &str| {
+        Box::pin(PendingCheck {
+            dropped: dropped.clone(),
+        }) as ProviderKeyValidationFuture
+    })
+}
+
+/// While the key check runs the picker paints eve's `validating` phase: the key stays masked,
+/// the caret is gone, and the footer offers only `esc to clear`.
+#[test]
+fn the_provider_picker_paints_validating_while_the_key_check_runs() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let dropped = Arc::new(AtomicBool::new(false));
+    let request = provider_picker_request(Some(never_settling_validator(dropped.clone())));
+
+    renderer.push_key(TerminalKey::Enter); // choose the provider, opening the key field
+    for key in typed("sk-slow") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // start the check
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_provider_picker(request));
+        futures::pin_mut!(pending);
+        assert!(
+            futures::future::poll_immediate(&mut pending)
+                .await
+                .is_none(),
+            "the picker stays open while the key is being checked"
+        );
+    });
+    screen.checkpoint("key check in flight");
+    assert!(screen.contains("validating"));
+    assert!(!screen.contains("sk-slow"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// Esc during `validating` aborts the check (the pump drops its future) and returns the field to
+/// an empty `editing`; the pump keeps reading keys, so a retyped key validates and submits.
+#[test]
+fn escape_aborts_the_provider_key_check_and_editing_resumes() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let dropped = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let slow = never_settling_validator(dropped.clone());
+    let validator: ValidateProviderKey = {
+        let calls = calls.clone();
+        Arc::new(move |key: &str| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                slow(key)
+            } else {
+                Box::pin(std::future::ready(ProviderKeyValidation::Valid))
+            }
+        })
+    };
+    let request = provider_picker_request(Some(validator));
+
+    renderer.push_key(TerminalKey::Enter); // choose the provider
+    for key in typed("sk-slow") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // start the first (never-settling) check
+    renderer.push_key(TerminalKey::Escape); // abort it; the field clears
+    for key in typed("sk-good") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter); // the second check accepts
+
+    let choice =
+        futures::executor::block_on(drive_setup(&renderer, flow.read_provider_picker(request)))
+            .expect("the retyped key settles the picker");
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "Esc drops the in-flight check"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(choice.provider, "openai");
+    assert_eq!(choice.api_key.as_deref(), Some("sk-good"));
+}
+
+/// A rejected key lands on eve's `invalid` phase with the gateway's message; the typed key stays
+/// in the field for editing.
+#[test]
+fn a_rejected_provider_key_paints_invalid_with_the_message() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let request = provider_picker_request(Some(validate_key_with(|_key| {
+        ProviderKeyValidation::Invalid {
+            message: "AI Gateway rejected this key.".into(),
+        }
+    })));
+
+    renderer.push_key(TerminalKey::Enter);
+    for key in typed("sk-bad") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Enter);
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_provider_picker(request));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("key rejected");
+    assert!(screen.contains("AI Gateway rejected this key."));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model picker: provider-default reasoning, unknown vs known capabilities.
+// ---------------------------------------------------------------------------------------------
+
+fn known_reasoning_request() -> ModelSettingsRequest {
+    ModelSettingsRequest {
+        models: vec![ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            capabilities: Some(ModelCapabilities {
+                reasoning: true,
+                reasoning_levels: ALL_REASONING_LEVELS.to_vec(),
+                fast_mode: false,
+            }),
+            ..ModelChoice::default()
+        }],
+        current_model: Some("openai/gpt-5".into()),
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
+    }
+}
+
+/// A catalog model with known reasoning capabilities: the reasoning page leads with `Provider
+/// default` (distinct from the explicit `None` level) and offers the provider's levels.
+#[test]
+fn the_model_picker_reasoning_page_offers_the_provider_default() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+
+    renderer.push_key(TerminalKey::Enter); // keep the model; no Fast tier, so reasoning is next
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_model_picker(known_reasoning_request()));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("reasoning page");
+    assert!(screen.contains("Provider default"));
+    assert!(screen.contains("Extra high"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// Enter on the preselected `Provider default` row settles without an explicit level, and
+/// picking `None` settles the explicit no-reasoning level instead.
+#[test]
+fn the_model_picker_settles_provider_default_and_explicit_none_differently() {
+    let renderer = Arc::new(renderer(scenario_screen()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::Enter);
+    let result = futures::executor::block_on(drive_setup(
+        &renderer,
+        flow.read_model_picker(known_reasoning_request()),
+    ))
+    .expect("settled");
+    assert_eq!(result.reasoning, ReasoningSetting::ProviderDefault);
+
+    renderer.push_key(TerminalKey::Enter);
+    renderer.push_key(TerminalKey::Down); // Provider default -> None
+    renderer.push_key(TerminalKey::Enter);
+    let result = futures::executor::block_on(drive_setup(
+        &renderer,
+        flow.read_model_picker(known_reasoning_request()),
+    ))
+    .expect("settled");
+    assert_eq!(
+        result.reasoning,
+        ReasoningSetting::Level(ReasoningEffort::None)
+    );
+}
+
+/// eve's `capabilitiesFor` returning `undefined`: an authored model the catalog does not list
+/// keeps its row, and the reasoning page only offers to keep the authored level or clear it back
+/// to the provider default.
+#[test]
+fn unknown_capabilities_only_offer_the_authored_reasoning_level() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+    let request = ModelSettingsRequest {
+        models: vec![ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            ..ModelChoice::default()
+        }],
+        current_model: Some("acme/legacy".into()),
+        current_reasoning: ReasoningSetting::Level(ReasoningEffort::High),
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
+    };
+
+    renderer.push_key(TerminalKey::Enter); // keep the off-catalog current model
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_model_picker(request));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("reasoning page with unknown capabilities");
+    assert!(screen.contains("Provider default"));
+    assert!(screen.contains("High"));
+    assert!(!screen.contains("Medium"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 19. The live key path — eve's stdin listener (`#attachInput`/`#feedRaw`) feeding whichever
+//     reader is active: the prompt editor, then the setup pump while `/model` has its picker
+//     parked. Keys arrive over time through an injected terminal event stream, never through
+//     `push_key`, so every wait below is the real "block until the next key" path.
+// ---------------------------------------------------------------------------------------------
+
+/// A crossterm key press, as the host terminal's event stream reports it.
+fn key_event(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+) -> std::io::Result<crossterm::event::Event> {
+    Ok(crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(code, modifiers),
+    ))
+}
+
+/// Yields to the runner until `screen` shows `text`, bounded so a regression fails instead of
+/// hanging.
+async fn wait_for_screen(screen: &MockScreen, text: &str) {
+    for _ in 0..10_000 {
+        if screen.contains(text) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("screen never showed {text:?}:\n{}", screen.snapshot());
+}
+
+/// `/model` typed into a live terminal completes: the prompt editor takes the command, the
+/// dispatch parks the model picker, the setup pump paints it and then *waits* — the event
+/// stream stays silent while the test checks the screen — and the Enter that eventually arrives
+/// selects the model and settles the command. Before the pump blocked on its key source it gave
+/// up on the first empty read, so the parked picker never saw that Enter.
+#[tokio::test]
+async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-live-model-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    std::fs::write(
+        root.join("agent.rs"),
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        // The picker parks and paints; no key is pending, so the pump must wait for one.
+        wait_for_screen(&screen, "openai/gpt-5").await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            screen.contains("openai/gpt-5"),
+            "the picker stays open while no key arrives:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("model picker waiting for a key");
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "Model settings are already up to date.").await;
+        screen.checkpoint("model selected");
+        // Back at the prompt: Ctrl+D on the empty draft exits.
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let _ = std::fs::remove_dir_all(&root);
     insta::assert_snapshot!(screen.transcript_snapshot());
 }

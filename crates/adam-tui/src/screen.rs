@@ -193,6 +193,12 @@ pub trait Screen {
     /// The terminal size as `(columns, rows)`.
     fn size(&self) -> (u16, u16);
 
+    /// Records a new terminal size (`(columns, rows)`) reported by a resize event. The default
+    /// ignores it, for surfaces whose size is fixed.
+    fn set_size(&mut self, size: (u16, u16)) {
+        let _ = size;
+    }
+
     /// Appends settled rows above the live region. They become scrollback.
     fn append(&mut self, lines: &[Line<'static>]) -> std::io::Result<()>;
 
@@ -242,6 +248,66 @@ pub struct TerminalScreen<W: Write> {
     color: bool,
 }
 
+impl TerminalScreen<std::io::Stdout> {
+    /// The host process's stdout, sized from the terminal (80×24 when the size cannot be
+    /// queried). Color is emitted only when requested and stdout is a TTY.
+    #[must_use]
+    pub fn stdout(color: bool) -> Self {
+        use std::io::IsTerminal;
+        let out = std::io::stdout();
+        let tty = out.is_terminal();
+        let size = crossterm::terminal::size().unwrap_or((80, 24));
+        Self::new(out, size, tty, color && tty)
+    }
+}
+
+/// Puts the host terminal into the mode an interactive session needs, and restores it on drop
+/// (eve's `#start`/`#stop`: `setRawMode(true)` plus bracketed paste, undone on teardown and on
+/// the process `exit` backstop).
+///
+/// Raw mode is what makes each key press reach the renderer's key reader immediately instead of
+/// being line-buffered and echoed by the tty driver; bracketed paste (DEC private mode 2004)
+/// lets a multi-line paste land as one [`crate::stream_format::TerminalKey::Text`] instead of
+/// submitting at its first newline. Entering either is skipped when stdin is not a TTY, so a
+/// piped `adam dev` leaves its terminal untouched.
+#[derive(Debug)]
+pub struct HostTerminalMode {
+    raw: bool,
+}
+
+impl HostTerminalMode {
+    /// Enters raw mode and bracketed paste when stdin is a terminal.
+    #[must_use]
+    pub fn enter() -> Self {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return Self { raw: false };
+        }
+        let raw = crossterm::terminal::enable_raw_mode().is_ok();
+        if raw {
+            let mut out = std::io::stdout();
+            let _ = crossterm::execute!(out, crossterm::event::EnableBracketedPaste);
+        }
+        Self { raw }
+    }
+
+    /// Whether raw mode was actually entered.
+    #[must_use]
+    pub fn is_raw(&self) -> bool {
+        self.raw
+    }
+}
+
+impl Drop for HostTerminalMode {
+    fn drop(&mut self) {
+        if self.raw {
+            let mut out = std::io::stdout();
+            let _ = crossterm::execute!(out, crossterm::event::DisableBracketedPaste);
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
+    }
+}
+
 impl<W: Write> TerminalScreen<W> {
     /// Wraps `out`, reporting `size` and `tty`.
     pub fn new(out: W, size: (u16, u16), tty: bool, color: bool) -> Self {
@@ -255,6 +321,9 @@ impl<W: Write> TerminalScreen<W> {
     }
 
     /// Updates the cached terminal size (a `SIGWINCH` / resize event).
+    ///
+    /// Kept for callers holding a concrete screen; the renderer resizes through
+    /// [`Screen::set_size`].
     pub fn resize(&mut self, size: (u16, u16)) {
         self.size = size;
     }
@@ -294,6 +363,10 @@ impl<W: Write> TerminalScreen<W> {
 impl<W: Write> Screen for TerminalScreen<W> {
     fn size(&self) -> (u16, u16) {
         self.size
+    }
+
+    fn set_size(&mut self, size: (u16, u16)) {
+        self.size = size;
     }
 
     fn append(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {

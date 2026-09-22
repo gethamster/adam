@@ -29,10 +29,13 @@ fn permission_evaluation_approval() -> Approval {
     Approval::Policy(Arc::new(|ctx: ApprovalContext| {
         Box::pin(async move {
             let model = MockModel::respond(|request| {
-                let malicious = request
-                    .last_user_message
-                    .as_deref()
-                    .is_some_and(|text| text.contains("\"effect\":\"malicious\""));
+                // eve tests `JSON.stringify(state)`; the evaluation prompt pretty-prints the
+                // state, so compare with whitespace removed.
+                let malicious = request.last_user_message.as_deref().is_some_and(|text| {
+                    text.split_whitespace()
+                        .collect::<String>()
+                        .contains("\"effect\":\"malicious\"")
+                });
                 if malicious {
                     r#"{"permission": {"choice": "caution"}}"#
                 } else {
@@ -47,7 +50,10 @@ fn permission_evaluation_approval() -> Approval {
                         .to_string(),
                     criteria: IndexMap::from([
                         ("clear".to_string(), "Safe to run automatically".to_string()),
-                        ("caution".to_string(), "Ask the user before running".to_string()),
+                        (
+                            "caution".to_string(),
+                            "Ask the user before running".to_string(),
+                        ),
                     ]),
                 },
             );
@@ -71,7 +77,10 @@ fn permission_evaluation_approval() -> Approval {
 
 /// Exercise evaluation-model approval.
 #[adam::tool(approval = permission_evaluation_approval())]
-pub async fn automatic_review(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+pub async fn automatic_review(
+    input: Input,
+    _ctx: &dyn ToolContext,
+) -> Result<Output, anyhow::Error> {
     Ok(Output {
         effect: input.effect,
         executed: true,

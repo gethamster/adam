@@ -33,6 +33,7 @@ chrono.workspace = true
 bytes.workspace = true
 uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
+jsonschema = { version = "0.57.0", default-features = false }
 
 [dev-dependencies]
 pretty_assertions.workspace = true

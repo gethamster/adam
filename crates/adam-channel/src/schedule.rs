@@ -63,9 +63,22 @@ impl ScheduleDispatchInput {
 }
 
 /// Sessions the handler started and the `wait_until` tasks it registered.
+///
+/// The session list is the live collection the handler's `to(..).send(..)` targets append to
+/// (eve's `result.sessions` is the very array the dispatcher's closures push into), so a session
+/// a `wait_until` task starts shows up in [`ScheduleDispatchResult::sessions`] once that task has
+/// run — which is how eve's `dispatchScheduleTaskFromArtifacts` reports it after awaiting
+/// `waitUntilTasks`.
 pub struct ScheduleDispatchResult {
-    pub sessions: Vec<Session>,
+    sessions: Arc<Mutex<Vec<Session>>>,
     pub wait_until_tasks: Vec<BoxFuture<'static, ()>>,
+}
+
+impl ScheduleDispatchResult {
+    /// Every session started so far, in start order.
+    pub fn sessions(&self) -> Vec<Session> {
+        self.sessions.lock().clone()
+    }
 }
 
 /// Dispatches scheduled task execution.
@@ -202,7 +215,7 @@ impl ScheduleDispatcher {
         }
 
         Ok(ScheduleDispatchResult {
-            sessions: std::mem::take(&mut *sessions.lock()),
+            sessions,
             wait_until_tasks: std::mem::take(&mut *wait_until_tasks.lock()),
         })
     }

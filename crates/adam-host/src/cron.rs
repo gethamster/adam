@@ -109,13 +109,20 @@ pub async fn dispatch_due(
             continue;
         }
         let input = load_dispatch_input(state, registration, schedule)?;
-        let result = dispatcher.trigger(input).await?;
-        for task in result.wait_until_tasks {
-            state.wait_until_tracker.spawn(task);
-        }
+        let mut result = dispatcher.trigger(input).await?;
+        // `dispatchScheduleTaskFromArtifacts` settles every `waitUntil` task before reading
+        // `result.sessions`, so a session a handler starts inside `wait_until` is reported too.
+        // Each task still runs on the tracker so graceful shutdown drains one that outlives
+        // this dispatch; a task that panics is settled rather than propagated
+        // (`Promise.allSettled`).
+        let tasks: Vec<_> = std::mem::take(&mut result.wait_until_tasks)
+            .into_iter()
+            .map(|task| state.wait_until_tracker.spawn(task))
+            .collect();
+        let _ = futures::future::join_all(tasks).await;
         fired.push((
             registration.schedule_id.clone(),
-            result.sessions.into_iter().map(|s| s.id).collect(),
+            result.sessions().into_iter().map(|s| s.id).collect(),
         ));
     }
     Ok(fired)

@@ -44,6 +44,12 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      # Extension fixtures ship no committed `dist/` (as in eve's e2e-local.yml "Build extension
+      # fixtures" step); build it before clippy/test/e2e compile the consuming fixtures. `xtask e2e`
+      # and `xtask ci` also do this themselves, so local runs need no extra step.
+      - name: xtask prepare-extensions (build extension fixture dist/)
+        run: cargo run -p xtask -- prepare-extensions
+
       - name: cargo clippy -D warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
 

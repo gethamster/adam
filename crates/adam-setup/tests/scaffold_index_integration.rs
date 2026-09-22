@@ -57,6 +57,7 @@ async fn scaffolds_a_base_project_then_adds_a_slack_channel() {
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,
@@ -118,6 +119,7 @@ async fn scaffolds_a_base_project_then_adds_web_chat_as_a_workspace_member() {
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,
@@ -167,6 +169,7 @@ async fn scaffolds_a_base_project_then_adds_a_curated_connection() {
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,
@@ -231,6 +234,7 @@ async fn scaffolds_a_byok_agent_project_under_a_target_directory() {
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("2.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: true,
@@ -267,6 +271,7 @@ async fn scaffolds_a_project_as_a_member_of_an_ancestor_workspace() {
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,
@@ -318,6 +323,7 @@ async fn adds_an_agent_to_an_existing_crate() {
         model: "anthropic/claude-sonnet-5",
         reasoning: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         byok_provider: false,
         workspace_root_mutations: None,
     })
@@ -325,7 +331,14 @@ async fn adds_an_agent_to_an_existing_crate() {
     .expect("add agent");
     assert_eq!(
         result.dependencies_added,
-        vec!["adam".to_string(), "adam-build".to_string()]
+        [
+            "adam",
+            "adam-build",
+            "anyhow",
+            "schemars",
+            "serde",
+            "serde_json"
+        ]
     );
     assert!(dir.path().join("agent/agent.rs").exists());
     assert!(scaffold::is_adam_project(dir.path()).await);
@@ -336,6 +349,7 @@ async fn adds_an_agent_to_an_existing_crate() {
         model: "anthropic/claude-sonnet-5",
         reasoning: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         byok_provider: false,
         workspace_root_mutations: None,
     })
@@ -357,6 +371,7 @@ async fn overwrites_existing_in_place_scaffold_files_only_when_explicitly_allowe
         overwrite_existing: false,
         on_overwrite_file: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,
@@ -376,6 +391,7 @@ async fn overwrites_existing_in_place_scaffold_files_only_when_explicitly_allowe
         overwrite_existing: true,
         on_overwrite_file: Some(&mut on_overwrite_file),
         adam_version: Some("1.0.0"),
+        adam_path: None,
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: false,

@@ -18,22 +18,13 @@
 //! `defineExtension`-equivalent top-level macro yet); `crate::src::lib` declares it as a plain
 //! `#[path]` module by hand so the rest of this crate can use it.
 //!
-//! Per `docs/extensions.md` ("Add configuration and contributions"): a typed config is a plain
-//! `serde`/`schemars`-derived struct, with its JSON Schema written to `adam-extension.schema.json`
-//! at the crate root (read by `adam_build` and stored on the generated `ExtensionPackage`,
-//! `adam-build`'s compiled analogue of eve's `defineExtension({ config: z.object(...) })`) — see
-//! this crate root's `adam-extension.schema.json`. "Contributions read the validated configuration
-//! through whatever handle your crate exposes for it ... adam has no `extension.config` runtime
-//! singleton macro of its own; that plumbing is ordinary Rust." The `OnceLock` below is that
-//! handle: it mirrors eve's `import extension from "../extension"; extension.config`, which reads
-//! the config eve's mount machinery already bound by the time any tool executes. adam's consumer
-//! side (`adam::mount!(toolkit_extension, Config { .. })`) does not yet call back into a mounted
-//! extension crate to populate a hook like this automatically — wiring that is tracked as the same
-//! documented gap `crates/adam-extension/src/config_access.rs`'s module doc comment describes for
-//! `ctx.extension_config::<C>()` ("TODO(adam-runtime): call `config_access::set_extension_config`
-//! ... once the session tier exists"). Until then, whatever boots this extension (a consuming
-//! agent's startup wiring, or a test) calls [`set_config`] once, before any tool in this crate
-//! reads [`config`].
+//! A typed config is a plain `serde`/`schemars`-derived struct, with its JSON Schema written to
+//! `adam-extension.schema.json` at the crate root (read by `adam_build` and stored on the
+//! generated `ExtensionPackage::config_schema`, the compiled analogue of eve's
+//! `defineExtension({ config: z.object(...) })`). The consuming agent's mount
+//! (`adam::mount!(toolkit_extension, Config { .. })`) is validated against that schema and bound
+//! by the runtime when it hydrates the compiled agent; [`config`] reads it back through this
+//! crate's own `PACKAGE` — eve's `import extension from "../extension"; extension.config`.
 
 use adam::prelude::*;
 
@@ -52,27 +43,12 @@ fn default_tier() -> String {
     "free".to_string()
 }
 
-/// The configuration a consuming agent bound this extension with. `OnceLock` because a mounted
-/// extension's config is fixed for the process's lifetime once set — see the module doc comment.
-static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
-
-/// Sets this extension's bound configuration. Idempotent: a second call is a silent no-op (the
-/// first bound value wins), matching a `OnceLock`'s own semantics.
-pub fn set_config(config: Config) {
-    let _ = CONFIG.set(config);
-}
-
-/// Returns the bound configuration.
+/// The configuration the consuming agent bound at its mount site (eve's `extension.config`).
 ///
-/// # Panics
-///
-/// Panics when [`set_config`] was never called — mirrors eve's `extension.config` always being
-/// populated by mount time before any tool executes; nothing in this crate should read `config()`
-/// before that has happened.
-pub fn config() -> &'static Config {
-    CONFIG.get().expect(
-        "toolkit-extension: extension/extension.rs::set_config was not called before a tool read the config",
-    )
+/// Errors when no mount has bound one and the schema has required fields, as eve's
+/// `extension.config` getter throws `Invalid extension config` in that case.
+pub fn config() -> Result<std::sync::Arc<Config>, adam::ExtensionConfigError> {
+    crate::PACKAGE.config::<Config>()
 }
 
 /// Re-exported for ergonomic access from tool modules (`crate::extension::brand::PROVIDER`).

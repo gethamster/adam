@@ -485,6 +485,10 @@ struct RendererState {
     turn_clock: TurnClock,
     /// Keys pushed in by the key reader, drained by `read_prompt`.
     keys: std::collections::VecDeque<crate::stream_format::TerminalKey>,
+    /// Whether a live key source is attached ([`TerminalRenderer::attach_input`]). With one, an
+    /// empty queue means "wait for the next key"; without one (a scripted run that pushed its
+    /// whole script up front) an empty queue means the source is exhausted.
+    input_live: bool,
     /// Answers pushed in for an open question panel, drained by `ask`.
     answer: Option<Option<AgentTUIInputQuestionResponse>>,
     /// The waker for a task parked in `ask`, so `answer_question`/shutdown/interrupt can wake it
@@ -529,6 +533,9 @@ pub struct TerminalRenderer {
     prompter: Arc<crate::tui_prompter::TuiPrompter>,
     /// The subagent section surface (eve's `readonly subagents`).
     subagents: Arc<RendererSubagents>,
+    /// Signalled whenever the key queue or the input's liveness changes, waking a parked
+    /// [`TerminalRenderer::next_key`].
+    keys_ready: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for TerminalRenderer {
@@ -599,6 +606,7 @@ impl TerminalRenderer {
             turn: None,
             turn_clock: TurnClock::new(clock),
             keys: std::collections::VecDeque::new(),
+            input_live: false,
             answer: None,
             answer_waker: None,
         }));
@@ -608,6 +616,7 @@ impl TerminalRenderer {
                 mode: subagent_mode,
             }),
             prompter: Arc::new(crate::tui_prompter::TuiPrompter::default()),
+            keys_ready: Arc::new(tokio::sync::Notify::new()),
             state,
         }
     }
@@ -711,30 +720,99 @@ impl TerminalRenderer {
     /// Pushes one decoded key in from the key reader (or a scripted scenario).
     ///
     /// eve's renderer owns the stdin listener; adam's takes keys from whoever drives it, so the
-    /// same renderer serves a real terminal and a scripted run without a second code path.
+    /// same renderer serves a real terminal and a scripted run without a second code path. The
+    /// queue is eve's `#keyBuffer`: keys land here whether or not anything is reading yet, and the
+    /// next reader — the prompt editor or the setup pump, whichever is active — drains them.
     pub fn push_key(&self, key: crate::stream_format::TerminalKey) {
         self.state.lock().keys.push_back(key);
+        self.keys_ready.notify_waiters();
     }
 
-    /// Takes the next queued key, or `None` once the source is exhausted.
+    /// Marks a live key source as attached: from now on an empty queue makes readers wait for
+    /// the next key instead of treating the source as exhausted. [`Self::attach_input`] calls
+    /// this; a driver pushing keys from its own reader can call it directly.
+    pub fn open_input(&self) {
+        self.state.lock().input_live = true;
+        self.keys_ready.notify_waiters();
+    }
+
+    /// Detaches the live key source (it hit end of input): readers drain what is queued and then
+    /// see the source as exhausted.
+    pub fn close_input(&self) {
+        self.state.lock().input_live = false;
+        self.keys_ready.notify_waiters();
+    }
+
+    /// Feeds a terminal event source into the renderer until it ends — eve's
+    /// `#input.on("data", #feedRaw)`.
+    ///
+    /// Every decoded key and bracketed paste is queued with [`Self::push_key`], where whichever
+    /// reader is active takes it: `read_prompt`'s editor while the prompt is open, or the setup
+    /// pump while a dispatched `/login`, `/add`, `/deploy`, `/model` or the onboarding wizard has
+    /// a question parked. Resizes repaint at the new width. Key releases (reported only by
+    /// terminals with the kitty protocol enabled) are skipped so one press is one key. The
+    /// source is marked live for as long as this future runs; when the stream ends, errors, or
+    /// the renderer shuts down, input is closed so parked readers settle instead of hanging.
+    pub async fn attach_input(&self, mut events: crate::terminal_input::TerminalEventStream) {
+        use futures::StreamExt;
+        self.open_input();
+        loop {
+            if self.state.lock().shut_down {
+                break;
+            }
+            let Some(event) = events.next().await else {
+                break;
+            };
+            match event {
+                Ok(crossterm::event::Event::Key(key)) => {
+                    if key.kind == crossterm::event::KeyEventKind::Release {
+                        continue;
+                    }
+                    self.push_key(crate::stream_format::terminal_key_from_event(key));
+                }
+                Ok(crossterm::event::Event::Paste(text)) => {
+                    self.push_key(crate::stream_format::terminal_key_from_paste(&text));
+                }
+                Ok(crossterm::event::Event::Resize(columns, rows)) => self.resize(columns, rows),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "terminal input failed; detaching the key reader");
+                    break;
+                }
+            }
+        }
+        self.close_input();
+    }
+
+    /// Resizes the screen and repaints the live region at the new width (eve's `#onResize`).
+    pub fn resize(&self, columns: u16, rows: u16) {
+        let mut state = self.state.lock();
+        state.screen.set_size((columns, rows));
+        state.paint();
+    }
+
+    /// Takes the next queued key, waiting for one while a live source is attached.
+    ///
+    /// eve's readers `await` the next decoded key with no idle timeout; this does the same. It
+    /// returns `None` only once no key can come: the renderer shut down or an exit was requested,
+    /// or no live source is attached and the queue is empty (a scripted run drained its script).
     async fn next_key(&self) -> Option<crate::stream_format::TerminalKey> {
         loop {
+            // Register interest before checking the queue, so a key pushed between the check and
+            // the await still wakes this reader.
+            let notified = self.keys_ready.notified();
+            futures::pin_mut!(notified);
+            notified.as_mut().enable();
             {
                 let mut state = self.state.lock();
                 if let Some(key) = state.keys.pop_front() {
                     return Some(key);
                 }
-                if state.shut_down || state.exit_requested {
+                if state.shut_down || state.exit_requested || !state.input_live {
                     return None;
                 }
             }
-            // Nothing queued: yield so a driver holding the other end can enqueue. A scripted
-            // run drains its script in one pass, so this is the real terminal's idle path.
-            let sleeper = self.state.lock().ambient.sleeper.clone();
-            sleeper.sleep(std::time::Duration::from_millis(10)).await;
-            if self.state.lock().keys.is_empty() {
-                return None;
-            }
+            notified.await;
         }
     }
 
@@ -895,13 +973,33 @@ impl TerminalRenderer {
     /// this queue is this poll-based renderer's equivalent. The queue is only drained once a
     /// question is actually parked (never replayed into an empty gap), so a command that parks no
     /// question at all still just awaits fresh keys, with no busy-loop.
+    ///
+    /// Every wait here is a real await on the key source, never an idle timeout: with a live
+    /// source attached ([`Self::attach_input`]) the pump keeps reading for as long as the
+    /// dispatch it is raced against runs, exactly as eve's question consumer stays installed until
+    /// its promise settles. While idle between questions it also wakes when one parks
+    /// ([`crate::tui_prompter::TuiPrompter::question_opened`]), so the panel is painted before
+    /// the user presses anything.
+    ///
+    /// A provider key check (eve's `validating` phase) runs concurrently with the key stream:
+    /// while its future is in flight each iteration waits on whichever of the next key or the
+    /// check finishes first, so the panel keeps repainting and Esc still reaches the picker. The
+    /// future is dropped — eve's `AbortController.abort()` — as soon as the tracked question is
+    /// no longer `validating`, so a cleared or torn-down field never sees a stale outcome.
     async fn run_setup_pump(&self) {
         let mut current: Option<crate::setup_flow_pump::PendingSetup> = None;
+        let mut validation: Option<crate::provider_picker::ProviderKeyValidationFuture> = None;
         let mut buffered_keys: std::collections::VecDeque<crate::stream_format::TerminalKey> =
             std::collections::VecDeque::new();
         loop {
             if current.is_none() {
                 current = crate::setup_flow_pump::PendingSetup::from_prompter(&self.prompter);
+            }
+            if !current
+                .as_ref()
+                .is_some_and(crate::setup_flow_pump::PendingSetup::is_validating)
+            {
+                validation = None;
             }
             let theme = self.theme();
             let width = self.state.lock().width();
@@ -913,22 +1011,75 @@ impl TerminalRenderer {
                 && let Some(key) = buffered_keys.pop_front()
             {
                 key
+            } else if let Some(check) = validation.as_mut() {
+                let next_key = self.next_key();
+                futures::pin_mut!(next_key);
+                match futures::future::select(check, next_key).await {
+                    futures::future::Either::Left((outcome, _)) => {
+                        validation = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_validation(outcome),
+                                &mut validation,
+                            )
+                        });
+                        continue;
+                    }
+                    futures::future::Either::Right((Some(key), _)) => key,
+                    futures::future::Either::Right((None, check)) => {
+                        // The key source is exhausted but the check is still running: let it
+                        // finish (it may settle the question) before parking below.
+                        let outcome = check.await;
+                        validation = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_validation(outcome),
+                                &mut validation,
+                            )
+                        });
+                        continue;
+                    }
+                }
             } else {
-                let Some(key) = self.next_key().await else {
-                    // The key source gave up (a scripted run drained its script, or the renderer
-                    // shut down): nothing left will answer a parked question, but the racing
-                    // bridge call may not touch the setup flow at all (most commands don't), so
-                    // this must not look like a resolved question to the caller — just stop
-                    // painting the panel and let the future stay pending until the dispatch it
-                    // was raced against wins.
-                    self.set_setup_panel(None);
+                let next = if current.is_none() {
+                    // Idle between questions: wait for whichever comes first, a key or a question
+                    // parking. Without the second arm a question that parks while the user is
+                    // not typing would stay unpainted until some unrelated key arrived. Dropping
+                    // the key future on that arm loses nothing — it only dequeues when it
+                    // resolves.
+                    let next_key = self.next_key();
+                    let opened = self.prompter.question_opened();
+                    futures::pin_mut!(next_key);
+                    futures::pin_mut!(opened);
+                    match futures::future::select(next_key, opened).await {
+                        futures::future::Either::Left((next, _)) => next,
+                        futures::future::Either::Right(((), _)) => continue,
+                    }
+                } else {
+                    self.next_key().await
+                };
+                let Some(key) = next else {
+                    // The key source is exhausted (a scripted run drained its script, or the
+                    // renderer shut down): nothing left will answer a parked question, but the
+                    // racing bridge call may not touch the setup flow at all (most commands
+                    // don't), so this must not look like a resolved question to the caller —
+                    // the future stays pending until the dispatch it was raced against wins. A
+                    // question that is still parked stays painted (it is still open, as a
+                    // scripted scenario's final frame should show). With none parked the panel
+                    // is cleared, and the pump waits for the next question to park so it is
+                    // painted and handed any keys buffered for it.
+                    if current.is_none() {
+                        self.set_setup_panel(None);
+                        self.prompter.question_opened().await;
+                        continue;
+                    }
                     std::future::pending::<()>().await;
                     unreachable!("pending future never resolves");
                 };
                 key
             };
             current = match current.take() {
-                Some(pending) => self.apply_setup_key(pending, &key),
+                Some(pending) => self.apply_setup_outcome(pending.apply_key(&key), &mut validation),
                 None => {
                     if let Some(interruptible) = self.prompter.pending_interrupt()
                         && matches!(
@@ -956,16 +1107,24 @@ impl TerminalRenderer {
         }
     }
 
-    /// Applies one key to a live setup question, answering `self.prompter` and returning the
-    /// next tracked state (`None` once the question resolved).
-    fn apply_setup_key(
+    /// Acts on one transition of a live setup question — answering `self.prompter`, or arming
+    /// `validation` with a freshly started key check — and returns the next tracked state
+    /// (`None` once the question resolved).
+    fn apply_setup_outcome(
         &self,
-        pending: crate::setup_flow_pump::PendingSetup,
-        key: &crate::stream_format::TerminalKey,
+        outcome: crate::setup_flow_pump::PumpKeyOutcome,
+        validation: &mut Option<crate::provider_picker::ProviderKeyValidationFuture>,
     ) -> Option<crate::setup_flow_pump::PendingSetup> {
         use crate::setup_flow_pump::PumpKeyOutcome;
-        match pending.apply_key(key) {
+        match outcome {
             PumpKeyOutcome::Update(pending) | PumpKeyOutcome::Ignored(pending) => Some(pending),
+            PumpKeyOutcome::Validate {
+                pending,
+                validation: check,
+            } => {
+                *validation = Some(check);
+                Some(pending)
+            }
             PumpKeyOutcome::AnswerSelect(result) => {
                 self.prompter.answer_select(result);
                 None
@@ -2475,6 +2634,8 @@ impl AgentTUIRenderer for TerminalRenderer {
         if let Some(waker) = state.answer_waker.take() {
             waker.wake();
         }
+        drop(state);
+        self.keys_ready.notify_waiters();
     }
 
     fn suspend_prompt_for_input(&self) {
@@ -2492,6 +2653,8 @@ impl AgentTUIRenderer for TerminalRenderer {
         if let Some(waker) = state.answer_waker.take() {
             waker.wake();
         }
+        drop(state);
+        self.keys_ready.notify_waiters();
     }
 
     fn exit_requested(&self) -> bool {
@@ -2943,5 +3106,67 @@ mod tests {
         renderer.toggle_caret();
         assert_eq!(screen.live_region().height(), before);
         assert!(screen.live_region().to_text().contains("abc"));
+    }
+
+    #[tokio::test]
+    async fn a_live_prompt_read_waits_for_keys_instead_of_giving_up() {
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.open_input();
+        let read = renderer.read_prompt(AgentTUISessionOptions::default());
+        futures::pin_mut!(read);
+        // An empty queue on a live source is "no key yet", not "no more keys".
+        assert!(futures::poll!(read.as_mut()).is_pending());
+        renderer.push_key(typed('h'));
+        renderer.push_key(typed('i'));
+        assert!(futures::poll!(read.as_mut()).is_pending());
+        renderer.push_key(TerminalKey::Enter);
+        assert_eq!(read.await.as_deref(), Some("hi"));
+
+        // Closing the source settles a parked reader once the queue is drained.
+        let read = renderer.read_prompt(AgentTUISessionOptions::default());
+        futures::pin_mut!(read);
+        assert!(futures::poll!(read.as_mut()).is_pending());
+        renderer.close_input();
+        assert_eq!(read.await, None);
+    }
+
+    #[tokio::test]
+    async fn a_question_parked_while_the_pump_idles_is_painted_before_any_key() {
+        use crate::setup_flow::{SetupSelectRequest, SetupSelectRequestBase, SingleSelectLayout};
+
+        let screen = MockScreen::new(60, 20);
+        let renderer = renderer(screen.clone());
+        renderer.open_input();
+        let pump = renderer.pump_setup_input();
+        futures::pin_mut!(pump);
+        assert!(futures::poll!(pump.as_mut()).is_pending());
+
+        let flow = renderer.setup_flow().expect("setup flow");
+        let question = flow.read_select(SetupSelectRequest::Single {
+            base: SetupSelectRequestBase {
+                message: "Pick a channel".to_string(),
+                options: vec![crate::setup_panel::SetupPanelOption::new("web", "Web Chat")],
+                ..Default::default()
+            },
+            layout: SingleSelectLayout::Single,
+            initial_value: None,
+        });
+        futures::pin_mut!(question);
+        assert!(futures::poll!(question.as_mut()).is_pending());
+        // No key has arrived, yet the idle pump wakes for the park and paints the panel.
+        assert!(futures::poll!(pump.as_mut()).is_pending());
+        assert!(
+            screen.live_region().to_text().contains("Pick a channel"),
+            "{}",
+            screen.snapshot()
+        );
+
+        renderer.push_key(TerminalKey::Enter);
+        assert!(futures::poll!(pump.as_mut()).is_pending());
+        assert_eq!(
+            question.await,
+            crate::setup_flow::SetupSelectResult::Chosen(vec!["web".to_string()])
+        );
     }
 }

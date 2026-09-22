@@ -672,7 +672,52 @@ async fn drive(
                 invalid,
                 provider_metadata,
             } => {
-                let mut call = StepToolCall {
+                // The model layer marks a call `invalid` itself only when its argument text is not
+                // JSON; every later rejection (schema, non-object) has parsed input, which the AI
+                // SDK keeps on the invalid call instead of the raw text.
+                let parse_failed = invalid.is_some();
+                let tool = settings.tools.get(&tool_name).cloned();
+                // AI SDK `parseToolCall` order: unknown tool (`NoSuchToolError`), then argument
+                // text that is not JSON (`InvalidToolInputError` / `JSONParseError`), then the
+                // tool's input schema (`InvalidToolInputError` / `TypeValidationError`); eve's
+                // harness then rejects parsed input that is not a JSON object
+                // (`getInvalidToolCallInputError` → `resolveToolCallInputObject`).
+                let mut execute_input = input.clone();
+                let invalid = if provider_executed {
+                    invalid
+                } else if tool.is_none() {
+                    Some(crate::execute_tool::no_such_tool_message(
+                        &tool_name,
+                        settings.tools.keys().map(String::as_str),
+                    ))
+                } else if let Some(parse_error) = invalid {
+                    Some(crate::execute_tool::invalid_tool_input_json_message(
+                        &tool_name,
+                        &raw_input,
+                        &parse_error,
+                    ))
+                } else if let Some(message) = tool
+                    .as_ref()
+                    .and_then(|tool| tool.spec.input_schema())
+                    .and_then(|schema| {
+                        crate::execute_tool::validate_tool_input_schema(&tool_name, schema, &input)
+                    })
+                {
+                    Some(message)
+                } else {
+                    match crate::coordination::resolve_tool_call_input_object(
+                        &input,
+                        &tool_call_id,
+                        &tool_name,
+                    ) {
+                        Ok(object) => {
+                            execute_input = JsonValue::Object(object);
+                            None
+                        }
+                        Err(error) => Some(error.error_message()),
+                    }
+                };
+                let call = StepToolCall {
                     tool_call_id: tool_call_id.clone(),
                     tool_name: tool_name.clone(),
                     input: input.clone(),
@@ -682,24 +727,17 @@ async fn drive(
                     dynamic: false,
                     provider_metadata: provider_metadata.clone(),
                 };
-                let tool = settings.tools.get(&tool_name).cloned();
-                if !provider_executed && call.invalid.is_none() && tool.is_none() {
-                    let available: Vec<&str> = settings.tools.keys().map(String::as_str).collect();
-                    call.invalid = Some(format!(
-                        "Model tried to call unavailable tool '{tool_name}'. Available tools: {}.",
-                        available.join(", ")
-                    ));
-                }
-                if !provider_executed && call.invalid.is_none() && !input.is_object() {
-                    call.invalid = Some(format!(
-                        "Invalid input for tool {tool_name}: expected a JSON object."
-                    ));
-                }
                 assistant_parts.push(AssistantContentPart::ToolCall {
                     tool_call_id: tool_call_id.clone(),
                     tool_name: tool_name.clone(),
-                    input: if call.invalid.is_some() {
+                    input: if parse_failed {
                         JsonValue::String(raw_input.clone())
+                    } else if call.invalid.is_some()
+                        && !(input.is_object() || input.is_array() || input.is_null())
+                    {
+                        // AI SDK `toResponseMessages`: an invalid call whose parsed input is
+                        // not an object replays as `{}`.
+                        JsonValue::Object(JsonObject::new())
                     } else {
                         input.clone()
                     },
@@ -717,7 +755,11 @@ async fn drive(
                     let error = StepToolError {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
-                        input: JsonValue::String(raw_input.clone()),
+                        input: if parse_failed {
+                            JsonValue::String(raw_input.clone())
+                        } else {
+                            input.clone()
+                        },
                         error: message.clone(),
                         provider_executed: false,
                     };
@@ -750,7 +792,7 @@ async fn drive(
                                 ToolTask {
                                     tool_call_id: tool_call_id.clone(),
                                     tool_name: tool_name.clone(),
-                                    input: input.clone(),
+                                    input: execute_input.clone(),
                                     execute,
                                 },
                                 ToolExecuteOptions {
@@ -1124,6 +1166,199 @@ mod tests {
             .collect()
     }
 
+    /// A model that answers like `inner` but replaces every tool call's argument text with
+    /// `raw_input`, marking it unparsable the way provider adapters do
+    /// (`adam_model::providers::convert::parse_tool_input`).
+    struct UnparsableToolInputModel {
+        inner: MockModel,
+        raw_input: String,
+    }
+
+    impl adam_model::LanguageModel for UnparsableToolInputModel {
+        fn provider(&self) -> &str {
+            self.inner.provider()
+        }
+        fn model_id(&self) -> &str {
+            self.inner.model_id()
+        }
+        fn stream(
+            &self,
+            request: ModelRequest,
+        ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+            Box::pin(async move {
+                let parts: Vec<_> = self.inner.stream(request).await?.collect().await;
+                let raw = self.raw_input.clone();
+                let parts = parts.into_iter().map(move |part| {
+                    part.map(|part| match part {
+                        ModelStreamPart::ToolCall {
+                            tool_call_id,
+                            tool_name,
+                            provider_executed,
+                            provider_metadata,
+                            ..
+                        } => ModelStreamPart::ToolCall {
+                            tool_call_id,
+                            tool_name,
+                            input: JsonValue::Null,
+                            invalid: serde_json::from_str::<JsonValue>(&raw)
+                                .err()
+                                .map(|error| error.to_string()),
+                            raw_input: raw.clone(),
+                            provider_executed,
+                            provider_metadata,
+                        },
+                        other => other,
+                    })
+                });
+                Ok(Box::pin(futures::stream::iter(parts)) as adam_model::ModelStream)
+            })
+        }
+    }
+
+    /// The synthesized `error-text` result of the step's only tool message.
+    fn only_error_text(result: &HarnessStepResult) -> &str {
+        let Some(ModelMessage::Tool { content, .. }) = result.response_messages.get(1) else {
+            panic!("expected a tool message: {:?}", result.response_messages);
+        };
+        let [
+            ToolContentPart::ToolResult {
+                output: ToolResultOutput::ErrorText { value },
+                ..
+            },
+        ] = content.as_slice()
+        else {
+            panic!("expected one error-text tool result: {content:?}");
+        };
+        value
+    }
+
+    fn single_call_model(name: &str, input: JsonValue, id: &str) -> MockModel {
+        let (name, id) = (name.to_string(), id.to_string());
+        MockModel::respond(move |_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: name.clone(),
+                input: Some(input.clone()),
+                id: Some(id.clone()),
+            }],
+            usage: None,
+        })
+    }
+
+    /// AI SDK `doParseToolCall` → `NoSuchToolError({ availableTools: Object.keys(tools) })`.
+    #[tokio::test]
+    async fn an_unknown_tool_is_answered_with_the_ai_sdk_no_such_tool_error() {
+        let mut tools = ModelToolSet::new();
+        tools.insert("search".into(), inline_tool("search", json!("found")));
+        tools.insert("read_file".into(), inline_tool("read_file", json!("read")));
+        let model = single_call_model("missing", json!({ "q": "x" }), "call-missing");
+
+        let (_parts, result) = run(settings(model, tools), vec![user("go")]).await;
+        let result = result.unwrap();
+
+        assert!(result.invalid_input_tool_call_ids.contains("call-missing"));
+        assert!(result.tool_results.is_empty());
+        assert_eq!(
+            only_error_text(&result),
+            "AI_NoSuchToolError: Model tried to call unavailable tool 'missing'. \
+             Available tools: search, read_file."
+        );
+    }
+
+    /// AI SDK `doParseToolCall` → `safeParseJSON` failure → `InvalidToolInputError` wrapping
+    /// `JSONParseError` wrapping V8's `SyntaxError`; the raw text is replayed as the input.
+    #[tokio::test]
+    async fn unparsable_tool_input_is_answered_with_the_ai_sdk_json_parse_error() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut tool = inline_tool("search", json!("found"));
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(json!("found")))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("search".into(), tool);
+        let raw_input = r#"{"query": "hello", oops}"#;
+        let mut settings = settings(MockModel::text(""), tools);
+        settings.model = Arc::new(UnparsableToolInputModel {
+            inner: single_call_model("search", json!({}), "call-unparsable"),
+            raw_input: raw_input.to_string(),
+        });
+
+        let (_parts, result) = run(settings, vec![user("go")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "an unparsable call must not execute");
+        assert!(
+            result
+                .invalid_input_tool_call_ids
+                .contains("call-unparsable")
+        );
+        assert_eq!(
+            only_error_text(&result),
+            "AI_InvalidToolInputError: Invalid input for tool search: AI_JSONParseError: \
+             JSON parsing failed: Text: {\"query\": \"hello\", oops}.\n\
+             Error message: SyntaxError: Expected double-quoted property name in JSON at \
+             position 19 (line 1 column 20)"
+        );
+        let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = &result.response_messages[0]
+        else {
+            panic!(
+                "expected an assistant message: {:?}",
+                result.response_messages
+            );
+        };
+        assert!(parts.iter().any(|part| matches!(
+            part,
+            AssistantContentPart::ToolCall { input, .. } if *input == json!(raw_input)
+        )));
+    }
+
+    /// An unknown tool wins over unparsable input, as in `doParseToolCall`.
+    #[tokio::test]
+    async fn an_unknown_tool_with_unparsable_input_is_a_no_such_tool_error() {
+        let mut settings = settings(MockModel::text(""), ModelToolSet::new());
+        settings.model = Arc::new(UnparsableToolInputModel {
+            inner: single_call_model("missing", json!({}), "call-missing"),
+            raw_input: "{".to_string(),
+        });
+
+        let (_parts, result) = run(settings, vec![user("go")]).await;
+        let result = result.unwrap();
+
+        assert_eq!(
+            only_error_text(&result),
+            "AI_NoSuchToolError: Model tried to call unavailable tool 'missing'. Available tools: ."
+        );
+    }
+
+    /// A tool with no schema constraints lets non-object input through the SDK; eve's
+    /// `getInvalidToolCallInputError` (`resolveToolCallInputObject`) then rejects it.
+    #[tokio::test]
+    async fn non_object_input_for_an_unconstrained_tool_is_answered_with_eves_type_error() {
+        let mut tool = inline_tool("render", json!("rendered"));
+        tool.spec = ModelTool::client_side("render", None, JsonObject::new()).spec;
+        let mut tools = ModelToolSet::new();
+        tools.insert("render".into(), tool);
+        let model = single_call_model("render", json!([1, 2]), "call-array");
+
+        let (_parts, result) = run(settings(model, tools), vec![user("go")]).await;
+        let result = result.unwrap();
+
+        assert!(result.tool_results.is_empty());
+        assert_eq!(
+            only_error_text(&result),
+            "Failed to parse tool-call arguments for \"render\" (call-array): \
+             Expected a JSON-serializable object."
+        );
+    }
+
     fn inline_tool(name: &str, output: JsonValue) -> ModelTool {
         let mut tool = ModelTool::client_side(
             name,
@@ -1348,6 +1583,150 @@ mod tests {
             result.invalid_input_tool_call_ids.contains("call-bad"),
             "{:?}",
             result.invalid_input_tool_call_ids
+        );
+    }
+
+    /// Ports eve's `harness/tool-call-action.test.ts` pre-execute Standard Schema rejection: a
+    /// well-formed JSON object that violates the tool's own `inputSchema` constraints (here
+    /// `minLength`) is rejected the same way as an unknown tool name or non-object input —
+    /// `execute` never runs and the call is excluded from `actions.requested`/`action.result`
+    /// (see `marks_a_tool_call_with_non_object_input_invalid_and_skips_execution` above and
+    /// `crates/adam-harness/src/step_hooks.rs::emit_step_actions`).
+    #[tokio::test]
+    async fn marks_a_tool_call_that_violates_its_input_schema_invalid_and_skips_execution() {
+        let executed = Arc::new(parking_lot::Mutex::new(false));
+        let flag = Arc::clone(&executed);
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(move |_input, _options| {
+            let flag = Arc::clone(&flag);
+            Box::pin(async move {
+                *flag.lock() = true;
+                Ok(NormalizedToolOutcome::Value(
+                    json!({ "value": "unreachable" }),
+                ))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "" })),
+                id: Some("call-blank".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(!*executed.lock(), "a schema-invalid call must not execute");
+        assert!(
+            result.invalid_input_tool_call_ids.contains("call-blank"),
+            "{:?}",
+            result.invalid_input_tool_call_ids
+        );
+        assert!(result.tool_results.is_empty());
+
+        // AI SDK `parseToolCall` keeps the parsed input on the invalid call, and
+        // `toResponseMessages` replays it as the assistant tool-call input.
+        let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = &result.response_messages[0]
+        else {
+            panic!(
+                "expected an assistant message: {:?}",
+                result.response_messages
+            );
+        };
+        assert!(parts.iter().any(|part| matches!(
+            part,
+            AssistantContentPart::ToolCall { tool_call_id, input, .. }
+                if tool_call_id == "call-blank" && *input == json!({ "value": "" })
+        )));
+
+        // The synthesized tool error (`getErrorMessage(InvalidToolInputError)`) is what the model
+        // sees as the call's `error-text` result on its next step.
+        let ModelMessage::Tool { content, .. } = &result.response_messages[1] else {
+            panic!("expected a tool message: {:?}", result.response_messages);
+        };
+        let [
+            ToolContentPart::ToolResult {
+                tool_call_id,
+                output: ToolResultOutput::ErrorText { value },
+                ..
+            },
+        ] = content.as_slice()
+        else {
+            panic!("expected one error-text tool result: {content:?}");
+        };
+        assert_eq!(tool_call_id, "call-blank");
+        assert!(
+            value.starts_with(
+                "AI_InvalidToolInputError: Invalid input for tool schema_validate: \
+                 AI_TypeValidationError: Type validation failed: Value: {\"value\":\"\"}.\n\
+                 Error message: [\n  {\n    \"path\": [\n      \"value\"\n    ],"
+            ),
+            "{value}"
+        );
+        let error = result
+            .content
+            .iter()
+            .find_map(|part| match part {
+                StepContentPart::ToolError(error) => Some(error),
+                _ => None,
+            })
+            .expect("a tool-error content part");
+        assert_eq!(error.input, json!({ "value": "" }));
+        assert_eq!(&error.error, value);
+    }
+
+    /// A JSON object that satisfies the tool's `inputSchema` is never marked invalid and reaches
+    /// `execute` normally — the validation stage only rejects, it never blocks well-formed calls.
+    #[tokio::test]
+    async fn a_tool_call_that_satisfies_its_input_schema_executes_normally() {
+        let mut tool = ModelTool::client_side(
+            "schema_validate",
+            Some("Returns the validated value.".into()),
+            object(json!({
+                "type": "object",
+                "properties": { "value": { "type": "string", "minLength": 1 } },
+                "required": ["value"],
+            })),
+        );
+        tool.execute = Some(Arc::new(|input: JsonValue, _options| {
+            Box::pin(async move { Ok(NormalizedToolOutcome::Value(input)) })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("schema_validate".into(), tool);
+        let model = MockModel::respond(|_request| MockModelResponse {
+            text: None,
+            tool_calls: vec![MockModelToolCall {
+                name: "schema_validate".into(),
+                input: Some(json!({ "value": "normalized" })),
+                id: Some("call-ok".into()),
+            }],
+            usage: None,
+        });
+
+        let (_parts, result) = run(settings(model, tools), vec![user("schema_validate")]).await;
+        let result = result.unwrap();
+
+        assert!(result.invalid_input_tool_call_ids.is_empty());
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(
+            result.tool_results[0].output,
+            json!({ "value": "normalized" })
         );
     }
 

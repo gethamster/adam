@@ -15,7 +15,7 @@ use adam_session::tools::workflow::agent_delegate::{
 };
 use adam_session::tools::workflow::workflow::send_owner_message;
 
-use crate::tools::invoke_agent::invoke_agent;
+use crate::tools::invoke_agent::{InvokeAgentError, invoke_agent};
 
 /// The installed delegate.
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,7 +46,12 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
             let invocation_id = (target == call.from.tool_name).then(|| call.from.call_id.clone());
             invoke_agent(call, invocation, invocation_id)
                 .await
-                .map_err(ToolError::message)
+                .map_err(|error| match error {
+                    InvokeAgentError::Message(message) => ToolError::message(message),
+                    InvokeAgentError::Thrown(value) => ToolError::Other(Box::new(
+                        adam_session::workflow_errors::ThrownValue(value),
+                    )),
+                })
         })
     }
 

@@ -3,9 +3,9 @@
 //! eve delegates entirely to `ensureChannel` (`setup/scaffold/update/channels.ts`), a
 //! Next.js-aware scaffolder: it writes Next.js pages, patches `package.json`, and warns about a
 //! Node engine override or a competing `next.config.*`. None of that applies to adam: an agent
-//! is a cargo crate, not a Next.js app, and the sibling Rust orchestrator that would own
-//! `agent/channels/web.rs` end to end (`crate::scaffold::update::channels`) is outside this
-//! module group and was still an unfilled placeholder at the time of this port.
+//! is a cargo crate, not a Next.js app, and the sibling Rust orchestrator that owns
+//! `agent/channels/web.rs` end to end (`crate::scaffold::update::channels::ensure_channel`) is
+//! outside this module group.
 //!
 //! [`WebSetupDeps`] keeps eve's own injection seam (`WebSetupDeps.ensureChannel`) so
 //! [`apply_web_setup`] can be pointed at that orchestrator once it lands. The default

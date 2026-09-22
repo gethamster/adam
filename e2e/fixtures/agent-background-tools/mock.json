@@ -1,21 +1,21 @@
 {
   "agent-background-tools": [
-    { "toolCalls": [{ "name": "export", "input": { "query": "ship-it" } }] },
-    { "text": "BACKGROUND-EXPORT-STARTED" },
-    { "text": "BACKGROUND-EXPORT-DONE" },
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-START", "toolCalls": [{ "name": "export", "input": { "query": "ship-it" } }] },
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-START", "text": "BACKGROUND-EXPORT-STARTED" },
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-START", "text": "BACKGROUND-EXPORT-DONE" },
 
-    { "text": "The pending-task instruction requires `<eve-empty-delivery/>` and no other text." },
-    { "text": "The pending-task instruction requires `<eve-empty-delivery/>` and no other text." },
-    { "text": " \n<eve-empty-delivery/>\t " },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": "The pending-task instruction requires `<eve-empty-delivery/>` and no other text." },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": "The pending-task instruction requires `<eve-empty-delivery/>` and no other text." },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": " \n<eve-empty-delivery/>\t " },
 
-    { "text": "The pending-task instruction requires `&lt;eve-empty-delivery/&gt;` and no other text." },
-    { "text": "The pending-task instruction requires `&lt;eve-empty-delivery/&gt;` and no other text." },
-    { "text": " \n&lt;eve-empty-delivery/&gt;\t " },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": "The pending-task instruction requires `&lt;eve-empty-delivery/&gt;` and no other text." },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": "The pending-task instruction requires `&lt;eve-empty-delivery/&gt;` and no other text." },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": " \n&lt;eve-empty-delivery/&gt;\t " },
 
-    { "text": "The documentation is ready." },
+    { "whenUserMessageIncludes": "Alice is documenting conditional delivery", "text": "The documentation is ready." },
 
-    { "toolCalls": [{ "name": "export", "input": { "query": "nightly" } }] },
-    { "text": "<eve-empty-delivery/>" },
-    { "text": "SCHEDULED-EXPORT-DONE" }
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-SCHEDULED", "toolCalls": [{ "name": "export", "input": { "query": "nightly" } }] },
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-SCHEDULED", "text": "<eve-empty-delivery/>" },
+    { "whenUserMessageIncludes": "BACKGROUND-EXPORT-SCHEDULED", "text": "SCHEDULED-EXPORT-DONE" }
   ]
 }

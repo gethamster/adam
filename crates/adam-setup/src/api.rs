@@ -106,6 +106,9 @@ pub struct InitRequest {
     pub overwrite_existing: bool,
     pub byok_provider: bool,
     pub with_web_chat: bool,
+    /// Local adam checkout root (`--adam-path`): scaffolded crates depend on
+    /// `adam`/`adam-build` by path under this root instead of by version.
+    pub adam_path: Option<String>,
 }
 
 impl InitRequest {
@@ -120,6 +123,7 @@ impl InitRequest {
             overwrite_existing: false,
             byok_provider: false,
             with_web_chat: false,
+            adam_path: None,
         }
     }
 
@@ -164,6 +168,12 @@ impl InitRequest {
         self.with_web_chat = with_web_chat;
         self
     }
+
+    #[must_use]
+    pub fn with_adam_path(mut self, adam_path: impl Into<String>) -> Self {
+        self.adam_path = Some(adam_path.into());
+        self
+    }
 }
 
 /// Runs `adam init`: scaffolds a fresh agent crate at
@@ -182,6 +192,7 @@ pub async fn init(request: InitRequest) -> SetupResult<PathBuf> {
         overwrite_existing: request.overwrite_existing,
         on_overwrite_file: None,
         adam_version: None,
+        adam_path: request.adam_path.as_deref(),
         workspace_probe_directory: None,
         workspace_root_mutations: None,
         byok_provider: request.byok_provider,

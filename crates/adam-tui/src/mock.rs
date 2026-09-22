@@ -242,6 +242,10 @@ impl Screen for MockScreen {
         self.inner.lock().size
     }
 
+    fn set_size(&mut self, size: (u16, u16)) {
+        MockScreen::resize(self, size.0, size.1);
+    }
+
     fn append(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
         let mut state = self.inner.lock();
         state.live.rows.clear();
