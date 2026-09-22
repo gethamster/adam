@@ -159,3 +159,7 @@ mod tests {
         assert!(compose_runtime_base_prompt(ComposeRuntimeBasePromptInput::default()).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_compose_tests.rs"]
+mod compose_tests;

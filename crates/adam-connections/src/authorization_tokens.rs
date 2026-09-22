@@ -161,4 +161,38 @@ mod tests {
         ctx.clear_virtual_context();
         assert!(read_cached_token(&ctx, "linear", "app", 0).is_none());
     }
+
+    // eve `authorization-tokens.test.ts` cases not covered by the consolidated tests above.
+
+    #[test]
+    fn writes_additional_entries_without_overwriting_existing_ones() {
+        let mut ctx = ContextContainer::new();
+        write_cached_token(&mut ctx, "linear", "app", token("a", None));
+        write_cached_token(&mut ctx, "github", "app", token("b", None));
+        let cache = ctx.get(&CONNECTION_AUTHORIZATION_TOKENS_KEY).unwrap();
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache["github"]["app"].token, "b");
+        assert_eq!(cache["linear"]["app"].token, "a");
+    }
+
+    #[test]
+    fn overwrites_an_existing_entry_on_re_write() {
+        let mut ctx = ContextContainer::new();
+        write_cached_token(&mut ctx, "linear", "app", token("old", None));
+        write_cached_token(&mut ctx, "linear", "app", token("new", None));
+        assert_eq!(
+            read_cached_token(&ctx, "linear", "app", 0),
+            Some(token("new", None))
+        );
+    }
+
+    #[test]
+    fn returns_the_cached_token_when_expires_at_is_in_the_future() {
+        let mut ctx = ContextContainer::new();
+        write_cached_token(&mut ctx, "linear", "app", token("abc", Some(61_000)));
+        assert_eq!(
+            read_cached_token(&ctx, "linear", "app", 1_000),
+            Some(token("abc", Some(61_000)))
+        );
+    }
 }

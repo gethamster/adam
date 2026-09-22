@@ -124,4 +124,117 @@ mod tests {
         assert_eq!(truncate_for_tag("abc", 0), "");
         assert_eq!(truncate_for_tag("héllo", 2), "h");
     }
+
+    // ---- eve `runtime/attributes/emit.test.ts` ----
+    // `setEveAttributes` forwards `normalizeEveAttributes(attrs)` to the workflow runtime with
+    // `allowReservedAttributes`; the normalization is what these ports pin. The once-per-process
+    // warning goes through `tracing` and is not captured here.
+
+    fn attrs(entries: &[(&str, EveAttributeValue)]) -> BTreeMap<String, EveAttributeValue> {
+        entries
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect()
+    }
+
+    fn strings(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn returns_the_value_unchanged_when_it_fits_within_the_byte_budget() {
+        assert_eq!(truncate_for_tag("session-title", 64), "session-title");
+    }
+
+    #[test]
+    fn treats_the_byte_budget_as_bytes_not_code_units() {
+        let rocket = "🚀";
+        let padded = format!("{}xx", rocket.repeat(2));
+        let truncated = truncate_for_tag(&padded, 8);
+        assert!(truncated.len() <= 8);
+        assert_eq!(truncated, rocket.repeat(2));
+    }
+
+    #[test]
+    fn never_splits_a_surrogate_pair_when_shrinking() {
+        let truncated = truncate_for_tag("ab🚀cd", 5);
+        assert!(truncated.len() <= 5);
+        assert_eq!(truncated, "ab");
+    }
+
+    #[test]
+    fn defaults_to_eve_attribute_value_max_bytes_when_no_limit_is_supplied() {
+        let value = "x".repeat(EVE_ATTRIBUTE_VALUE_MAX_BYTES + 50);
+        let normalized =
+            normalize_eve_attributes(&attrs(&[("$eve.title", EveAttributeValue::Text(value))]));
+        assert_eq!(
+            normalized["$eve.title"].len(),
+            EVE_ATTRIBUTE_VALUE_MAX_BYTES
+        );
+    }
+
+    /// A negative budget is unrepresentable (`usize`); zero covers the case.
+    #[test]
+    fn returns_an_empty_string_when_the_budget_is_zero_or_negative() {
+        assert_eq!(truncate_for_tag("hello", 0), "");
+    }
+
+    #[test]
+    fn forwards_normalized_attributes_with_allow_reserved_attributes_opt_in() {
+        let normalized = normalize_eve_attributes(&attrs(&[
+            ("$eve.parent", "wrun_parent".into()),
+            ("$eve.tool_count", EveAttributeValue::Number(3.0)),
+        ]));
+        assert_eq!(
+            normalized,
+            strings(&[("$eve.parent", "wrun_parent"), ("$eve.tool_count", "3")])
+        );
+    }
+
+    #[test]
+    fn stringifies_boolean_attribute_values_as_true_false() {
+        let normalized = normalize_eve_attributes(&attrs(&[
+            ("$eve.is_trace_content_visible", true.into()),
+            ("$eve.flag", false.into()),
+        ]));
+        assert_eq!(
+            normalized,
+            strings(&[
+                ("$eve.flag", "false"),
+                ("$eve.is_trace_content_visible", "true")
+            ])
+        );
+    }
+
+    #[test]
+    fn drops_undefined_values_so_callers_can_build_sparse_attribute_maps() {
+        let normalized = normalize_eve_attributes(&attrs(&[
+            ("$eve.parent", "wrun_parent".into()),
+            ("$eve.subagent", EveAttributeValue::Undefined),
+        ]));
+        assert_eq!(normalized, strings(&[("$eve.parent", "wrun_parent")]));
+    }
+
+    #[test]
+    fn skips_the_runtime_call_entirely_when_every_value_is_undefined() {
+        let normalized =
+            normalize_eve_attributes(&attrs(&[("$eve.subagent", EveAttributeValue::Undefined)]));
+        assert!(normalized.is_empty());
+    }
+
+    #[test]
+    fn truncates_long_string_values_to_the_per_attribute_byte_budget() {
+        let long_title = "x".repeat(EVE_ATTRIBUTE_VALUE_MAX_BYTES + 10);
+        let normalized = normalize_eve_attributes(&attrs(&[(
+            "$eve.title",
+            EveAttributeValue::Text(long_title),
+        )]));
+        assert_eq!(
+            normalized["$eve.title"].len(),
+            EVE_ATTRIBUTE_VALUE_MAX_BYTES
+        );
+    }
 }
