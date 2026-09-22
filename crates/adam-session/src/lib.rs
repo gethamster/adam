@@ -65,6 +65,7 @@ pub mod workflow_callback_url;
 pub mod workflow_errors;
 pub mod workflow_registry;
 pub mod workflow_runtime;
+pub mod workflow_webhook_route;
 
 pub use child_session_runtime::{
     CHILD_SESSION_RUNTIME_KEY, ChildSessionRuntime, RootOnlyChildSessionRuntime, RoutedDelivery,

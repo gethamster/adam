@@ -79,7 +79,7 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    skipped: both runtime gaps are fixed — bundled sources now seed from the resolved app root and `SkillsProvider` binds
    `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
    `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
-   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) agent-workflow-tools 15/15 (no skips).
 4. **Mock model**: framework-authored user messages (skills/agents reminders) no longer count toward the scripted
    step index (adam-model mock.rs), which made authored skills work end to end: agent-skills 5/6 (`prompt-prefix`
    still gets no `capture_prompt` call — check its queue against the injected prefix message), extensions 10/10,
@@ -110,7 +110,7 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
-   (`agent-tools/schema-validation`). `WorkflowToolContext` has no `create_webhook` primitive (`webhook-deploy`).
+   (`agent-tools/schema-validation`).
 8. Extension config never reaches `extension::config()` at runtime (`ctx.extension_config::<C>()` unwired in
    adam-runtime); `seed_files` is passed empty in `crates/adam-sandbox/src/lazy_backend.rs:128`.
 9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by

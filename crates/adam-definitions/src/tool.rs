@@ -176,6 +176,106 @@ pub trait WorkflowToolContext: ToolContext {
     -> BoxFuture<'_, Result<ToolInputResponse, ToolError>>;
     /// Waits durably for `ms` milliseconds without holding a runtime open.
     fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>>;
+    /// Opens a public webhook (`createWebhook` from `workflow`): a durable hook whose minted
+    /// token is served at `/.well-known/workflow/v1/webhook/:token`. Each inbound request
+    /// resumes the parked body with a [`WebhookRequest`] and is answered with
+    /// `options.respond_with` (else `202 Accepted`).
+    fn create_webhook(
+        &self,
+        options: WebhookOptions,
+    ) -> Result<Box<dyn WorkflowWebhook>, ToolError> {
+        let _ = options;
+        Err(ToolError::message(
+            "`createWebhook()` can only be called inside a workflow function",
+        ))
+    }
+    /// Runs `body` as a durable step (a `"use step"` function): at least once, with its result
+    /// journaled so a replayed body never repeats the side effect.
+    fn step(
+        &self,
+        name: &str,
+        input: JsonValue,
+        body: WorkflowStepFn,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        let _ = (name, input, body);
+        Box::pin(async {
+            Err(ToolError::message(
+                "A step can only be called inside a workflow function",
+            ))
+        })
+    }
+}
+
+/// The body of one durable workflow step (see [`WorkflowToolContext::step`]).
+pub type WorkflowStepFn =
+    Arc<dyn Fn(JsonValue) -> BoxFuture<'static, Result<JsonValue, ToolError>> + Send + Sync>;
+
+/// A static response a webhook answers every inbound request with (`respondWith: Response`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookResponse {
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl WebhookResponse {
+    /// `new Response(body, { status })`.
+    pub fn new(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: BTreeMap::new(),
+            body: body.into(),
+        }
+    }
+}
+
+/// Options for [`WorkflowToolContext::create_webhook`]. Unlike `createHook`, a webhook never
+/// takes an explicit token: its URL is a public capability, so the token is always minted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebhookOptions {
+    /// Response each inbound request receives; `None` answers `202 Accepted` with no body.
+    pub respond_with: Option<WebhookResponse>,
+}
+
+/// One inbound request delivered to a webhook (the `Request` the workflow SDK resumes with).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// The request body as UTF-8 text (lossily decoded).
+    #[serde(default)]
+    pub body: String,
+}
+
+impl WebhookRequest {
+    /// `request.text()`.
+    pub fn text(&self) -> &str {
+        &self.body
+    }
+    /// `request.json()`.
+    pub fn json(&self) -> Result<JsonValue, ToolError> {
+        serde_json::from_str(&self.body)
+            .map_err(|error| ToolError::message(format!("Webhook body is not JSON: {error}")))
+    }
+}
+
+/// A webhook opened by a workflow body.
+pub trait WorkflowWebhook: Send + Sync {
+    /// The minted hook token.
+    fn token(&self) -> &str;
+    /// The public URL that resumes this webhook.
+    fn url(&self) -> &str;
+    /// Resolves with `None` once the token is registered, or `Some(run_id)` when another active
+    /// run owns it (`getConflict()`).
+    fn get_conflict(&self) -> BoxFuture<'_, Result<Option<String>, ToolError>>;
+    /// The next inbound request, in delivery order (`await webhook`).
+    fn next(&self) -> BoxFuture<'_, Result<WebhookRequest, ToolError>>;
+    /// Releases the token (`using` / `[Symbol.dispose]()`).
+    fn dispose(&self);
 }
 
 pub type ToolExecuteFn = Arc<

@@ -1,22 +1,66 @@
+use adam_evals::{EvalAssertions, EvalAbort, EventMatch, ToolCallMatchOptions, ValueMatcher};
+use adam_protocol::JsonValue;
+
 /// A background workflow tool returns a receipt, consumes intermediate yields without progress
 /// notifications, and reports its return value (`agent/tools/report_deploy.rs`).
-///
-/// An eval body (modeled directly on `agent-background-tools`'s
-/// `background-export.update-and-complete.eval.rs`, the closest proven-working analogue in this
-/// workspace) was written -- `send_text("WORKFLOW-REPORT-START")`, assert the initial receipt
-/// turn, then `watch_turn` from the post-started stream index for the later
-/// "Background task ... (report_deploy) is completed." turn carrying `WORKFLOW-REPORT-COMPLETE`
-/// -- but it was never run against a live target before this task's budget was cut (the shared
-/// worktree's build lock was contended by 10-15 concurrent cargo processes from other agents for
-/// most of this session, and a single `cargo run` here routinely took 5+ minutes). Left skipped
-/// rather than reported as passing without live confirmation.
 #[adam::eval(
     description: "A background workflow tool returns a receipt, consumes intermediate yields without progress notifications, and reports its return value."
 )]
 async fn report_deploy_background(
     t: adam_evals::EvalContext,
 ) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "Never run against a live target: the eval's own task budget was cut before a first live attempt, after severe build-lock contention (10-15 concurrent cargo processes from other agents sharing this worktree) made each iteration take 5+ minutes. Not the register_workflow_tools boot-registration gap (fixed) or a ctx.ask reply-hook gap (unrelated -- report_deploy does not call ctx.ask).",
-    ))
+    let started = t.send_text("WORKFLOW-REPORT-START").await?;
+    started.expect_ok()?;
+    started.called_tool("report_deploy", ToolCallMatchOptions::default());
+    started.not_event(EventMatch::new("action.partial"));
+
+    let receipt = started.require_tool_call("report_deploy", ToolCallMatchOptions::default())?;
+    let Some(task_id) = receipt
+        .output
+        .as_ref()
+        .and_then(|output| output.get("taskId"))
+        .and_then(JsonValue::as_str)
+        .map(str::to_string)
+    else {
+        return Err(EvalAbort::failed("report_deploy receipt is missing taskId."));
+    };
+
+    let state = started.session.client_state();
+    let done_live = t
+        .target()
+        .watch_turn(&state.session_id, Some(state.stream_index))?;
+    let done_turn = done_live.result().await?;
+    done_turn.expect_ok()?;
+    done_turn.message_includes("WORKFLOW-REPORT-DONE");
+    let expected = format!("Background task {task_id} (report_deploy) is completed.");
+    done_turn.events_satisfy(
+        "parent receives the run's return value with task identity",
+        move |events| {
+            events.iter().any(|event| {
+                let event = serde_json::to_value(event).unwrap_or(JsonValue::Null);
+                let text = message_text(&event["data"]["message"]);
+                event["type"] == "message.received"
+                    && text.contains(&expected)
+                    && text.contains("WORKFLOW-REPORT-COMPLETE")
+            })
+        },
+    );
+    done_turn.event(EventMatch::new("turn.started").count(1));
+    done_turn.not_event(EventMatch::new("action.partial"));
+    done_turn.not_event(
+        EventMatch::new("message.received").data(ValueMatcher::predicate(|data| {
+            data.and_then(|data| data.get("message"))
+                .is_some_and(|message| message_text(message).contains("PROGRESS"))
+        })),
+    );
+    t.no_failed_actions();
+    Ok(())
+}
+
+/// `messageText(message)`: a string passes through; anything else is JSON-stringified.
+fn message_text(message: &JsonValue) -> String {
+    match message {
+        JsonValue::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
