@@ -17,15 +17,20 @@
 //! this crate cannot depend on `adam-subagents` (the dependency runs the other way).
 //!
 //! eve's second case ("settles instrumentation from an accepted terminal task view") is NOT
-//! ported: it asserts that `recordTerminalTaskViewsStep` calls `bindSessionInstrumentation` /
-//! `publishBackgroundTaskSettlements` / `flush` and returns `{ subagentCompletions,
-//! serializedContext }`. adam's `record_terminal_task_views` has no instrumentation-binding or
-//! `subagentCompletions` machinery at all — it returns a plain `Vec<TaskView>` of accepted views
-//! and never touches `serialized_context`. Grepping the crate for `bind_session_instrumentation`,
-//! `publish_background_task_settlements`, and `subagent_completions` turns up nothing; this is a
-//! real, pre-existing parity gap (not a bug this test file should fix), tracked in the crate's
-//! `HANDOFF.md` gap list (item 2) and left for a follow-up that ports the instrumentation
-//! settlement path itself.
+//! ported: it asserts that `recordTerminalTaskViewsStep` binds session instrumentation
+//! (`bindSessionInstrumentation({ agentName, ctx, rootSessionId, sessionId })`), publishes the
+//! accepted views (`publishBackgroundTaskSettlements({ acceptedAtMs, views })`), flushes, and
+//! returns `{ subagentCompletions, serializedContext }`. adam now has the pieces on the far side
+//! — `adam-instrumentation-runtime` implements `bind_session_instrumentation` and
+//! `ExecutionInstrumentation::publish_background_task_settlements` — but that crate depends on
+//! this one, so this crate can only reach it through the host-installed
+//! `session::instrumentation::SessionInstrumentationInstaller` seam, and that seam exposes one
+//! operation: binding a durable *turn step* (`bind`). It has no settlement entry point, and
+//! `record_terminal_task_views` returns a plain `Vec<TaskView>` with no `subagentCompletions` and
+//! no rewritten `serialized_context`. Porting the case means extending that seam (in
+//! `src/session/instrumentation.rs`) and its implementation in `adam-instrumentation-runtime`, then
+//! calling it from `record_terminal_task_views` — a cross-crate production change, not something a
+//! test port should invent; left as a follow-up.
 
 #[path = "support/mod.rs"]
 mod support;

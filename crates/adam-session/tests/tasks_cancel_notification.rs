@@ -70,6 +70,8 @@ fn register_slow_cancelled_task_workflow(world: &support::World) {
 
 /// `startSlowCancelledTaskStep`: starts the slow task and waits for it to own its command inbox
 /// (`waitForCommandHookOwner`), then returns the parent's index entry for it.
+// A workflow body's own error type is fixed by the engine (`WorkflowError`).
+#[allow(clippy::result_large_err)]
 async fn start_slow_cancelled_task(
     ctx: &WorkflowCtx,
     session_id: &str,
@@ -149,6 +151,7 @@ async fn start_slow_cancelled_task(
 }
 
 /// `taskCancelNotificationWorkflow`.
+#[allow(clippy::result_large_err)]
 async fn task_cancel_notification_workflow(ctx: WorkflowCtx) -> Result<JsonValue, WorkflowError> {
     let session_id = ctx.run_id();
     let inbox = SessionInbox::new(ctx.clone(), session_id.clone());

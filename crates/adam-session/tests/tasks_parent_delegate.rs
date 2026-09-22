@@ -39,7 +39,9 @@ async fn acknowledges_a_generic_background_task_after_indexing() {
 }
 
 async fn missing_readiness_hook(status: &str) -> Result<(), String> {
-    let engine = support::build_engine();
+    // Virtual time: the 20 × 250ms unreachable-retry window costs no wall-clock time.
+    let world = support::World::new();
+    let engine = world.engine.clone();
     let task_run_id = format!("delegate-status-{status}");
     match status {
         "completed" => {
@@ -52,27 +54,31 @@ async fn missing_readiness_hook(status: &str) -> Result<(), String> {
     }
 
     let task_run_id_for_body = task_run_id.clone();
-    let (_engine, result) =
-        support::run_ctx_on(&engine, &format!("delegate-ack-{status}"), move |ctx| {
-            let task_run_id = task_run_id_for_body.clone();
-            async move {
-                // No hook is ever created for "task-token-missing": `resume_hook` reports
-                // "not found", exactly like eve's `sendTaskCommandToOwner.mockResolvedValue(undefined)`.
-                acknowledge_delegated_tasks_step(
-                    &ctx,
-                    &[StartedBackgroundTask {
-                        call_id: None,
-                        task_id: "task-1".to_string(),
-                        task_inbox_token: "task-token-missing".to_string(),
-                        task_run_id,
-                    }],
-                )
-                .await?;
-                Ok(serde_json::Value::Null)
-            }
-        })
-        .await;
-    result.map(|_| ()).map_err(|error| error.to_string())
+    let handle = support::start_ctx(&engine, &format!("delegate-ack-{status}"), move |ctx| {
+        let task_run_id = task_run_id_for_body.clone();
+        async move {
+            // No hook is ever created for "task-token-missing": `resume_hook` reports
+            // "not found", exactly like eve's `sendTaskCommandToOwner.mockResolvedValue(undefined)`.
+            acknowledge_delegated_tasks_step(
+                &ctx,
+                &[StartedBackgroundTask {
+                    call_id: None,
+                    task_id: "task-1".to_string(),
+                    task_inbox_token: "task-token-missing".to_string(),
+                    task_run_id,
+                }],
+            )
+            .await?;
+            Ok(serde_json::Value::Null)
+        }
+    })
+    .await;
+    world.drive(handle.run_id(), 64).await;
+    handle
+        .return_value()
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[tokio::test]

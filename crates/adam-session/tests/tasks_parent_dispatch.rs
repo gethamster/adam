@@ -74,12 +74,11 @@ fn failed(error: impl std::fmt::Display) -> WorkflowError {
 async fn parent_session_cursor(
     ctx: &WorkflowCtx,
     session: adam_harness::types::HarnessSession,
-) -> Result<SessionStateCursor, WorkflowError> {
+) -> SessionResult<SessionStateCursor> {
     let inbox = SessionInbox::new(ctx.clone(), PARENT_SESSION);
     inbox
         .claim_session_hook(&session_command_hook_token(PARENT_SESSION))
-        .await
-        .map_err(failed)?;
+        .await?;
     let session_state = adam_session::durable_session_store::create_durable_session_state(&session);
     Ok(SessionStateCursor::new(
         inbox,
@@ -99,12 +98,11 @@ fn parent_session() -> adam_harness::types::HarnessSession {
 
 /// Claims the parent inbox (so "no notification" is a real observation, not an absent target)
 /// without handing `cancel_owned_task` a session — eve's `cancelOwnedTask({ entry })`.
-async fn claim_parent_inbox(ctx: &WorkflowCtx) -> Result<SessionInbox, WorkflowError> {
+async fn claim_parent_inbox(ctx: &WorkflowCtx) -> SessionResult<SessionInbox> {
     let inbox = SessionInbox::new(ctx.clone(), PARENT_SESSION);
     inbox
         .claim_session_hook(&session_command_hook_token(PARENT_SESSION))
-        .await
-        .map_err(failed)?;
+        .await?;
     Ok(inbox)
 }
 
@@ -196,7 +194,9 @@ async fn start_cancel(
         let cancel_owned_work = cancel_owned_work.clone();
         async move {
             let view = if with_session {
-                let mut cursor = parent_session_cursor(&ctx, parent_session()).await?;
+                let mut cursor = parent_session_cursor(&ctx, parent_session())
+                    .await
+                    .map_err(failed)?;
                 cancel_owned_task(
                     &ctx,
                     Some(&mut cursor),
@@ -205,7 +205,7 @@ async fn start_cancel(
                 )
                 .await
             } else {
-                let _inbox = claim_parent_inbox(&ctx).await?;
+                let _inbox = claim_parent_inbox(&ctx).await.map_err(failed)?;
                 cancel_owned_task(&ctx, None, cancel_owned_work.as_deref(), &entry).await
             }
             .map_err(failed)?;
@@ -283,7 +283,7 @@ mod task_cancellation {
         let handle = support::start_ctx(&world.engine, "dispatch-malformed-retained", move |ctx| {
             let session = session.clone();
             async move {
-                let mut cursor = parent_session_cursor(&ctx, session).await?;
+                let mut cursor = parent_session_cursor(&ctx, session).await.map_err(failed)?;
                 let action = ToolCallActionRequest {
                     call_id: "cancel".to_string(),
                     input: json!({ "taskIds": ["task-1"] })

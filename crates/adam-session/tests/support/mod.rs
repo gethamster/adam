@@ -199,7 +199,13 @@ pub fn build_engine() -> Arc<Engine> {
     Engine::new(
         store,
         registry,
-        EngineConfig::for_deployment("adam-session-tests"),
+        // Zero idle grace, as in `build_engine_with_clock`: with the default (30 real seconds) a
+        // run parked on a hook stays claimed for the whole grace period before `drive` returns,
+        // which made every test that seeds a parked run cost 30 wall-clock seconds.
+        EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..EngineConfig::for_deployment("adam-session-tests")
+        },
     )
 }
 
