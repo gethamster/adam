@@ -8,11 +8,15 @@
 //! - `execution/session-inbox/release-step.test.ts` → [`release_step`]
 //! - `execution/continuation-conflict-step.test.ts` → [`continuation_conflict_step`]
 //! - `execution/session-inbox/resume.test.ts` → [`resume`]
+//! - `execution/session-inbox/inbox.test.ts` → [`inbox`] (subset; see the module docs)
 //!
 //! Where eve asserts on a mocked `resumeHook` / `cancelRun` / `events.create` call, the evidence
 //! here is the store's ordered append log ([`support::observed_store::ObservedStore`]): a
 //! `hook_received` on the physical inbox token, a `run_cancelled`, a `hook_disposed`. Where eve
 //! makes a mock reject, the store's `fail_when` fault fails the matching append instead.
+
+// `WorkflowError` is the engine's own workflow-body error type.
+#![allow(clippy::result_large_err)]
 
 #[path = "support/mod.rs"]
 mod support;
@@ -50,7 +54,6 @@ fn eve_deadline() -> DateTime<Utc> {
 
 /// Starts `body` as run `run_id` on the world, drives it to a terminal state, and returns its
 /// outcome.
-#[allow(clippy::result_large_err)] // `WorkflowError` is the engine's own return type.
 async fn run_on<F, Fut>(
     world: &support::World,
     run_id: &str,
@@ -836,5 +839,414 @@ mod resume {
                 .len(),
             1
         );
+    }
+}
+
+mod inbox {
+    //! `execution/session-inbox/inbox.test.ts`
+    //!
+    //! eve feeds scripted reads into mocked hooks; here each case is a real owner run whose body
+    //! claims real hooks, parks on the inbox, and reads what the test resumes onto those hooks
+    //! through the engine. Not ported (adam's inbox has no background pump, so payloads are only
+    //! accepted while the owner reads or runs under `with_pump`, and `release()` has no caller):
+    //! the observer/interrupt-timing cases, the 1500-message burst, and the release/restore
+    //! accounting cases.
+
+    use super::*;
+    use adam_protocol::JsonValue;
+    use adam_session::error::SessionError;
+    use adam_workflow::executor::ExecutionOutcome;
+
+    fn send(message: &str) -> JsonValue {
+        json!({ "kind": "send", "payload": { "message": message } })
+    }
+
+    fn session_error(error: SessionError) -> WorkflowError {
+        failed(error)
+    }
+
+    /// Starts an owner run whose body gets a fresh `session-1` inbox, and pumps it to its first
+    /// park (every claim registered, the body waiting on the inbox).
+    async fn start_owner<F, Fut>(
+        world: &support::World,
+        run_id: &str,
+        body: F,
+    ) -> adam_workflow::RunHandle
+    where
+        F: Fn(SessionInbox, WorkflowCtx) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<JsonValue, WorkflowError>> + Send + 'static,
+    {
+        let body = Arc::new(body);
+        let handle = support::start_ctx(&world.engine, run_id, move |ctx| {
+            let body = body.clone();
+            async move {
+                let inbox = SessionInbox::new(ctx.clone(), "session-1");
+                body(inbox, ctx).await
+            }
+        })
+        .await;
+        let outcome = support::pump(&world.engine, run_id).await;
+        assert!(
+            matches!(
+                outcome,
+                ExecutionOutcome::Parked { .. } | ExecutionOutcome::Terminal(_)
+            ),
+            "{outcome:?}"
+        );
+        handle
+    }
+
+    async fn deliver(world: &support::World, token: &str, payload: JsonValue) {
+        world
+            .engine
+            .resume_hook(&session_inbox_hook_token(token), payload)
+            .await
+            .expect("resume the claimed hook");
+    }
+
+    async fn finish(world: &support::World, handle: &adam_workflow::RunHandle) -> JsonValue {
+        world.drive(handle.run_id(), 100).await;
+        handle.return_value().await.expect("owner completes")
+    }
+
+    async fn is_claimed(world: &support::World, token: &str) -> bool {
+        world
+            .engine
+            .get_hook_by_token(&session_inbox_hook_token(token))
+            .await
+            .is_ok()
+    }
+
+    async fn read(inbox: &SessionInbox) -> Result<JsonValue, WorkflowError> {
+        Ok(inbox
+            .next()
+            .await
+            .map_err(session_error)?
+            .unwrap_or(JsonValue::Null))
+    }
+
+    #[tokio::test]
+    async fn multiplexes_the_stable_session_inbox_and_continuation_alias() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("channel")
+                .await
+                .map_err(session_error)?;
+            let first = read(&inbox).await?;
+            let second = read(&inbox).await?;
+            inbox.dispose();
+            Ok(json!([first, second]))
+        })
+        .await;
+        deliver(&world, "stable", send("by id")).await;
+        deliver(&world, "channel", json!({ "kind": "clear" })).await;
+        assert_eq!(
+            finish(&world, &owner).await,
+            json!([send("by id"), { "kind": "clear" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn retains_tool_traffic_and_gated_callbacks_in_the_same_stable_queue() {
+        let auth_callback = json!({
+            "kind": "authorization-callback",
+            "payloads": [{
+                "authorizationCallback": {
+                    "callback": { "method": "GET", "params": { "code": "abc" } },
+                    "connectionName": "weather",
+                },
+            }],
+        });
+        let report = json!({
+            "kind": "report",
+            "from": {
+                "callId": "call",
+                "execution": "blocking",
+                "input": {},
+                "runId": "tool-run",
+                "sequence": 0,
+                "stepIndex": 0,
+                "toolName": "work",
+                "turnId": "turn-1",
+            },
+            "update": "working",
+        });
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let mut read_back = Vec::new();
+            for _ in 0..3 {
+                read_back.push(read(&inbox).await?);
+            }
+            let drained = inbox.drain();
+            let released = inbox.release();
+            Ok(json!({
+                "read": read_back,
+                "drained": drained,
+                "released": released,
+                "claimed": inbox.claimed_tokens(),
+            }))
+        })
+        .await;
+        deliver(&world, "stable", auth_callback.clone()).await;
+        deliver(&world, "stable", report.clone()).await;
+        deliver(&world, "stable", send("hello")).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(
+            result["read"],
+            json!([auth_callback, report, send("hello")])
+        );
+        assert_eq!(result["drained"], json!([]));
+        assert_eq!(result["released"], json!([]));
+        // One stable hook carried every kind of traffic.
+        let hooks_created = world
+            .store
+            .log()
+            .into_iter()
+            .filter(|entry| entry.kind == "hook_created")
+            .count();
+        assert_eq!(hooks_created, 1);
+    }
+
+    #[tokio::test]
+    async fn keeps_every_continuation_alias_active_after_later_claims() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("old")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("replacement")
+                .await
+                .map_err(session_error)?;
+            let first = read(&inbox).await?;
+            let second = read(&inbox).await?;
+            inbox.dispose();
+            Ok(json!([first, second]))
+        })
+        .await;
+        for token in ["stable", "old", "replacement"] {
+            assert!(is_claimed(&world, token).await, "{token} is claimed");
+        }
+        deliver(&world, "old", send("old")).await;
+        deliver(&world, "replacement", send("replacement")).await;
+        assert_eq!(
+            finish(&world, &owner).await,
+            json!([send("old"), send("replacement")])
+        );
+        for token in ["stable", "old", "replacement"] {
+            assert!(!is_claimed(&world, token).await, "{token} is disposed");
+        }
+    }
+
+    #[tokio::test]
+    async fn adds_a_first_continuation_alias_to_an_existing_stable_wait() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("channel")
+                .await
+                .map_err(session_error)?;
+            let anchored = read(&inbox).await?;
+            inbox.dispose();
+            Ok(anchored)
+        })
+        .await;
+        deliver(&world, "channel", send("anchored")).await;
+        assert_eq!(finish(&world, &owner).await, send("anchored"));
+    }
+
+    #[tokio::test]
+    async fn disposes_a_conflicting_continuation_candidate_without_releasing_current_ownership() {
+        let world = world();
+        support::seed_hook_gated_run(
+            &world.engine,
+            "wrun_owner",
+            &session_inbox_hook_token("candidate"),
+        )
+        .await;
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("current")
+                .await
+                .map_err(session_error)?;
+            let conflict = match inbox.claim_session_hook("candidate").await {
+                Err(SessionError::HookConflict {
+                    token,
+                    conflicting_run_id,
+                }) => json!({ "token": token, "conflictingRunId": conflicting_run_id }),
+                other => json!({ "unexpected": format!("{other:?}") }),
+            };
+            let claimed = inbox.claimed_tokens();
+            // Park so the test can inspect ownership while the conflict is settled.
+            read(&inbox).await?;
+            inbox.dispose();
+            Ok(json!({ "conflict": conflict, "claimed": claimed }))
+        })
+        .await;
+        assert!(is_claimed(&world, "current").await);
+        assert_eq!(
+            world
+                .engine
+                .get_hook_by_token(&session_inbox_hook_token("candidate"))
+                .await
+                .unwrap()
+                .run_id,
+            "wrun_owner"
+        );
+        deliver(&world, "stable", send("wake")).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(
+            result["conflict"],
+            json!({
+                "token": session_inbox_hook_token("candidate"),
+                "conflictingRunId": "wrun_owner",
+            })
+        );
+        assert_eq!(result["claimed"], json!(["stable", "current"]));
+        assert!(
+            !is_claimed(&world, "current").await,
+            "disposed with the inbox"
+        );
+    }
+
+    #[tokio::test]
+    async fn deduplicates_session_hooks_and_preserves_their_claim_order() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("channel")
+                .await
+                .map_err(session_error)?;
+            let claimed = inbox.claimed_tokens();
+            read(&inbox).await?;
+            inbox.dispose();
+            Ok(json!(claimed))
+        })
+        .await;
+        let stable = world
+            .engine
+            .get_hook_by_token(&session_inbox_hook_token("stable"))
+            .await
+            .expect("stable hook");
+        assert_eq!(stable.metadata, Some(json!({ "sessionId": "session-1" })));
+        let hooks_created = world
+            .store
+            .log()
+            .into_iter()
+            .filter(|entry| entry.kind == "hook_created")
+            .count();
+        assert_eq!(hooks_created, 2);
+        deliver(&world, "stable", send("wake")).await;
+        assert_eq!(finish(&world, &owner).await, json!(["stable", "channel"]));
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_tokens() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            let empty = inbox
+                .claim_session_hook("")
+                .await
+                .expect_err("an empty token is refused")
+                .to_string();
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox.dispose();
+            Ok(json!(empty))
+        })
+        .await;
+        let error = finish(&world, &owner).await;
+        assert!(error.as_str().unwrap().contains("nonempty"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn bounds_the_address_set_without_charging_repeated_claims() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            let tokens: Vec<String> = (0..256).map(|index| format!("token-{index}")).collect();
+            for token in &tokens {
+                inbox
+                    .claim_session_hook(token)
+                    .await
+                    .map_err(session_error)?;
+            }
+            inbox
+                .claim_session_hook(&tokens[0])
+                .await
+                .map_err(session_error)?;
+            let overflow = inbox
+                .claim_session_hook("one-too-many")
+                .await
+                .expect_err("the 257th address is refused")
+                .to_string();
+            let claimed = inbox.claimed_tokens();
+            inbox.dispose();
+            Ok(json!({ "overflow": overflow, "claimed": claimed.len(), "same": claimed == tokens }))
+        })
+        .await;
+        let result = finish(&world, &owner).await;
+        assert!(
+            result["overflow"].as_str().unwrap().contains("at most 256"),
+            "{result}"
+        );
+        assert_eq!(result["claimed"], json!(256));
+        assert_eq!(result["same"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn disposes_every_alias_with_the_inbox() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("alias")
+                .await
+                .map_err(session_error)?;
+            read(&inbox).await?;
+            inbox.dispose();
+            // Disposal does not end the owner: it keeps running after releasing its hooks.
+            Ok(json!(inbox.claimed_tokens()))
+        })
+        .await;
+        assert!(is_claimed(&world, "alias").await);
+        deliver(&world, "stable", send("wake")).await;
+        assert_eq!(finish(&world, &owner).await, json!([]));
+        assert!(!is_claimed(&world, "stable").await);
+        assert!(!is_claimed(&world, "alias").await);
     }
 }
