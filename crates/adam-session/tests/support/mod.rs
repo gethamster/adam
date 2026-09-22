@@ -16,7 +16,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use adam_workflow::{Engine, EngineConfig, MemoryStore, StartOptions, WorkflowCtx, WorkflowError};
+use adam_workflow::{
+    Engine, EngineConfig, ManualClock, MemoryStore, StartOptions, WorkflowCtx, WorkflowError,
+};
 use serde_json::Value as JsonValue;
 
 /// Builds a fresh engine (`MemoryStore`, one deployment) with an empty registry. Callers
@@ -30,6 +32,68 @@ pub fn build_engine() -> Arc<Engine> {
         registry,
         EngineConfig::for_deployment("adam-session-tests"),
     )
+}
+
+/// Builds a fresh engine (`MemoryStore`, one deployment) whose clock is the given
+/// [`ManualClock`] instead of the system clock, so a test can jump virtual time forward (e.g. past
+/// `WORKFLOW_CANCELLATION_SETTLE_MS`) without an equivalent real-time wait. `ctx.now()` inside a
+/// workflow body tracks committed event timestamps, which the engine stamps from this clock, so
+/// advancing it and re-driving the run (via [`pump`]) is enough to fire due `ctx.sleep`s.
+pub fn build_engine_with_clock(clock: Arc<ManualClock>) -> Arc<Engine> {
+    let store: adam_workflow::store::SharedStore = Arc::new(MemoryStore::default());
+    let registry = adam_workflow::WorkflowRegistry::new();
+    Engine::with_clock(
+        store,
+        registry,
+        // `park_after` defaults to 30 real seconds (an idle, hook/timer-only body stays claimed
+        // that long before the executor gives the lease back), so a driver that only ever calls
+        // `execute_once`/`pump` — never relying on the idle grace period to coalesce bursts — gets
+        // nothing from it but up to 30 real seconds of internal spinning per virtual `ctx.sleep`
+        // once its due timer is already satisfied by a jumped `ManualClock`. Zero it so `pump`
+        // hands control back to the test the instant a run has nothing left to fire, matching the
+        // "one virtual step per `pump` call" model the tests below are written against.
+        EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..EngineConfig::for_deployment("adam-session-tests")
+        },
+        clock,
+    )
+}
+
+/// Claims and executes `run_id` inline exactly once (no real-time wait between parks), unlike
+/// [`Engine::drive`] which sleeps in real wall-clock time while waiting for a timed park. Callers
+/// drive virtual time themselves by advancing a [`ManualClock`] between calls.
+pub async fn pump(engine: &Arc<Engine>, run_id: &str) -> adam_workflow::executor::ExecutionOutcome {
+    engine
+        .execute_once(run_id)
+        .await
+        .expect("execute_once succeeds")
+}
+
+/// Registers `body` as a one-off workflow and starts a run of it with a fixed `run_id`, like
+/// [`run_ctx_on`], but returns the started handle instead of driving it — for tests that need to
+/// [`pump`] the run themselves between virtual-time advances instead of letting [`Engine::drive`]
+/// sleep in real wall-clock time.
+pub async fn start_ctx<F, Fut>(engine: &Arc<Engine>, run_id: &str, body: F) -> adam_workflow::RunHandle
+where
+    F: Fn(WorkflowCtx) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<JsonValue, WorkflowError>> + Send + 'static,
+{
+    let workflow_id = format!("workflow//adam-session-tests//{run_id}");
+    engine
+        .registry()
+        .register_fn(workflow_id.clone(), move |ctx, _input| Box::pin(body(ctx)));
+    engine
+        .start(
+            &workflow_id,
+            JsonValue::Null,
+            StartOptions {
+                run_id: Some(run_id.to_string()),
+                ..StartOptions::default()
+            },
+        )
+        .await
+        .expect("start harness workflow")
 }
 
 /// Registers `body` as a one-off workflow, starts a run of it with a fixed `run_id` (so callers
@@ -140,6 +204,52 @@ pub async fn seed_running_run(engine: &Arc<Engine>, run_id: &str) {
             adam_workflow::executor::ExecutionOutcome::Parked { .. }
         ),
         "seeded run should park, got {outcome:?}"
+    );
+}
+
+/// Starts a workflow with the given `run_id` that parks on a hook registered at the given
+/// (caller-chosen) `token`, so `getRun(run_id).status` reads back `"running"` until the caller
+/// resumes that token, at which point the run completes and status reads back `"completed"`.
+/// Used to simulate a task run whose cooperative cleanup finishes partway through the cancellation
+/// watchdog's settle window.
+pub async fn seed_hook_gated_run(engine: &Arc<Engine>, run_id: &str, token: &str) {
+    let workflow_id = format!("workflow//adam-session-tests//{run_id}");
+    let token_owned = token.to_string();
+    engine
+        .registry()
+        .register_fn(workflow_id.clone(), move |ctx, _input| {
+            let token = token_owned.clone();
+            Box::pin(async move {
+                let hook = ctx.create_hook(adam_workflow::ctx::HookOptions {
+                    token: Some(token),
+                    ..Default::default()
+                });
+                hook.get_conflict().await?;
+                hook.next().await?;
+                Ok(JsonValue::Null)
+            })
+        });
+    let handle = engine
+        .start(
+            &workflow_id,
+            JsonValue::Null,
+            StartOptions {
+                run_id: Some(run_id.to_string()),
+                ..StartOptions::default()
+            },
+        )
+        .await
+        .expect("start hook-gated workflow");
+    let outcome = engine
+        .drive(handle.run_id())
+        .await
+        .expect("drive hook-gated workflow to its park");
+    assert!(
+        matches!(
+            outcome,
+            adam_workflow::executor::ExecutionOutcome::Parked { .. }
+        ),
+        "hook-gated run should park waiting on its hook, got {outcome:?}"
     );
 }
 
