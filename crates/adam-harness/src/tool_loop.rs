@@ -3360,6 +3360,8 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc as StdArc;
 
+    mod ported;
+
     fn object(value: serde_json::Value) -> JsonObject {
         match value {
             serde_json::Value::Object(map) => map.into_iter().collect(),
