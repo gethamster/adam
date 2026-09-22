@@ -26,6 +26,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use adam_definitions::agent::{DEFAULT_AGENT_MODEL_ID, Reasoning, parse_model_helper};
+use adam_discover::filesystem::{AgentRootEntryKind, classify_agent_root_entry};
+use adam_discover::module_grammar::ModuleGrammar;
+use adam_discover::project_source::DirectoryEntryType;
 use anyhow::anyhow;
 
 use crate::ui::{Theme, Tone, render_tagged_line};
@@ -69,6 +72,96 @@ fn is_environment_only(entries: &[String]) -> bool {
     entries
         .iter()
         .all(|entry| ENVIRONMENT_ONLY_ENTRIES.contains(&entry.as_str()))
+}
+
+/// Directory entries of `dir` with their discovery entry types (eve's `readdir(..., {
+/// withFileTypes: true })` + `getDirectoryEntryType`). Unreadable directories yield no entries,
+/// matching eve's `.catch(() => [])`.
+fn typed_directory_entries(dir: &Path) -> Vec<(String, DirectoryEntryType)> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| {
+                    let entry_type = match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => DirectoryEntryType::Directory,
+                        Ok(kind) if kind.is_file() => DirectoryEntryType::File,
+                        _ => DirectoryEntryType::Other,
+                    };
+                    (entry.file_name().to_string_lossy().into_owned(), entry_type)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// eve's `isAgentRoot` (`cli/commands/init-target.ts`): some entry of `directory` classifies as an
+/// authored agent-root entry (anything but unknown, generated/ignored, or `lib/`).
+fn is_agent_root(directory: &Path) -> bool {
+    let grammar = ModuleGrammar::rust();
+    typed_directory_entries(directory)
+        .iter()
+        .any(|(name, entry_type)| {
+            !matches!(
+                classify_agent_root_entry(&grammar, name, *entry_type),
+                AgentRootEntryKind::Unknown
+                    | AgentRootEntryKind::IgnoredDirectory
+                    | AgentRootEntryKind::LibDirectory
+            )
+        })
+}
+
+/// eve's `isExistingEveProject` (`cli/commands/init-target.ts`), 1:1 with the Rust grammar's
+/// project markers standing in for eve's: `package.json`/`vercel.json` become the grammar's
+/// project marker files (`Cargo.toml`/`adam.toml`), and the workspace form's `package.json`
+/// requirement becomes the package manifest (`Cargo.toml`). A directory is an existing adam project
+/// when it is itself a flat agent root; or has a project marker plus an `agent/` agent root; or has
+/// a `Cargo.toml` plus an `agents/<name>/` (non-dot directory) holding an `agent/` directory or
+/// being an agent root itself. `entries` are `project_path`'s own entry names.
+fn is_existing_adam_project(project_path: &Path, entries: &[String]) -> bool {
+    let grammar = ModuleGrammar::rust();
+    let has = |name: &str| entries.iter().any(|entry| entry == name);
+    if is_agent_root(project_path) {
+        return true;
+    }
+    if entries
+        .iter()
+        .any(|entry| grammar.is_project_marker_file_name(entry))
+        && has("agent")
+        && is_agent_root(&project_path.join("agent"))
+    {
+        return true;
+    }
+    if !has("agents") {
+        return false;
+    }
+    let agent_directories = typed_directory_entries(&project_path.join("agents"));
+    if !has(grammar.package_manifest_file_name) {
+        return false;
+    }
+    agent_directories.iter().any(|(name, entry_type)| {
+        if *entry_type != DirectoryEntryType::Directory || name.starts_with('.') {
+            return false;
+        }
+        let agent_root = project_path.join("agents").join(name);
+        agent_root.join("agent").is_dir() || is_agent_root(&agent_root)
+    })
+}
+
+/// eve's `target_conflict` rejection in `resolveInitTarget` for an already-initialized target: a
+/// non-empty, non-environment-only directory that [`is_existing_adam_project`].
+fn reject_existing_adam_project(project_path: &Path) -> anyhow::Result<()> {
+    let entries = directory_entries(project_path);
+    if entries.is_empty() || is_environment_only(&entries) {
+        return Ok(());
+    }
+    if is_existing_adam_project(project_path, &entries) {
+        return Err(anyhow!(
+            "An adam project already exists at \"{}\". Run `adam dev` from that directory, or use an existing-project command.",
+            project_path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// eve's `hasInteractiveTerminal` (`cli/commands/preconditions.ts`).
@@ -189,6 +282,9 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     // eve's `InitTarget.createInPlace`: true until a `create-a-subdirectory` answer (or an
     // explicit `target` argument) points the scaffold somewhere other than `options.root`.
     let mut create_in_place = options.target.is_none();
+    // eve's `resolveInitTarget` classifies the target before any prompt: an existing agent
+    // project is a `target_conflict`, never a candidate for the non-empty-directory prompt.
+    reject_existing_adam_project(&target)?;
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
@@ -218,13 +314,10 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             )
         })?),
     };
+    // The non-empty-directory prompt may have moved `target` into a subdirectory; classify
+    // whichever directory the scaffold will actually use.
+    reject_existing_adam_project(&target)?;
     let existing_project = target.join("Cargo.toml").exists();
-    if target.join("agent").exists() {
-        return Err(anyhow!(
-            "{} already contains an agent/ directory; run adam init in an empty directory or a project without an agent.",
-            target.display()
-        ));
-    }
 
     if existing_project {
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
@@ -727,6 +820,136 @@ mod tests {
         assert!(is_environment_only(&entries));
         let entries = vec![".git".to_string(), "README.md".to_string()];
         assert!(!is_environment_only(&entries));
+    }
+
+    // Ports eve's `init-target.integration.test.ts` cases that exercise `isExistingEveProject`
+    // (`stops when the target is already an eve project`, `stops when a path target is an eve
+    // agent workspace`, `adds to an existing package ...`, `lists arbitrary content ...`), plus
+    // the remaining branches of that function.
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, contents).expect("write");
+    }
+
+    fn existing(path: &Path) -> bool {
+        is_existing_adam_project(path, &directory_entries(path))
+    }
+
+    #[test]
+    fn stops_when_the_target_is_already_an_adam_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path();
+        write(&project.join("agent/instructions.md"), "You are helpful.\n");
+        write(&project.join("Cargo.toml"), "[package]\nname = \"x\"\n");
+
+        let error = reject_existing_adam_project(project).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("An adam project already exists at"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn stops_when_a_path_target_is_an_adam_agent_workspace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("workspace");
+        write(&project.join("agents/support/agent/agent.rs"), "\n");
+        write(&project.join("Cargo.toml"), "[workspace]\n");
+
+        assert!(existing(&project));
+        assert!(reject_existing_adam_project(&project).is_err());
+    }
+
+    #[test]
+    fn an_existing_package_without_an_agent_is_not_an_adam_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n");
+        write(&dir.path().join("src/main.rs"), "fn main() {}\n");
+        assert!(!existing(dir.path()));
+        assert!(reject_existing_adam_project(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn arbitrary_content_is_not_an_adam_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("README.md"), "# Existing\n");
+        write(&dir.path().join(".unknown"), "value\n");
+        assert!(!existing(dir.path()));
+    }
+
+    #[test]
+    fn a_flat_agent_root_is_an_adam_project_without_any_manifest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("agent.rs"), "\n");
+        assert!(existing(dir.path()));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("tools")).expect("mkdir");
+        assert!(existing(dir.path()));
+    }
+
+    #[test]
+    fn lib_and_generated_directories_do_not_make_an_agent_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("lib")).expect("mkdir");
+        std::fs::create_dir(dir.path().join("target")).expect("mkdir");
+        write(&dir.path().join("README.md"), "\n");
+        assert!(!existing(dir.path()));
+    }
+
+    #[test]
+    fn agent_directory_counts_only_with_a_project_marker_and_agent_root_content() {
+        // No project marker: `agent/` alone is not enough.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("agent/instructions.md"), "hi\n");
+        assert!(!existing(dir.path()));
+
+        // `adam.toml` is a project marker too (eve's `vercel.json` slot).
+        write(&dir.path().join("adam.toml"), "\n");
+        assert!(existing(dir.path()));
+
+        // An empty `agent/` under a manifest is not an agent root.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n");
+        std::fs::create_dir(dir.path().join("agent")).expect("mkdir");
+        assert!(!existing(dir.path()));
+    }
+
+    #[test]
+    fn agents_workspace_rules() {
+        // Requires the package manifest (`adam.toml` does not count here, as eve requires
+        // `package.json` specifically).
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("agents/support/instructions.md"), "hi\n");
+        write(&dir.path().join("adam.toml"), "\n");
+        assert!(!existing(dir.path()));
+        write(&dir.path().join("Cargo.toml"), "[workspace]\n");
+        // `agents/support/` is itself an agent root.
+        assert!(existing(dir.path()));
+
+        // Dot-directories and plain files under `agents/` are skipped.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("Cargo.toml"), "[workspace]\n");
+        std::fs::create_dir_all(dir.path().join("agents/.hidden/agent")).expect("mkdir");
+        write(&dir.path().join("agents/notes.md"), "\n");
+        assert!(!existing(dir.path()));
+
+        // A bare `agents/<name>/agent/` directory is enough, even when empty.
+        std::fs::create_dir_all(dir.path().join("agents/billing/agent")).expect("mkdir");
+        assert!(existing(dir.path()));
+    }
+
+    #[test]
+    fn environment_only_targets_are_never_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join(".git")).expect("mkdir");
+        assert!(reject_existing_adam_project(dir.path()).is_ok());
+        assert!(reject_existing_adam_project(&dir.path().join("missing")).is_ok());
     }
 
     // Ports the shape of eve's `runInitSteps` failure messages (`init.ts`): what failed, whether
