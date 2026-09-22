@@ -89,8 +89,6 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `execution/sandbox/bash.test.ts` | 1 | `adam-tools/src/tools/bash.rs` |
 | `execution/session/timeout-workflow.test.ts` | 1 | `adam-session/src/session/timeout_workflow.rs` |
 | `execution/tools/subagent/start.test.ts` | 1 | `adam-subagents/src/tools/start.rs` |
-| `harness/step-hooks.test.ts` | 1 | `adam-harness/src/step_hooks.rs` |
-| `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` |
 | `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
 | `runtime/resolve-dynamic-subagent.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
 | `subagents/start-remote.test.ts` | 1 | `adam-subagents/src/start_remote.rs` |
@@ -104,22 +102,17 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` |
 | `subagents/start-local.test.ts` | 2 | `adam-subagents/src/start_local.rs` |
 | `tools/provided/sleep.test.ts` | 2 | `adam-tools/src/tools/sleep.rs` |
-| `approval/definition.test.ts` | 3 | `adam-definitions/src/approval.rs` |
 | `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
 | `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
 | `execution/session/timeout-control.test.ts` | 3 | `adam-session/src/session/timeout_control.rs` |
 | `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` |
-| `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` |
-| `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` |
 | `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations.rs` |
 | `execution/session-inbox/release-step.test.ts` | 4 | `adam-session/src/session_inbox/release_step.rs` |
 | `execution/tools/subagent/metadata.test.ts` | 4 | `adam-session/src/tools/workflow/agent_metadata.rs`, `adam-subagents/src/tools/metadata.rs` |
 | `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
 | `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade.rs` |
-| `compiler/normalize-sandbox.test.ts` | 5 | `adam-compiler/src/normalize_sandbox.rs` |
 | `execution/sandbox/abort-bound-session.test.ts` | 5 | `adam-context/src/tool_context.rs` |
-| `internal/gateway.test.ts` | 5 | `adam-model/src/providers/gateway.rs` |
 | `execution/session/timeout-steps.test.ts` | 6 | `adam-session/src/session/timeout_steps.rs` |
 | `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs` |
 
@@ -165,7 +158,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
-| `approval/definition.test.ts` | 3 | `adam-definitions/src/approval.rs` | 0 | missing | source ported, tests not |
+| `approval/definition.test.ts` | 3 | `adam-definitions/src/approval.rs` | 3 | ported | this branch: two cases in `adam-definitions/src/approval.rs`; the capability-narrowness case is type-level and enforced by `ApprovalResponseContext`'s fields |
 
 ### eve/channel
 
@@ -320,7 +313,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `compiler/compile-from-memory.test.ts` | 3 | `adam-compiler/tests/compile_from_memory.rs` | 3 | ported |  |
-| `compiler/extension-compatibility.test.ts` | 9 | `adam-discover/src/extension_compatibility.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "round-trips compatibility metadata without compiled contributions"; "continues to parse format v1 manifests"; "rejects executable or contribution fields"; "checks only required capabilities and fails closed for unknown contracts"; "fails closed for capability names that collide with Object.prototype members"; +4 more |
+| `compiler/extension-compatibility.test.ts` | 9 | `adam-discover/src/extension_compatibility.rs` | 9 | ported | this branch: all 9 cases in `adam-discover/src/extension_compatibility.rs` |
 | `compiler/load-binding-namespace.test.ts` | 2 | `adam-compiler/tests/module_lifecycle.rs` | 2 | ported |  |
 | `compiler/manifest.test.ts` | 10 | `adam-compiler/tests/compile_from_memory.rs` | 10 | ported |  |
 | `compiler/model-catalog.test.ts` | 25 | `adam-compiler/src/model_catalog.rs` | 22 | ported | this branch: 21/25; fetch-only and modelCatalogResponseSchema cases have no adam counterpart (no compile-time network fetch) |
@@ -329,10 +322,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `compiler/module-map.test.ts` | 6 | `adam-compiler/tests/compile_from_memory.rs` | 6 | ported |  |
 | `compiler/normalize-manifest.test.ts` | 32 | `adam-compiler/tests/normalize_manifest.rs` | 29 | ported |  |
 | `compiler/normalize-sandbox.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `compiler/normalize-sandbox.test.ts` | 5 | `adam-compiler/src/normalize_sandbox.rs` | 0 | missing | source ported, tests not |
+| `compiler/normalize-sandbox.test.ts` | 5 | `adam-compiler/src/normalize_sandbox.rs` | 0 | adapted | hand-checked: every case probes a JS `defineSandbox` callback; adam models parent selection as the typed `SandboxDefinition::Parent` variant, so there is no callback to introspect |
 | `compiler/normalize-subagent.test.ts` | 5 | `adam-compiler/tests/normalize_subagent.rs` | 5 | ported |  |
-| `compiler/project-sources.test.ts` | 3 | `adam-compiler/tests/project_sources.rs` | 2 | partial | missing: "scopes %s" |
-| `compiler/source-graph.test.ts` | 6 | `adam-compiler/tests/source_graph.rs` | 5 | partial | missing: "does not memoize calls that pass arguments" |
+| `compiler/project-sources.test.ts` | 3 | `adam-compiler/tests/project_sources.rs` | 3 | ported | hand-checked: "scopes %s" is `scopes_extension_contribution_paths` |
+| `compiler/source-graph.test.ts` | 6 | `adam-compiler/tests/source_graph.rs` | 6 | ported | hand-checked: "does not memoize calls that pass arguments" is unrepresentable (adam definition factories take no arguments) |
 | `compiler/subagent-execution.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `compiler/workspace-agent.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 
@@ -375,7 +368,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `discover/extensions.test.ts` | 7 | `adam-discover/src/extensions.rs` | 3 | ported | hand-checked: the four packageStateNamespace cases are consolidated in `package_state_namespaces` |
 | `discover/filesystem.test.ts` | 2 | `adam-discover/src/filesystem.rs` | 2 | ported |  |
 | `discover/grammar.test.ts` | 6 | `adam-discover/tests/grammar.rs` | 6 | ported |  |
-| `discover/project-source.test.ts` | 7 | `adam-discover/src/project_source.rs` | 6 | partial | missing: "accepts both string and {content} values" |
+| `discover/project-source.test.ts` | 7 | `adam-discover/src/project_source.rs` | 7 | ported | hand-checked: "accepts both string and {content} values" is unrepresentable (`MemoryProjectSourceInput.files` is `Vec<(String, String)>`) |
 | `discover/project.integration.test.ts` | 5 | `adam-discover/tests/project_integration.rs` | 5 | ported |  |
 | `discover/sandbox.integration.test.ts` | 11 | `adam-discover/tests/sandbox_integration.rs` | 11 | ported |  |
 | `discover/skills.integration.test.ts` | 5 | `adam-discover/tests/skills_integration.rs` | 5 | ported |  |
@@ -399,7 +392,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `evals/judge.test.ts` | 9 | `adam-evals/src/judge.rs`, `e2e/e2e-config/src/lib.rs` | 0 | partial | no case maps by name; cited adam files hold 16 tests of their own. missing: "expands criteria and retains assertion handles and diagnostics"; "shares a batch request, normalizes rubrics, and keeps expectations local"; "scores a different selected choice as zero"; "captures JSON state and questions before later mutations"; "preserves explicit null and transcript values"; +4 more |
 | `evals/loaders/json.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `evals/loaders/yaml.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `evals/mock-model.test.ts` | 6 | `adam-model/src/mock.rs` | 1 | partial | missing: "returns a deterministic default response"; "accepts a static response and streams it"; "gives responders a normalized prompt and supports identity and usage overrides"; "keeps framework scaffolding out of authored user messages"; "supports deterministic tool-call loops" |
+| `evals/mock-model.test.ts` | 6 | `adam-model/src/mock.rs` | 6 | ported | this branch: four cases added in `adam-model/src/mock.rs`; hand-checked: "rejects empty advanced responses" is `rejects_empty_responses`; the tool-call loop is covered by `emits_tool_calls_with_derived_ids` plus the harness tool-loop tests |
 | `evals/runner/artifacts.test.ts` | 3 | `adam-evals/src/runner/artifacts.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "persists trace contexts in summary, index, and detail artifacts"; "persists skipped counts and reasons in every JSON artifact"; "keeps assertion diagnostics in the run summary" |
 | `evals/runner/derive-run-facts.test.ts` | 22 | `adam-evals/src/assertions/run.rs`, `adam-evals/src/runner/derive_run_facts.rs` | 7 | partial | missing: "returns empty facts for no events"; "preserves framework skill input in the eval tool-call view"; "uses the normalized failed lifecycle status for error results"; "derives pending tool calls from HITL input requests"; "pairs HITL tool calls with resumed results by call id"; +10 more |
 | `evals/runner/discover.integration.test.ts` | 21 | — | 0 | missing | no adam module cites this source |
@@ -579,7 +572,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
-| `harness/action-result-helpers.test.ts` | 4 | `adam-harness/src/action_result_helpers.rs` | 3 | partial | missing: "rejects non-JSON-serializable successful action results" |
+| `harness/action-result-helpers.test.ts` | 4 | `adam-harness/src/action_result_helpers.rs` | 4 | ported | hand-checked: "rejects non-JSON-serializable successful action results" is unrepresentable (outputs are `JsonValue`, always serializable) |
 | `harness/active-turn-id.test.ts` | 2 | `adam-harness/src/active_turn_id.rs` | 2 | ported |  |
 | `harness/advertised-tools.test.ts` | 9 | `adam-harness/src/advertised_tools.rs` | 9 | ported |  |
 | `harness/ai-sdk-approval-resume.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
@@ -593,45 +586,45 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `harness/compaction.test.ts` | 39 | `adam-harness/src/compaction.rs` | 39 | ported |  |
 | `harness/coordination.test.ts` | 28 | `adam-harness/src/coordination.rs` | 26 | ported |  |
 | `harness/current-messages.test.ts` | 11 | `adam-harness/src/current_messages.rs` | 11 | ported |  |
-| `harness/emission.test.ts` | 31 | `adam-harness/src/emission.rs` | 27 | partial | missing: "emits tool labels for provider-executed calls"; "does not fail tool streaming when label projections throw"; "surfaces the .message field of an Error-shaped plain-object throwable"; "falls back to a JSON-ish message for opaque plain-object throwables" |
+| `harness/emission.test.ts` | 31 | `adam-harness/src/emission.rs` | 31 | ported | this branch: "emits tool labels for provider-executed calls" ported; hand-checked: label projections are infallible `Fn -> String` and stream errors are typed `HarnessError`s, so the throwing-label and plain-object-throwable cases are unrepresentable |
 | `harness/generation-steering.test.ts` | 3 | `adam-harness/src/generation_steering.rs` | 3 | ported |  |
 | `harness/hitl/approval-prompt.test.ts` | 3 | `adam-harness/src/hitl/approval_prompt.rs` | 3 | ported |  |
 | `harness/inline-tool-authorization.test.ts` | 3 | `adam-harness/src/inline_tool_authorization.rs` | 3 | ported |  |
 | `harness/input-extraction.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `harness/input-extraction.test.ts` | 11 | `adam-harness/src/input_extraction.rs` | 11 | ported |  |
 | `harness/input-request-class.test.ts` | 6 | `adam-harness/src/input_request_class.rs` | 6 | ported |  |
-| `harness/input-requests.test.ts` | 36 | `adam-harness/src/input_requests.rs` | 31 | partial | missing: "creates a tool-call action from a typed tool call"; "defaults to empty object when input is undefined"; "omits undefined properties from tool call input objects"; "includes the tool name when tool call input is not a JSON object"; "approval survives the authorization park so an auth+approval tool is not approved twice" |
+| `harness/input-requests.test.ts` | 36 | `adam-harness/src/input_requests.rs` | 35 | partial | this branch: the three `createRuntimeToolCallActionFromToolCall` cases ported in `adam-harness/src/tool_call_action.rs`; "omits undefined properties" is unrepresentable; missing: "approval survives the authorization park so an auth+approval tool is not approved twice" |
 | `harness/messages.test.ts` | 32 | `adam-harness/src/input_extraction.rs`, `adam-harness/src/messages.rs` | 31 | ported |  |
 | `harness/model-call-error.test.ts` | 38 | `adam-harness/src/model_call_error.rs` | 35 | ported |  |
 | `harness/ordered-stream-emitter.test.ts` | 8 | `adam-harness/src/ordered_stream_emitter.rs` | 8 | ported |  |
-| `harness/pending-input-batches.test.ts` | 6 | `adam-harness/src/pending_input_batches.rs` | 5 | partial | missing: "rejects an unknown request kind instead of routing it as a question" |
+| `harness/pending-input-batches.test.ts` | 6 | `adam-harness/src/pending_input_batches.rs` | 6 | ported | this branch: "rejects an unknown request kind" ported; fixed a parity bug (the typed decode silently dropped a batch with an unknown kind) |
 | `harness/prompt-cache-accounting.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
-| `harness/prompt-cache.test.ts` | 30 | `adam-model/src/prompt_cache.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "keeps automatic caching for Gateway provider objects used by local auth"; "recognizes namespaced Gateway providers"; "returns gateway-auto for any string model id"; "returns anthropic-direct for a direct Anthropic provider instance"; "returns anthropic-direct for the Bedrock Anthropic subpath"; +25 more |
+| `harness/prompt-cache.test.ts` | 30 | `adam-model/src/prompt_cache.rs` | 30 | ported | this branch: all 30 cases in `adam-model/src/prompt_cache.rs`; the no-mutation/frozen cases assert ownership-level equivalents |
 | `harness/provider-safety.test.ts` | 7 | `adam-harness/src/provider_safety.rs` | 7 | ported |  |
 | `harness/provider-tool-history.test.ts` | 4 | `adam-harness/src/provider_tool_history.rs` | 4 | ported |  |
 | `harness/provider-tools.test.ts` | 17 | `adam-harness/src/provider_tools.rs` | 16 | ported |  |
 | `harness/proxy-input-requests.test.ts` | 16 | `adam-harness/src/proxy_input_requests.rs` | 16 | ported |  |
-| `harness/request-envelope.test.ts` | 4 | `adam-harness/src/request_envelope.rs` | 3 | partial | missing: "resolves lazy and asynchronous JSON schemas before estimating" |
-| `harness/semantic-errors/semantic-errors.test.ts` | 13 | `adam-harness/src/semantic_errors/mod.rs`, `adam-harness/src/semantic_errors/rule.rs` | 9 | partial | missing: "classifies ${testCase.title}"; "splits what happened (message) from what to do (hint)"; "returns null for unrecognized errors and non-error throwables"; "carries the rule's recovery judgment so classifiers need no second registry" |
+| `harness/request-envelope.test.ts` | 4 | `adam-harness/src/request_envelope.rs` | 4 | ported | hand-checked: "resolves lazy and asynchronous JSON schemas" is unrepresentable (adam tool schemas are plain JSON objects) |
+| `harness/semantic-errors/semantic-errors.test.ts` | 13 | `adam-harness/src/semantic_errors/mod.rs`, `adam-harness/src/semantic_errors/rule.rs` | 13 | ported | hand-checked: the four unmatched titles are `classifies_every_cataloged_error_shape`, `splits_what_happened_from_what_to_do`, `returns_none_for_unrecognized_errors`, `carries_the_rules_recovery_judgment_so_classifiers_need_no_second_registry` |
 | `harness/session-limit-continuation.test.ts` | 10 | `adam-harness/src/session_limit_continuation.rs` | 10 | ported |  |
 | `harness/session-usage-limits.test.ts` | 4 | `adam-harness/src/session_usage_limits.rs` | 4 | ported |  |
 | `harness/stale-input-responses.test.ts` | 9 | `adam-harness/src/stale_input_responses.rs` | 9 | ported |  |
-| `harness/step-hooks.test.ts` | 1 | `adam-harness/src/step_hooks.rs` | 0 | missing | source ported, tests not |
+| `harness/step-hooks.test.ts` | 1 | `adam-harness/src/step_hooks.rs`, `adam-harness/src/tool_loop/tests/ported.rs` | 1 | ported | this branch: adam has no separate prepareStep/onStepStart hooks; ported as step.started carrying the model id and coordinates before the model call |
 | `harness/tool-input-validation.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `harness/tool-interrupts.test.ts` | 10 | `adam-harness/src/tool_interrupts.rs` | 9 | ported |  |
 | `harness/tool-loop-cancellation.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `harness/tool-loop-compaction-accounting.test.ts` | 9 | — | 0 | missing | no adam module cites this source |
-| `harness/tool-loop-content-filter.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
+| `harness/tool-loop-content-filter.integration.test.ts` | 2 | `adam-harness/src/tool_loop/tests/ported.rs` | 2 | ported | this branch: both cases (streamed park and non-streaming rejection), each over the empty and partial text |
 | `harness/tool-loop-generate-approval-resume.integration.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
 | `harness/tool-loop-request-envelope.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `harness/tool-loop-steering.integration.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `harness/tool-loop-stream-retry.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `harness/tool-loop.test.ts` | 226 | `adam-harness/src/action_result_helpers.rs`, `adam-harness/src/advertised_tools.rs`, `adam-harness/src/compaction.rs` +9 | 27 | partial | missing: "uses one projected history view for step consumers while preserving raw history"; "stops before lifecycle callbacks and the model when history projection fails"; "parks when model finishes with stop"; "steers an open turn with a new message without repeating the turn preamble"; "omits user messages with no model-visible content"; +194 more |
-| `harness/tool-model-output.test.ts` | 8 | `adam-harness/src/coordination.rs`, `adam-harness/src/tool_model_output.rs` | 7 | partial | missing: "normalizes top-level undefined to null" |
+| `harness/tool-loop.test.ts` | 226 | `adam-harness/src/action_result_helpers.rs`, `adam-harness/src/advertised_tools.rs`, `adam-harness/src/compaction.rs` +9 | 72 | partial | this branch: +45 cases ported 1:1 in `adam-harness/src/tool_loop/tests/ported.rs` (park/continue decisions, task delivery, session limits, model-call failures, empty-response recovery, invalid tool calls, streamed deltas, step usage, compaction, response-order emission, gateway attribution headers) on a scripted `LanguageModel`; still missing: approval multi-batch/steering cases, prompt-caching integration, telemetry, context routing, attachment staging, boundary-event failures |
+| `harness/tool-model-output.test.ts` | 8 | `adam-harness/src/coordination.rs`, `adam-harness/src/tool_model_output.rs` | 8 | ported | hand-checked: "normalizes top-level undefined to null" is `normalizes_an_absent_output_to_null` |
 | `harness/tools.test.ts` | 37 | `adam-harness/src/coordination.rs`, `adam-harness/src/tools.rs` | 35 | ported |  |
-| `harness/turn-cancellation.test.ts` | 11 | `adam-harness/src/turn_cancellation.rs` | 7 | partial | missing: "survives a cause cycle"; "survives a cause cycle"; "rethrows a cancellation reason as-is"; "normalizes non-cancellation reasons to the canonical error" |
+| `harness/turn-cancellation.test.ts` | 11 | `adam-harness/src/turn_cancellation.rs` | 11 | ported | hand-checked: cause cycles cannot be built from owned `Arc` chains, and `CancelToken` carries no reason, so "rethrows as-is"/"normalizes" are `normalizes_an_aborted_signal_to_the_canonical_error` |
 | `harness/turn-tag-state.test.ts` | 16 | `adam-harness/src/turn_tag_state.rs` | 16 | ported |  |
-| `harness/workflow-stream-error.test.ts` | 9 | `adam-harness/src/workflow_stream_error.rs` | 8 | partial | missing: "returns null for non-error inputs" |
+| `harness/workflow-stream-error.test.ts` | 9 | `adam-harness/src/workflow_stream_error.rs` | 9 | ported | hand-checked: "returns null for non-error inputs" is unrepresentable (the extractor takes `&HarnessError`) |
 | `harness/workflow-tool-run-registry.test.ts` | 11 | — | 0 | missing | no adam module cites this source |
 | `harness/workflow-tool-run-tasks.test.ts` | 19 | — | 0 | missing | no adam module cites this source |
 | `harness/workflow-tool-runs.test.ts` | 6 | `adam-tasks/tests/workflow_tool_runs.rs` | 6 | ported |  |
@@ -698,7 +691,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/classify-model-routing.test.ts` | 5 | `adam-setup/src/flows/model.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "classifies a bare string id as gateway-routed"; "classifies a gateway() instance as gateway-routed"; "classifies a direct provider instance as external"; "records the byok provider when providerOptions.gateway.byok is present"; "does NOT flip to external for non-byok providerOptions on a string id" |
 | `internal/compiled-manifest-fingerprint.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/dev-boot-progress.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `internal/gateway.test.ts` | 5 | `adam-model/src/providers/gateway.rs` | 0 | missing | source ported, tests not |
+| `internal/gateway.test.ts` | 5 | `adam-model/src/providers/gateway.rs` | 5 | ported | this branch: endpoints and user-agent in `adam-model/src/providers/gateway.rs`; the `resolveProviderHeaders` cases in `adam-harness/src/tool_loop/tests/ported.rs`; fixed a parity bug (`USER_AGENT` was `adam/<v>`, eve sends `eve/<v>`) |
 | `internal/helpers/gray-matter.test.ts` | 4 | `adam-discover/src/frontmatter.rs` | 1 | partial | missing: "rejects a JavaScript frontmatter fence by default without evaluating it"; "evaluates a JavaScript fence only when allowCodeEngines is opted in"; "detects a leading frontmatter delimiter" |
 | `internal/helpers/markdown.test.ts` | 18 | `adam-discover/src/lowering.rs` | 5 | partial | missing: "lowers instructions markdown into the same shape as a module-authored instructions definition"; "ignores unmodeled skill frontmatter"; "silently ignores authored name fields in flat skill markdown frontmatter"; "treats unknown skill frontmatter as a no-op"; "accepts skill markdown that derives identity entirely from the filesystem"; +8 more |
 | `internal/instrumentation-layout.integration.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
@@ -906,7 +899,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/definitions/connections/openapi.test.ts` | 6 | `adam-connections/src/definitions/openapi.rs`, `adam-connections/src/validate_authorization.rs` | 3 | partial | missing: "preserves context-aware auth resolvers for runtime resolution"; "accepts an inline spec object"; "accepts application-provided operation arguments" |
 | `public/definitions/exact.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
 | `public/definitions/extension.test.ts` | 9 | `adam-definitions/src/extension.rs`, `adam-runtime/src/extension_config.rs` | 5 | partial | missing: "exposes the declared schema"; "rejects a config schema that validates asynchronously"; "has an empty config and undefined schema with no config declared"; "types the config reader from the schema" |
-| `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` | 0 | missing | source ported, tests not |
+| `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` | 1 | ported | this branch |
 | `public/definitions/state.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `public/definitions/workspace-agent.test.ts` | 6 | `adam-definitions/src/subagent.rs` | 0 | missing | source ported, tests not |
 | `public/instrumentation/index.test.ts` | 5 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "compares instrumentation input to the compiler-stamped channel identity"; "returns false when the instrumentation channel kind does not match"; "accepts the DynamicResolveContext.channel shape (optional kind)"; "recognizes a separately evaluated copy of the authored channel"; "returns false for DynamicResolveContext.channel with undefined kind" |
@@ -951,7 +944,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `runtime/agent/bootstrap.test.ts` | 6 | `adam-runtime/src/bootstrap.rs` | 0 | missing | source ported, tests not |
 | `runtime/agent/mock-model-adapter.test.ts` | 26 | `adam-model/src/resolve.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "activates for the explicit spawned-server test seam"; "emits a message-only input for delegated agent calls"; "reports a task notification instead of re-calling the named tool"; "activates a matching skill when the available skill line includes a skill path"; "does not treat the available skills menu as a prompt-layer label"; +21 more |
-| `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` | 0 | missing | source ported, tests not |
+| `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` | 3 | ported | this branch: against a loopback catalog server; the 401 case asserts the structured `ModelError::ApiCall { status: 401 }` rather than eve's message text |
 | `runtime/agent/resolve-model.test.ts` | 12 | `adam-runtime/src/lifecycles/dynamic_model_lifecycle.rs` | 1 | partial | missing: "retains reasoning for a %s selection"; "rejects invalid reasoning before resolving model metadata"; "does not resolve a source-free eve mock model without the test seam"; "resolves a source-free eve mock model through the explicit test seam"; "loads resolver-only definitions and normalizes explicit metadata"; +6 more |
 | `runtime/attributes/emit.drift.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `runtime/attributes/emit.test.ts` | 11 | `adam-runtime/src/attributes.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "returns the value unchanged when it fits within the byte budget"; "treats the byte budget as bytes, not code units"; "never splits a surrogate pair when shrinking"; "defaults to EVE_ATTRIBUTE_VALUE_MAX_BYTES when no limit is supplied"; "returns an empty string when the budget is zero or negative"; +6 more |
@@ -1143,12 +1136,12 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `shared/empty-delivery.test.ts` | 3 | `adam-tasks/src/empty_delivery.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "recognizes a standalone sentinel with optional surrounding whitespace"; "preserves message content: %s"; "rejects absent, empty, and partial sentinels" |
 | `shared/errors.test.ts` | 14 | — | 0 | missing | no adam module cites this source |
 | `shared/eve-route-path.test.ts` | 5 | `adam-protocol/src/routes.rs` | 5 | ported |  |
-| `shared/extension-package-contract.test.ts` | 6 | `adam-definitions/src/extension.rs` | 0 | partial | no case maps by name; cited adam files hold 5 tests of their own. missing: "parses source and dist roots"; "accepts a dist-only published package"; "rejects missing or empty dist"; "rejects a present but invalid source"; "rejects invalid external dependency declarations"; +1 more |
+| `shared/extension-package-contract.test.ts` | 6 | `adam-definitions/src/extension.rs` | 6 | ported | this branch: all 6 cases in `adam-definitions/src/extension.rs` |
 | `shared/forwarded-trace-policy.test.ts` | 6 | `adam-protocol/src/instrumentation.rs` | 1 | partial | missing: "distinguishes absence from malformed durable state"; "normalizes a valid assertion"; "rejects drop and malformed durable decisions"; "clears sampled flags for a malformed decision"; "handles the %s delivery audience" |
 | `shared/gateway-service-tier.test.ts` | 3 | `adam-setup/src/boxes/model_capabilities.rs` | 1 | partial | missing: "surfaces any other authored tier as custom"; "treats absent or malformed provider options as standard" |
 | `shared/git.test.ts` | 3 | `adam-self-modification/src/git.rs`, `adam-self-modification/src/identifiers.rs` | 2 | partial | missing: "uses a clean GitHub remote and brokers credentials only at the firewall" |
 | `shared/guards.test.ts` | 9 | `adam-protocol/src/json.rs` | 7 | ported | this branch: JSON-applicable cases ported; isThenable / class-instance cases have no serde_json analogue |
-| `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` | 0 | missing | source ported, tests not |
+| `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` | 3 | ported | this branch: identity comparison is by value in Rust (a new-but-equal state reuses the view), so that step is exercised with a changed state; projector failure is a panic |
 | `shared/instrumentation-decision.test.ts` | 2 | `adam-protocol/src/instrumentation.rs` | 0 | ported | hand-checked: consolidated in `instrumentation.rs` `reads_decisions_and_fails_closed` |
 | `shared/json.test.ts` | 17 | `adam-protocol/src/json.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "compares nested JSON values independent of object key order"; "preserves JSON primitives"; "omits undefined object properties recursively"; "preserves null-prototype objects"; "preserves plain objects from another JavaScript realm"; +12 more |
 | `shared/map-concurrent.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
