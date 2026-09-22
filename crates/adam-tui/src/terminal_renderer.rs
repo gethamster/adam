@@ -895,13 +895,26 @@ impl TerminalRenderer {
     /// this queue is this poll-based renderer's equivalent. The queue is only drained once a
     /// question is actually parked (never replayed into an empty gap), so a command that parks no
     /// question at all still just awaits fresh keys, with no busy-loop.
+    ///
+    /// A provider key check (eve's `validating` phase) runs concurrently with the key stream:
+    /// while its future is in flight each iteration waits on whichever of the next key or the
+    /// check finishes first, so the panel keeps repainting and Esc still reaches the picker. The
+    /// future is dropped — eve's `AbortController.abort()` — as soon as the tracked question is
+    /// no longer `validating`, so a cleared or torn-down field never sees a stale outcome.
     async fn run_setup_pump(&self) {
         let mut current: Option<crate::setup_flow_pump::PendingSetup> = None;
+        let mut validation: Option<crate::provider_picker::ProviderKeyValidationFuture> = None;
         let mut buffered_keys: std::collections::VecDeque<crate::stream_format::TerminalKey> =
             std::collections::VecDeque::new();
         loop {
             if current.is_none() {
                 current = crate::setup_flow_pump::PendingSetup::from_prompter(&self.prompter);
+            }
+            if !current
+                .as_ref()
+                .is_some_and(crate::setup_flow_pump::PendingSetup::is_validating)
+            {
+                validation = None;
             }
             let theme = self.theme();
             let width = self.state.lock().width();
@@ -913,6 +926,35 @@ impl TerminalRenderer {
                 && let Some(key) = buffered_keys.pop_front()
             {
                 key
+            } else if let Some(check) = validation.as_mut() {
+                let next_key = self.next_key();
+                futures::pin_mut!(next_key);
+                match futures::future::select(check, next_key).await {
+                    futures::future::Either::Left((outcome, _)) => {
+                        validation = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_validation(outcome),
+                                &mut validation,
+                            )
+                        });
+                        continue;
+                    }
+                    futures::future::Either::Right((Some(key), _)) => key,
+                    futures::future::Either::Right((None, check)) => {
+                        // The key source is exhausted but the check is still running: let it
+                        // finish (it may settle the question) before parking below.
+                        let outcome = check.await;
+                        validation = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_validation(outcome),
+                                &mut validation,
+                            )
+                        });
+                        continue;
+                    }
+                }
             } else {
                 let Some(key) = self.next_key().await else {
                     // The key source gave up (a scripted run drained its script, or the renderer
@@ -928,7 +970,7 @@ impl TerminalRenderer {
                 key
             };
             current = match current.take() {
-                Some(pending) => self.apply_setup_key(pending, &key),
+                Some(pending) => self.apply_setup_outcome(pending.apply_key(&key), &mut validation),
                 None => {
                     if let Some(interruptible) = self.prompter.pending_interrupt()
                         && matches!(
@@ -956,16 +998,24 @@ impl TerminalRenderer {
         }
     }
 
-    /// Applies one key to a live setup question, answering `self.prompter` and returning the
-    /// next tracked state (`None` once the question resolved).
-    fn apply_setup_key(
+    /// Acts on one transition of a live setup question — answering `self.prompter`, or arming
+    /// `validation` with a freshly started key check — and returns the next tracked state
+    /// (`None` once the question resolved).
+    fn apply_setup_outcome(
         &self,
-        pending: crate::setup_flow_pump::PendingSetup,
-        key: &crate::stream_format::TerminalKey,
+        outcome: crate::setup_flow_pump::PumpKeyOutcome,
+        validation: &mut Option<crate::provider_picker::ProviderKeyValidationFuture>,
     ) -> Option<crate::setup_flow_pump::PendingSetup> {
         use crate::setup_flow_pump::PumpKeyOutcome;
-        match pending.apply_key(key) {
+        match outcome {
             PumpKeyOutcome::Update(pending) | PumpKeyOutcome::Ignored(pending) => Some(pending),
+            PumpKeyOutcome::Validate {
+                pending,
+                validation: check,
+            } => {
+                *validation = Some(check);
+                Some(pending)
+            }
             PumpKeyOutcome::AnswerSelect(result) => {
                 self.prompter.answer_select(result);
                 None
