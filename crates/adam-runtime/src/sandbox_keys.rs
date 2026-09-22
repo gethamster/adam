@@ -9,6 +9,7 @@ use crate::artifacts_source::RuntimeCompiledArtifactsSource;
 use crate::loaders::load_compile_metadata;
 use crate::runtime_session::RuntimeSession;
 use crate::types::ResolvedSandboxDefinition;
+use crate::vercel_project::resolve_vercel_project_id_from;
 
 /// Template keys include this version for sandbox runtime contract changes not captured by
 /// source or resource hashes. Version 7 writes static skill seed files to `$HOME/.agents/skills`.
@@ -132,7 +133,28 @@ fn derive_key_parts(
     template_plan: &RuntimeSandboxTemplatePlan,
 ) -> KeyParts {
     let metadata = load_compile_metadata(session, source).ok().flatten();
-    let scope = resolve_runtime_sandbox_scope(backend_name, source);
+    derive_key_parts_with(
+        metadata,
+        &|name| std::env::var(name).ok(),
+        backend_name,
+        source,
+        node_id,
+        source_id,
+        template_plan,
+    )
+}
+
+/// [`derive_key_parts`] over already-loaded compile metadata and an injected environment.
+fn derive_key_parts_with(
+    metadata: Option<std::sync::Arc<CompileMetadata>>,
+    env: &dyn Fn(&str) -> Option<String>,
+    backend_name: &str,
+    source: &RuntimeCompiledArtifactsSource,
+    node_id: &str,
+    source_id: &str,
+    template_plan: &RuntimeSandboxTemplatePlan,
+) -> KeyParts {
+    let scope = resolve_runtime_sandbox_scope(backend_name, source, env);
     let version_hash = match template_plan {
         RuntimeSandboxTemplatePlan::None => None,
         RuntimeSandboxTemplatePlan::Bootstrap {
@@ -198,18 +220,21 @@ fn build_session_key(
     ))
 }
 
-/// The partition scope shared by template and session keys: the realpath of the app root, then
+/// The partition scope shared by template and session keys.
+///
+/// On Vercel the scope is the project id (env var or OIDC token claim), never a
+/// deployment-scoped identifier: a key that varies per deployment would orphan sandbox state on
+/// every redeploy. Everywhere else the scope falls back to the realpath of the app root, then
 /// the compiled-artifacts cache key.
 fn resolve_runtime_sandbox_scope(
     backend_name: &str,
     source: &RuntimeCompiledArtifactsSource,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     if backend_name == "vercel"
-        && let Some(project_id) = std::env::var("VERCEL_PROJECT_ID")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        && let Some(project_id) = resolve_vercel_project_id_from(env)
     {
-        return stable_hash(&format!("vercel-project:{}", project_id.trim()))[..16].to_string();
+        return stable_hash(&format!("vercel-project:{project_id}"))[..16].to_string();
     }
     if let Some(app_root) = source.sandbox_app_root() {
         let real = std::fs::canonicalize(app_root)
@@ -421,5 +446,272 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("bootstrap()"));
+    }
+
+    // ---- eve `runtime/sandbox/keys.test.ts` ----
+
+    const CONTENT_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn metadata_fixture(generator_version: &str) -> CompileMetadata {
+        use adam_compiler::artifacts::{
+            COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION, CompileArtifactDigest,
+            CompileMetadataCompile, CompileMetadataDiscovery, CompileMetadataGenerator,
+            CompileStatus,
+        };
+        let digest = |path: &str, c: char| CompileArtifactDigest {
+            path: path.to_string(),
+            sha256: c.to_string().repeat(64),
+        };
+        CompileMetadata {
+            compile: CompileMetadataCompile {
+                manifest: digest(".eve/compile/agent-manifest.json", 'a'),
+                module_map: digest(".eve/compile/module-map.mjs", 'b'),
+            },
+            discovery: CompileMetadataDiscovery {
+                diagnostics: digest(".eve/discovery/diagnostics.json", 'c'),
+                manifest: digest(".eve/discovery/agent-discovery-manifest.json", 'd'),
+                source_graph_hash: "e".repeat(64),
+                summary: adam_discover::diagnostics::DiscoverDiagnosticsSummary {
+                    errors: 0,
+                    warnings: 0,
+                },
+            },
+            generator: CompileMetadataGenerator {
+                name: "eve".to_string(),
+                version: generator_version.to_string(),
+            },
+            kind: COMPILE_METADATA_KIND.to_string(),
+            status: CompileStatus::Ready,
+            version: COMPILE_METADATA_VERSION,
+        }
+    }
+
+    fn with_source_graph_hash(mut metadata: CompileMetadata, hash: &str) -> CompileMetadata {
+        metadata.discovery.source_graph_hash = hash.to_string();
+        metadata
+    }
+
+    /// Derives keys from the bundled source under exactly the given metadata and env (eve
+    /// stubs unlisted project and deployment variables empty; here they are simply absent).
+    fn derive_keys(
+        metadata: Option<CompileMetadata>,
+        env: &[(&str, &str)],
+        backend_name: &str,
+        source_id: &str,
+        template_plan: &RuntimeSandboxTemplatePlan,
+    ) -> RuntimeSandboxKeys {
+        let lookup = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        let parts = derive_key_parts_with(
+            metadata.map(std::sync::Arc::new),
+            &lookup,
+            backend_name,
+            &RuntimeCompiledArtifactsSource::Bundled,
+            "__root__",
+            source_id,
+            template_plan,
+        );
+        RuntimeSandboxKeys {
+            session_key: build_session_key(backend_name, "__root__", "session_1", &parts),
+            template_key: build_template_key(backend_name, &parts),
+        }
+    }
+
+    fn workspace_plan(content_hash: &str) -> RuntimeSandboxTemplatePlan {
+        RuntimeSandboxTemplatePlan::WorkspaceContent {
+            content_hash: Some(content_hash.to_string()),
+        }
+    }
+
+    fn derive_session_key(metadata: Option<CompileMetadata>, content_hash: &str) -> String {
+        derive_keys(
+            metadata,
+            &[],
+            "local",
+            "eve:default-sandbox",
+            &workspace_plan(content_hash),
+        )
+        .session_key
+    }
+
+    fn derive_vercel_session_key(env: &[(&str, &str)]) -> String {
+        derive_keys(
+            Some(metadata_fixture("1.0.0")),
+            env,
+            "vercel",
+            "eve:default-sandbox",
+            &workspace_plan(CONTENT_HASH),
+        )
+        .session_key
+    }
+
+    fn bootstrap_plan(
+        source_hash: &str,
+        revalidation_key: Option<&str>,
+        content_hash: Option<&str>,
+    ) -> RuntimeSandboxTemplatePlan {
+        RuntimeSandboxTemplatePlan::Bootstrap {
+            content_hash: content_hash.map(str::to_string),
+            revalidation_key: revalidation_key.map(str::to_string),
+            source_hash: source_hash.to_string(),
+        }
+    }
+
+    fn derive_bootstrap_keys(
+        metadata: Option<CompileMetadata>,
+        plan: &RuntimeSandboxTemplatePlan,
+    ) -> RuntimeSandboxKeys {
+        derive_keys(
+            metadata,
+            &[("VERCEL_PROJECT_ID", "prj_123")],
+            "vercel",
+            "sandbox.ts",
+            plan,
+        )
+    }
+
+    fn derive_template_key(metadata: Option<CompileMetadata>) -> Option<String> {
+        derive_keys(
+            metadata,
+            &[],
+            "local",
+            "eve:default-sandbox",
+            &workspace_plan(CONTENT_HASH),
+        )
+        .template_key
+    }
+
+    fn expected_template_key(scope_source: &str, version: &str) -> String {
+        let scope = &stable_hash(scope_source)[..16];
+        let version_hash = stable_hash(&format!(
+            "workspace-content:{CONTENT_HASH}:__root__:eve:default-sandbox"
+        ));
+        let template_hash = &stable_hash(&format!(
+            "{version}:{RUNTIME_SANDBOX_CONTRACT_VERSION}:{version_hash}"
+        ))[..20];
+        format!("eve-sbx-tpl-local-{scope}-{template_hash}")
+    }
+
+    fn fake_oidc_token(project_id: &str) -> String {
+        crate::vercel_project::create_fake_vercel_oidc_token(
+            serde_json::json!({ "project_id": project_id }),
+        )
+    }
+
+    #[test]
+    fn pins_the_vercel_session_key_across_deployments_when_only_the_oidc_token_names_the_project() {
+        let token = fake_oidc_token("prj_123");
+        let first = derive_vercel_session_key(&[
+            ("VERCEL_DEPLOYMENT_ID", "dpl_first"),
+            ("VERCEL_OIDC_TOKEN", &token),
+        ]);
+        let second = derive_vercel_session_key(&[
+            ("VERCEL_DEPLOYMENT_ID", "dpl_second"),
+            ("VERCEL_OIDC_TOKEN", &token),
+        ]);
+        assert_eq!(first, second);
+        // The OIDC claim scopes the key: it differs from the unscoped (bundled) fallback.
+        assert_ne!(first, derive_vercel_session_key(&[]));
+    }
+
+    #[test]
+    fn derives_the_same_session_key_from_the_project_id_env_var_and_the_oidc_token_claim() {
+        let from_env = derive_vercel_session_key(&[("VERCEL_PROJECT_ID", "prj_123")]);
+        let token = fake_oidc_token("prj_123");
+        let from_token = derive_vercel_session_key(&[("VERCEL_OIDC_TOKEN", &token)]);
+        assert_eq!(from_env, from_token);
+    }
+
+    #[test]
+    fn never_scopes_the_session_key_by_deployment_id_even_without_a_resolvable_project_id() {
+        let first = derive_vercel_session_key(&[("VERCEL_DEPLOYMENT_ID", "dpl_first")]);
+        let second = derive_vercel_session_key(&[("VERCEL_DEPLOYMENT_ID", "dpl_second")]);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn keeps_the_session_key_stable_across_unrelated_source_and_eve_version_changes() {
+        let first = derive_session_key(Some(metadata_fixture("1.0.0")), CONTENT_HASH);
+        let changed = with_source_graph_hash(metadata_fixture("2.0.0"), &"f".repeat(64));
+        let second = derive_session_key(Some(changed), CONTENT_HASH);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn rotates_the_session_key_when_the_sandbox_content_changes() {
+        let first = derive_session_key(Some(metadata_fixture("1.0.0")), CONTENT_HASH);
+        let second = derive_session_key(Some(metadata_fixture("1.0.0")), &"b".repeat(64));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn keeps_unseeded_bootstrap_template_and_session_keys_stable_across_unrelated_source_changes() {
+        let plan = bootstrap_plan("sandbox-source-v1", None, None);
+        let metadata = metadata_fixture("1.0.0");
+        let first = derive_bootstrap_keys(Some(metadata.clone()), &plan);
+        let second = derive_bootstrap_keys(
+            Some(with_source_graph_hash(metadata, &"f".repeat(64))),
+            &plan,
+        );
+        assert!(first.template_key.is_some());
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn does_not_use_missing_compile_metadata_as_unseeded_bootstrap_content() {
+        let plan = bootstrap_plan("sandbox-source-v1", None, None);
+        let with_metadata = derive_bootstrap_keys(Some(metadata_fixture(GENERATOR_VERSION)), &plan);
+        let without_metadata = derive_bootstrap_keys(None, &plan);
+        assert_eq!(without_metadata, with_metadata);
+    }
+
+    #[test]
+    fn rotates_both_bootstrap_keys_when_sandbox_inputs_change() {
+        let first = derive_bootstrap_keys(
+            Some(metadata_fixture("1.0.0")),
+            &bootstrap_plan("sandbox-source-v1", None, None),
+        );
+        for change in [
+            bootstrap_plan("sandbox-source-v2", None, None),
+            bootstrap_plan("sandbox-source-v1", Some("bootstrap-v2"), None),
+            bootstrap_plan("sandbox-source-v1", None, Some(CONTENT_HASH)),
+        ] {
+            let second = derive_bootstrap_keys(Some(metadata_fixture("1.0.0")), &change);
+            assert_ne!(second.template_key, first.template_key, "{change:?}");
+            assert_ne!(second.session_key, first.session_key, "{change:?}");
+        }
+    }
+
+    #[test]
+    fn derives_the_version_segment_from_compile_metadata_so_build_and_runtime_agree() {
+        let template_key = derive_template_key(Some(metadata_fixture("9.9.9-test")));
+        assert_eq!(
+            template_key.as_deref(),
+            Some(expected_template_key("bundled", "9.9.9-test").as_str())
+        );
+        // The installed package version must not leak into the key: a deployed bundle cannot
+        // resolve it and would otherwise diverge from the prewarm.
+        assert_ne!(
+            template_key.as_deref(),
+            Some(expected_template_key("bundled", GENERATOR_VERSION).as_str())
+        );
+    }
+
+    #[test]
+    fn changes_the_template_key_when_the_compiled_generator_version_changes() {
+        let first = derive_template_key(Some(metadata_fixture("1.0.0")));
+        let second = derive_template_key(Some(metadata_fixture("2.0.0")));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn falls_back_to_the_installed_package_version_without_compile_metadata() {
+        assert_eq!(
+            derive_template_key(None).as_deref(),
+            Some(expected_template_key("bundled", GENERATOR_VERSION).as_str())
+        );
     }
 }

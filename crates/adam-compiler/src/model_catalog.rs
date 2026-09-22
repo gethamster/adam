@@ -48,7 +48,9 @@ pub fn normalize_catalog_model_id(model_id: &str) -> &str {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogModelProvider {
+    #[serde(deserialize_with = "non_empty_string")]
     pub provider: String,
+    #[serde(deserialize_with = "non_empty_string")]
     pub provider_model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
@@ -60,10 +62,31 @@ pub struct CatalogModelProvider {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogModel {
+    #[serde(deserialize_with = "non_empty_string")]
     pub slug: String,
+    /// At least one provider (eve's `z.array(...).min(1)`).
+    #[serde(deserialize_with = "non_empty_providers")]
     pub providers: Vec<CatalogModelProvider>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn non_empty_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("expected a non-empty string"));
+    }
+    Ok(value)
+}
+
+fn non_empty_providers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<CatalogModelProvider>, D::Error> {
+    let providers = Vec::<CatalogModelProvider>::deserialize(d)?;
+    if providers.is_empty() {
+        return Err(serde::de::Error::custom("expected at least one provider"));
+    }
+    Ok(providers)
 }
 
 pub fn find_catalog_model_by_slug<'a>(
@@ -281,5 +304,344 @@ impl ModelCatalog for EmptyModelCatalog {
         _provider_model_id: &str,
     ) -> Result<Option<ProviderModelMatch>, String> {
         Ok(None)
+    }
+}
+
+/// eve `internal/model-catalog.test.ts` and `compiler/model-catalog.test.ts`. adam never fetches
+/// the gateway catalog at compile time (it reads the built-in table plus eve's cache file), so
+/// the eve loader cases run against a cache snapshot holding eve's mock catalog; the fetch-only
+/// cases ("identifies eve when fetching", "preserves the fetch error", and the
+/// `modelCatalogResponseSchema` cases) have no adam counterpart.
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn mock_models() -> Value {
+        json!([
+            {
+                "slug": "anthropic/claude-opus-4.7",
+                "providers": [
+                    { "provider": "anthropic", "providerModelId": "claude-opus-4-7",
+                      "contextWindowTokens": 200_000, "maxOutputTokens": 32_000 },
+                    { "provider": "bedrock", "providerModelId": "anthropic.claude-opus-4-7-v1",
+                      "contextWindowTokens": 200_000, "maxOutputTokens": 32_000 }
+                ]
+            },
+            {
+                "slug": "openai/gpt-5.4",
+                "providers": [{ "provider": "openai", "providerModelId": "gpt-5.4",
+                    "contextWindowTokens": 400_000, "maxOutputTokens": 128_000 }]
+            },
+            {
+                "slug": "bfl/flux-pro",
+                "providers": [{ "provider": "bfl", "providerModelId": "flux-pro",
+                    "contextWindowTokens": 1_000, "maxOutputTokens": 1_000 }]
+            },
+            {
+                "slug": "arcee-ai/trinity-large-thinking",
+                "providers": [{ "provider": "arcee-ai", "providerModelId": "trinity-large-thinking",
+                    "contextWindowTokens": 262_100, "maxOutputTokens": 80_000 }]
+            },
+            {
+                "slug": "moonshotai/kimi-k2",
+                "providers": [{ "provider": "moonshotai", "providerModelId": "kimi-k2",
+                    "contextWindowTokens": 131_072, "maxOutputTokens": 131_072 }]
+            },
+            {
+                "slug": "moonshotai/kimi-k2-thinking",
+                "providers": [{ "provider": "moonshotai", "providerModelId": "kimi-k2-thinking",
+                    "contextWindowTokens": 216_144, "maxOutputTokens": 216_144 }]
+            },
+            {
+                "slug": "example/zero-first-provider",
+                "providers": [
+                    { "provider": "providerA", "providerModelId": "zero-model",
+                      "contextWindowTokens": 0, "maxOutputTokens": 0 },
+                    { "provider": "providerB", "providerModelId": "zero-model",
+                      "contextWindowTokens": 50_000, "maxOutputTokens": 8_000 }
+                ]
+            }
+        ])
+    }
+
+    fn models() -> Vec<CatalogModel> {
+        serde_json::from_value(mock_models()).unwrap()
+    }
+
+    fn first_provider() -> Value {
+        mock_models()[0]["providers"][0].clone()
+    }
+
+    /// A loader over eve's mock catalog, without the built-in table so every lookup exercises
+    /// the catalog path.
+    fn loader() -> BuiltInModelCatalog {
+        BuiltInModelCatalog::default().with_cache(ModelCatalogCache {
+            fetched_at: "2026-01-01T00:00:00.000Z".into(),
+            kind: MODEL_CATALOG_CACHE_KIND.into(),
+            models: models(),
+            provider_aliases: BTreeMap::from([("blackForestLabs".into(), "bfl".into())]),
+            version: MODEL_CATALOG_CACHE_VERSION,
+        })
+    }
+
+    fn limits(context_window_tokens: u64, max_output_tokens: u64) -> CompiledRuntimeModelLimits {
+        CompiledRuntimeModelLimits {
+            context_window_tokens,
+            max_output_tokens: Some(max_output_tokens),
+        }
+    }
+
+    fn slug_by_provider(provider: &str, provider_model_id: &str) -> Option<String> {
+        loader()
+            .get_by_provider_model_id(provider, provider_model_id)
+            .unwrap()
+            .map(|found| found.slug)
+    }
+
+    // ---- internal/model-catalog.test.ts ----
+
+    #[test]
+    fn strips_a_trailing_thinking_suffix() {
+        assert_eq!(
+            normalize_catalog_model_id("anthropic/claude-opus-4.7-thinking"),
+            "anthropic/claude-opus-4.7"
+        );
+    }
+
+    #[test]
+    fn leaves_other_ids_untouched() {
+        assert_eq!(
+            normalize_catalog_model_id("openai/gpt-5.4"),
+            "openai/gpt-5.4"
+        );
+        assert_eq!(
+            normalize_catalog_model_id("openai/gpt-5.1-thinking-fast"),
+            "openai/gpt-5.1-thinking-fast"
+        );
+    }
+
+    #[test]
+    fn matches_an_exact_slug() {
+        let models = models();
+        let found = find_catalog_model_by_slug(&models, "anthropic/claude-opus-4.7");
+        assert_eq!(
+            found.map(|m| m.slug.as_str()),
+            Some("anthropic/claude-opus-4.7")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_base_model_for_a_gateway_thinking_variant() {
+        let models = models();
+        let found = find_catalog_model_by_slug(&models, "anthropic/claude-opus-4.7-thinking");
+        assert_eq!(
+            found.map(|m| m.slug.as_str()),
+            Some("anthropic/claude-opus-4.7")
+        );
+    }
+
+    #[test]
+    fn find_resolves_a_model_whose_canonical_slug_ends_in_thinking() {
+        let models = models();
+        let found = find_catalog_model_by_slug(&models, "arcee-ai/trinity-large-thinking");
+        assert_eq!(
+            found.map(|m| m.slug.as_str()),
+            Some("arcee-ai/trinity-large-thinking")
+        );
+    }
+
+    #[test]
+    fn find_prefers_the_exact_thinking_slug_over_its_base_model() {
+        let models = models();
+        let found = find_catalog_model_by_slug(&models, "moonshotai/kimi-k2-thinking");
+        assert_eq!(
+            found.map(|m| m.slug.as_str()),
+            Some("moonshotai/kimi-k2-thinking")
+        );
+    }
+
+    #[test]
+    fn returns_undefined_for_an_unknown_slug() {
+        assert!(find_catalog_model_by_slug(&models(), "unknown/model").is_none());
+    }
+
+    // ---- compiler/model-catalog.test.ts: schemas ----
+
+    #[test]
+    fn parses_a_valid_provider_entry() {
+        assert!(serde_json::from_value::<CatalogModelProvider>(first_provider()).is_ok());
+    }
+
+    #[test]
+    fn provider_accepts_extra_fields_via_passthrough() {
+        let mut provider = first_provider();
+        provider["extra"] = json!("field");
+        let parsed: CatalogModelProvider = serde_json::from_value(provider).unwrap();
+        assert_eq!(parsed.extra.get("extra"), Some(&json!("field")));
+    }
+
+    #[test]
+    fn accepts_zero_context_window_tokens_at_schema_level() {
+        let mut provider = first_provider();
+        provider["contextWindowTokens"] = json!(0);
+        assert!(serde_json::from_value::<CatalogModelProvider>(provider).is_ok());
+    }
+
+    #[test]
+    fn rejects_negative_context_window_tokens() {
+        let mut provider = first_provider();
+        provider["contextWindowTokens"] = json!(-1);
+        assert!(serde_json::from_value::<CatalogModelProvider>(provider).is_err());
+    }
+
+    #[test]
+    fn parses_a_valid_model_with_multiple_providers() {
+        let model: CatalogModel = serde_json::from_value(mock_models()[0].clone()).unwrap();
+        assert_eq!(model.providers.len(), 2);
+    }
+
+    #[test]
+    fn rejects_a_model_with_no_providers() {
+        assert!(
+            serde_json::from_value::<CatalogModel>(
+                json!({ "slug": "test/model", "providers": [] })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn model_accepts_extra_fields_via_passthrough() {
+        let mut model = mock_models()[0].clone();
+        model["extra"] = json!(true);
+        let parsed: CatalogModel = serde_json::from_value(model).unwrap();
+        assert_eq!(parsed.extra.get("extra"), Some(&json!(true)));
+    }
+
+    // ---- compiler/model-catalog.test.ts: loader ----
+
+    #[test]
+    fn resolves_model_limits_by_slug() {
+        assert_eq!(
+            loader()
+                .get_model_limits("anthropic/claude-opus-4.7")
+                .unwrap(),
+            Some(limits(200_000, 32_000))
+        );
+    }
+
+    #[test]
+    fn returns_null_for_unknown_slug() {
+        assert_eq!(loader().get_model_limits("unknown/model").unwrap(), None);
+    }
+
+    #[test]
+    fn strips_thinking_suffix_from_model_id_before_lookup() {
+        assert_eq!(
+            loader()
+                .get_model_limits("anthropic/claude-opus-4.7-thinking")
+                .unwrap(),
+            Some(limits(200_000, 32_000))
+        );
+    }
+
+    #[test]
+    fn resolves_a_model_whose_canonical_slug_ends_in_thinking() {
+        assert_eq!(
+            loader()
+                .get_model_limits("arcee-ai/trinity-large-thinking")
+                .unwrap(),
+            Some(limits(262_100, 80_000))
+        );
+    }
+
+    #[test]
+    fn prefers_the_exact_thinking_slug_over_its_base_model() {
+        assert_eq!(
+            loader()
+                .get_model_limits("moonshotai/kimi-k2-thinking")
+                .unwrap(),
+            Some(limits(216_144, 216_144))
+        );
+    }
+
+    #[test]
+    fn resolves_by_provider_and_provider_model_id() {
+        let found = loader()
+            .get_by_provider_model_id("anthropic", "claude-opus-4-7")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.slug, "anthropic/claude-opus-4.7");
+        assert_eq!(found.limits, limits(200_000, 32_000));
+    }
+
+    #[test]
+    fn strips_dotted_sub_path_from_provider_before_lookup() {
+        assert_eq!(
+            slug_by_provider("anthropic.messages", "claude-opus-4-7").as_deref(),
+            Some("anthropic/claude-opus-4.7")
+        );
+    }
+
+    #[test]
+    fn resolves_provider_alias_before_lookup() {
+        assert_eq!(
+            slug_by_provider("blackForestLabs", "flux-pro").as_deref(),
+            Some("bfl/flux-pro")
+        );
+    }
+
+    #[test]
+    fn resolves_provider_alias_combined_with_dot_stripping() {
+        assert_eq!(
+            slug_by_provider("blackForestLabs.images", "flux-pro").as_deref(),
+            Some("bfl/flux-pro")
+        );
+    }
+
+    #[test]
+    fn returns_null_for_unknown_provider_and_provider_model_id() {
+        assert_eq!(slug_by_provider("unknown", "model"), None);
+    }
+
+    #[test]
+    fn skips_providers_with_zero_context_window_tokens_and_uses_the_next_valid_one() {
+        assert_eq!(
+            loader()
+                .get_model_limits("example/zero-first-provider")
+                .unwrap(),
+            Some(limits(50_000, 8_000))
+        );
+    }
+
+    #[test]
+    fn skips_providers_with_zero_context_window_tokens_in_get_by_provider_model_id() {
+        assert_eq!(slug_by_provider("providerA", "zero-model"), None);
+        let found = loader()
+            .get_by_provider_model_id("providerB", "zero-model")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.slug, "example/zero-first-provider");
+        assert_eq!(found.limits, limits(50_000, 8_000));
+    }
+
+    #[test]
+    fn uses_built_in_limits_without_fetching_the_catalog() {
+        assert_eq!(
+            BuiltInModelCatalog::new()
+                .get_model_limits("openai/gpt-5.4")
+                .unwrap(),
+            Some(limits(400_000, 128_000))
+        );
+    }
+
+    #[test]
+    fn returns_cache_path_under_eve_cache() {
+        assert_eq!(
+            resolve_model_catalog_cache_path("/app"),
+            "/app/.eve/cache/model-catalog.json"
+        );
     }
 }
