@@ -42,18 +42,32 @@ pub async fn start_local_subagent(input: StartLocalSubagent<'_>) -> DispatchOutc
     let child_runtime =
         runtimes.child_runtime(Some(node_id), dynamic_subagent_agent_config.clone());
     let built = build_subagent_run_input(build);
+    let child_continuation_token = built.child_continuation_token.clone();
 
-    match child_runtime.create_session(built.run_input).await {
-        Ok(handle) => {
+    let started = async {
+        let candidate = child_runtime.create_session(built.run_input).await?;
+        // eve: `waitForCommandHookOwner(sessionInboxHookToken(childContinuationToken))` — the
+        // child is addressed by the session that won continuation ownership, which is not the
+        // candidate when another run already owns the token (the candidate forwards and exits).
+        // A token nobody owns yet is the candidate's to claim.
+        let owner = child_runtime
+            .resolve_continuation(&child_continuation_token)
+            .await?;
+        Ok::<_, adam_channel::BoxError>(
+            owner.map_or(candidate.session_id, |owner| owner.session_id),
+        )
+    };
+    match started.await {
+        Ok(session_id) => {
             let address = if source.is_runtime() {
                 AgentAddress::SelfAgent {
-                    session_id: handle.session_id,
-                    continuation_token: built.child_continuation_token,
+                    session_id,
+                    continuation_token: child_continuation_token,
                 }
             } else {
                 AgentAddress::Local {
-                    session_id: handle.session_id,
-                    continuation_token: built.child_continuation_token,
+                    session_id,
+                    continuation_token: child_continuation_token,
                 }
             };
             DispatchOutcome::Called {
@@ -99,3 +113,152 @@ pub fn subagent_adapter_from_registry(
 
 /// Shared handle type for a child runtime factory.
 pub type SharedChildRuntimeFactory = Arc<dyn ChildRuntimeFactory>;
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/start-local.test.ts`.
+
+    use super::*;
+    use crate::invocation::SubagentParentContext;
+    use crate::test_support::{RecordingRuntimes, subagent_adapter};
+    use adam_harness::types::HarnessSession;
+    use adam_protocol::activity::{ActivityVersion1, ActivityWorkIdentityV1, ActivityWorkKind};
+    use adam_protocol::{
+        ActivityObserverConfig, ActivitySinkV1, JsonObject, SessionParent, SessionTurn,
+    };
+
+    fn action(name: &str) -> RuntimeAgentDispatchRequest {
+        RuntimeAgentDispatchRequest::SubagentCall {
+            call_id: "call-1".into(),
+            description: String::new(),
+            input: JsonObject::new(),
+            name: name.into(),
+            node_id: format!("subagents/{name}"),
+            subagent_name: name.into(),
+        }
+    }
+
+    fn parent() -> SubagentParentContext {
+        SubagentParentContext {
+            conversation_id: None,
+            lineage: Some(SessionParent {
+                call_id: "call-1".into(),
+                root_session_id: "parent-session".into(),
+                session_id: "parent-session".into(),
+                turn: SessionTurn {
+                    id: "turn-1".into(),
+                    sequence: 0,
+                },
+            }),
+            continuation_token: Some("parent-token".into()),
+            trace_context: None,
+            origin_audience: None,
+        }
+    }
+
+    async fn start(
+        runtimes: &RecordingRuntimes,
+        action: &RuntimeAgentDispatchRequest,
+        description: &str,
+        activity_observer: Option<ActivityObserverConfig>,
+    ) -> (DispatchOutcome, String) {
+        let parent = parent();
+        let session = HarnessSession {
+            session_id: "parent-session".into(),
+            continuation_token: "parent-token".into(),
+            ..Default::default()
+        };
+        let source = SubagentInputSource::Local {
+            description: description.into(),
+            output_schema: None,
+        };
+        let build = BuildSubagentRunInput {
+            action,
+            auth: None,
+            capabilities: None,
+            channel_metadata: None,
+            inherited_conversation: None,
+            fanout_size: 1,
+            initiator_auth: None,
+            graph: None,
+            sandbox_session_id: Some("parent-session".into()),
+            self_agent: false,
+            parent: &parent,
+            activity_observer,
+            session: &session,
+            source: &source,
+            task_id: None,
+            adapter: subagent_adapter(),
+        };
+        let child_token =
+            adam_session::session::mint_subagent_continuation_token("parent-session:call-1");
+        let outcome = start_local_subagent(StartLocalSubagent {
+            action,
+            build,
+            current_session: session.clone(),
+            dynamic_subagent_agent_config: None,
+            runtimes,
+            source: &source,
+        })
+        .await;
+        (outcome, child_token)
+    }
+
+    #[tokio::test]
+    async fn uses_the_session_that_wins_continuation_ownership() {
+        let runtimes = RecordingRuntimes::new("candidate-session", Some("winning-session"));
+        let action = action("research");
+        let (outcome, child_token) = start(&runtimes, &action, "Research", None).await;
+
+        assert_eq!(
+            runtimes.runtime_calls(),
+            1,
+            "createWorkflowRuntime called once"
+        );
+        match outcome {
+            DispatchOutcome::Called { address, .. } => assert_eq!(
+                address,
+                AgentAddress::Local {
+                    session_id: "winning-session".into(),
+                    continuation_token: child_token,
+                }
+            ),
+            other => panic!("expected a called outcome, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn passes_an_inherited_task_activity_observer_through_unchanged() {
+        let activity_observer = ActivityObserverConfig {
+            sink: ActivitySinkV1 {
+                url: "https://parent.example/activity".into(),
+                version: ActivityVersion1,
+            },
+            work_identity: Some(ActivityWorkIdentityV1 {
+                call_id: None,
+                id: "work:task".into(),
+                kind: ActivityWorkKind::Task,
+                label: None,
+                name: Some("slack".into()),
+                parent_id: Some("work:root".into()),
+                root_session_id: "root-session".into(),
+                root_turn_id: "root-turn".into(),
+                session_id: None,
+                turn_id: None,
+            }),
+        };
+        let runtimes = RecordingRuntimes::new("candidate-session", None);
+        let action = action("slack");
+        start(
+            &runtimes,
+            &action,
+            "Search Slack",
+            Some(activity_observer.clone()),
+        )
+        .await;
+
+        let created = runtimes.created();
+        assert_eq!(created.len(), 1, "createSession called once");
+        assert_eq!(created[0].activity_observer, Some(activity_observer));
+    }
+}

@@ -1,0 +1,1054 @@
+//! Route and default-event cases ported 1:1 from eve
+//! `public/channels/github/githubChannel.test.ts`.
+//!
+//! eve's `firePost` hands the route a mocked `send`; here
+//! [`adam_channel::testing::RecordingRuntime`] records every continuation command, so eve's
+//! `send.mock.calls[0][0]` address `repo:123:issue:5` is the runtime token
+//! `github:repo:123:issue:5`. eve stubs `fetch`; here `api.apiBaseUrl` points at a
+//! [`MockServer`]. Installation tokens are supplied directly (`installationToken`) instead of
+//! seeding the process-wide cache, so parallel tests stay independent.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use adam_channel::testing::{RecordingRuntime, fire_route};
+use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, Session as ContextSession};
+use http::Method;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use wiremock::matchers::{any, path_regex};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+use crate::auth::{GitHubInstallationToken, create_github_bot_name_resolver};
+use crate::defaults::default_github_auth;
+use crate::env::{MapEnv, map_env};
+use crate::verify::{GitHubWebhookVerifierOutcome, sign_github_webhook_body};
+
+const SECRET: &str = "github-secret";
+
+fn empty_env_api(server: Option<&MockServer>) -> GitHubApiOptions {
+    GitHubApiOptions {
+        api_base_url: server.map(MockServer::uri),
+        // A per-test client: the shared default pools keep-alive connections across tokio test
+        // runtimes, and a reused MockServer port then hits a connection whose runtime is gone.
+        http_client: Some(reqwest::Client::new()),
+        env: map_env(MapEnv::new()),
+        ..Default::default()
+    }
+}
+
+fn secret_credentials() -> GitHubChannelCredentials {
+    GitHubChannelCredentials {
+        webhook_secret: Some(SECRET.into()),
+        ..Default::default()
+    }
+}
+
+fn app_credentials() -> GitHubChannelCredentials {
+    GitHubChannelCredentials {
+        app_id: Some("test-app".into()),
+        installation_token: Some(GitHubInstallationToken::value("ghs_test")),
+        webhook_secret: Some(SECRET.into()),
+        ..Default::default()
+    }
+}
+
+/// eve `prContextFetch`: answers `/files` with `[]` and every other call with a PR payload.
+async fn pr_context_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path_regex("/files$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "base": {
+                "ref": "main",
+                "repo": { "default_branch": "main", "full_name": "vercel/eve" },
+                "sha": "base-sha",
+            },
+            "head": { "ref": "feature", "repo": { "full_name": "octocat/eve" }, "sha": "head-sha" },
+            "number": 7,
+            "title": "Add GitHub context",
+            "user": { "id": 42, "login": "octocat", "type": "User" },
+        })))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn base_payload(extra: Value) -> Value {
+    let mut payload = json!({
+        "installation": { "id": 55 },
+        "repository": {
+            "full_name": "vercel/eve",
+            "id": 123,
+            "name": "eve",
+            "owner": { "login": "vercel" },
+            "private": false,
+        },
+        "sender": { "id": 1, "login": "octocat", "type": "User" },
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
+    payload
+}
+
+fn request_with(event: &str, payload: &Value, signature: Option<String>) -> ChannelRequest {
+    let body = serde_json::to_string(payload).unwrap();
+    let signature = signature.unwrap_or_else(|| sign_github_webhook_body(&body, SECRET));
+    ChannelRequest::new(
+        Method::POST,
+        url::Url::parse("https://example.com/eve/v1/github").unwrap(),
+    )
+    .with_header("content-type", "application/json")
+    .with_header("x-github-delivery", "delivery-1")
+    .with_header("x-github-event", event)
+    .with_header("x-hub-signature-256", &signature)
+    .with_body(body.into_bytes())
+}
+
+fn signed_request(event: &str, payload: &Value) -> ChannelRequest {
+    request_with(event, payload, None)
+}
+
+fn comment_payload(body: &str) -> Value {
+    base_payload(json!({
+        "action": "created",
+        "comment": {
+            "body": body,
+            "html_url": "https://github.test/vercel/eve/issues/5#issuecomment-10",
+            "id": 10,
+            "user": { "id": 1, "login": "octocat", "type": "User" },
+        },
+        "issue": { "number": 5 },
+    }))
+}
+
+async fn fire_post_with(
+    channel: &Channel,
+    request: ChannelRequest,
+    runtime: RecordingRuntime,
+) -> (ChannelResponse, Arc<RecordingRuntime>) {
+    let runtime = Arc::new(runtime);
+    let response = fire_route(channel, "github", request, runtime.clone())
+        .await
+        .unwrap();
+    (response, runtime)
+}
+
+async fn fire_post(
+    channel: &Channel,
+    request: ChannelRequest,
+) -> (ChannelResponse, Arc<RecordingRuntime>) {
+    fire_post_with(channel, request, RecordingRuntime::default()).await
+}
+
+fn message_text(send: &Value) -> String {
+    let message = &send["payload"]["message"];
+    match message {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn context(send: &Value) -> Vec<String> {
+    send["payload"]["context"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn conversation_json(conversation: &GitHubConversationRef) -> Value {
+    json!({
+        "issueNumber": conversation.issue_number,
+        "kind": conversation.kind,
+        "pullRequestNumber": conversation.pull_request_number,
+    })
+}
+
+fn ci_json(ci: &GitHubCiEvent) -> Value {
+    json!({
+        "action": ci.action,
+        "app": { "slug": ci.app.slug },
+        "conclusion": ci.conclusion,
+        "headSha": ci.head_sha,
+        "pullRequests": ci.pull_requests,
+        "status": ci.status,
+    })
+}
+
+fn inbound_result(auth: Option<SessionAuthContext>) -> Option<GitHubInboundResult> {
+    Some(GitHubInboundResult {
+        auth,
+        context: None,
+        title: None,
+    })
+}
+
+#[tokio::test]
+async fn acks_ping_deliveries_without_dispatching() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    let (response, runtime) =
+        fire_post(&channel, signed_request("ping", &base_payload(json!({})))).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(runtime.sends().is_empty());
+}
+
+#[tokio::test]
+async fn dispatches_mentioned_issue_comments_with_auth_context_token_and_state() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(secret_credentials()),
+        on_comment: Some(Arc::new(|ctx, _comment| {
+            Box::pin(async move {
+                Ok(Some(GitHubInboundResult {
+                    auth: Some(default_github_auth(&ctx)),
+                    context: None,
+                    title: Some("GitHub run".to_string()),
+                }))
+            })
+        })),
+        ..Default::default()
+    });
+
+    // No session owns the issue yet, so the title rides on the new run.
+    let (_, runtime) = fire_post_with(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+        RecordingRuntime::unowned(),
+    )
+    .await;
+
+    let sends = runtime.sends();
+    assert_eq!(sends.len(), 1);
+    let (token, send) = &sends[0];
+    assert_eq!(message_text(send), "help me");
+    let context = context(send);
+    assert_eq!(context.len(), 1);
+    assert!(context[0].contains("<github_context>"));
+    assert!(context[0].contains("bot_name: testbot"));
+    assert!(context[0].contains("is_mentioned: true"));
+    assert!(
+        send["payload"]
+            .get("inputResponses")
+            .is_none_or(Value::is_null)
+    );
+    assert_eq!(token, "github:repo:123:issue:5");
+    let attributes = &send["auth"]["attributes"];
+    assert_eq!(attributes["conversation_kind"], "issue");
+    assert_eq!(attributes["delivery_id"], "delivery-1");
+    assert_eq!(attributes["issue_number"], "5");
+    assert_eq!(attributes["repository"], "vercel/eve");
+    assert_eq!(attributes["user_login"], "octocat");
+    assert_eq!(send["auth"]["authenticator"], "github-webhook");
+    assert_eq!(send["auth"]["principalId"], "github:1");
+    let state = &send["payload"]["state"];
+    assert_eq!(state["conversationKind"], "issue");
+    assert_eq!(state["issueNumber"], 5);
+    assert_eq!(state["owner"], "vercel");
+    assert_eq!(state["repo"], "eve");
+    assert_eq!(state["triggeringCommentId"], 10);
+    assert_eq!(
+        runtime.created.lock()[0].title.as_deref(),
+        Some("GitHub run")
+    );
+}
+
+#[tokio::test]
+async fn marks_an_accepted_unmentioned_issue_comment_as_not_mentioned() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(secret_credentials()),
+        on_comment: Some(Arc::new(|_ctx, _comment| {
+            Box::pin(async { Ok(inbound_result(None)) })
+        })),
+        ..Default::default()
+    });
+    let (_, runtime) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("Could you investigate?")),
+    )
+    .await;
+    let sends = runtime.sends();
+    assert_eq!(sends.len(), 1);
+    let context = context(&sends[0].1);
+    assert!(context[0].contains("bot_name: testbot"));
+    assert!(context[0].contains("is_mentioned: false"));
+}
+
+#[tokio::test]
+async fn resolves_a_lazy_botname_on_first_dispatch_and_caches_it() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::lazy(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Ok("testbot".to_string()) }
+        })),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+
+    let (_, first) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+    )
+    .await;
+    let (_, second) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+    )
+    .await;
+
+    assert_eq!(first.sends().len(), 1);
+    assert_eq!(second.sends().len(), 1);
+    assert_eq!(message_text(&first.sends()[0].1), "help me");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn retries_a_failed_botname_resolver_on_the_next_delivery_instead_of_pinning() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::lazy(move || {
+            let attempt = counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt < 2 {
+                    Err("no request context".into())
+                } else {
+                    Ok("testbot".to_string())
+                }
+            }
+        })),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+
+    let (_, first) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+    )
+    .await;
+    let (_, second) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+    )
+    .await;
+
+    assert!(first.sends().is_empty());
+    assert_eq!(second.sends().len(), 1);
+}
+
+#[tokio::test]
+async fn falls_back_to_the_credentials_appslug_when_botname_is_not_configured() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(GitHubChannelCredentials {
+            app_slug: Some(GitHubBotName::value("testbot")),
+            ..secret_credentials()
+        }),
+        ..Default::default()
+    });
+    let (_, runtime) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot help me")),
+    )
+    .await;
+    assert_eq!(runtime.sends().len(), 1);
+    assert_eq!(message_text(&runtime.sends()[0].1), "help me");
+}
+
+#[tokio::test]
+async fn keeps_github_metadata_separate_from_the_comment_text() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    let (_, runtime) = fire_post(
+        &channel,
+        signed_request("issue_comment", &comment_payload("@testbot Yes")),
+    )
+    .await;
+    let sends = runtime.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(message_text(&sends[0].1), "Yes");
+    let context = context(&sends[0].1);
+    assert_eq!(context.len(), 1);
+    assert!(context[0].contains("<github_context>"));
+}
+
+fn accepting_verifier(calls: Arc<AtomicUsize>) -> crate::verify::GitHubWebhookVerifier {
+    Arc::new(move |_request, _body| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(GitHubWebhookVerifierOutcome::Accepted) })
+    })
+}
+
+#[tokio::test]
+async fn verifies_inbound_webhooks_via_webhookverifier_instead_of_hmac_when_supplied() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(GitHubChannelCredentials {
+            webhook_verifier: Some(accepting_verifier(calls.clone())),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": { "body": "@testbot help me", "id": 10, "user": { "id": 1, "login": "octocat", "type": "User" } },
+        "issue": { "number": 5 },
+    }));
+    let (response, runtime) = fire_post(
+        &channel,
+        request_with(
+            "issue_comment",
+            &payload,
+            Some("sha256=deliberately-invalid".to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.sends().len(), 1);
+}
+
+#[tokio::test]
+async fn returns_401_when_webhookverifier_rejects() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(GitHubChannelCredentials {
+            webhook_verifier: Some(Arc::new(|_request, _body| {
+                Box::pin(async { Err("nope".into()) })
+            })),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": { "body": "@testbot help me", "id": 10, "user": { "id": 1, "login": "octocat", "type": "User" } },
+        "issue": { "number": 5 },
+    }));
+    let (response, runtime) = fire_post(&channel, signed_request("issue_comment", &payload)).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert!(runtime.sends().is_empty());
+}
+
+#[tokio::test]
+async fn does_not_dispatch_unmentioned_default_issue_comments() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": { "body": "hello", "id": 10, "user": { "id": 1, "login": "octocat" } },
+        "issue": { "number": 5 },
+    }));
+    let (_, runtime) = fire_post(&channel, signed_request("issue_comment", &payload)).await;
+    assert!(runtime.sends().is_empty());
+}
+
+#[tokio::test]
+async fn injects_default_pull_request_metadata_context_for_pr_timeline_comments() {
+    let server = pr_context_server().await;
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(Some(&server))),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(app_credentials()),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": { "body": "@testbot review this", "id": 10, "user": { "id": 1, "login": "octocat", "type": "User" } },
+        "issue": { "number": 7, "pull_request": {} },
+    }));
+    let (_, runtime) = fire_post(&channel, signed_request("issue_comment", &payload)).await;
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.path(), "/repos/vercel/eve/pulls/7");
+    let context = context(&runtime.sends()[0].1);
+    assert!(context[0].contains("<github_context>"));
+    assert!(
+        context[1].contains("title: Add GitHub context"),
+        "{context:?}"
+    );
+    assert!(context[1].contains("head_sha: head-sha"), "{context:?}");
+}
+
+#[tokio::test]
+async fn dispatches_inline_review_comments_to_the_review_thread_token() {
+    let server = pr_context_server().await;
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(Some(&server))),
+        bot_name: Some(GitHubBotName::value("testbot")),
+        credentials: Some(app_credentials()),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": {
+            "body": "@testbot simplify this",
+            "id": 101,
+            "in_reply_to_id": 99,
+            "user": { "id": 1, "login": "octocat", "type": "User" },
+        },
+        "pull_request": { "head": { "sha": "abc123" }, "number": 7 },
+    }));
+    let (_, runtime) = fire_post(
+        &channel,
+        signed_request("pull_request_review_comment", &payload),
+    )
+    .await;
+
+    let sends = runtime.sends();
+    assert_eq!(sends[0].0, "github:repo:123:pull:7:review-comment:99");
+    let state = &sends[0].1["payload"]["state"];
+    assert_eq!(state["conversationKind"], "review_thread");
+    assert_eq!(state["headSha"], "abc123");
+    assert_eq!(state["pullRequestNumber"], 7);
+    assert_eq!(state["reviewThreadRootCommentId"], 99);
+}
+
+#[tokio::test]
+async fn lets_custom_hooks_drop_comments_and_receive_pre_dispatch_context_without_state() {
+    let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+    let seen_by_hook = seen.clone();
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        on_comment: Some(Arc::new(move |ctx, comment| {
+            // `GitHubInboundContext` has no `state` field: the pre-dispatch context is stateless
+            // by construction.
+            seen_by_hook
+                .lock()
+                .push((comment.body.clone(), default_github_auth(&ctx).subject));
+            Box::pin(async { Ok(None) })
+        })),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "created",
+        "comment": { "body": "custom", "id": 10, "user": { "id": 1, "login": "octocat" } },
+        "issue": { "number": 5 },
+    }));
+    let (_, runtime) = fire_post(&channel, signed_request("issue_comment", &payload)).await;
+
+    assert_eq!(
+        *seen.lock(),
+        vec![("custom".to_string(), Some("octocat".to_string()))]
+    );
+    assert!(runtime.sends().is_empty());
+}
+
+#[tokio::test]
+async fn dispatches_opt_in_issue_webhook_hooks() {
+    let seen: Arc<Mutex<Vec<(Value, Value)>>> = Arc::default();
+    let seen_by_hook = seen.clone();
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        on_issue: Some(Arc::new(move |ctx, issue| {
+            seen_by_hook.lock().push((
+                conversation_json(&ctx.conversation),
+                json!({ "action": issue.action, "issueNumber": issue.issue_number }),
+            ));
+            let auth = default_github_auth(&ctx);
+            Box::pin(async move { Ok(inbound_result(Some(auth))) })
+        })),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "opened",
+        "issue": { "number": 5, "title": "Track webhook issue events" },
+    }));
+    let (_, runtime) = fire_post(&channel, signed_request("issues", &payload)).await;
+
+    let seen = seen.lock();
+    assert_eq!(
+        seen[0].0,
+        json!({ "issueNumber": 5, "kind": "issue", "pullRequestNumber": null })
+    );
+    assert_eq!(seen[0].1["action"], "opened");
+    assert_eq!(seen[0].1["issueNumber"], 5);
+    let sends = runtime.sends();
+    assert_eq!(sends.len(), 1);
+    let (token, send) = &sends[0];
+    assert!(message_text(send).contains("Issue opened: #5 Track webhook issue events"));
+    assert_eq!(token, "github:repo:123:issue:5");
+    let state = &send["payload"]["state"];
+    assert_eq!(state["conversationKind"], "issue");
+    assert_eq!(state["issueNumber"], 5);
+    assert_eq!(state["owner"], "vercel");
+    assert_eq!(state["repo"], "eve");
+}
+
+fn ci_channel(event: &str, server: &MockServer, seen: Arc<Mutex<Vec<(Value, Value)>>>) -> Channel {
+    fn record(
+        seen: &Arc<Mutex<Vec<(Value, Value)>>>,
+        ctx: &GitHubInboundContext,
+        ci: &GitHubCiEvent,
+    ) -> GitHubInboundResultFuture {
+        seen.lock()
+            .push((conversation_json(&ctx.conversation), ci_json(ci)));
+        let auth = default_github_auth(ctx);
+        Box::pin(async move { Ok(inbound_result(Some(auth))) })
+    }
+    let mut config = GitHubChannelConfig {
+        api: Some(empty_env_api(Some(server))),
+        credentials: Some(app_credentials()),
+        ..Default::default()
+    };
+    match event {
+        "check_suite" => {
+            config.on_check_suite =
+                Some(Arc::new(move |ctx, event| record(&seen, &ctx, &event.ci)));
+        }
+        "check_run" => {
+            config.on_check_run = Some(Arc::new(move |ctx, event| record(&seen, &ctx, &event.ci)));
+        }
+        _ => {
+            config.on_workflow_run =
+                Some(Arc::new(move |ctx, event| record(&seen, &ctx, &event.ci)));
+        }
+    }
+    github_channel(config)
+}
+
+#[tokio::test]
+async fn dispatches_opt_in_event_webhook_hooks_on_the_first_associated_pr() {
+    for (event, label) in [
+        ("check_suite", "Check suite"),
+        ("check_run", "Check run"),
+        ("workflow_run", "Workflow run"),
+    ] {
+        let server = pr_context_server().await;
+        let seen: Arc<Mutex<Vec<(Value, Value)>>> = Arc::default();
+        let channel = ci_channel(event, &server, seen.clone());
+        let head_sha = "c".repeat(40);
+        let mut ci_payload = json!({
+            "conclusion": "failure",
+            "head_sha": head_sha,
+            "id": 9001,
+            "pull_requests": [{ "number": 7 }, { "number": 9 }],
+            "status": "completed",
+        });
+        if event != "workflow_run" {
+            ci_payload
+                .as_object_mut()
+                .unwrap()
+                .insert("app".into(), json!({ "slug": "github-actions" }));
+        }
+        let payload = base_payload(json!({ "action": "completed", event: ci_payload }));
+
+        let (_, runtime) = fire_post(&channel, signed_request(event, &payload)).await;
+
+        let seen = seen.lock();
+        assert_eq!(
+            seen[0].0,
+            json!({ "issueNumber": null, "kind": "pull_request", "pullRequestNumber": 7 }),
+            "{event}"
+        );
+        let observed = &seen[0].1;
+        assert_eq!(observed["action"], "completed", "{event}");
+        assert_eq!(
+            observed["app"],
+            json!({ "slug": "github-actions" }),
+            "{event}"
+        );
+        assert_eq!(observed["conclusion"], "failure", "{event}");
+        assert_eq!(observed["headSha"], head_sha, "{event}");
+        assert_eq!(observed["pullRequests"], json!([7, 9]), "{event}");
+        assert_eq!(observed["status"], "completed", "{event}");
+        let sends = runtime.sends();
+        assert_eq!(sends.len(), 1, "{event}");
+        let (token, send) = &sends[0];
+        assert!(
+            message_text(send).contains(&format!("{label} completed: 9001 (failure)")),
+            "{event}: {send}"
+        );
+        assert_eq!(token, "github:repo:123:pull:7");
+        let state = &send["payload"]["state"];
+        assert_eq!(state["conversationKind"], "pull_request");
+        assert_eq!(state["headSha"], head_sha);
+        assert_eq!(state["issueNumber"], 7);
+        assert_eq!(state["pullRequestNumber"], 7);
+    }
+}
+
+#[tokio::test]
+async fn invokes_ci_hooks_without_dispatching_when_no_pull_request_is_associated() {
+    let seen: Arc<Mutex<Vec<(Value, Value)>>> = Arc::default();
+    let seen_by_hook = seen.clone();
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        on_check_suite: Some(Arc::new(move |ctx, event| {
+            seen_by_hook.lock().push((
+                conversation_json(&ctx.conversation),
+                json!(event.ci.pull_requests),
+            ));
+            let auth = default_github_auth(&ctx);
+            Box::pin(async move { Ok(inbound_result(Some(auth))) })
+        })),
+        ..Default::default()
+    });
+    let payload = base_payload(json!({
+        "action": "completed",
+        "check_suite": {
+            "app": { "slug": "github-actions" },
+            "conclusion": "failure",
+            "head_sha": "abc123",
+            "id": 9001,
+            "pull_requests": [],
+            "status": "completed",
+        },
+    }));
+    let (_, runtime) = fire_post(&channel, signed_request("check_suite", &payload)).await;
+
+    assert_eq!(
+        *seen.lock(),
+        vec![(
+            json!({ "issueNumber": null, "kind": "pull_request", "pullRequestNumber": null }),
+            json!([]),
+        )]
+    );
+    assert!(runtime.sends().is_empty());
+}
+
+#[tokio::test]
+async fn ignores_issue_pull_request_and_ci_webhooks_without_opt_in_hooks() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    let mut deliveries = vec![
+        (
+            "issues",
+            base_payload(json!({
+                "action": "opened",
+                "issue": { "number": 5, "title": "Ignored issue" },
+            })),
+        ),
+        (
+            "pull_request",
+            base_payload(json!({
+                "action": "opened",
+                "pull_request": { "number": 7, "title": "Ignored PR" },
+            })),
+        ),
+    ];
+    for event in ["check_suite", "check_run", "workflow_run"] {
+        deliveries.push((
+            event,
+            base_payload(json!({
+                "action": "completed",
+                event: {
+                    "app": { "slug": "github-actions" },
+                    "conclusion": "failure",
+                    "head_sha": "abc123",
+                    "id": 9001,
+                    "pull_requests": [{ "number": 7 }],
+                    "status": "completed",
+                },
+            })),
+        ));
+    }
+    for (event, payload) in deliveries {
+        let (_, runtime) = fire_post(&channel, signed_request(event, &payload)).await;
+        assert!(runtime.sends().is_empty(), "{event}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Default event handlers
+// ---------------------------------------------------------------------------------------------
+
+struct EventHarness {
+    channel: ChannelContext<GitHubChannelContext>,
+    session: Arc<dyn adam_definitions::context::SessionContext>,
+    events: ChannelEvents<GitHubChannelContext>,
+}
+
+fn event_harness(config: GitHubChannelConfig, state: Value) -> EventHarness {
+    let mut merged = serde_json::to_value(initial_github_state()).unwrap();
+    for (key, value) in state.as_object().unwrap() {
+        merged
+            .as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
+    let shared: adam_channel::adapter_context::SharedAdapterState = Arc::new(
+        parking_lot::Mutex::new(merged.as_object().cloned().unwrap()),
+    );
+    let mut container = adam_context::ContextContainer::new();
+    container.set(&SESSION_ID_KEY, "test-session".to_string());
+    container.set(&AUTH_KEY, None);
+    container.set(
+        &SESSION_KEY,
+        ContextSession {
+            auth: adam_protocol::SessionAuth::default(),
+            parent: None,
+            session_id: "test-session".to_string(),
+            turn: adam_protocol::SessionTurn {
+                id: "test-turn".to_string(),
+                sequence: 0,
+            },
+        },
+    );
+    let ctx = adam_context::share(container);
+    let session = adam_channel::session::build_session_handle(ctx.clone());
+    let session_context = Arc::new(
+        adam_context::callback_context::build_callback_context_from(&*ctx.lock()).unwrap(),
+    ) as Arc<dyn adam_definitions::context::SessionContext>;
+    let bot_name = create_github_bot_name_resolver(CreateGitHubBotNameResolverInput {
+        bot_name: config.bot_name.clone(),
+        credentials: config.credentials.clone(),
+        env: map_env(MapEnv::new()),
+    });
+    let events = create_default_events(GitHubDefaultEventOptions {
+        api: config.api.clone(),
+        bot_name: Some(bot_name),
+        credentials: config.credentials.clone(),
+        progress: config.progress.clone(),
+    });
+    EventHarness {
+        channel: ChannelContext {
+            channel: Arc::new(build_channel_context(&config, &shared).unwrap()),
+            state: shared,
+            ctx,
+            session,
+        },
+        session: session_context,
+        events,
+    }
+}
+
+impl EventHarness {
+    /// `ChannelContext` derives `Clone` only for a `Clone` channel context; GitHub's holds boxed
+    /// handles, so each handler call gets a fresh wrapper around the same shared pieces.
+    fn context(&self) -> ChannelContext<GitHubChannelContext> {
+        ChannelContext {
+            channel: self.channel.channel.clone(),
+            state: self.channel.state.clone(),
+            ctx: self.channel.ctx.clone(),
+            session: self.channel.session.clone(),
+        }
+    }
+}
+
+fn issue_state() -> Value {
+    json!({
+        "conversationKind": "issue",
+        "installationId": 55,
+        "issueNumber": 5,
+        "owner": "vercel",
+        "repo": "eve",
+        "repositoryId": 123,
+    })
+}
+
+async fn comment_server(id: i64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": id })))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn event<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn approval_input_request() -> Value {
+    json!({
+        "requests": [{
+            "action": { "callId": "call_1", "input": {}, "kind": "tool-call", "toolName": "deploy" },
+            // eve's fixture omits `kind`; adam's InputRequest requires it.
+            "kind": "question",
+            "options": [
+                { "id": "approve", "label": "Yes" },
+                { "id": "deny", "label": "No" },
+            ],
+            "prompt": "Approve this change?",
+            "requestId": "call_1",
+        }],
+        "sequence": 0,
+        "stepIndex": 0,
+        "turnId": "t1",
+    })
+}
+
+async fn input_request_body(bot_name: Option<GitHubBotName>) -> Value {
+    let server = comment_server(77).await;
+    let harness = event_harness(
+        GitHubChannelConfig {
+            api: Some(empty_env_api(Some(&server))),
+            bot_name,
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        issue_state(),
+    );
+    (harness.events.input_requested.clone().unwrap())(
+        event(approval_input_request()),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    requests[0].body_json().unwrap()
+}
+
+#[tokio::test]
+async fn posts_final_messages_through_the_issue_comments_api() {
+    let server = comment_server(77).await;
+    let harness = event_harness(
+        GitHubChannelConfig {
+            api: Some(empty_env_api(Some(&server))),
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        issue_state(),
+    );
+    (harness.events.message_completed.clone().unwrap())(
+        event(json!({
+            "finishReason": "stop",
+            "message": "Final answer",
+            "sequence": 0,
+            "stepIndex": 0,
+            "turnId": "t1",
+        })),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].url.path(),
+        "/repos/vercel/eve/issues/5/comments"
+    );
+}
+
+#[tokio::test]
+async fn posts_input_requests_through_the_issue_comments_api() {
+    assert_eq!(
+        input_request_body(Some(GitHubBotName::value("testbot"))).await,
+        json!({
+            "body": "Approve this change?\n\n1. Yes\n2. No\n\nAnswer by mentioning me in a reply, e.g. `@testbot Yes`.",
+        })
+    );
+}
+
+#[tokio::test]
+async fn renders_the_mention_instruction_from_a_lazy_botname_resolver() {
+    assert_eq!(
+        input_request_body(Some(GitHubBotName::lazy(|| async {
+            Ok("testbot".to_string())
+        })))
+        .await,
+        json!({
+            "body": "Approve this change?\n\n1. Yes\n2. No\n\nAnswer by mentioning me in a reply, e.g. `@testbot Yes`.",
+        })
+    );
+}
+
+#[tokio::test]
+async fn omits_the_mention_instruction_when_no_bot_name_is_configured() {
+    assert_eq!(
+        input_request_body(None).await,
+        json!({ "body": "Approve this change?\n\n1. Yes\n2. No" })
+    );
+}
+
+#[tokio::test]
+async fn does_not_post_an_empty_input_request_comment() {
+    let server = comment_server(77).await;
+    let harness = event_harness(
+        GitHubChannelConfig {
+            api: Some(empty_env_api(Some(&server))),
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        issue_state(),
+    );
+    (harness.events.input_requested.clone().unwrap())(
+        event(json!({ "requests": [], "sequence": 0, "stepIndex": 0, "turnId": "t1" })),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn turn_started_adds_an_eyes_reaction_to_the_triggering_comment() {
+    let server = comment_server(77).await;
+    let mut state = issue_state();
+    state
+        .as_object_mut()
+        .unwrap()
+        .insert("triggeringCommentId".into(), json!(10));
+    let harness = event_harness(
+        GitHubChannelConfig {
+            api: Some(empty_env_api(Some(&server))),
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        state,
+    );
+    (harness.events.turn_started.clone().unwrap())(
+        event(json!({ "sequence": 0, "turnId": "t1" })),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+    let paths: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["/repos/vercel/eve/issues/comments/10/reactions"]
+    );
+}

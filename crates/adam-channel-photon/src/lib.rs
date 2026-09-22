@@ -154,18 +154,32 @@ pub fn photon_imessage_channel(config: PhotonIMessageChannelConfig) -> Channel {
     chat_config.concurrency = Concurrency::Concurrent;
 
     let bridge = Arc::new(chat_channel(chat_config));
-    let on_message: PhotonOnMessage = config.on_message.unwrap_or_else(|| {
-        Arc::new(|_ctx, message: Message| {
-            Box::pin(async move {
-                Some(PhotonInboundResult {
-                    auth: Some(default_photon_auth(&message)),
-                    context: Vec::new(),
-                    title: None,
-                })
+    let on_message: PhotonOnMessage = config.on_message.unwrap_or_else(default_on_message);
+
+    register_handlers(&bridge, on_message);
+
+    bridge.channel.clone()
+}
+
+/// The default inbound hook: dispatch every message with [`default_photon_auth`].
+fn default_on_message() -> PhotonOnMessage {
+    Arc::new(|_ctx, message: Message| {
+        Box::pin(async move {
+            Some(PhotonInboundResult {
+                auth: Some(default_photon_auth(&message)),
+                context: Vec::new(),
+                title: None,
             })
         })
-    });
+    })
+}
 
+/// Routes every direct message and every unsubscribed group message to [`dispatch_message`]
+/// (eve's `bridge.bot.onDirectMessage` / `onNewMessage(/[\s\S]*/)` registrations).
+fn register_handlers(
+    bridge: &Arc<adam_channel_chat::channel::ChatSdkChannelBridge>,
+    on_message: PhotonOnMessage,
+) {
     let bridge_for_dm = bridge.clone();
     let on_message_dm = on_message.clone();
     bridge.bot.on_direct_message(move |thread, message| {
@@ -184,8 +198,6 @@ pub fn photon_imessage_channel(config: PhotonIMessageChannelConfig) -> Channel {
             let on_message = on_message_new.clone();
             async move { dispatch_message(&bridge, &on_message, thread, message).await }
         });
-
-    bridge.channel.clone()
 }
 
 async fn dispatch_message(
@@ -210,6 +222,7 @@ async fn dispatch_message(
             adam_channel_chat::channel::ChatSdkSendOptions {
                 auth: result.auth,
                 callback: None,
+                context: Some(result.context),
                 mode: None,
                 thread: thread.to_json(),
                 title: result.title,
@@ -238,6 +251,9 @@ fn is_blank(content: &UserContent) -> bool {
 async fn mark_read_best_effort(thread: &Thread, message: &Message) {
     let _ = thread.adapter.mark_read(&thread.id, &message.id).await;
 }
+
+#[cfg(test)]
+mod channel_tests;
 
 #[cfg(test)]
 mod tests {

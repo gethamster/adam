@@ -190,3 +190,7 @@ pub fn create_channel_operations(input: ChannelAddressInput) -> ChannelReceiveCo
         resolve_session,
     }
 }
+
+#[cfg(test)]
+#[path = "channel_operations_tests.rs"]
+mod eve_channel_operations_tests;

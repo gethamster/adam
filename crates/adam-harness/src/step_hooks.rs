@@ -296,7 +296,9 @@ pub fn extract_step_usage(cost_usd: Option<f64>, usage: Option<&ModelUsage>) -> 
         cost_usd,
         ..Default::default()
     };
-    if let Some(usage) = usage {
+    // adam's `ModelUsage` has no "not reported" state: an all-zero usage is the AI SDK's
+    // all-`undefined` usage, which eve omits.
+    if let Some(usage) = usage.filter(|usage| **usage != ModelUsage::default()) {
         result.input_tokens = Some(usage.total_input_tokens());
         result.output_tokens = Some(usage.output_tokens);
         result.cache_read_tokens = Some(usage.cache_read_tokens);

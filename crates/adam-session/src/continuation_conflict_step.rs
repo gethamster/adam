@@ -31,26 +31,39 @@ pub async fn settle_continuation_conflict(
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default()
                 .to_string();
-            if let Some(command) = input.get("command").filter(|value| !value.is_null()) {
-                let _ = resume_session_inbox(
+            // eve: `try { resumeSessionInbox } finally { cancelCollector }` — the collector is
+            // retired whether or not forwarding succeeded, and a forwarding failure (including a
+            // vanished alias) still surfaces.
+            let forwarded = match input.get("command").filter(|value| !value.is_null()) {
+                Some(command) => resume_session_inbox(
                     step.engine(),
                     &SessionAddress::Token(token),
                     command.clone(),
                 )
-                .await;
-            }
+                .await
+                .map(|_| ()),
+                None => Ok(()),
+            };
             if let Some(run_id) = input
                 .get("activityCollectorRunId")
                 .and_then(JsonValue::as_str)
             {
-                let _ = step
+                match step
                     .engine()
                     .cancel_run(
                         run_id,
-                        Some("Root session creation did not complete".into()),
+                        Some("Session candidate did not acquire continuation ownership".into()),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if error.is_inactive_target() => {}
+                    Err(error) => {
+                        return Err(adam_workflow::StepError::failed(error.to_string()));
+                    }
+                }
             }
+            forwarded.map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
             Ok(JsonValue::Null)
         },
     )

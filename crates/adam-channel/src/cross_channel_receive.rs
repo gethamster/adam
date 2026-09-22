@@ -183,3 +183,7 @@ fn resolve_target_by_route_fingerprint(
         _ => Err("ctx.to(): the channel passed as the first argument matches multiple registered channels by route shape. Import a channel with a unique route set from agent/channels/<name>.rs before passing it to ctx.to().".into()),
     }
 }
+
+#[cfg(test)]
+#[path = "cross_channel_receive_tests.rs"]
+mod cross_channel_receive_tests;

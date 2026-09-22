@@ -70,7 +70,13 @@ pub async fn resume_session_inbox(
         .map_err(|error| map_hook_error(error, &physical))?;
     let session_id = match address.session_id() {
         Some(session_id) => session_id.to_string(),
-        None => require_session_id(resumed.metadata.as_ref())?,
+        // eve's `AcceptedSessionIdentityError`: the command is already accepted at this point, so
+        // the failure names that instead of looking like a rejected delivery.
+        None => require_session_id(resumed.metadata.as_ref()).map_err(|_| {
+            SessionError::message(
+                "Session command accepted, but its session identity could not be resolved.",
+            )
+        })?,
     };
     Ok(ResumedSessionInboxHook {
         owner_run_id: resumed.run_id,

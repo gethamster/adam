@@ -511,3 +511,233 @@ mod tests {
         assert_eq!(unsupported[1].required_version, 14);
     }
 }
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `compiler/extension-compatibility.test.ts`.
+
+    use super::*;
+    use serde_json::json;
+
+    const PATH: &str = "/pkg/dist/extension/_manifest.json";
+
+    fn manifest(built_with_eve: &str, requires: &[(&str, u64)]) -> ExtensionCompatibilityManifest {
+        ExtensionCompatibilityManifest {
+            kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND.into(),
+            format_version: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+            built_with_eve: built_with_eve.into(),
+            requires: requires
+                .iter()
+                .map(|(name, version)| (name.to_string(), *version))
+                .collect(),
+            build: None,
+        }
+    }
+
+    fn unsupported(
+        capability: &str,
+        required_version: u64,
+        supported_versions: &[u32],
+    ) -> UnsupportedExtensionCapability {
+        UnsupportedExtensionCapability {
+            capability: capability.into(),
+            required_version,
+            supported_versions: supported_versions.to_vec(),
+        }
+    }
+
+    fn support(entries: &[(&str, &[u32])]) -> BTreeMap<String, Vec<u32>> {
+        entries
+            .iter()
+            .map(|(name, versions)| (name.to_string(), versions.to_vec()))
+            .collect()
+    }
+
+    fn check(manifest: &ExtensionCompatibilityManifest) -> Vec<UnsupportedExtensionCapability> {
+        find_unsupported_extension_capabilities(manifest, &extension_capability_support())
+    }
+
+    #[test]
+    fn round_trips_compatibility_metadata_without_compiled_contributions() {
+        let mut manifest = manifest("0.24.6", &[("extension", 1), ("tool", 1)]);
+        manifest.build = Some(ExtensionCompatibilityBuild {
+            external_dependencies: vec!["@acme/runtime-sdk".into()],
+        });
+
+        let parsed = parse_extension_compatibility_manifest(
+            &serialize_extension_compatibility_manifest(&manifest),
+            PATH,
+        )
+        .unwrap();
+
+        assert_eq!(parsed, manifest);
+    }
+
+    #[test]
+    fn continues_to_parse_format_v1_manifests() {
+        let parsed = parse_extension_compatibility_manifest(
+            &json!({
+                "kind": EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+                "formatVersion": 1,
+                "builtWithEve": "0.39.0",
+                "requires": { "extension": 1 },
+            })
+            .to_string(),
+            PATH,
+        )
+        .unwrap();
+
+        let mut expected = manifest("0.39.0", &[("extension", 1)]);
+        expected.format_version = 1;
+        assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn rejects_executable_or_contribution_fields() {
+        let error = parse_extension_compatibility_manifest(
+            &json!({
+                "kind": EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+                "formatVersion": EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+                "builtWithEve": "0.24.6",
+                "requires": { "extension": 1 },
+                "contributions": { "tools": [] },
+            })
+            .to_string(),
+            PATH,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("invalid"), "{error}");
+    }
+
+    #[test]
+    fn checks_only_required_capabilities_and_fails_closed_for_unknown_contracts() {
+        let base = manifest("0.24.6", &[("extension", 1), ("tool", 1)]);
+        assert_eq!(
+            find_unsupported_extension_capabilities(
+                &base,
+                &support(&[("extension", &[1]), ("tool", &[1]), ("skill", &[2])]),
+            ),
+            Vec::new()
+        );
+
+        let future = manifest("0.24.6", &[("futureCapability", 1), ("tool", 2)]);
+        assert_eq!(
+            find_unsupported_extension_capabilities(
+                &future,
+                &support(&[("extension", &[1]), ("tool", &[1])]),
+            ),
+            vec![
+                unsupported("futureCapability", 1, &[]),
+                unsupported("tool", 2, &[1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn fails_closed_for_capability_names_that_collide_with_object_prototype_members() {
+        let manifest = manifest(
+            "0.24.6",
+            &[("toString", 1), ("constructor", 1), ("hasOwnProperty", 2)],
+        );
+
+        assert_eq!(
+            check(&manifest),
+            vec![
+                unsupported("constructor", 1, &[]),
+                unsupported("hasOwnProperty", 2, &[]),
+                unsupported("toString", 1, &[]),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_capability_extensions_requiring_task_delegated() {
+        let support = extension_capability_support();
+        for (capability, first_delegated_epoch) in [("tool", 14u64), ("dynamicTool", 23)] {
+            for required_version in first_delegated_epoch..=27 {
+                assert_eq!(
+                    check(&manifest("0.40.0", &[(capability, required_version)])),
+                    vec![unsupported(
+                        capability,
+                        required_version,
+                        &support[capability]
+                    )],
+                    "{capability} {required_version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_removed_workflow_surfaces_in_capability_epoch_epoch() {
+        let support = extension_capability_support();
+        for (capability, epoch) in [
+            ("tool", 36u64),
+            ("tool", 37),
+            ("tool", 38),
+            ("tool", 39),
+            ("tool", 40),
+            ("tool", 41),
+            ("dynamicTool", 35),
+            ("dynamicTool", 36),
+            ("dynamicTool", 37),
+            ("dynamicTool", 38),
+        ] {
+            let supported_versions = &support[capability];
+            assert!(!supported_versions.contains(&(epoch as u32)));
+            assert_eq!(
+                check(&manifest("0.54.5", &[(capability, epoch)])),
+                vec![unsupported(capability, epoch, supported_versions)]
+            );
+        }
+    }
+
+    #[test]
+    fn publishes_valid_support_history_for_every_capability_version_it_stamps() {
+        let support = extension_capability_support();
+        for (capability, version) in extension_capability_versions() {
+            let supported_versions = &support[capability];
+            assert!(supported_versions.contains(&version), "{capability}");
+            let mut sorted = supported_versions.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(&sorted, supported_versions, "{capability}");
+            assert!(
+                supported_versions
+                    .iter()
+                    .all(|supported| *supported > 0 && *supported <= version),
+                "{capability}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_every_advertised_capability_epoch_and_rejects_the_next_epoch() {
+        for (capability, supported_versions) in extension_capability_support() {
+            for supported_version in &supported_versions {
+                assert_eq!(
+                    check(&manifest(
+                        "0.25.1",
+                        &[(capability.as_str(), u64::from(*supported_version))]
+                    )),
+                    Vec::new(),
+                    "{capability} {supported_version}"
+                );
+            }
+            let unsupported_version =
+                u64::from(*supported_versions.iter().max().expect("non-empty")) + 1;
+            assert_eq!(
+                check(&manifest(
+                    "0.25.1",
+                    &[(capability.as_str(), unsupported_version)]
+                )),
+                vec![unsupported(
+                    &capability,
+                    unsupported_version,
+                    &supported_versions
+                )]
+            );
+        }
+    }
+}

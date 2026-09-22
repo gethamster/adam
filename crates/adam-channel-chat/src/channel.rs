@@ -119,6 +119,8 @@ pub type ChatSdkChannelEvents = ChannelEvents<ChatSdkChannelContext>;
 pub struct ChatSdkSendOptions {
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
+    /// Durable model context sent with the message (eve's `send({ context, message })`).
+    pub context: Option<Vec<String>>,
     pub mode: Option<RunMode>,
     pub thread: SerializedThread,
     pub title: Option<String>,
@@ -190,7 +192,7 @@ impl ChatSdkChannelBridge {
                 ChannelSendOptions {
                     auth: options.auth,
                     callback: options.callback,
-                    context: None,
+                    context: options.context,
                     initiator_auth: None,
                     mode: options.mode,
                     output_schema: None,
@@ -201,6 +203,84 @@ impl ChatSdkChannelBridge {
             )
             .await
     }
+
+    /// Resumes the thread's session with HITL input responses from inside a Chat SDK webhook
+    /// handler (eve's `bridge.send({ inputResponses }, options)`): a response-only send, never a
+    /// cancellation.
+    pub async fn respond(
+        &self,
+        input_responses: Vec<adam_protocol::InputResponse>,
+        options: ChatSdkSendOptions,
+    ) -> Result<Session, crate::BoxError> {
+        let from = ACTIVE_FROM
+            .try_with(Clone::clone)
+            .map_err(|_| "chat_channel().send can only run during a Chat SDK webhook handler for this bridge.")?;
+        let source = from(&options.thread.id)?;
+        let mut state = serde_json::Map::new();
+        state.insert("thread".into(), serde_json::to_value(&options.thread)?);
+        source
+            .respond(
+                input_responses,
+                adam_channel::channel_operations::ChannelRespondOptions {
+                    auth: options.auth,
+                    context: options.context,
+                    output_schema: None,
+                    state: Some(state),
+                },
+            )
+            .await
+    }
+}
+
+/// Thread selector accepted by `chat_channel().receive` (`ChatSdkReceiveTarget`): a serialized
+/// thread, or a provider-native `thread_id` plus optional `adapter_name`. A bare serialized
+/// thread (adam's earlier target shape) is still accepted.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSdkReceiveTarget {
+    pub adapter_name: Option<String>,
+    pub thread: Option<SerializedThread>,
+    pub thread_id: Option<String>,
+}
+
+/// eve `serializeReceiveTarget`.
+fn serialize_receive_target(
+    bot: &Chat,
+    target: &JsonValue,
+) -> Result<SerializedThread, crate::BoxError> {
+    if target.get("_type").is_some() {
+        return Ok(serde_json::from_value(target.clone())?);
+    }
+    let target: ChatSdkReceiveTarget = serde_json::from_value(target.clone())?;
+    if let Some(thread) = target.thread {
+        return Ok(thread);
+    }
+    let Some(thread_id) = target.thread_id else {
+        return Err("chatSdkChannel().receive requires target.thread or target.threadId.".into());
+    };
+    let adapter_name = match target.adapter_name {
+        Some(name) => name,
+        None => match thread_id.find(':') {
+            Some(separator) if separator > 0 => thread_id[..separator].to_string(),
+            _ => {
+                return Err(
+                    "chatSdkChannel string thread references require options.adapterName.".into(),
+                );
+            }
+        },
+    };
+    let adapter = bot
+        .try_get_adapter(&adapter_name)
+        .ok_or_else(|| format!("chat_channel(): unknown adapter \"{adapter_name}\"."))?;
+    Ok(SerializedThread {
+        type_marker: adam_chat_adapter::thread::SERIALIZED_THREAD_TYPE.to_string(),
+        adapter_name,
+        channel_id: adapter.channel_id_from_thread_id(&thread_id),
+        channel_visibility: adapter.get_channel_visibility(Some(&thread_id)),
+        id: thread_id,
+        is_dm: false,
+        current_message: None,
+    })
 }
 
 /// Creates an eve channel backed by one Chat SDK runtime and its adapters.
@@ -284,6 +364,7 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
     let routes = build_routes(&bot, &adapter_names, &route_config);
 
     let bot_for_context = bot.clone();
+    let bot_for_receive = bot.clone();
     let definition = ChannelDefinition::<ChatSdkChannelContext>::new(routes)
         .kind_hint("chat-sdk")
         .state(ChatSdkChannelState::default())
@@ -311,21 +392,24 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                 streaming_edit_interval_ms,
             })
         })
-        .receive(|input, ctx| async move {
-            let thread: SerializedThread = input.target_as()?;
-            let source = ctx.from(&thread.id)?;
-            let mut state = serde_json::Map::new();
-            state.insert("thread".into(), serde_json::to_value(&thread)?);
-            source
-                .send(
-                    input.message,
-                    ChannelSendOptions {
-                        auth: input.auth,
-                        state: Some(state),
-                        ..Default::default()
-                    },
-                )
-                .await
+        .receive(move |input, ctx| {
+            let bot = bot_for_receive.clone();
+            async move {
+                let thread = serialize_receive_target(&bot, &input.target)?;
+                let source = ctx.from(&thread.id)?;
+                let mut state = serde_json::Map::new();
+                state.insert("thread".into(), serde_json::to_value(&thread)?);
+                source
+                    .send(
+                        input.message,
+                        ChannelSendOptions {
+                            auth: input.auth,
+                            state: Some(state),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            }
         })
         .events(merged_events);
     let definition = match config.turn_policy {
@@ -751,6 +835,10 @@ fn urlencoding_decode(value: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
+
+#[cfg(test)]
+#[path = "channel_route_tests.rs"]
+mod channel_route_tests;
 
 #[cfg(test)]
 mod tests {

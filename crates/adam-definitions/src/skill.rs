@@ -106,3 +106,35 @@ pub trait SkillHandle: Send + Sync {
     fn name(&self) -> &str;
     fn file(&self, relative_path: &str) -> Box<dyn SkillFile>;
 }
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `public/definitions/skill.test.ts`.
+
+    use super::*;
+
+    #[test]
+    fn accepts_typescript_authored_skill_packages_with_sibling_files() {
+        let skill = SkillDefinition {
+            description: "Research unfamiliar topics.".into(),
+            license: None,
+            markdown: "Use primary sources.".into(),
+            metadata: None,
+            files: Some(BTreeMap::from([
+                (
+                    "assets/query.bin".to_string(),
+                    SkillFileContent::Bytes(vec![1, 2, 3]),
+                ),
+                (
+                    "references/checklist.md".to_string(),
+                    SkillFileContent::Text("# Checklist\n".into()),
+                ),
+            ])),
+        };
+
+        assert_eq!(
+            skill.files.as_ref().unwrap()["references/checklist.md"],
+            SkillFileContent::Text("# Checklist\n".into())
+        );
+    }
+}
