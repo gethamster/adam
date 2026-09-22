@@ -120,11 +120,23 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    resume over a scripted transport), and `crates/adam-cli/tests/dev_tui_live.rs` (`#[ignore]`d: real `adam dev`
    on `hello` asserting the mock reply in the transcript, and on `agent-tools-hitl` approving `guarded-echo`
    with `y`; `DevOptions::worker_env` passes `ADAM_MOCK_SCRIPT`/`ADAM_DB` to the worker).
-   Still missing vs eve: the subagent child-stream pump (`SubagentPump`, needs a `SubagentView` on
-   `TerminalRenderer`), connection-authorization panels (`authorization.required/completed`), the idle session
-   follow (`#followIdleSession`: server-initiated turns while the prompt is open), registry handoff from
-   tool results, and `/traces` summarizes instead of opening the full-screen viewer. Remote vs local is a
-   loopback heuristic, not eve's `isActiveDevelopmentServerForApp` probe.
+   The runner's session plumbing is now complete: the translator reports `subagent.*`,
+   `authorization.*`, background receipts and registry handoffs through `client_turns::StreamObserver` to
+   `session_hooks::SessionHooks` (eve's `#subagentPump`, `#connectionAuthRuns` /
+   `#enterPendingConnectionAuthorization`, `#pendingRegistrySetups`), so subagent sections stream their
+   child sessions through `SubagentPump` → `TerminalRenderer`'s `SubagentView` (proxied child approvals are
+   answered through the parent session's `respond`); authorization panels render eve's
+   `formatConnectionAuthContent` text and a turn parked on a framework-owned OAuth callback keeps following
+   the session (`TurnSource::stream_current`) until `authorization.completed`; while the prompt is open,
+   `run_loop::follow_idle_session` (eve's `#followIdleSession`, over `TurnSource::follow_idle`) renders
+   server-initiated turns via `render_idle_stream` and suspends the prompt for a parked approval/question;
+   a `needs-terminal` registry result (root `selfmod__registry_add` or the `self-modification__agent`
+   child's `registry_add`) opens `/add <address>` between prompts (local targets only); and `/traces` opens
+   the full-screen alt-screen viewer (`TraceViewerSession` wired into `TerminalRenderer` as a
+   `TraceViewerRenderer`). Tests: 12 runner cases in `run_loop_session_tests.rs` over a scripted transport
+   and scenario snapshots (tui-traces.ts port, idle wake/suspension). Remote vs local is still a loopback
+   heuristic, not eve's `isActiveDevelopmentServerForApp` probe; the viewer's copy-to-clipboard uses the
+   native clipboard command only (the `Screen` seam has no raw write for OSC 52).
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
