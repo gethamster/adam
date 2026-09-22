@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use adam_protocol::DeliverPayload;
 use adam_tasks::cohorts::get_session_task_cohort_map;
 
-use crate::child_session_runtime::{RoutedDelivery, SharedChildSessionRuntime};
+use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery};
 use crate::error::SessionResult;
 use crate::session::admission::{
     AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
@@ -47,7 +47,7 @@ pub async fn next_turn_delivery(
     inbox: &SessionInbox,
     cursor: &mut SessionStateCursor,
     queue: &mut SessionInputQueue,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     owner_run_id: &str,
     options: &NextTurnOptions,
 ) -> SessionResult<NextTurnInstruction> {
@@ -56,14 +56,13 @@ pub async fn next_turn_delivery(
     let mut fresh_sequence: Option<u64> = None;
     loop {
         for admission in queue.task_deliveries() {
-            let routed = crate::session::child_steps::route_deliver_to_children(
-                cursor.workflow_ctx(),
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                admission.delivery.clone(),
-            )
-            .await?;
+            let routed = children
+                .route_deliver_to_children(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    admission.delivery.clone(),
+                )
+                .await?;
             cursor.apply(routed.transition()).await?;
             match routed {
                 RoutedDelivery::CancelTurn { .. } => {

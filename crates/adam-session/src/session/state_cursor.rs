@@ -48,9 +48,39 @@ impl SessionStateCursor {
         &self.session_writable
     }
 
-    /// The owning session's workflow context, which every child-facing step is journaled on.
+    /// The workflow run that owns this session.
     pub fn workflow_ctx(&self) -> &adam_workflow::WorkflowCtx {
         self.inbox.workflow_ctx()
+    }
+
+    /// Stamps and writes one event onto the session stream as the durable step `step_name`
+    /// (eve's `emitWorkflowToolRunReportStep`, and the `subagent.completed` write inside
+    /// `recordTerminalTaskViewsStep`). The workflow body never writes the stream itself: the
+    /// executor only polls the body while it waits on durable operations, so a body-level write
+    /// holding the store's writer permit would deadlock against the executor's journal writes.
+    pub async fn emit_session_event_step(
+        &self,
+        step_name: &str,
+        event: adam_protocol::StreamEventBody,
+    ) -> SessionResult<()> {
+        let writable = self.session_writable.clone();
+        let input = serde_json::to_value(&event)?;
+        self.workflow_ctx()
+            .step(step_name, input, move |_step, input| {
+                let writable = writable.clone();
+                async move {
+                    let event: adam_protocol::StreamEventBody = serde_json::from_value(input)
+                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let stamped = adam_protocol::stamp_message_stream_event(event, None);
+                    writable
+                        .write(adam_protocol::encode_message_stream_event(&stamped))
+                        .await
+                        .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    Ok(adam_protocol::JsonValue::Null)
+                }
+            })
+            .await?;
+        Ok(())
     }
 
     /// Applies a transition after claiming every continuation address it introduced.

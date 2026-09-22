@@ -12,7 +12,7 @@ use adam_protocol::{
 };
 use adam_workflow::WorkflowCtx;
 
-use crate::child_session_runtime::SharedChildSessionRuntime;
+use crate::child_session_runtime::ChildSessionRuntime;
 use crate::error::SessionResult;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::session::turn_step::TurnStepDependencies;
@@ -22,7 +22,7 @@ use crate::tools::workflow::start::{StartWorkflowTaskInput, start_workflow_task}
 pub async fn dispatch_coordination(
     ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     owner: &WorkflowToolRunOwner,
     _deps: &TurnStepDependencies,
     workflow_agents: &std::collections::BTreeMap<
@@ -43,7 +43,7 @@ pub async fn dispatch_coordination(
         .map(RuntimeActionRequest::from)
         .collect();
     if !runtime_actions.is_empty() {
-        let cancel = crate::tasks::parent::dispatch::ChildRuntimeTaskCancel { ctx, children };
+        let cancel = crate::tasks::parent::dispatch::ChildRuntimeTaskCancel { children };
         for action in &batch.runtime_actions {
             if !crate::tasks::parent::dispatch::is_task_control_action(action) {
                 results.push(RuntimeActionResult::ToolResult(
@@ -65,14 +65,13 @@ pub async fn dispatch_coordination(
         }
         // Anything the subagent tier still wants to do with these actions (nothing today; the
         // default implementation is a no-op) runs after the controls settled.
-        let (transition, dispatched) = crate::session::child_steps::dispatch_agent_coordination(
-            ctx,
-            children,
-            cursor.serialized_context(),
-            cursor.session_state(),
-            &runtime_actions,
-        )
-        .await?;
+        let (transition, dispatched) = children
+            .dispatch_agent_coordination(
+                cursor.serialized_context(),
+                cursor.session_state(),
+                &runtime_actions,
+            )
+            .await?;
         cursor.apply(&transition).await?;
         results.extend(dispatched);
     }

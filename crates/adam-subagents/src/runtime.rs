@@ -843,7 +843,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             let container = deserialize_context(serialized_context.clone())
                 .await
                 .map_err(SessionError::from)?;
-            cancel_agent_invocation_owner(
+            if let Err(error) = cancel_agent_invocation_owner(
                 &container,
                 owner_id,
                 session.state.as_ref(),
@@ -851,7 +851,14 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 self.http(),
             )
             .await
-            .map_err(SessionError::message)
+            {
+                tracing::warn!(
+                    owner_id = %owner_id,
+                    %error,
+                    "failed to cancel every child turn owned by a completed workflow tool run"
+                );
+            }
+            Ok(())
         })
     }
 

@@ -110,7 +110,7 @@ impl SessionInbox {
         }
     }
 
-    /// The workflow context this inbox's hooks are registered on.
+    /// The workflow run this inbox belongs to.
     pub fn workflow_ctx(&self) -> &WorkflowCtx {
         &self.ctx
     }

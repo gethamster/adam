@@ -16,7 +16,6 @@ use adam_protocol::{
     RuntimeActionResult, StreamEventBody, SubagentCompletedData, TaskErrorOutput, TaskResultOutput,
     TaskView, TaskViewState, UserContent, WorkflowToolRequest, WorkflowToolRunMessage,
     WorkflowToolRunOutcome, WorkflowToolRunOutcomeMessage, WorkflowToolRunRequestMessage,
-    encode_message_stream_event, stamp_message_stream_event,
 };
 use adam_tasks::notification::format_task_notification;
 use adam_tasks::workflow_tool_runs::{
@@ -27,10 +26,9 @@ use adam_tasks::workflow_tool_runs::{
 
 use adam_workflow::WorkflowCtx;
 
-use crate::child_session_runtime::SharedChildSessionRuntime;
+use crate::child_session_runtime::ChildSessionRuntime;
 use crate::durable_session_store::{DurableSession, replace_durable_session_snapshot};
 use crate::error::{SessionError, SessionResult};
-use crate::session::child_steps;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::tools::workflow::owner_inbox::{
     workflow_tool_run_outcome_to_tool_result, workflow_tool_run_request_to_input_request_payload,
@@ -57,7 +55,7 @@ fn task_error(error: adam_tasks::error::TaskError) -> SessionError {
 pub async fn handle_workflow_tool_run_message(
     ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunMessage,
 ) -> SessionResult<WorkflowMessageOutcome> {
     match message {
@@ -75,10 +73,8 @@ pub async fn handle_workflow_tool_run_message(
                 step_index: report.from.step_index,
                 turn_id: report.from.turn_id.clone(),
             });
-            let stamped = stamp_message_stream_event(event, None);
             cursor
-                .session_writable()
-                .write(encode_message_stream_event(&stamped))
+                .emit_session_event_step("emitWorkflowToolRunReport", event)
                 .await?;
             Ok(WorkflowMessageOutcome::None)
         }
@@ -94,7 +90,7 @@ pub async fn handle_workflow_tool_run_message(
 
 async fn handle_workflow_tool_run_outcome(
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunOutcomeMessage,
 ) -> SessionResult<WorkflowMessageOutcome> {
     if let Some(task_id) = message.from.task_id.clone() {
@@ -122,15 +118,21 @@ async fn handle_workflow_tool_run_outcome(
         message.result,
         adam_protocol::WorkflowToolRunOutcome::Cancelled { .. }
     );
-    let released = child_steps::release_workflow_agent_owner(
-        cursor.workflow_ctx(),
-        children,
-        cursor.serialized_context(),
-        cursor.session_state(),
-        &message.from.run_id,
-        cancelled,
-    )
-    .await?;
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+        )
+        .await?;
+    let released = children
+        .release_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+            cancelled,
+        )
+        .await?;
     cursor.apply(&released).await?;
 
     let accepted = is_inbox_tool_result_from_recorded_workflow_tool_run(
@@ -151,7 +153,7 @@ async fn handle_workflow_tool_run_outcome(
 /// and returns a self-delivery carrying the task's outcome as `[Task state]` context.
 async fn handle_background_workflow_tool_run_outcome(
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunOutcomeMessage,
     task_id: &str,
 ) -> SessionResult<WorkflowMessageOutcome> {
@@ -252,7 +254,7 @@ pub async fn record_task_view_on_cursor(
 /// to an unsettled background run of this session (a replayed or duplicate delivery).
 pub async fn record_terminal_task_view(
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     view: TaskView,
 ) -> SessionResult<Option<TaskView>> {
     let task_id = view.task_id.clone();
@@ -273,15 +275,21 @@ pub async fn record_terminal_task_view(
     }
 
     let cancelled = matches!(view.state, TaskViewState::Cancelled);
-    let released = child_steps::release_workflow_agent_owner(
-        cursor.workflow_ctx(),
-        children,
-        cursor.serialized_context(),
-        cursor.session_state(),
-        &task_id,
-        cancelled,
-    )
-    .await?;
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &task_id,
+        )
+        .await?;
+    let released = children
+        .release_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &task_id,
+            cancelled,
+        )
+        .await?;
     cursor.apply(&released).await?;
 
     record_task_view_on_cursor(cursor, &view).await?;
@@ -299,10 +307,8 @@ pub async fn record_terminal_task_view(
             output,
             subagent_name: entry.task.metadata.name.clone(),
         });
-        let stamped = stamp_message_stream_event(event, None);
         cursor
-            .session_writable()
-            .write(encode_message_stream_event(&stamped))
+            .emit_session_event_step("emitSubagentCompleted", event)
             .await?;
     }
     Ok(Some(view))
@@ -314,7 +320,7 @@ pub async fn record_terminal_task_view(
 /// the ordinary delivery (its `[Task state]` notification message, if any).
 pub async fn route_task_envelope(
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     delivery: DeliverHookPayload,
 ) -> SessionResult<DeliverHookPayload> {
     if delivery
@@ -360,14 +366,13 @@ pub async fn route_task_envelope(
                     session_state: Some(session_state),
                 })
                 .await?;
-            let transition = child_steps::emit_task_input_request(
-                cursor.workflow_ctx(),
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                &request,
-            )
-            .await?;
+            let transition = children
+                .emit_task_input_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    &request,
+                )
+                .await?;
             cursor.apply(&transition).await?;
         }
         for request in task.agent_requests.iter().flatten() {
@@ -386,17 +391,16 @@ pub async fn route_task_envelope(
             else {
                 continue;
             };
-            let transition = child_steps::apply_task_agent_request(
-                cursor.workflow_ctx(),
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                cursor.session_writable(),
-                request,
-                &entry.origin.turn_id,
-                entry.origin.step_index,
-            )
-            .await?;
+            let transition = children
+                .apply_task_agent_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    cursor.session_writable(),
+                    request,
+                    &entry.origin.turn_id,
+                    entry.origin.step_index,
+                )
+                .await?;
             cursor.apply(&transition).await?;
         }
         // Authorization is display-only: the callback completes against the child, so the
@@ -405,14 +409,13 @@ pub async fn route_task_envelope(
             if is_authorization_required(&event.hook_payload) && settling.contains(&event.task_id) {
                 continue;
             }
-            let transition = child_steps::apply_task_authorization_event(
-                cursor.workflow_ctx(),
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                event,
-            )
-            .await?;
+            let transition = children
+                .apply_task_authorization_event(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    event,
+                )
+                .await?;
             cursor.apply(&transition).await?;
         }
         let views: Vec<adam_protocol::TaskView> = task.views.iter().flatten().cloned().collect();
@@ -457,7 +460,7 @@ fn is_authorization_required(
 async fn handle_workflow_tool_run_request(
     ctx: &WorkflowCtx,
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<()> {
     match &message.request {
@@ -481,16 +484,15 @@ async fn handle_workflow_tool_run_request(
                 .map_err(|error| crate::error::SessionError::message(error.to_string()))?
                 .is_some_and(|recorded| recorded.address.run_id == message.from.run_id),
             };
-            let transition = child_steps::apply_workflow_agent_request(
-                ctx,
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                cursor.session_writable(),
-                message,
-                admitted,
-            )
-            .await?;
+            let transition = children
+                .apply_workflow_agent_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    cursor.session_writable(),
+                    message,
+                    admitted,
+                )
+                .await?;
             cursor.apply(&transition).await?;
             Ok(())
         }
@@ -499,14 +501,13 @@ async fn handle_workflow_tool_run_request(
             // session stream exactly as a delegated child's would be, then acknowledged so the
             // body can go on waiting for the callback. Agent events reuse their invocation reply
             // channel; that is not an acknowledgement.
-            let transition = child_steps::proxy_subagent_authorization_event(
-                ctx,
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                event,
-            )
-            .await?;
+            let transition = children
+                .proxy_subagent_authorization_event(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    event,
+                )
+                .await?;
             cursor.apply(&transition).await?;
             if event.child_session_id == message.from.run_id {
                 resume_hook_step(ctx, &message.reply_to, adam_protocol::JsonValue::Null)
@@ -527,15 +528,14 @@ async fn handle_workflow_tool_run_request(
                     run_id: message.from.run_id.clone(),
                 }
             });
-            let transition = child_steps::proxy_subagent_input_request(
-                ctx,
-                children,
-                cursor.serialized_context(),
-                cursor.session_state(),
-                &payload,
-                answer_hook.as_ref(),
-            )
-            .await?;
+            let transition = children
+                .proxy_subagent_input_request(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    &payload,
+                    answer_hook.as_ref(),
+                )
+                .await?;
             cursor.apply(&transition).await?;
             Ok(())
         }

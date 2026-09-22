@@ -1,6 +1,6 @@
 //! Routing one selected delivery exactly once (`execution/session/route-selected-delivery.ts`).
 
-use crate::child_session_runtime::{RoutedDelivery, SharedChildSessionRuntime};
+use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery};
 use crate::error::SessionResult;
 use crate::session::input_queue::TurnSelection;
 use crate::session::state_cursor::SessionStateCursor;
@@ -17,7 +17,7 @@ pub enum RoutedTurnSelection {
 pub async fn route_selected_delivery(
     selection: TurnSelection,
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
 ) -> SessionResult<RoutedTurnSelection> {
     // A background task run's envelope (agent requests, terminal views) is the parent's own
     // work and never reaches a child or a turn.
@@ -30,14 +30,13 @@ pub async fn route_selected_delivery(
     if delivery.payloads.is_empty() {
         return Ok(RoutedTurnSelection::Consumed);
     }
-    let routed = crate::session::child_steps::route_deliver_to_children(
-        cursor.workflow_ctx(),
-        children,
-        cursor.serialized_context(),
-        cursor.session_state(),
-        delivery,
-    )
-    .await?;
+    let routed = children
+        .route_deliver_to_children(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            delivery,
+        )
+        .await?;
     cursor.apply(routed.transition()).await?;
     Ok(match routed {
         RoutedDelivery::CancelTurn { .. } => RoutedTurnSelection::CancelTurn,

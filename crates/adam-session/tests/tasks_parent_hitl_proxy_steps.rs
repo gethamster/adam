@@ -348,8 +348,7 @@ mod terminal_task_views {
                     SessionStateCursor::new(inbox, writable, JsonObject::new(), session_state);
                 let accepted = record_terminal_task_views(
                     &mut cursor,
-                    &(std::sync::Arc::new(ReleasesAgentOwnerRuntime)
-                        as adam_session::child_session_runtime::SharedChildSessionRuntime),
+                    &ReleasesAgentOwnerRuntime,
                     std::slice::from_ref(&view),
                 )
                 .await
@@ -579,8 +578,7 @@ mod terminal_task_views {
                     SessionStateCursor::new(inbox, writable, serialized_context, session_state);
                 let accepted = record_terminal_task_views(
                     &mut cursor,
-                    &(std::sync::Arc::new(ReleasesAgentOwnerRuntime)
-                        as adam_session::child_session_runtime::SharedChildSessionRuntime),
+                    &ReleasesAgentOwnerRuntime,
                     std::slice::from_ref(&view),
                 )
                 .await
@@ -691,8 +689,7 @@ mod terminal_task_views {
                     SessionStateCursor::new(inbox, writable, serialized_context, session_state);
                 record_terminal_task_views(
                     &mut cursor,
-                    &(std::sync::Arc::new(ReleasesAgentOwnerRuntime)
-                        as adam_session::child_session_runtime::SharedChildSessionRuntime),
+                    &ReleasesAgentOwnerRuntime,
                     std::slice::from_ref(&view),
                 )
                 .await

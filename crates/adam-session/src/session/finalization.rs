@@ -6,12 +6,9 @@
 
 use adam_protocol::{JsonValue, RunMode, TokenUsage, TurnCaller};
 
-use crate::child_session_runtime::{
-    CallerLifecycle, NotifyTurnCallerInput, SharedChildSessionRuntime,
-};
+use crate::child_session_runtime::{CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput};
 use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
-use crate::session::child_steps;
 use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::turn_step_types::TurnOutcome;
 use crate::terminal_session_event::{
@@ -38,7 +35,7 @@ pub struct SessionFinalizationContext<'a> {
     pub session_state: Option<&'a DurableSessionState>,
     pub mode: RunMode,
     pub session_writable: &'a adam_workflow::RunWritable,
-    pub children: &'a SharedChildSessionRuntime,
+    pub children: &'a dyn ChildSessionRuntime,
 }
 
 struct Settled {
@@ -54,13 +51,10 @@ pub async fn finalize_session(
     context: SessionFinalizationContext<'_>,
 ) -> SessionResult<WorkflowEntryResult> {
     if let Some(session_state) = context.session_state {
-        child_steps::terminate_child_sessions(
-            context.ctx,
-            context.children,
-            context.serialized_context,
-            session_state,
-        )
-        .await?;
+        context
+            .children
+            .terminate_child_sessions(context.serialized_context, session_state)
+            .await?;
     }
     match outcome {
         SessionTerminalOutcome::Expired => {
@@ -86,24 +80,24 @@ pub async fn finalize_session(
 
     let settled = settled_result(outcome);
     if context.mode == RunMode::Task {
-        child_steps::fire_session_callback(
-            context.ctx,
-            context.children,
-            context.serialized_context,
-            &settled.output,
-            settled.is_error,
-            settled.session_usage.as_ref(),
-        )
-        .await?;
-        child_steps::notify_delegated_parent(
-            context.ctx,
-            context.children,
-            context.serialized_context,
-            &settled.output,
-            settled.is_error,
-            settled.session_usage.as_ref(),
-        )
-        .await?;
+        context
+            .children
+            .fire_session_callback(
+                context.serialized_context,
+                settled.output.clone(),
+                settled.is_error,
+                settled.session_usage.clone(),
+            )
+            .await?;
+        context
+            .children
+            .notify_delegated_parent(
+                context.serialized_context,
+                settled.output.clone(),
+                settled.is_error,
+                settled.session_usage.clone(),
+            )
+            .await?;
     } else if let Some(caller) = context.caller.clone() {
         let session_id = context
             .session_state
@@ -116,10 +110,9 @@ pub async fn finalize_session(
                     .map(str::to_string)
             })
             .unwrap_or_default();
-        child_steps::notify_turn_caller(
-            context.ctx,
-            context.children,
-            NotifyTurnCallerInput {
+        context
+            .children
+            .notify_turn_caller(NotifyTurnCallerInput {
                 caller,
                 lifecycle: CallerLifecycle::Terminal,
                 session_id,
@@ -128,9 +121,8 @@ pub async fn finalize_session(
                     is_error: settled.is_error.then_some(true),
                     usage: settled.turn_usage.clone(),
                 },
-            },
-        )
-        .await?;
+            })
+            .await?;
     }
 
     Ok(match outcome {

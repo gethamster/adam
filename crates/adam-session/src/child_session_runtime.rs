@@ -64,8 +64,7 @@ impl RoutedDelivery {
 }
 
 /// Where a settled answer is in the caller's lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallerLifecycle {
     /// The turn settled and the session parked; more turns may follow.
     Parked,
@@ -74,8 +73,7 @@ pub enum CallerLifecycle {
 }
 
 /// Input to [`ChildSessionRuntime::notify_turn_caller`].
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct NotifyTurnCallerInput {
     pub caller: TurnCaller,
     pub lifecycle: CallerLifecycle,
@@ -293,7 +291,8 @@ pub trait ChildSessionRuntime: Send + Sync {
 
     /// Cancels every child turn a completed or cancelled workflow tool run (or background task)
     /// still claims (`execution/tools/subagent/task-cancel.ts` `cancelAgentInvocationOwnerStep`).
-    /// Failures are logged, never raised: the owner's outcome is accepted regardless.
+    /// Like eve's step, a failed cancellation is logged, never raised: the owner's outcome is
+    /// accepted regardless.
     fn cancel_workflow_agent_owner<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,
@@ -348,10 +347,6 @@ pub trait ChildSessionRuntime: Send + Sync {
         false
     }
 }
-
-/// The shared handle the session tier holds its child-session runtime by. Every call goes through
-/// a journaled step ([`crate::session::child_steps`]), whose body must own what it captures.
-pub type SharedChildSessionRuntime = Arc<dyn ChildSessionRuntime>;
 
 /// The root-only implementation: every child-facing step is a no-op.
 #[derive(Clone, Copy, Debug, Default)]

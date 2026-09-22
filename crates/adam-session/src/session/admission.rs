@@ -10,10 +10,9 @@ use adam_protocol::{
     decode_session_inbox_payload,
 };
 
-use crate::child_session_runtime::SharedChildSessionRuntime;
+use crate::child_session_runtime::ChildSessionRuntime;
 use crate::error::SessionResult;
 use crate::report_dropped_wire_payload_step::report_dropped_wire_payload;
-use crate::session::child_steps;
 use crate::session::input_queue::{DeliveryAdmission, SessionControl, SessionInputQueue};
 use crate::session::state_cursor::SessionStateCursor;
 use crate::session_inbox::inbox::{SessionInboxPayload, is_workflow_message, payload_kind};
@@ -33,7 +32,7 @@ pub enum SessionAdmission {
 pub struct AdmissionInput<'a> {
     pub cursor: &'a mut SessionStateCursor,
     pub queue: &'a mut SessionInputQueue,
-    pub children: &'a SharedChildSessionRuntime,
+    pub children: &'a dyn ChildSessionRuntime,
     pub owner_run_id: &'a str,
 }
 
@@ -64,15 +63,15 @@ pub async fn admit_session_inbox_payload(
                 &payload.subagent_name,
                 &payload.child_session_id,
             ) {
-                let transition = child_steps::proxy_subagent_input_request(
-                    input.cursor.workflow_ctx(),
-                    input.children,
-                    input.cursor.serialized_context(),
-                    input.cursor.session_state(),
-                    &payload,
-                    None,
-                )
-                .await?;
+                let transition = input
+                    .children
+                    .proxy_subagent_input_request(
+                        input.cursor.serialized_context(),
+                        input.cursor.session_state(),
+                        &payload,
+                        None,
+                    )
+                    .await?;
                 input.cursor.apply(&transition).await?;
             }
             return Ok(SessionAdmission::Consumed);
@@ -86,14 +85,14 @@ pub async fn admit_session_inbox_payload(
                 &payload.subagent_name,
                 &payload.child_session_id,
             ) {
-                let transition = child_steps::proxy_subagent_authorization_event(
-                    input.cursor.workflow_ctx(),
-                    input.children,
-                    input.cursor.serialized_context(),
-                    input.cursor.session_state(),
-                    &payload,
-                )
-                .await?;
+                let transition = input
+                    .children
+                    .proxy_subagent_authorization_event(
+                        input.cursor.serialized_context(),
+                        input.cursor.session_state(),
+                        &payload,
+                    )
+                    .await?;
                 input.cursor.apply(&transition).await?;
             }
             return Ok(SessionAdmission::Consumed);
@@ -147,13 +146,13 @@ pub async fn apply_session_cancellation(
     input: &mut AdmissionInput<'_>,
 ) -> SessionResult<()> {
     if command.tasks == Some(true) {
-        let transition = child_steps::cancel_indexed_session_tasks(
-            input.cursor.workflow_ctx(),
-            input.children,
-            input.cursor.serialized_context(),
-            input.cursor.session_state(),
-        )
-        .await?;
+        let transition = input
+            .children
+            .cancel_indexed_session_tasks(
+                input.cursor.serialized_context(),
+                input.cursor.session_state(),
+            )
+            .await?;
         input.cursor.apply(&transition).await?;
     }
     if let Some(task_id) = &command.task_id {

@@ -13,7 +13,7 @@ use adam_protocol::{
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_tasks::workflow_tool_runs::{find_background_workflow_tool_run, read_workflow_task_view};
 
-use crate::child_session_runtime::{SessionStateTransition, SharedChildSessionRuntime};
+use crate::child_session_runtime::{ChildSessionRuntime, SessionStateTransition};
 use crate::durable_session_store::{
     DurableSessionState, read_durable_session, replace_durable_session_snapshot,
 };
@@ -153,7 +153,7 @@ pub fn record_task_input_request(
 /// instrumentation of the actions that admitted them.
 pub async fn record_terminal_task_views(
     cursor: &mut SessionStateCursor,
-    children: &SharedChildSessionRuntime,
+    children: &dyn ChildSessionRuntime,
     views: &[TaskView],
 ) -> SessionResult<Vec<TaskView>> {
     let mut accepted = Vec::new();

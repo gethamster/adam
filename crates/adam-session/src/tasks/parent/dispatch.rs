@@ -23,9 +23,7 @@ use crate::tasks::parent::task_cancel::{
 /// The [`TaskExecutorCancel`] backed by the installed child-session runtime: cancelling a task's
 /// owned work means cancelling every child turn it still claims.
 pub struct ChildRuntimeTaskCancel<'a> {
-    /// The owner's workflow context; the cancellation runs as a journaled step on it.
-    pub ctx: &'a WorkflowCtx,
-    pub children: &'a crate::child_session_runtime::SharedChildSessionRuntime,
+    pub children: &'a dyn crate::child_session_runtime::ChildSessionRuntime,
 }
 
 impl TaskExecutorCancel for ChildRuntimeTaskCancel<'_> {
@@ -38,14 +36,9 @@ impl TaskExecutorCancel for ChildRuntimeTaskCancel<'_> {
             else {
                 return Ok(());
             };
-            crate::session::child_steps::cancel_task_owned_work(
-                self.ctx,
-                self.children,
-                serialized,
-                state,
-                &input.entry.task.task_id,
-            )
-            .await
+            self.children
+                .cancel_task_owned_work(serialized, state, &input.entry.task.task_id)
+                .await
         })
     }
 }
