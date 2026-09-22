@@ -57,8 +57,12 @@ pub async fn signal_session_timeout(
         })
         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
         // A session that already ended is not an error: its deadline simply no longer applies.
-        let _ = resume_session_inbox(step.engine(), &SessionAddress::Token(token), command).await;
-        Ok(JsonValue::Null)
+        // Anything else propagates so the durable step retries (eve's `isInactiveTimeoutTarget`).
+        match resume_session_inbox(step.engine(), &SessionAddress::Token(token), command).await {
+            Ok(_) => Ok(JsonValue::Null),
+            Err(error) if is_inactive_session_error(&error) => Ok(JsonValue::Null),
+            Err(error) => Err(adam_workflow::StepError::failed(error.to_string())),
+        }
     })
     .await?;
     Ok(())
@@ -71,13 +75,36 @@ pub async fn cancel_session_timeout(ctx: &WorkflowCtx, run_id: &str) -> Result<(
         JsonValue::String(run_id.to_string()),
         |step, input| async move {
             let run_id = input.as_str().unwrap_or_default().to_string();
-            let _ = step
+            match step
                 .engine()
                 .cancel_run(&run_id, Some("Session ended before its timeout".into()))
-                .await;
-            Ok(JsonValue::Null)
+                .await
+            {
+                Ok(()) => Ok(JsonValue::Null),
+                Err(error) if error.is_inactive_target() => Ok(JsonValue::Null),
+                Err(error) => Err(adam_workflow::StepError::failed(error.to_string())),
+            }
         },
     )
     .await?;
     Ok(())
+}
+
+/// Whether a session-tier failure means the addressed target is gone rather than failing
+/// (eve's `isInactiveTimeoutTarget`, which walks the cause chain for `HookNotFoundError`,
+/// `WorkflowRunNotFoundError`, `RunExpiredError` or `EntityConflictError`).
+pub(crate) fn is_inactive_session_error(error: &crate::error::SessionError) -> bool {
+    if error.is_inactive_command_target() {
+        return true;
+    }
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(world) = cause.downcast_ref::<adam_workflow::WorldError>()
+            && world.is_inactive_target()
+        {
+            return true;
+        }
+        current = cause.source();
+    }
+    false
 }
