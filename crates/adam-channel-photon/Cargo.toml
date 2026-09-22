@@ -24,6 +24,7 @@ regex.workspace = true
 async-trait.workspace = true
 
 [dev-dependencies]
+adam-channel = { workspace = true, features = ["testing"] }
 pretty_assertions.workspace = true
 http = "1"
 url = "2"

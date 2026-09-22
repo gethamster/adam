@@ -542,3 +542,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "channel_address_tests.rs"]
+mod eve_channel_address_tests;

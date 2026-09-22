@@ -22,5 +22,7 @@ futures.workspace = true
 url = "2"
 
 [dev-dependencies]
+adam-channel = { workspace = true, features = ["testing"] }
+http = "1"
 pretty_assertions.workspace = true
 parking_lot.workspace = true
