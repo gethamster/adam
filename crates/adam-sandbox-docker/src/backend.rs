@@ -54,13 +54,24 @@ type UseTemplateFn = Arc<
 #[derive(Clone)]
 pub struct DockerBackend {
     docker: Arc<Docker>,
+    /// Set once the daemon has been confirmed to run Linux containers.
+    linux_daemon: Arc<tokio::sync::OnceCell<()>>,
 }
 
 impl DockerBackend {
     pub fn new() -> Result<Self, BoxError> {
         Ok(Self {
             docker: Arc::new(crate::daemon::connect()?),
+            linux_daemon: Arc::default(),
         })
+    }
+
+    /// Confirms (once per backend) that the daemon runs Linux containers.
+    async fn ensure_linux_daemon(&self) -> Result<(), BoxError> {
+        self.linux_daemon
+            .get_or_try_init(|| crate::daemon::ensure_linux_daemon(&self.docker))
+            .await
+            .map(|_| ())
     }
 
     /// The committed template image for `template_key` built from the base image `base_id`.
@@ -170,6 +181,7 @@ impl SandboxBackend for DockerBackend {
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
         Box::pin(async move {
+            self.ensure_linux_daemon().await?;
             let docker = self.docker.clone();
             let container_name = Self::container_name(&input.session_key);
 
@@ -230,16 +242,23 @@ impl SandboxBackend for DockerBackend {
                 docker.start_container(&container_name, None).await?;
             }
 
+            // Bind the handle to the container's immutable id, not its session-derived name: a
+            // handle kept past `delete()` must never reach a later container that reuses the name.
+            let container_id = docker
+                .inspect_container(&container_name, None)
+                .await?
+                .id
+                .unwrap_or(container_name);
             let session = build_sandbox_session(Arc::new(DockerInternalSession {
                 docker: docker.clone(),
-                container_id: container_name.clone(),
+                container_id: container_id.clone(),
                 id: input.session_key.clone(),
             }));
 
             Ok(Box::new(DockerSandboxHandle {
                 docker,
                 session,
-                container_id: container_name,
+                container_id,
                 session_key: input.session_key,
             }) as Box<dyn SandboxBackendHandle>)
         })
@@ -250,6 +269,7 @@ impl SandboxBackend for DockerBackend {
         input: SandboxBackendPrewarmInput,
     ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
         Box::pin(async move {
+            self.ensure_linux_daemon().await?;
             let docker = self.docker.clone();
             let base_id = self.base_image_id().await?;
             let tag = Self::template_tag(&input.template_key, &base_id);
@@ -299,6 +319,8 @@ impl SandboxBackend for DockerBackend {
             let logging = create_logging_sandbox_session(session, input.log.clone());
 
             let bootstrap_result: Result<(), BoxError> = async {
+                // Seed files are written first so `bootstrap` can build on the authored workspace.
+                seed_workspace(logging.as_ref(), &input.seed_files).await?;
                 if let Some(bootstrap) = input.bootstrap {
                     let template_session = logging.clone();
                     let use_template: UseTemplateFn = Arc::new(move |_options| {
@@ -307,7 +329,6 @@ impl SandboxBackend for DockerBackend {
                     });
                     bootstrap(SandboxBootstrapContext { use_template }).await?;
                 }
-                seed_workspace(logging.as_ref(), &input.seed_files).await?;
                 Ok(())
             }
             .await;
@@ -878,6 +899,368 @@ mod tests {
             .delete(SandboxDeleteOptions::default())
             .await
             .unwrap();
+    }
+
+    // --- `execution/sandbox/bindings/docker.test.ts` and `docker.integration.test.ts` ---
+    //
+    // eve drives a fake `docker` CLI and asserts on argv; adam talks to the daemon through
+    // bollard, so these run against the real daemon (skipping cleanly without one) and assert on
+    // the resulting container state instead.
+
+    fn create_input(session_key: &str, template_key: Option<&str>) -> SandboxBackendCreateInput {
+        SandboxBackendCreateInput {
+            template_key: template_key.map(str::to_string),
+            session_key: session_key.to_string(),
+            existing_metadata: None,
+            tags: None,
+            runtime_context: runtime_context(),
+        }
+    }
+
+    /// "stops and removes the session container"
+    #[tokio::test]
+    async fn stops_and_removes_the_session_container() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .container_running(&DockerBackend::container_name(&session_key))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// "keeps an old handle bound to the deleted container identity"
+    #[tokio::test]
+    async fn keeps_an_old_handle_bound_to_the_deleted_container_identity() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let old_handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        old_handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        let new_handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+
+        // The stale handle still targets the deleted container, so the write fails rather than
+        // landing in the session's new container.
+        let stale = old_handle
+            .session()
+            .write_text_file("stale.txt", "stale".to_string())
+            .await;
+        assert!(
+            stale.is_err(),
+            "a deleted container's handle must not write"
+        );
+        let read = new_handle
+            .session()
+            .read_text_file(SandboxReadTextFileOptions {
+                path: "stale.txt".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read, None);
+        new_handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "throws SandboxTemplateNotProvisionedError when the template image is missing"
+    #[tokio::test]
+    async fn throws_sandbox_template_not_provisioned_error_when_the_template_image_is_missing() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let template_key = format!("test-missing-tpl-{}", uuid_like());
+        let Err(error) = backend
+            .create(create_input(&session_key, Some(&template_key)))
+            .await
+        else {
+            panic!("a missing template must not create a session");
+        };
+        let error = error
+            .downcast_ref::<SandboxTemplateNotProvisionedError>()
+            .expect("SandboxTemplateNotProvisionedError");
+        assert_eq!(error.template_key, template_key);
+        assert_eq!(error.backend_name, BACKEND_NAME);
+    }
+
+    /// "creates a session container from the template image with labels and tags"
+    #[tokio::test]
+    async fn creates_a_session_container_with_labels_and_tags() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let mut input = create_input(&session_key, None);
+        input.tags = Some([("agent".to_string(), "weather".to_string())].into());
+        let handle = backend.create(input).await.unwrap();
+        let inspect = backend
+            .docker
+            .inspect_container(&DockerBackend::container_name(&session_key), None)
+            .await
+            .unwrap();
+        let labels = inspect
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        assert_eq!(
+            labels.get("adam.sandbox.tag.agent").map(String::as_str),
+            Some("weather")
+        );
+        let state = handle.capture_state().await.unwrap();
+        assert_eq!(state.backend_name, BACKEND_NAME);
+        assert_eq!(state.session_key, session_key);
+        assert_eq!(
+            state.metadata.get("containerId").and_then(|id| id.as_str()),
+            inspect.id.as_deref()
+        );
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "reattaches to a running container without docker run or start"
+    #[tokio::test]
+    async fn reattaches_to_a_running_container_without_docker_run_or_start() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let name = DockerBackend::container_name(&session_key);
+        let first = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let before = backend.docker.inspect_container(&name, None).await.unwrap();
+        let second = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let after = backend.docker.inspect_container(&name, None).await.unwrap();
+        assert_eq!(before.id, after.id, "the same container is reused");
+        assert_eq!(
+            before.state.and_then(|state| state.started_at),
+            after.state.and_then(|state| state.started_at),
+            "a running container is not restarted"
+        );
+        drop(first);
+        second
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "creates from the base image and applies base setup when no template exists"
+    #[tokio::test]
+    async fn creates_from_the_base_image_when_no_template_exists() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let inspect = backend
+            .docker
+            .inspect_container(&DockerBackend::container_name(&session_key), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            inspect.config.and_then(|config| config.image).as_deref(),
+            Some(BASE_IMAGE)
+        );
+        let pwd = handle
+            .session()
+            .run(SandboxRunOptions::shell("pwd"))
+            .await
+            .unwrap();
+        assert_eq!(pwd.stdout.trim(), WORKSPACE_DIR);
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "returns null from readFile for a missing path via the sentinel exit code", "round-trips
+    /// binary bytes through writeFile and readFile", "maps removePath options onto rm flags"
+    #[tokio::test]
+    async fn session_file_primitives_round_trip_against_the_daemon() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        let session = handle.session();
+
+        // readFile on a missing path is `None`, not an error.
+        assert_eq!(
+            session
+                .read_text_file(SandboxReadTextFileOptions {
+                    path: "missing.txt".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+            None
+        );
+
+        // Binary bytes (including NUL and non-UTF-8) survive a write/read round trip, and the
+        // parent directory is created.
+        let bytes =
+            Bytes::from_static(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
+        session
+            .write_binary_file("assets/fixture.bin", bytes.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            session
+                .read_binary_file("assets/fixture.bin")
+                .await
+                .unwrap(),
+            Some(bytes)
+        );
+
+        // A recursive, forced removal deletes a populated directory (`rm -rf`).
+        session
+            .write_text_file("skills/tenant/SKILL.md", "x".to_string())
+            .await
+            .unwrap();
+        session
+            .remove_path(adam_definitions::sandbox::SandboxRemovePathOptions {
+                path: "skills/tenant".into(),
+                force: true,
+                recursive: true,
+                abort: None,
+            })
+            .await
+            .unwrap();
+        let exists = session
+            .run(SandboxRunOptions::shell(
+                "test -e /workspace/skills/tenant && echo yes || echo no",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(exists.stdout.trim(), "no");
+
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "builds, seeds, commits, and cleans up when the template image is missing" and "writes seed
+    /// files before bootstrap and commits bootstrap outputs"
+    #[tokio::test]
+    async fn prewarm_writes_seed_files_before_bootstrap_and_commits_bootstrap_outputs() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let template_key = format!("test-tpl-{}", uuid_like());
+        let seen_seed = Arc::new(parking_lot::Mutex::new(None::<Option<String>>));
+        let observed = Arc::clone(&seen_seed);
+        let mut input = seed_input(&template_key, b"authored seed");
+        input.bootstrap = Some(Arc::new(move |context: SandboxBootstrapContext| {
+            let observed = Arc::clone(&observed);
+            Box::pin(async move {
+                let sandbox = (context.use_template)(None).await?;
+                let seed = sandbox
+                    .read_text_file(SandboxReadTextFileOptions {
+                        path: "seed.txt".into(),
+                        ..Default::default()
+                    })
+                    .await?;
+                *observed.lock() = Some(seed);
+                sandbox
+                    .write_text_file("bootstrap.txt", "bootstrap output".to_string())
+                    .await?;
+                Ok(())
+            })
+        }));
+        let result = backend.prewarm(input).await.unwrap();
+        assert!(!result.reused);
+        assert_eq!(
+            seen_seed.lock().clone(),
+            Some(Some("authored seed".to_string())),
+            "bootstrap sees the seed files"
+        );
+
+        // The prewarm container is cleaned up and the committed template carries both.
+        let base_id = backend.base_image_id().await.unwrap();
+        let tag = DockerBackend::template_tag(&template_key, &base_id);
+        assert_eq!(
+            backend
+                .container_running(&format!("adam-sbx-prewarm-{tag}"))
+                .await
+                .unwrap(),
+            None
+        );
+        let handle = backend
+            .create(create_input(
+                &format!("test-{}", uuid_like()),
+                Some(&template_key),
+            ))
+            .await
+            .unwrap();
+        let read = |path: &'static str| {
+            let session = handle.session();
+            async move {
+                session
+                    .read_text_file(SandboxReadTextFileOptions {
+                        path: path.into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(read("seed.txt").await.as_deref(), Some("authored seed"));
+        assert_eq!(
+            read("bootstrap.txt").await.as_deref(),
+            Some("bootstrap output")
+        );
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        backend
+            .docker
+            .remove_image(
+                &DockerBackend::template_image(&template_key, &base_id),
+                Some(bollard::query_parameters::RemoveImageOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+                None,
+            )
+            .await
+            .ok();
     }
 
     fn uuid_like() -> String {

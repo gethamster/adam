@@ -383,6 +383,33 @@ mod tests {
         assert_eq!(manifest_names(&ctx), ["ext__forecasting"]);
     }
 
+    /// "lets a dynamic skill override a same-named authored skill instead of throwing". Authored
+    /// skills are never consulted for collisions, so the dispatch succeeds and the dynamic skill
+    /// owns the name; with a sandbox, `write_skill_package` writes it to the same
+    /// `<skill root>/<name>/SKILL.md` path the authored skill was mounted at.
+    #[tokio::test]
+    async fn lets_a_dynamic_skill_override_a_same_named_authored_skill_instead_of_throwing() {
+        let ctx = skill_context();
+        let resolver = skill_resolver("custom", &[DynamicEvent::SessionStarted], |_, _| {
+            Ok(skill_map(&[("talk-like-a-dog", "Dynamic override")]))
+        });
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .expect("a dynamic skill may shadow an authored one");
+        let manifest = ctx
+            .lock()
+            .get(&DYNAMIC_SKILL_MANIFEST_KEY)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            manifest.get("custom").map(|skills| skills
+                .iter()
+                .map(|skill| (skill.name.as_str(), skill.description.as_str()))
+                .collect::<Vec<_>>()),
+            Some(vec![("talk-like-a-dog", "Dynamic override")])
+        );
+    }
+
     #[tokio::test]
     async fn collapses_a_directly_returned_single_define_skill_to_the_bare_slug() {
         let ctx = skill_context();

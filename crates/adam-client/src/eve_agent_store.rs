@@ -3,56 +3,65 @@
 //!
 //! `AgentStore` follows the `useSyncExternalStore` shape eve's own store is built around:
 //! [`AgentStore::subscribe`] registers a plain notification callback (no payload) and
-//! [`AgentStore::snapshot`] pulls the current, immutable [`EveAgentStoreSnapshot`]. A later
-//! Leptos `use_agent` hook wraps exactly this pair (a `create_signal` driven by `subscribe`,
-//! read through `snapshot`), the same way eve's React/Vue/Svelte hooks wrap the TS store.
+//! [`AgentStore::snapshot`] reads the current, immutable [`EveAgentStoreSnapshot`] published by
+//! the last state change. A Leptos `use_agent` hook wraps exactly this pair, the same way eve's
+//! React/Vue/Svelte hooks wrap the TS store.
 //!
-//! One [`crate::session_event_stream::SessionEventStream`] carries every turn's events, exactly
-//! as eve's `#ensureStream()` does: [`AgentStore::send`]/[`AgentStore::respond`] each subscribe
-//! a fresh reader from it and drive their [`MessageResponse`] via
-//! [`MessageResponse::consume`] instead of opening an independent connection. A `send()` issued
-//! with `turn_policy: Steer` while a turn is in flight is dispatched immediately over that same
-//! shared connection (eve's steer semantics); any other call made while a turn is in flight is
-//! rejected with [`StoreError::TurnInProgress`], matching eve's `#sendFollowUp` guard verbatim
-//! (eve's JS client has no automatic queueing — it is steer-or-reject).
+//! The port is structural: one [`SessionEventStream`] per session feeds every server event into
+//! the projection through its `on_event` callback (`#acceptServerEvent`), and turns only read
+//! short-lived [`crate::session_event_stream::SessionEventReader`]s to find their boundary
+//! (`consumeMessageResponse(response, reader)`). The store owns speculative session creation
+//! ([`AgentStore::prewarm`]), resumption of an attached session ([`AgentStore::resume`]),
+//! steering follow-ups, `prepareSend`/lifecycle callbacks ([`AgentStore::set_callbacks`]), and
+//! the framework attach/detach lifecycle ([`attach_eve_agent_store`]/[`detach_eve_agent_store`]).
 //!
-//! Scope note versus eve: `resume()` (reattaching to a session with an already in-flight turn on
-//! store construction) and `prepareSend` (a last-moment `clientContext` hook) are not
-//! implemented.
+//! Where eve's promises start running when created, the Rust store spawns the shared work it
+//! must not tie to one caller (prewarm, resume) onto [`crate::spawn_compat`], and hands every
+//! caller a clone of one shared future — so two `prewarm()` calls share one creation request,
+//! and a send can wait for a prewarm it did not start. `send`/`respond`/`cancel` stay ordinary
+//! futures driven by their caller.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use adam_protocol::command_results::CancelTurnResult;
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::UserContent;
-use tokio::sync::{Mutex, Notify, mpsc};
+use futures::future::{BoxFuture, Shared};
+use futures::{FutureExt, StreamExt};
 
+use crate::cancel::CancelSignal;
 use crate::client::SessionContext;
 use crate::eve_agent_projection::EveAgentProjection;
 use crate::eve_agent_store_helpers::{is_settled_session_tail, to_terminal_stream_failure_error};
-use crate::message_response::{EventStream, MessageResponse};
-use crate::optimistic_message_submissions::OptimisticMessageSubmissions;
-use crate::reducer::{EveAgentReducer, EveAgentReducerEvent};
+use crate::message_response::MessageResponse;
+use crate::open_stream::OpenStreamError;
+use crate::optimistic_message_submissions::{OptimisticMessageSubmissions, Reconciled};
+use crate::reducer::{ClientInputRespondedEvent, EveAgentReducer, EveAgentReducerEvent};
 use crate::session::{ClientSession, SessionError};
-use crate::session_event_stream::{SessionEventReader, SessionEventStream, reader_as_event_stream};
+use crate::session_event_stream::{
+    Latch, SessionEventReader, SessionEventStream, SessionEventStreamOptions, SharedStreamError,
+    StreamTransportOptions, reader_as_event_stream,
+};
+use crate::session_utils::update_pending_authorizations;
+use crate::transport::TransportError;
 use crate::types::{
-    ClientSessionState, FollowSessionOptions, RespondTurnOptions, SendTurnOptions, SendTurnPayload,
+    ClientSessionState, CreateSessionOptions, RespondTurnOptions, SendTurnOptions, SendTurnPayload,
     TurnPolicy,
 };
 
-/// Lifecycle state of an eve frontend session store.
+/// Lifecycle state of an eve frontend session store: `Ready` (idle), `Resuming` (checking an
+/// attached session for continuation), `Submitted` (turn sent, awaiting the first event),
+/// `Streaming` (events arriving), and `Error` (session creation, streaming, resume, or a turn
+/// failed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EveAgentStoreStatus {
-    /// Idle; no turn in flight.
     Ready,
-    /// Turn sent, awaiting the first event.
+    Resuming,
     Submitted,
-    /// Events arriving.
     Streaming,
-    /// Session creation, streaming, resume, or a turn failed.
     Error,
 }
 
@@ -60,16 +69,63 @@ pub enum EveAgentStoreStatus {
 #[derive(Clone)]
 pub struct EveAgentStoreSnapshot<TData> {
     pub data: TData,
+    /// The latest session creation, stream, resume, or turn failure's message.
     pub error: Option<String>,
     pub events: Vec<StreamEvent>,
     pub session: Option<ClientSessionState>,
     pub status: EveAgentStoreStatus,
 }
 
-/// Configuration for constructing an eve frontend session store.
+/// Prepares one outbound turn immediately before the client sends it, for example to attach
+/// fresh one-turn page state through `client_context` (`PrepareSend`).
+pub type PrepareSend =
+    Arc<dyn Fn(SendTurnPayload) -> BoxFuture<'static, SendTurnPayload> + Send + Sync>;
+
+/// Hooks invoked during session creation and turn processing (`EveAgentStoreCallbacks`). The
+/// observation callbacks do not alter execution; `prepare_send` may replace the outbound turn.
+pub struct EveAgentStoreCallbacks<TData> {
+    pub on_error: Option<Arc<dyn Fn(&StoreError) + Send + Sync>>,
+    pub on_event: Option<Arc<dyn Fn(&StreamEvent) + Send + Sync>>,
+    pub on_finish: Option<Arc<dyn Fn(&EveAgentStoreSnapshot<TData>) + Send + Sync>>,
+    pub on_session_change: Option<Arc<dyn Fn(Option<&ClientSessionState>) + Send + Sync>>,
+    pub prepare_send: Option<PrepareSend>,
+}
+
+impl<TData> Default for EveAgentStoreCallbacks<TData> {
+    fn default() -> Self {
+        Self {
+            on_error: None,
+            on_event: None,
+            on_finish: None,
+            on_session_change: None,
+            prepare_send: None,
+        }
+    }
+}
+
+impl<TData> Clone for EveAgentStoreCallbacks<TData> {
+    fn clone(&self) -> Self {
+        Self {
+            on_error: self.on_error.clone(),
+            on_event: self.on_event.clone(),
+            on_finish: self.on_finish.clone(),
+            on_session_change: self.on_session_change.clone(),
+            prepare_send: self.prepare_send.clone(),
+        }
+    }
+}
+
+/// Configuration for constructing an eve frontend session store (`EveAgentStoreInit`). Pass
+/// either nothing (the store owns its session, created on first send or `prewarm()`), an
+/// `initial_session` cursor for the store to attach, or an existing external `session`. Saved
+/// events must be an ordered prefix of the same session stream.
 pub struct EveAgentStoreInit {
-    /// An already-attached or newly created session. When absent, the first `send()` creates one.
+    /// Create the store-owned session as soon as a framework attaches the store.
+    pub prewarm: bool,
+    /// An external session; the store never creates or clears it.
     pub session: Option<ClientSession>,
+    /// A store-owned session to attach (`client.sessions.attach(...)`).
+    pub initial_session: Option<ClientSessionState>,
     /// Ordered prefix of the session stream used to rehydrate projected state.
     pub initial_events: Vec<StreamEvent>,
     /// Project a submitted user message before the server confirms it (default: true).
@@ -79,42 +135,92 @@ pub struct EveAgentStoreInit {
 impl Default for EveAgentStoreInit {
     fn default() -> Self {
         Self {
+            prewarm: false,
             session: None,
+            initial_session: None,
             initial_events: Vec::new(),
             optimistic: true,
         }
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+/// A store operation's failure. Cloneable, because a shared `prewarm()`/`resume()` settles
+/// every caller with the same outcome.
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
-    Session(#[from] SessionError),
-    #[error("no active session")]
-    NoActiveSession,
+    Session(Arc<SessionError>),
+    /// eve's `AbortError`.
+    #[error("{0}")]
+    Aborted(String),
+    /// Any other failure, carrying eve's message.
+    #[error("{0}")]
+    Failed(String),
     /// Mirrors eve's `#sendFollowUp` guard message verbatim.
     #[error(
         "eve session is already processing a turn. Send a message with turnPolicy: \"steer\" to guide it at the next boundary."
     )]
     TurnInProgress,
-    /// Mirrors eve's `#sendFollowUp` guard for a non-message follow-up (only messages can steer).
+    /// Mirrors eve's `#sendFollowUp` guard for a prepared follow-up that no longer steers.
     #[error("An in-flight follow-up requires a message with turnPolicy: \"steer\".")]
     RespondCannotSteer,
 }
 
-type BoxedReducer<TData> = Box<dyn EveAgentReducer<TData> + Send + Sync>;
+impl StoreError {
+    /// `isAbortError`.
+    pub fn is_abort(&self) -> bool {
+        match self {
+            StoreError::Aborted(_) => true,
+            StoreError::Session(error) => matches!(
+                error.as_ref(),
+                SessionError::Transport(TransportError::Aborted)
+                    | SessionError::Control(
+                        crate::session_controls::SessionControlError::Transport(
+                            TransportError::Aborted
+                        )
+                    )
+            ),
+            _ => false,
+        }
+    }
 
-struct StoreState<TData> {
-    projection: EveAgentProjection<TData, BoxedReducer<TData>>,
-    optimistic: OptimisticMessageSubmissions,
-    events: Vec<StreamEvent>,
-    /// eve's `#seenEvents` (`protocol/event-dedupe.ts`): ids of every admitted event, so a live
-    /// stream re-delivering the hydrated prefix (or a reconnect's overlap) is folded in once.
-    seen_event_ids: HashSet<String>,
-    error: Option<String>,
-    status: EveAgentStoreStatus,
-    session: Option<ClientSessionState>,
+    fn aborted() -> Self {
+        StoreError::Aborted("This operation was aborted".into())
+    }
 }
+
+impl From<SessionError> for StoreError {
+    fn from(value: SessionError) -> Self {
+        StoreError::Session(Arc::new(value))
+    }
+}
+
+impl From<SharedStreamError> for StoreError {
+    fn from(value: SharedStreamError) -> Self {
+        match value {
+            SharedStreamError::Aborted(message) => StoreError::Aborted(message.to_string()),
+            SharedStreamError::Failed(message) => StoreError::Failed(message.to_string()),
+        }
+    }
+}
+
+impl From<OpenStreamError> for StoreError {
+    fn from(value: OpenStreamError) -> Self {
+        match value {
+            OpenStreamError::Aborted => StoreError::aborted(),
+            other => StoreError::Failed(other.to_string()),
+        }
+    }
+}
+
+impl From<crate::session_controls::SessionControlError> for StoreError {
+    fn from(value: crate::session_controls::SessionControlError) -> Self {
+        SessionError::Control(value).into()
+    }
+}
+
+type SharedOutcome = Shared<BoxFuture<'static, Result<(), StoreError>>>;
+type BoxedReducer<TData> = Box<dyn EveAgentReducer<TData> + Send + Sync>;
 
 /// eve's `EventDeduper.admit`: events persisted before stream version 20 carry no id and are
 /// always admitted; otherwise an id is admitted once.
@@ -125,26 +231,302 @@ fn admit_event(seen: &mut HashSet<String>, event: &StreamEvent) -> bool {
     }
 }
 
-/// One logical (possibly steer-extended) turn: the original dispatch plus any accepted
-/// mid-turn follow-ups, all read from the same shared [`SessionEventStream`] subscription.
-struct ActiveTurn {
-    accepted_followups: AtomicU64,
-    received_followups: AtomicU64,
-    completion: Notify,
-    /// The response currently being gated — cancelling the store cancels this one (or, once a
-    /// follow-up has been accepted, the whole session — see [`AgentStore::cancel`]).
-    active_response: Mutex<Option<Arc<MessageResponse>>>,
-    followups_tx: mpsc::UnboundedSender<(Arc<MessageResponse>, SessionEventReader)>,
+/// `"data" in event && "turnId" in event.data`.
+fn has_turn_id(event: &StreamEvent) -> bool {
+    serde_json::to_value(&event.body)
+        .ok()
+        .and_then(|value| value.get("data").map(|data| data.get("turnId").is_some()))
+        .unwrap_or(false)
 }
 
-/// Framework-agnostic eve frontend session store.
-pub struct AgentStore<TData: Clone + Send + 'static> {
+/// `waitWithSignal`: aborts a caller's wait without cancelling shared work owned by the store.
+async fn wait_with_signal<T>(
+    future: impl std::future::Future<Output = T>,
+    signal: Option<&CancelSignal>,
+) -> Result<T, StoreError> {
+    let Some(signal) = signal else {
+        return Ok(future.await);
+    };
+    if signal.is_cancelled() {
+        return Err(StoreError::aborted());
+    }
+    let cancelled = signal.cancelled();
+    futures::pin_mut!(future, cancelled);
+    match futures::future::select(future, cancelled).await {
+        futures::future::Either::Left((value, _)) => Ok(value),
+        futures::future::Either::Right(_) => Err(StoreError::aborted()),
+    }
+}
+
+/// One cooperative yield, standing in for the microtask boundary of an `await` on a plain value.
+#[derive(Default)]
+struct YieldNow {
+    yielded: bool,
+}
+
+impl std::future::Future for YieldNow {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.yielded {
+            return std::task::Poll::Ready(());
+        }
+        self.yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// `signal?.throwIfAborted()`.
+fn throw_if_aborted(signal: Option<&CancelSignal>) -> Result<(), StoreError> {
+    if signal.is_some_and(CancelSignal::is_cancelled) {
+        return Err(StoreError::aborted());
+    }
+    Ok(())
+}
+
+/// `createAbortSignal`.
+fn create_abort_signal(first: Option<&CancelSignal>, second: &CancelSignal) -> CancelSignal {
+    match first {
+        Some(first) => CancelSignal::any([first.clone(), second.clone()]),
+        None => second.clone(),
+    }
+}
+
+fn with_signal(payload: SendTurnPayload, signal: CancelSignal) -> SendTurnPayload {
+    match payload {
+        SendTurnPayload::Message {
+            message,
+            mut options,
+        } => {
+            options.signal = Some(signal);
+            SendTurnPayload::Message { message, options }
+        }
+        SendTurnPayload::InputResponses {
+            input_responses,
+            mut options,
+        } => {
+            options.signal = Some(signal);
+            SendTurnPayload::InputResponses {
+                input_responses,
+                options,
+            }
+        }
+    }
+}
+
+fn transport_options(options: &SendTurnOptions) -> StreamTransportOptions {
+    StreamTransportOptions {
+        headers: options.headers.clone(),
+        stream_reconnect_policy: options.stream_reconnect_policy.clone(),
+    }
+}
+
+/// How an [`ActiveTurn`] cancels (`createActiveTurn(cancel)`).
+enum TurnCancel {
+    /// A submitted turn: cancel through its response, or the session once steered.
+    Submit,
+    /// A resumed turn: cancel the session's active turn.
+    Session(ClientSession),
+}
+
+#[derive(Default)]
+struct TurnCounters {
+    accepted_follow_ups: u64,
+    received_follow_ups: u64,
+    received_follow_up_events: Vec<(StreamEvent, u64)>,
+    follow_up_submission_ids: HashSet<String>,
+    follow_up_dispatches: u64,
+}
+
+/// `ActiveTurn`.
+struct ActiveTurn {
+    abort: CancelSignal,
+    cancel: TurnCancel,
+    counters: Mutex<TurnCounters>,
+    dispatches_idle: tokio::sync::Notify,
+    response: Latch<Option<Arc<MessageResponse>>>,
+    completion: Latch<()>,
+}
+
+impl ActiveTurn {
+    fn new(cancel: TurnCancel) -> Arc<Self> {
+        Arc::new(Self {
+            abort: CancelSignal::new(),
+            cancel,
+            counters: Mutex::new(TurnCounters::default()),
+            dispatches_idle: tokio::sync::Notify::new(),
+            response: Latch::default(),
+            completion: Latch::default(),
+        })
+    }
+
+    fn counters(&self) -> MutexGuard<'_, TurnCounters> {
+        self.counters.lock().unwrap()
+    }
+
+    /// `turn.receivedFollowUps += turn.receivedFollowUpEvents.get(event) ?? 0; delete(event)`.
+    fn receive(&self, event: &StreamEvent) {
+        let mut counters = self.counters();
+        if let Some(index) = counters
+            .received_follow_up_events
+            .iter()
+            .position(|(candidate, _)| candidate == event)
+        {
+            let (_, count) = counters.received_follow_up_events.remove(index);
+            counters.received_follow_ups += count;
+        }
+    }
+
+    fn follow_ups_settled(&self) -> bool {
+        let counters = self.counters();
+        counters.received_follow_ups >= counters.accepted_follow_ups
+    }
+
+    /// `while (turn.followUpDispatches.size > 0) await Promise.allSettled(...)`.
+    async fn dispatches_settled(&self) {
+        loop {
+            let notified = self.dispatches_idle.notified();
+            futures::pin_mut!(notified);
+            notified.as_mut().enable();
+            if self.counters().follow_up_dispatches == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn finish_dispatch(&self) {
+        let mut counters = self.counters();
+        counters.follow_up_dispatches -= 1;
+        if counters.follow_up_dispatches == 0 {
+            drop(counters);
+            self.dispatches_idle.notify_waiters();
+        }
+    }
+}
+
+/// `followSteeredTurns`: keeps reading until every accepted steering follow-up has arrived.
+async fn follow_steered_turns(
+    turn: &ActiveTurn,
+    reader: &mut SessionEventReader,
+    is_active: impl Fn() -> bool,
+) -> Result<(), StoreError> {
+    turn.dispatches_settled().await;
+    if turn.follow_ups_settled() {
+        return Ok(());
+    }
+    while let Some(item) = reader.next().await {
+        let event = item?;
+        if !is_active() {
+            return Ok(());
+        }
+        turn.receive(&event);
+        if event.is_current_turn_boundary_event() {
+            turn.dispatches_settled().await;
+            if turn.follow_ups_settled() {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Core<TData> {
+    attached: bool,
+    stream: Option<SessionEventStream>,
+    pending_authorizations: BTreeSet<String>,
+    projection: EveAgentProjection<TData, BoxedReducer<TData>>,
+    submissions: OptimisticMessageSubmissions,
+    seen_event_ids: HashSet<String>,
+    active_turn: Option<Arc<ActiveTurn>>,
+    callbacks: EveAgentStoreCallbacks<TData>,
+    error: Option<StoreError>,
+    events: Vec<StreamEvent>,
+    prewarm_generation: u64,
+    /// The shared in-flight `prewarm()`, tagged so it clears only itself once settled.
+    prewarm: Option<(u64, SharedOutcome)>,
+    prewarm_signal: Option<CancelSignal>,
+    /// The shared in-flight `resume()`, tagged the same way.
+    resume: Option<(u64, SharedOutcome)>,
+    next_operation_id: u64,
+    session: Option<ClientSession>,
+    snapshot: EveAgentStoreSnapshot<TData>,
+    status: EveAgentStoreStatus,
+}
+
+impl<TData: Clone> Core<TData> {
+    fn create_snapshot(&self) -> EveAgentStoreSnapshot<TData> {
+        EveAgentStoreSnapshot {
+            data: self.projection.data().clone(),
+            error: self.error.as_ref().map(ToString::to_string),
+            events: self.events.clone(),
+            session: self.session.as_ref().map(ClientSession::state),
+            status: self.status,
+        }
+    }
+
+    fn is_active_turn(&self, turn: &Arc<ActiveTurn>) -> bool {
+        self.active_turn
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, turn))
+    }
+
+    fn session_state(&self) -> Option<ClientSessionState> {
+        self.session.as_ref().map(ClientSession::state)
+    }
+
+    /// `#handleReconciliation`.
+    fn handle_reconciliation(&mut self, reconciliation: Option<Reconciled>) -> bool {
+        let Some(reconciliation) = reconciliation else {
+            return false;
+        };
+        if let Some(turn) = &self.active_turn {
+            let mut counters = turn.counters();
+            let followed = reconciliation
+                .ids
+                .iter()
+                .filter(|id| counters.follow_up_submission_ids.remove(*id))
+                .count() as u64;
+            if followed > 0 {
+                if reconciliation.already_projected {
+                    counters.received_follow_ups += followed;
+                } else if let Some(entry) = counters
+                    .received_follow_up_events
+                    .iter_mut()
+                    .find(|(event, _)| *event == reconciliation.event)
+                {
+                    entry.1 += followed;
+                } else {
+                    counters
+                        .received_follow_up_events
+                        .push((reconciliation.event, followed));
+                }
+            }
+        }
+        true
+    }
+
+    /// `#resetPrewarm`.
+    fn reset_prewarm(&mut self) {
+        self.prewarm_generation += 1;
+        if let Some(signal) = self.prewarm_signal.take() {
+            signal.cancel();
+        }
+        self.prewarm = None;
+    }
+}
+
+/// Framework-agnostic eve frontend session store (`EveAgentStore`).
+pub struct AgentStore<TData: Clone + Send + Sync + 'static> {
     context: SessionContext,
-    session: Mutex<Option<ClientSession>>,
-    stream: Mutex<Option<SessionEventStream>>,
-    state: Mutex<StoreState<TData>>,
-    active_turn: Mutex<Option<Arc<ActiveTurn>>>,
-    subscribers: Mutex<HashMap<u64, Arc<dyn Fn() + Send + Sync>>>,
+    auto_prewarm: bool,
+    external_session: bool,
+    core: Mutex<Core<TData>>,
+    subscribers: Mutex<Vec<(u64, Arc<dyn Fn() + Send + Sync>)>>,
     next_id: AtomicU64,
 }
 
@@ -155,670 +537,1114 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         init: EveAgentStoreInit,
     ) -> Arc<Self> {
         let boxed: BoxedReducer<TData> = Box::new(reducer);
+        // Seed the deduper from the saved log so a live stream that replays the same prefix
+        // does not double-apply it.
         let mut seen_event_ids = HashSet::new();
-        let initial_events: Vec<StreamEvent> = init
-            .initial_events
-            .into_iter()
-            .filter(|event| admit_event(&mut seen_event_ids, event))
-            .collect();
-        let events: Vec<EveAgentReducerEvent> = initial_events
-            .iter()
-            .cloned()
-            .map(EveAgentReducerEvent::Server)
-            .collect();
-        let projection = EveAgentProjection::new(boxed, events);
-        let session_state = init.session.as_ref().map(ClientSession::state);
+        let mut pending_authorizations = BTreeSet::new();
+        let mut initial_events = Vec::new();
+        for event in init.initial_events {
+            if admit_event(&mut seen_event_ids, &event) {
+                initial_events.push(event.clone());
+            }
+            update_pending_authorizations(&mut pending_authorizations, &event);
+        }
+        let projection = EveAgentProjection::new(
+            boxed,
+            initial_events
+                .iter()
+                .cloned()
+                .map(EveAgentReducerEvent::Server)
+                .collect(),
+        );
+        let external_session = init.session.is_some();
+        let session = init.session.or_else(|| {
+            init.initial_session
+                .map(|state| ClientSession::from_state(context.clone(), state))
+        });
+        let snapshot = EveAgentStoreSnapshot {
+            data: projection.data().clone(),
+            error: None,
+            events: initial_events.clone(),
+            session: session.as_ref().map(ClientSession::state),
+            status: EveAgentStoreStatus::Ready,
+        };
+        let core = Core {
+            attached: false,
+            stream: None,
+            pending_authorizations,
+            projection,
+            submissions: OptimisticMessageSubmissions::new(init.optimistic),
+            seen_event_ids,
+            active_turn: None,
+            callbacks: EveAgentStoreCallbacks::default(),
+            error: None,
+            events: initial_events,
+            prewarm_generation: 0,
+            prewarm: None,
+            prewarm_signal: None,
+            resume: None,
+            next_operation_id: 0,
+            session,
+            snapshot,
+            status: EveAgentStoreStatus::Ready,
+        };
         Arc::new(Self {
             context,
-            session: Mutex::new(init.session),
-            stream: Mutex::new(None),
-            state: Mutex::new(StoreState {
-                projection,
-                optimistic: OptimisticMessageSubmissions::new(init.optimistic),
-                events: initial_events,
-                seen_event_ids,
-                error: None,
-                status: EveAgentStoreStatus::Ready,
-                session: session_state,
-            }),
-            active_turn: Mutex::new(None),
-            subscribers: Mutex::new(HashMap::new()),
+            auto_prewarm: init.prewarm,
+            external_session,
+            core: Mutex::new(core),
+            subscribers: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(0),
         })
     }
 
-    /// Registers a notification callback, called after every state change. Returns a
+    fn lock(&self) -> MutexGuard<'_, Core<TData>> {
+        self.core.lock().unwrap()
+    }
+
+    /// The snapshot published by the last state change.
+    pub fn snapshot(&self) -> EveAgentStoreSnapshot<TData> {
+        self.lock().snapshot.clone()
+    }
+
+    /// Replaces the lifecycle callbacks and `prepare_send` hook (`setCallbacks`).
+    pub fn set_callbacks(&self, callbacks: EveAgentStoreCallbacks<TData>) {
+        self.lock().callbacks = callbacks;
+    }
+
+    /// Registers a notification callback, called after every published state change. Returns a
     /// subscription id for [`AgentStore::unsubscribe`].
-    pub async fn subscribe(&self, callback: impl Fn() + Send + Sync + 'static) -> u64 {
+    pub fn subscribe(&self, callback: impl Fn() + Send + Sync + 'static) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        self.subscribers.lock().await.insert(id, Arc::new(callback));
+        self.subscribers
+            .lock()
+            .unwrap()
+            .push((id, Arc::new(callback)));
         id
     }
 
-    pub async fn unsubscribe(&self, id: u64) {
-        self.subscribers.lock().await.remove(&id);
+    pub fn unsubscribe(&self, id: u64) {
+        self.subscribers
+            .lock()
+            .unwrap()
+            .retain(|(candidate, _)| *candidate != id);
     }
 
-    /// Pulls the current, immutable projected state.
-    pub async fn snapshot(&self) -> EveAgentStoreSnapshot<TData> {
-        let state = self.state.lock().await;
-        EveAgentStoreSnapshot {
-            data: state.projection.data().clone(),
-            error: state.error.clone(),
-            events: state.events.clone(),
-            session: state.session.clone(),
-            status: state.status,
-        }
+    fn callbacks(&self) -> EveAgentStoreCallbacks<TData> {
+        self.lock().callbacks.clone()
     }
 
-    /// Sends a message, creating a session first if this store has none attached yet.
-    ///
-    /// If a turn is already in flight: with `options.turn_policy == Some(TurnPolicy::Steer)`,
-    /// the message is dispatched immediately over the shared stream and this call resolves once
-    /// the (now-extended) turn finally settles; otherwise it returns
-    /// [`StoreError::TurnInProgress`] without sending anything, exactly like eve's client.
-    pub async fn send(
-        self: &Arc<Self>,
-        message: UserContent,
-        options: SendTurnOptions,
-    ) -> Result<(), StoreError> {
-        let existing = self.active_turn.lock().await.clone();
-        match existing {
-            Some(turn) if options.turn_policy == Some(TurnPolicy::Steer) => {
-                self.send_follow_up(message, options, turn).await
-            }
-            Some(_) => Err(StoreError::TurnInProgress),
-            None => {
-                self.run_turn(SendTurnPayload::Message { message, options })
-                    .await
-            }
-        }
-    }
-
-    /// Answers pending HITL input requests on the attached session. Input responses can never
-    /// steer an in-flight turn (matching eve's `#sendFollowUp`, which requires a message), so
-    /// this rejects with [`StoreError::TurnInProgress`] while one is active.
-    pub async fn respond(
-        self: &Arc<Self>,
-        responses: Vec<InputResponse>,
-        options: RespondTurnOptions,
-    ) -> Result<(), StoreError> {
-        if self.active_turn.lock().await.is_some() {
-            return Err(StoreError::TurnInProgress);
-        }
-        self.run_turn(SendTurnPayload::InputResponses {
-            input_responses: responses,
-            options,
-        })
-        .await
-    }
-
-    /// Requests cooperative cancellation of the active turn.
-    ///
-    /// Once a mid-turn follow-up has been accepted, eve cancels via the session instead of the
-    /// (now superseded) original response; otherwise it cancels the response currently being
-    /// gated, which itself waits for `turn.started` if necessary (see
-    /// [`MessageResponse::cancel`]).
-    pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
-        let Some(turn) = self.active_turn.lock().await.clone() else {
-            return Ok(CancelTurnResult::NoActiveTurn);
-        };
-        if turn.accepted_followups.load(Ordering::SeqCst) > 0 {
-            let session = self
-                .session
-                .lock()
-                .await
-                .clone()
-                .ok_or(StoreError::NoActiveSession)?;
-            Ok(session.cancel(None).await.map_err(SessionError::from)?)
-        } else {
-            let response = turn.active_response.lock().await.clone();
-            match response {
-                Some(response) => Ok(response.cancel().await.map_err(SessionError::from)?),
-                None => Ok(CancelTurnResult::NoActiveTurn),
-            }
-        }
-    }
-
-    /// Resets the session: detaches any local stream and clears events and projected data
-    /// (`client/eve-agent-store.ts`'s `reset()`). The store instance and every existing
-    /// [`AgentStore::subscribe`] registration remain valid — this notifies them once, with the
-    /// now-cleared snapshot, exactly like eve's store mutating itself in place rather than being
-    /// replaced. A turn in flight is not cancelled by this call; callers that want that should
-    /// `cancel()` first (eve's own hook does not couple the two either).
-    pub async fn reset(&self) {
-        if let Some(stream) = self.stream.lock().await.take() {
-            stream.close();
-        }
-        *self.session.lock().await = None;
-        *self.active_turn.lock().await = None;
+    /// `#publish`: refreshes the snapshot and notifies every subscriber (outside the lock, so a
+    /// subscriber may read [`AgentStore::snapshot`]).
+    fn publish(&self) {
         {
-            let mut state = self.state.lock().await;
-            state.projection.reset();
-            state.optimistic.reset();
-            state.events.clear();
-            state.seen_event_ids.clear();
-            state.error = None;
-            state.status = EveAgentStoreStatus::Ready;
-            state.session = None;
+            let mut core = self.lock();
+            core.snapshot = core.create_snapshot();
         }
-        self.notify().await;
-    }
-
-    async fn run_turn(self: &Arc<Self>, payload: SendTurnPayload) -> Result<(), StoreError> {
-        self.set_status(EveAgentStoreStatus::Submitted).await;
-        let submission_id = self.submit_optimistic(&payload).await;
-        self.notify().await;
-
-        let existing_session = self.session.lock().await.clone();
-        let (response, reader) = match existing_session {
-            Some(session) => {
-                let stream = self.ensure_stream(session.clone()).await;
-                let reader = stream.subscribe().await;
-                let dispatched = match &payload {
-                    SendTurnPayload::Message { message, options } => {
-                        session.send(message.clone(), options.clone()).await
-                    }
-                    SendTurnPayload::InputResponses {
-                        input_responses,
-                        options,
-                    } => {
-                        session
-                            .respond(input_responses.clone(), options.clone())
-                            .await
-                    }
-                };
-                match dispatched {
-                    Ok(response) => (response, reader),
-                    Err(error) => {
-                        self.fail_submission(submission_id.as_deref(), &error.to_string())
-                            .await;
-                        return Err(error.into());
-                    }
-                }
-            }
-            None => {
-                let SendTurnPayload::Message { message, options } = payload.clone() else {
-                    self.fail_submission(
-                        submission_id.as_deref(),
-                        "An external eve session is required before answering.",
-                    )
-                    .await;
-                    return Err(StoreError::NoActiveSession);
-                };
-                match ClientSession::create(self.context.clone(), message, options).await {
-                    Ok((response, session)) => {
-                        *self.session.lock().await = Some(session.clone());
-                        {
-                            let mut state = self.state.lock().await;
-                            state.session = Some(session.state());
-                        }
-                        // The just-created session has no shared stream yet; start one now and
-                        // subscribe to it, matching eve's `#dispatchTurn` (it reuses the
-                        // creation response but reads it through a freshly subscribed reader).
-                        let stream = self.ensure_stream(session.clone()).await;
-                        let reader = stream.subscribe().await;
-                        (response, reader)
-                    }
-                    Err(error) => {
-                        self.fail_submission(submission_id.as_deref(), &error.to_string())
-                            .await;
-                        return Err(error.into());
-                    }
-                }
-            }
-        };
-
-        self.drive_turn(submission_id, Arc::new(response), reader)
-            .await
-    }
-
-    async fn send_follow_up(
-        self: &Arc<Self>,
-        message: UserContent,
-        options: SendTurnOptions,
-        turn: Arc<ActiveTurn>,
-    ) -> Result<(), StoreError> {
-        let session = self
-            .session
+        let subscribers: Vec<Arc<dyn Fn() + Send + Sync>> = self
+            .subscribers
             .lock()
-            .await
-            .clone()
-            .ok_or(StoreError::NoActiveSession)?;
-        let stream = self
-            .stream
-            .lock()
-            .await
-            .clone()
-            .ok_or(StoreError::NoActiveSession)?;
-        // Subscribe before dispatching so no event of the follow-up's own turn can be fanned
-        // out and missed before this reader is registered.
-        let reader = stream.subscribe().await;
-
-        let payload = SendTurnPayload::Message {
-            message: message.clone(),
-            options: options.clone(),
-        };
-        let submission_id = self.submit_optimistic(&payload).await;
-        self.notify().await;
-
-        let response = match session.send(message, options).await {
-            Ok(response) => Arc::new(response),
-            Err(error) => {
-                self.fail_submission(submission_id.as_deref(), &error.to_string())
-                    .await;
-                return Err(error.into());
-            }
-        };
-        self.correlate_optimistic(submission_id.as_deref(), response.delivery_id.as_deref())
-            .await;
-
-        turn.accepted_followups.fetch_add(1, Ordering::SeqCst);
-        // The channel only closes once every sender (one per accepted follow-up, all cloned
-        // from the same original) is dropped; the receiving end in `drive_turn` outlives this.
-        let _ = turn.followups_tx.send((response, reader));
-
-        // Waits for this exact turn generation to end, matching eve's `await turn.completion`.
-        loop {
-            let notified = turn.completion.notified();
-            let still_active = self
-                .active_turn
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &turn));
-            if !still_active {
-                break;
-            }
-            notified.await;
-        }
-        Ok(())
-    }
-
-    async fn drive_turn(
-        self: &Arc<Self>,
-        submission_id: Option<String>,
-        response: Arc<MessageResponse>,
-        reader: SessionEventReader,
-    ) -> Result<(), StoreError> {
-        self.correlate_optimistic(submission_id.as_deref(), response.delivery_id.as_deref())
-            .await;
-
-        let (followups_tx, mut followups_rx) = mpsc::unbounded_channel();
-        let turn = Arc::new(ActiveTurn {
-            accepted_followups: AtomicU64::new(0),
-            received_followups: AtomicU64::new(0),
-            completion: Notify::new(),
-            active_response: Mutex::new(Some(response.clone())),
-            followups_tx,
-        });
-        *self.active_turn.lock().await = Some(turn.clone());
-
-        self.consume_gated(response.consume(reader_as_event_stream(reader)))
-            .await;
-
-        loop {
-            if turn.received_followups.load(Ordering::SeqCst)
-                >= turn.accepted_followups.load(Ordering::SeqCst)
-            {
-                break;
-            }
-            let Some((followup_response, followup_reader)) = followups_rx.recv().await else {
-                break;
-            };
-            *turn.active_response.lock().await = Some(followup_response.clone());
-            self.consume_gated(followup_response.consume(reader_as_event_stream(followup_reader)))
-                .await;
-            turn.received_followups.fetch_add(1, Ordering::SeqCst);
-        }
-
-        *self.active_turn.lock().await = None;
-        turn.completion.notify_waiters();
-        self.finalize_status().await;
-        Ok(())
-    }
-
-    async fn consume_gated(self: &Arc<Self>, mut gated: EventStream) {
-        use futures::StreamExt;
-        while let Some(item) = gated.next().await {
-            match item {
-                Ok(event) => self.apply_event(event).await,
-                Err(error) => {
-                    self.record_error(error.to_string()).await;
-                    break;
-                }
-            }
-        }
-    }
-
-    async fn apply_event(self: &Arc<Self>, event: StreamEvent) {
-        let session_state = self.session.lock().await.as_ref().map(ClientSession::state);
-        let failure = to_terminal_stream_failure_error(&event);
-        let mut state = self.state.lock().await;
-        if !admit_event(&mut state.seen_event_ids, &event) {
-            return;
-        }
-        state.events.push(event.clone());
-        if let Some(session_state) = session_state {
-            state.session = Some(session_state);
-        }
-        if let Some(failure) = &failure {
-            state.status = EveAgentStoreStatus::Error;
-            state.error.get_or_insert_with(|| failure.to_string());
-        } else if !is_settled_session_tail(&state.events) {
-            state.status = EveAgentStoreStatus::Streaming;
-        }
-        let StoreState {
-            optimistic,
-            projection,
-            ..
-        } = &mut *state;
-        if let Some(failure) = &failure {
-            optimistic.fail_all(projection, &failure.to_string());
-        }
-        optimistic.apply(projection, event);
-        drop(state);
-        self.notify().await;
-    }
-
-    async fn record_error(&self, message: String) {
-        let mut state = self.state.lock().await;
-        state.status = EveAgentStoreStatus::Error;
-        state.error.get_or_insert(message);
-        drop(state);
-        self.notify().await;
-    }
-
-    async fn finalize_status(&self) {
-        let mut state = self.state.lock().await;
-        state.status = if state.error.is_some() {
-            EveAgentStoreStatus::Error
-        } else {
-            EveAgentStoreStatus::Ready
-        };
-        drop(state);
-        self.notify().await;
-    }
-
-    async fn submit_optimistic(&self, payload: &SendTurnPayload) -> Option<String> {
-        let mut state = self.state.lock().await;
-        let event_start_index = state.events.len();
-        let now = self.context.sleeper.now_millis();
-        let StoreState {
-            optimistic,
-            projection,
-            ..
-        } = &mut *state;
-        optimistic.submit(projection, payload, event_start_index, now)
-    }
-
-    async fn correlate_optimistic(&self, submission_id: Option<&str>, delivery_id: Option<&str>) {
-        let mut state = self.state.lock().await;
-        let events = state.events.clone();
-        let StoreState {
-            optimistic,
-            projection,
-            ..
-        } = &mut *state;
-        optimistic.correlate(projection, submission_id, delivery_id, &events);
-    }
-
-    async fn fail_submission(&self, submission_id: Option<&str>, message: &str) {
-        let mut state = self.state.lock().await;
-        let StoreState {
-            optimistic,
-            projection,
-            ..
-        } = &mut *state;
-        optimistic.fail(projection, message, submission_id);
-        state.status = EveAgentStoreStatus::Error;
-        state.error = Some(message.to_string());
-        drop(state);
-        self.notify().await;
-    }
-
-    async fn set_status(&self, status: EveAgentStoreStatus) {
-        self.state.lock().await.status = status;
-        self.notify().await;
-    }
-
-    async fn notify(&self) {
-        let subscribers: Vec<Arc<dyn Fn() + Send + Sync>> =
-            self.subscribers.lock().await.values().cloned().collect();
+            .unwrap()
+            .iter()
+            .map(|(_, callback)| callback.clone())
+            .collect();
         for callback in subscribers {
             callback();
         }
     }
 
-    /// Returns the shared stream for `session`, creating one if none exists or the previous one
-    /// ended (matching eve's `#ensureStream`, which reopens once the old stream is spent).
-    async fn ensure_stream(&self, session: ClientSession) -> SessionEventStream {
-        let mut guard = self.stream.lock().await;
-        if let Some(stream) = &*guard
+    fn report_session_change(&self) {
+        let (callback, state) = {
+            let core = self.lock();
+            (
+                core.callbacks.on_session_change.clone(),
+                core.session_state(),
+            )
+        };
+        if let Some(callback) = callback {
+            callback(state.as_ref());
+        }
+    }
+
+    fn report_error(&self, error: &StoreError) {
+        if let Some(callback) = self.callbacks().on_error {
+            callback(error);
+        }
+    }
+
+    fn is_active_turn(&self, turn: &Arc<ActiveTurn>) -> bool {
+        self.lock().is_active_turn(turn)
+    }
+
+    /// Creates this store's owned session without starting a turn (`prewarm()`). Concurrent
+    /// calls share one creation request; the work runs whether or not the future is awaited.
+    pub fn prewarm(self: &Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
+        let mut core = self.lock();
+        if let Some((_, prewarm)) = &core.prewarm {
+            return prewarm.clone().boxed();
+        }
+        if core.session.is_some() || self.external_session {
+            return futures::future::ready(Ok(())).boxed();
+        }
+        if let Some(turn) = core.active_turn.clone() {
+            let store = self.clone();
+            return async move {
+                match turn.response.wait().await {
+                    Some(_) => Ok(()),
+                    None => Err(store.lock().error.clone().unwrap_or_else(|| {
+                        StoreError::Aborted("Session creation was aborted.".into())
+                    })),
+                }
+            }
+            .boxed();
+        }
+
+        let generation = core.prewarm_generation;
+        let id = core.next_operation_id;
+        core.next_operation_id += 1;
+        let signal = CancelSignal::new();
+        core.prewarm_signal = Some(signal.clone());
+        let store = self.clone();
+        let work = async move {
+            let outcome = store.run_prewarm(generation, signal).await;
+            // eve clears `#prewarmPromise` as soon as it settles, before any awaiter resumes.
+            let mut core = store.lock();
+            if core
+                .prewarm
+                .as_ref()
+                .is_some_and(|(current, _)| *current == id)
+            {
+                core.prewarm = None;
+                core.prewarm_signal = None;
+            }
+            outcome
+        }
+        .boxed()
+        .shared();
+        core.prewarm = Some((id, work.clone()));
+        drop(core);
+        let driver = work.clone();
+        crate::spawn_compat::spawn_detached(async move {
+            let _ = driver.await;
+        });
+        work.boxed()
+    }
+
+    /// The body of eve's `prewarm()` promise.
+    async fn run_prewarm(
+        self: &Arc<Self>,
+        generation: u64,
+        signal: CancelSignal,
+    ) -> Result<(), StoreError> {
+        let created = ClientSession::prewarm(
+            self.context.clone(),
+            CreateSessionOptions {
+                signal: Some(signal),
+                headers: None,
+            },
+        )
+        .await;
+        match created {
+            Ok(session) => {
+                {
+                    let mut core = self.lock();
+                    if generation != core.prewarm_generation {
+                        return Ok(());
+                    }
+                    core.session = Some(session);
+                    core.error = None;
+                    if core.status == EveAgentStoreStatus::Error {
+                        core.status = EveAgentStoreStatus::Ready;
+                    }
+                }
+                self.report_session_change();
+                self.publish();
+                self.ensure_stream(None, None)?;
+                Ok(())
+            }
+            Err(error) => {
+                let error = StoreError::from(error);
+                let report = {
+                    let mut core = self.lock();
+                    let report = generation == core.prewarm_generation
+                        && core.active_turn.is_none()
+                        && core.error.is_none();
+                    if report {
+                        core.error = Some(error.clone());
+                        core.status = EveAgentStoreStatus::Error;
+                    }
+                    report
+                };
+                if report {
+                    self.report_error(&error);
+                    self.publish();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Sends a message, creating the session first if this store has none yet. While a turn is
+    /// in flight, a `turn_policy: Steer` message guides it at its next boundary; anything else
+    /// rejects with [`StoreError::TurnInProgress`]. Turn failures do not reject: they are
+    /// published as `status: Error` with the error on the snapshot, as in eve.
+    pub async fn send(
+        self: &Arc<Self>,
+        message: UserContent,
+        options: SendTurnOptions,
+    ) -> Result<(), StoreError> {
+        let prepare = self.callbacks().prepare_send;
+        self.submit(SendTurnPayload::Message { message, options }, prepare)
+            .await
+    }
+
+    /// Answers pending HITL input requests (eve's `send({ inputResponses })`).
+    pub async fn respond(
+        self: &Arc<Self>,
+        responses: Vec<InputResponse>,
+        options: RespondTurnOptions,
+    ) -> Result<(), StoreError> {
+        let prepare = self.callbacks().prepare_send;
+        self.submit(
+            SendTurnPayload::InputResponses {
+                input_responses: responses,
+                options,
+            },
+            prepare,
+        )
+        .await
+    }
+
+    fn submit(
+        self: &Arc<Self>,
+        input: SendTurnPayload,
+        prepare: Option<PrepareSend>,
+    ) -> BoxFuture<'static, Result<(), StoreError>> {
+        let store = self.clone();
+        async move { store.submit_inner(input, prepare).await }.boxed()
+    }
+
+    async fn submit_inner(
+        self: &Arc<Self>,
+        input: SendTurnPayload,
+        prepare: Option<PrepareSend>,
+    ) -> Result<(), StoreError> {
+        let active = {
+            let core = self.lock();
+            if core.active_turn.is_some() && core.status == EveAgentStoreStatus::Resuming {
+                return Err(StoreError::Failed("eve session is resuming.".into()));
+            }
+            core.active_turn.clone()
+        };
+        if let Some(turn) = active {
+            return self.send_follow_up(turn, input, prepare).await;
+        }
+
+        let turn = ActiveTurn::new(TurnCancel::Submit);
+        {
+            let mut core = self.lock();
+            core.active_turn = Some(turn.clone());
+            core.error = None;
+            core.status = EveAgentStoreStatus::Submitted;
+        }
+        self.publish();
+
+        let mut reader: Option<SessionEventReader> = None;
+        let outcome = self
+            .run_submitted_turn(&turn, input, prepare, &mut reader)
+            .await;
+        if let Err(error) = outcome
+            && self.is_active_turn(&turn)
+        {
+            if error.is_abort() {
+                let mut core = self.lock();
+                core.status = EveAgentStoreStatus::Ready;
+                let Core {
+                    submissions,
+                    projection,
+                    ..
+                } = &mut *core;
+                submissions.fail(projection, &error.to_string(), None);
+            } else {
+                let (reported, error) = {
+                    let mut core = self.lock();
+                    let reported = core.error.is_some();
+                    let error = core.error.get_or_insert(error).clone();
+                    core.status = EveAgentStoreStatus::Error;
+                    let Core {
+                        submissions,
+                        projection,
+                        ..
+                    } = &mut *core;
+                    submissions.fail(projection, &error.to_string(), None);
+                    (reported, error)
+                };
+                if !reported {
+                    self.report_error(&error);
+                }
+            }
+        }
+        if let Some(reader) = reader {
+            reader.dispose();
+        }
+        self.finish_turn(&turn);
+        Ok(())
+    }
+
+    /// The `try` body of eve's `#submit`.
+    async fn run_submitted_turn(
+        self: &Arc<Self>,
+        turn: &Arc<ActiveTurn>,
+        input: SendTurnPayload,
+        prepare: Option<PrepareSend>,
+        reader_slot: &mut Option<SessionEventReader>,
+    ) -> Result<(), StoreError> {
+        let prepared = match prepare {
+            // eve awaits the unprepared input too, which yields once before dispatching.
+            None => {
+                YieldNow::default().await;
+                input
+            }
+            Some(prepare) => {
+                let signal = create_abort_signal(input.options().signal.as_ref(), &turn.abort);
+                wait_with_signal(prepare(input), Some(&signal)).await?
+            }
+        };
+        if !self.is_active_turn(turn) {
+            return Ok(());
+        }
+
+        let submission_id = {
+            let mut core = self.lock();
+            let start = core.events.len();
+            let now = self.context.sleeper.now_millis();
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            submissions.submit(projection, &prepared, start, now)
+        };
+        self.project_input_responses(&prepared);
+        self.publish();
+
+        let signal = create_abort_signal(prepared.options().signal.as_ref(), &turn.abort);
+        let (response, reader) = self.dispatch_turn(with_signal(prepared, signal)).await?;
+        *reader_slot = Some(reader.clone());
+
+        if !self.is_active_turn(turn) {
+            return Ok(());
+        }
+        turn.response.set(Some(response.clone()));
+
+        let reconciled = {
+            let mut core = self.lock();
+            let events = core.events.clone();
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            let reconciliation = submissions.correlate(
+                projection,
+                submission_id.as_deref(),
+                response.delivery_id.as_deref(),
+                &events,
+            );
+            core.handle_reconciliation(reconciliation)
+        };
+        if reconciled {
+            self.publish();
+        }
+
+        let mut gated = response.consume(reader_as_event_stream(reader.clone()));
+        while let Some(item) = gated.next().await {
+            let event = item?;
+            if !self.is_active_turn(turn) {
+                return Ok(());
+            }
+            turn.receive(&event);
+        }
+        if !self.is_active_turn(turn) {
+            return Ok(());
+        }
+
+        let mut reader = reader;
+        let store = self.clone();
+        let active = turn.clone();
+        follow_steered_turns(turn, &mut reader, move || store.is_active_turn(&active)).await?;
+        if !self.is_active_turn(turn) {
+            return Ok(());
+        }
+        let mut core = self.lock();
+        core.status = if core.error.is_none() {
+            EveAgentStoreStatus::Ready
+        } else {
+            EveAgentStoreStatus::Error
+        };
+        Ok(())
+    }
+
+    /// Replays this store's attached durable session and follows an in-flight turn
+    /// (`resume()`). Concurrent calls share one resume.
+    pub fn resume(self: &Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
+        let id = {
+            let mut core = self.lock();
+            if let Some((_, resume)) = &core.resume {
+                return resume.clone().boxed();
+            }
+            let id = core.next_operation_id;
+            core.next_operation_id += 1;
+            id
+        };
+        match self.start_resume(id) {
+            Err(error) => futures::future::ready(Err(error)).boxed(),
+            Ok(work) => work.boxed(),
+        }
+    }
+
+    /// `#resume`: runs its synchronous prefix now and the rest on a spawned task. The returned
+    /// future settles once that task has finished.
+    fn start_resume(self: &Arc<Self>, id: u64) -> Result<SharedOutcome, StoreError> {
+        let (session, turn) = {
+            let mut core = self.lock();
+            if matches!(
+                core.status,
+                EveAgentStoreStatus::Resuming
+                    | EveAgentStoreStatus::Streaming
+                    | EveAgentStoreStatus::Submitted
+            ) {
+                return Err(StoreError::Failed(
+                    "eve session is already processing a turn.".into(),
+                ));
+            }
+            let Some(session) = core.session.clone() else {
+                return Err(StoreError::Failed(
+                    "An eve session is required before resuming.".into(),
+                ));
+            };
+            let turn = ActiveTurn::new(TurnCancel::Session(session.clone()));
+            core.active_turn = Some(turn.clone());
+            turn.response.set(None);
+            core.error = None;
+            core.status = EveAgentStoreStatus::Resuming;
+            (session, turn)
+        };
+        self.publish();
+
+        let start_index = {
+            let core = self.lock();
+            let stream_index = session.state().stream_index;
+            if core.events.len() as i64 == stream_index {
+                stream_index
+            } else {
+                0
+            }
+        };
+        let prepared = self.ensure_stream(None, Some(start_index)).map(|stream| {
+            let reader = stream.subscribe(Some(turn.abort.clone()));
+            (stream, reader)
+        });
+
+        let (done_tx, done_rx) = futures::channel::oneshot::channel::<()>();
+        let work = async move {
+            let _ = done_rx.await;
+            Ok(())
+        }
+        .boxed()
+        .shared();
+        self.lock().resume = Some((id, work.clone()));
+
+        let store = self.clone();
+        crate::spawn_compat::spawn_detached(async move {
+            let mut reader_slot = None;
+            let outcome = match prepared {
+                Ok((stream, reader)) => {
+                    reader_slot = Some(reader.clone());
+                    store.run_resume(&turn, stream, reader).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Some(reader) = reader_slot {
+                reader.dispose();
+            }
+            if let Err(error) = outcome
+                && store.is_active_turn(&turn)
+            {
+                if error.is_abort() {
+                    store.lock().status = EveAgentStoreStatus::Ready;
+                } else {
+                    {
+                        let mut core = store.lock();
+                        core.error = Some(error.clone());
+                        core.status = EveAgentStoreStatus::Error;
+                    }
+                    store.report_error(&error);
+                }
+            }
+            store.finish_turn(&turn);
+            {
+                let mut core = store.lock();
+                if core
+                    .resume
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+                {
+                    core.resume = None;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        Ok(work)
+    }
+
+    /// The `try` body of eve's `#resume`.
+    async fn run_resume(
+        self: &Arc<Self>,
+        turn: &Arc<ActiveTurn>,
+        stream: SessionEventStream,
+        mut reader: SessionEventReader,
+    ) -> Result<(), StoreError> {
+        stream.caught_up().await?;
+        if !self.is_active_turn(turn) {
+            return Ok(());
+        }
+        reader.discard();
+        let tail = self.lock().events.last().cloned();
+        if let Some(tail) = &tail {
+            self.apply_terminal_stream_failure(tail);
+        }
+        let follow_live = {
+            let core = self.lock();
+            tail.is_some() && core.error.is_none() && !is_settled_session_tail(&core.events)
+        };
+        if follow_live {
+            self.lock().status = EveAgentStoreStatus::Streaming;
+            self.publish();
+            while let Some(item) = reader.next().await {
+                let event = item?;
+                if !self.is_active_turn(turn) {
+                    return Ok(());
+                }
+                turn.receive(&event);
+                if event.is_current_turn_boundary_event()
+                    && self.lock().pending_authorizations.is_empty()
+                {
+                    break;
+                }
+            }
+        }
+        let store = self.clone();
+        let active = turn.clone();
+        follow_steered_turns(turn, &mut reader, move || store.is_active_turn(&active)).await?;
+        let mut core = self.lock();
+        if core.is_active_turn(turn) {
+            core.status = if core.error.is_none() {
+                EveAgentStoreStatus::Ready
+            } else {
+                EveAgentStoreStatus::Error
+            };
+        }
+        Ok(())
+    }
+
+    /// Requests cooperative cancellation of the active durable turn. If the server has not
+    /// emitted `turn.started` yet, the request waits for that turn id. The event stream stays
+    /// attached until the turn settles.
+    pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
+        let (turn, status, session) = {
+            let core = self.lock();
+            (core.active_turn.clone(), core.status, core.session.clone())
+        };
+        let Some(turn) = turn else {
+            return match session {
+                Some(session) if status == EveAgentStoreStatus::Streaming => {
+                    Ok(session.cancel(None).await?)
+                }
+                _ => Ok(CancelTurnResult::NoActiveTurn),
+            };
+        };
+        match &turn.cancel {
+            TurnCancel::Session(session) => Ok(session.cancel(None).await?),
+            TurnCancel::Submit => {
+                let steered = turn.counters().accepted_follow_ups > 0;
+                let session = if steered {
+                    self.lock().session.clone()
+                } else {
+                    None
+                };
+                if let Some(session) = session {
+                    return Ok(session.cancel(None).await?);
+                }
+                match turn.response.wait().await {
+                    None => Ok(CancelTurnResult::NoActiveTurn),
+                    Some(response) => Ok(response.cancel().await?),
+                }
+            }
+        }
+    }
+
+    /// Starts mount-scoped session work after the framework commits (`attachEveAgentStore`).
+    pub fn attach(self: &Arc<Self>) {
+        let prewarm = {
+            let mut core = self.lock();
+            core.attached = true;
+            self.auto_prewarm && core.session.is_none()
+        };
+        if prewarm {
+            let work = self.prewarm();
+            crate::spawn_compat::spawn_detached(async move {
+                let _ = work.await;
+            });
+        }
+    }
+
+    /// Detaches local transport without cancelling durable server work (`detachEveAgentStore`).
+    pub fn detach(&self) {
+        let (stream, turn) = {
+            let mut core = self.lock();
+            core.attached = false;
+            let stream = core.stream.take();
+            let turn = core.active_turn.clone();
+            core.reset_prewarm();
+            core.resume = None;
+            (stream, turn)
+        };
+        if let Some(stream) = stream {
+            stream.close();
+        }
+        if let Some(turn) = turn {
+            turn.abort.cancel();
+        }
+    }
+
+    /// Clears local state (`reset()`): closes the stream, abandons the active turn, forgets a
+    /// store-owned session, and publishes the cleared snapshot. Cancellation of durable server
+    /// work stays an explicit [`AgentStore::cancel`].
+    pub fn reset(self: &Arc<Self>) {
+        let (stream, turn, prewarm) = {
+            let mut core = self.lock();
+            let stream = core.stream.take();
+            core.pending_authorizations.clear();
+            let turn = core.active_turn.take();
+            core.reset_prewarm();
+            core.resume = None;
+            if !self.external_session {
+                core.session = None;
+            }
+            core.events.clear();
+            core.seen_event_ids.clear();
+            core.submissions.reset();
+            core.projection.reset();
+            core.error = None;
+            core.status = EveAgentStoreStatus::Ready;
+            (stream, turn, self.auto_prewarm && core.attached)
+        };
+        if let Some(stream) = stream {
+            stream.close();
+        }
+        if let Some(turn) = turn {
+            turn.response.set(None);
+            turn.completion.set(());
+            turn.abort.cancel();
+        }
+        self.report_session_change();
+        self.publish();
+        if prewarm {
+            let work = self.prewarm();
+            crate::spawn_compat::spawn_detached(async move {
+                let _ = work.await;
+            });
+        }
+    }
+
+    /// `#sendFollowUp`.
+    async fn send_follow_up(
+        self: &Arc<Self>,
+        turn: Arc<ActiveTurn>,
+        input: SendTurnPayload,
+        prepare: Option<PrepareSend>,
+    ) -> Result<(), StoreError> {
+        let steers = |payload: &SendTurnPayload| matches!(payload, SendTurnPayload::Message { options, .. } if options.turn_policy == Some(TurnPolicy::Steer));
+        if !steers(&input) {
+            return Err(StoreError::TurnInProgress);
+        }
+
+        let generation = self.lock().prewarm_generation;
+        let signal = create_abort_signal(input.options().signal.as_ref(), &turn.abort);
+        let prepared = match prepare {
+            Some(prepare) => wait_with_signal(prepare(input), Some(&signal)).await?,
+            None => input,
+        };
+        if generation != self.lock().prewarm_generation {
+            return Ok(());
+        }
+        if !steers(&prepared) {
+            return Err(StoreError::RespondCannotSteer);
+        }
+        if !self.is_active_turn(&turn) {
+            return self.submit(prepared, None).await;
+        }
+
+        let submission_id = {
+            let mut core = self.lock();
+            let start = core.events.len();
+            let now = self.context.sleeper.now_millis();
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            submissions.submit(projection, &prepared, start, now)
+        };
+        if let Some(id) = &submission_id {
+            turn.counters().follow_up_submission_ids.insert(id.clone());
+        }
+        self.publish();
+        self.ensure_stream(Some(transport_options(prepared.options())), None)?;
+
+        turn.counters().follow_up_dispatches += 1;
+        let dispatched = self
+            .dispatch_follow_up(&turn, prepared, submission_id.as_deref())
+            .await;
+        if let Err(error) = &dispatched
+            && self.is_active_turn(&turn)
+        {
+            {
+                let mut core = self.lock();
+                let Core {
+                    submissions,
+                    projection,
+                    ..
+                } = &mut *core;
+                submissions.fail(projection, &error.to_string(), submission_id.as_deref());
+            }
+            self.publish();
+        }
+        turn.finish_dispatch();
+        dispatched?;
+        turn.completion.wait().await;
+        Ok(())
+    }
+
+    /// The `dispatch` promise of eve's `#sendFollowUp`.
+    async fn dispatch_follow_up(
+        self: &Arc<Self>,
+        turn: &Arc<ActiveTurn>,
+        prepared: SendTurnPayload,
+        submission_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let SendTurnPayload::Message {
+            message,
+            mut options,
+        } = prepared
+        else {
+            return Err(StoreError::RespondCannotSteer);
+        };
+        let signal = create_abort_signal(options.signal.as_ref(), &turn.abort);
+        wait_with_signal(turn.response.wait(), Some(&signal)).await?;
+        let session = {
+            let core = self.lock();
+            if !core.is_active_turn(turn) {
+                None
+            } else {
+                core.session.clone()
+            }
+        };
+        let Some(session) = session else {
+            return Err(StoreError::Failed(
+                "The active eve turn ended before the follow-up could be sent.".into(),
+            ));
+        };
+        options.signal = Some(signal);
+        let response = session.send(message, options).await?;
+        turn.counters().accepted_follow_ups += 1;
+        let reconciled = {
+            let mut core = self.lock();
+            let events = core.events.clone();
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            let reconciliation = submissions.correlate(
+                projection,
+                submission_id,
+                response.delivery_id.as_deref(),
+                &events,
+            );
+            core.handle_reconciliation(reconciliation)
+        };
+        if reconciled {
+            self.publish();
+        }
+        Ok(())
+    }
+
+    /// `#dispatchTurn`.
+    async fn dispatch_turn(
+        self: &Arc<Self>,
+        input: SendTurnPayload,
+    ) -> Result<(Arc<MessageResponse>, SessionEventReader), StoreError> {
+        let transport = transport_options(input.options());
+        let signal = input.options().signal.clone();
+        let prewarm = self
+            .lock()
+            .prewarm
+            .as_ref()
+            .map(|(_, prewarm)| prewarm.clone());
+        if let Some(prewarm) = prewarm {
+            // A failed speculative create must not prevent the user's message from being sent.
+            let store = self.clone();
+            wait_with_signal(
+                async move {
+                    match prewarm.await {
+                        Err(error) if store.lock().session.is_some() => Err(error),
+                        _ => Ok(()),
+                    }
+                },
+                signal.as_ref(),
+            )
+            .await??;
+            throw_if_aborted(signal.as_ref())?;
+        }
+
+        let session = self.lock().session.clone();
+        let Some(session) = session else {
+            if self.external_session {
+                return Err(StoreError::Failed(
+                    "An external eve session is required before sending.".into(),
+                ));
+            }
+            let SendTurnPayload::Message { message, options } = input else {
+                return Err(StoreError::Failed(
+                    "Cannot answer an input request before the session starts.".into(),
+                ));
+            };
+            let (response, session) =
+                ClientSession::create(self.context.clone(), message, options).await?;
+            throw_if_aborted(signal.as_ref())?;
+            self.lock().session = Some(session);
+            self.report_session_change();
+            self.publish();
+            let reader = self.ensure_stream(Some(transport), None)?.subscribe(signal);
+            return Ok((Arc::new(response), reader));
+        };
+
+        let reader = self
+            .ensure_stream(Some(transport), None)?
+            .subscribe(signal.clone());
+        let dispatched = match input {
+            SendTurnPayload::Message { message, options } => session.send(message, options).await,
+            SendTurnPayload::InputResponses {
+                input_responses,
+                options,
+            } => session.respond(input_responses, options).await,
+        };
+        match dispatched {
+            Ok(response) => Ok((Arc::new(response), reader)),
+            Err(error) => {
+                reader.dispose();
+                Err(error.into())
+            }
+        }
+    }
+
+    /// `#ensureStream`: reuses the live stream (updating its transport options when given) or
+    /// opens a new one. `catch_up_from` opens a catch-up stream from that index (`resume`).
+    fn ensure_stream(
+        self: &Arc<Self>,
+        transport: Option<StreamTransportOptions>,
+        catch_up_from: Option<i64>,
+    ) -> Result<SessionEventStream, StoreError> {
+        let mut core = self.lock();
+        if let Some(stream) = &core.stream
             && !stream.ended()
         {
-            return stream.clone();
+            if let Some(transport) = transport {
+                stream.set_options(transport);
+            }
+            return Ok(stream.clone());
         }
-        let new_stream = SessionEventStream::new(session, FollowSessionOptions::default());
-        *guard = Some(new_stream.clone());
-        new_stream
+        let Some(session) = core.session.clone() else {
+            return Err(StoreError::Failed(
+                "A session is required before opening its stream.".into(),
+            ));
+        };
+        let generation = core.prewarm_generation;
+        let on_event_store = Arc::downgrade(self);
+        let on_error_store = Arc::downgrade(self);
+        let stream = SessionEventStream::new(
+            session,
+            SessionEventStreamOptions {
+                start_index: catch_up_from,
+                catch_up: catch_up_from.is_some(),
+                transport: transport.unwrap_or_default(),
+                on_event: Arc::new(move |event| {
+                    if let Some(store) = on_event_store.upgrade()
+                        && store.lock().prewarm_generation == generation
+                    {
+                        store.accept_server_event(event);
+                    }
+                }),
+                on_error: Arc::new(move |error| {
+                    let Some(store) = on_error_store.upgrade() else {
+                        return;
+                    };
+                    let error = {
+                        let mut core = store.lock();
+                        if core.prewarm_generation != generation {
+                            return;
+                        }
+                        core.stream = None;
+                        if core.active_turn.is_some() {
+                            return;
+                        }
+                        let error = StoreError::from(error);
+                        core.error = Some(error.clone());
+                        core.status = EveAgentStoreStatus::Error;
+                        error
+                    };
+                    store.report_error(&error);
+                    store.publish();
+                }),
+            },
+        );
+        core.stream = Some(stream.clone());
+        Ok(stream)
+    }
+
+    /// `#finishTurn`.
+    fn finish_turn(&self, turn: &Arc<ActiveTurn>) {
+        {
+            let mut core = self.lock();
+            if !core.is_active_turn(turn) {
+                return;
+            }
+            turn.response.set(None);
+            core.active_turn = None;
+        }
+        self.report_session_change();
+        self.publish();
+        let (on_finish, snapshot) = {
+            let core = self.lock();
+            (core.callbacks.on_finish.clone(), core.snapshot.clone())
+        };
+        if let Some(on_finish) = on_finish {
+            on_finish(&snapshot);
+        }
+        turn.completion.set(());
+    }
+
+    /// `#projectInputResponses`.
+    fn project_input_responses(&self, input: &SendTurnPayload) {
+        let SendTurnPayload::InputResponses {
+            input_responses, ..
+        } = input
+        else {
+            return;
+        };
+        if input_responses.is_empty() {
+            return;
+        }
+        let now = self.context.sleeper.now_millis();
+        self.lock()
+            .projection
+            .append(EveAgentReducerEvent::ClientInputResponded(
+                ClientInputRespondedEvent {
+                    created_at: now,
+                    responses: input_responses.clone(),
+                },
+            ));
+    }
+
+    /// `#acceptServerEvent`.
+    fn accept_server_event(&self, event: StreamEvent) {
+        let was_streaming = {
+            let mut core = self.lock();
+            if !admit_event(&mut core.seen_event_ids, &event) {
+                return;
+            }
+            let was_streaming = core.status == EveAgentStoreStatus::Streaming;
+            update_pending_authorizations(&mut core.pending_authorizations, &event);
+            core.events.push(event.clone());
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            let reconciliation = submissions.apply(projection, event.clone());
+            core.handle_reconciliation(reconciliation);
+            was_streaming
+        };
+        if let Some(on_event) = self.callbacks().on_event {
+            on_event(&event);
+        }
+        self.apply_terminal_stream_failure(&event);
+        let (idle, settled) = {
+            let mut core = self.lock();
+            let settled =
+                event.is_current_turn_boundary_event() && core.pending_authorizations.is_empty();
+            if core.status != EveAgentStoreStatus::Resuming && core.error.is_none() {
+                if has_turn_id(&event) {
+                    core.status = EveAgentStoreStatus::Streaming;
+                }
+                if core.active_turn.is_none() && settled {
+                    core.status = EveAgentStoreStatus::Ready;
+                }
+            }
+            (core.active_turn.is_none(), settled)
+        };
+        self.report_session_change();
+        self.publish();
+        if idle && was_streaming && settled {
+            let (on_finish, snapshot) = {
+                let core = self.lock();
+                (core.callbacks.on_finish.clone(), core.snapshot.clone())
+            };
+            if let Some(on_finish) = on_finish {
+                on_finish(&snapshot);
+            }
+        }
+    }
+
+    /// `#applyTerminalStreamFailure`.
+    fn apply_terminal_stream_failure(&self, event: &StreamEvent) {
+        let Some(failure) = to_terminal_stream_failure_error(event) else {
+            return;
+        };
+        let message = failure.to_string();
+        let first = {
+            let mut core = self.lock();
+            core.status = EveAgentStoreStatus::Error;
+            let Core {
+                submissions,
+                projection,
+                ..
+            } = &mut *core;
+            submissions.fail_all(projection, &message);
+            if core.error.is_none() {
+                let error = StoreError::Failed(message);
+                core.error = Some(error.clone());
+                Some(error)
+            } else {
+                None
+            }
+        };
+        if let Some(error) = first {
+            self.report_error(&error);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::client::build_session_context;
-    use crate::clock::FakeSleeper;
-    use crate::message_reducer::default_message_reducer;
-    use crate::message_reducer_types::EveMessageData;
-    use crate::transport::{RedirectPolicy, ScriptedResponse, ScriptedTransport};
-    use std::sync::atomic::AtomicUsize;
+/// Detaches local transport without cancelling durable server work (`detachEveAgentStore`).
+pub fn detach_eve_agent_store<TData: Clone + Send + Sync + 'static>(store: &AgentStore<TData>) {
+    store.detach();
+}
 
-    fn context(transport: ScriptedTransport) -> SessionContext {
-        let transport: Arc<dyn crate::transport::HttpTransport> = Arc::new(transport);
-        build_session_context(
-            "https://agent.example.com".to_string(),
-            RedirectPolicy::default(),
-            transport,
-            Arc::new(FakeSleeper::new()),
-            None,
-            None,
-        )
-    }
-
-    fn single_turn_transport() -> ScriptedTransport {
-        ScriptedTransport::with_handler(|request| {
-            if request.url.contains("/stream") {
-                ScriptedResponse::ndjson(
-                    200,
-                    vec![("x-eve-stream-version".into(), "25".into())],
-                    vec![
-                        r#"{"type":"turn.started","data":{"sequence":1,"turnId":"t1"},"meta":{"at":"a","deliveryIds":["d0"]}}"#,
-                        r#"{"type":"message.completed","data":{"finishReason":"stop","message":"hi","sequence":2,"stepIndex":0,"turnId":"t1"},"meta":{"at":"b","deliveryIds":["d0"]}}"#,
-                        r#"{"type":"session.completed","meta":{"at":"c","deliveryIds":["d0"]}}"#,
-                    ],
-                )
-            } else {
-                ScriptedResponse::json(
-                    200,
-                    serde_json::json!({"sessionId": "s1", "deliveryId": "d0"}),
-                )
-            }
-        })
-    }
-
-    #[tokio::test]
-    async fn send_creates_a_session_and_reaches_ready_once_the_turn_completes() {
-        let store = AgentStore::<EveMessageData>::new(
-            context(single_turn_transport()),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-        store
-            .send(UserContent::Text("hi".into()), SendTurnOptions::default())
-            .await
-            .unwrap();
-        let snapshot = store.snapshot().await;
-        assert_eq!(snapshot.status, EveAgentStoreStatus::Ready);
-        assert_eq!(
-            snapshot.session.as_ref().map(|s| s.session_id.as_str()),
-            Some("s1")
-        );
-        assert_eq!(snapshot.events.len(), 3);
-        assert!(
-            snapshot
-                .data
-                .messages
-                .iter()
-                .any(|m| m.role == crate::message_reducer_types::MessageRole::Assistant)
-        );
-    }
-
-    #[tokio::test]
-    async fn notifies_subscribers_as_the_turn_progresses() {
-        let store = AgentStore::<EveMessageData>::new(
-            context(single_turn_transport()),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-        let notifications = Arc::new(AtomicUsize::new(0));
-        let counted = notifications.clone();
-        store
-            .subscribe(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            })
-            .await;
-        store
-            .send(UserContent::Text("hi".into()), SendTurnOptions::default())
-            .await
-            .unwrap();
-        assert!(notifications.load(Ordering::SeqCst) > 0);
-    }
-
-    /// White-box: directly installs an [`ActiveTurn`] to exercise the mutual-exclusion guard
-    /// without racing real concurrent tasks (see the module's steer-semantics doc comment for
-    /// why this shape needs a turn already in flight).
-    fn make_active_turn() -> (
-        Arc<ActiveTurn>,
-        mpsc::UnboundedReceiver<(Arc<MessageResponse>, SessionEventReader)>,
-    ) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        (
-            Arc::new(ActiveTurn {
-                accepted_followups: AtomicU64::new(0),
-                received_followups: AtomicU64::new(0),
-                completion: Notify::new(),
-                active_response: Mutex::new(None),
-                followups_tx: tx,
-            }),
-            rx,
-        )
-    }
-
-    #[tokio::test]
-    async fn a_non_steer_send_while_a_turn_is_active_is_rejected_without_dispatching() {
-        let transport = ScriptedTransport::empty();
-        let store = AgentStore::<EveMessageData>::new(
-            context(transport),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-        let (turn, _rx) = make_active_turn();
-        *store.active_turn.lock().await = Some(turn);
-
-        let result = store
-            .send(
-                UserContent::Text("guide it".into()),
-                SendTurnOptions::default(),
-            )
-            .await;
-        assert!(matches!(result, Err(StoreError::TurnInProgress)));
-    }
-
-    #[tokio::test]
-    async fn respond_while_a_turn_is_active_is_rejected() {
-        let transport = ScriptedTransport::empty();
-        let store = AgentStore::<EveMessageData>::new(
-            context(transport),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-        let (turn, _rx) = make_active_turn();
-        *store.active_turn.lock().await = Some(turn);
-
-        let result = store.respond(vec![], RespondTurnOptions::default()).await;
-        assert!(matches!(result, Err(StoreError::TurnInProgress)));
-    }
-
-    #[tokio::test]
-    async fn a_steer_send_while_a_turn_is_active_dispatches_immediately_over_the_shared_stream() {
-        let transport = ScriptedTransport::with_handler(|request| {
-            assert!(
-                !request.url.contains("/stream"),
-                "a steer follow-up must not open its own stream"
-            );
-            ScriptedResponse::json(
-                200,
-                serde_json::json!({"sessionId": "s1", "deliveryId": "d1"}),
-            )
-        });
-        let ctx = context(transport);
-        let store = AgentStore::<EveMessageData>::new(
-            ctx.clone(),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-
-        // Install a session and a (never-driven, for this test) shared stream so `send_follow_up`
-        // has somewhere to subscribe from, then mark a turn active.
-        let session = ClientSession::from_state(
-            ctx,
-            ClientSessionState {
-                session_id: "s1".into(),
-                stream_index: 0,
-            },
-        );
-        *store.session.lock().await = Some(session.clone());
-        *store.stream.lock().await = Some(SessionEventStream::new(
-            session,
-            FollowSessionOptions::default(),
-        ));
-        let (turn, mut rx) = make_active_turn();
-        *store.active_turn.lock().await = Some(turn.clone());
-
-        let store_for_task = store.clone();
-        let options = SendTurnOptions {
-            turn_policy: Some(TurnPolicy::Steer),
-            ..Default::default()
-        };
-        let handle = tokio::spawn(async move {
-            store_for_task
-                .send(UserContent::Text("guide it".into()), options)
-                .await
-        });
-
-        // The follow-up's dispatched response arrives on the channel once `send_follow_up` has
-        // sent its message and accepted the follow-up — signal the turn's end so the call can
-        // return, exactly as `drive_turn`'s own drain loop would once it caught up.
-        let (_response, _reader) = rx.recv().await.expect("a follow-up response was queued");
-        assert_eq!(turn.accepted_followups.load(Ordering::SeqCst), 1);
-        *store.active_turn.lock().await = None;
-        turn.completion.notify_waiters();
-
-        handle.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn cancel_without_an_active_turn_reports_no_active_turn() {
-        let store = AgentStore::<EveMessageData>::new(
-            context(ScriptedTransport::empty()),
-            default_message_reducer(),
-            EveAgentStoreInit::default(),
-        );
-        assert!(matches!(
-            store.cancel().await,
-            Ok(CancelTurnResult::NoActiveTurn)
-        ));
-    }
+/// Starts mount-scoped session work after the framework commits (`attachEveAgentStore`).
+pub fn attach_eve_agent_store<TData: Clone + Send + Sync + 'static>(
+    store: &Arc<AgentStore<TData>>,
+) {
+    store.attach();
 }

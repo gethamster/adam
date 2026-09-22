@@ -214,4 +214,10 @@ pub struct FollowSessionOptions {
     pub headers: Option<Vec<(String, String)>>,
     pub on_caught_up: Option<CaughtUpCallback>,
     pub resolve_reconnect_policy: Option<ReconnectPolicyResolver>,
+    /// eve's `resolveHeaders`: read on every (re)connection, falling back to `headers` when it
+    /// returns `None`, so a long-lived follow picks up the latest turn's headers.
+    pub resolve_headers: Option<PerRequestHeadersResolver>,
 }
+
+/// Per-connection header override read by a long-lived follow.
+pub type PerRequestHeadersResolver = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;

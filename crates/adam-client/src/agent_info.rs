@@ -121,14 +121,18 @@ pub enum ModelRouting {
     },
 }
 
+/// eve's `agentModel` union: both variants are `.strict()`, so unknown keys are rejected. The
+/// variant invariants (static routing needs `id`; dynamic routing forbids `id` and `endpoint`)
+/// and non-nullability are checked on the raw payload by [`parse_agent_info_result`].
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentModel {
     #[serde(default)]
     pub context_window_tokens: Option<f64>,
     #[serde(default)]
     pub provider_options: Option<serde_json::Value>,
-    #[serde(default)]
+    /// `z.enum([...]).optional().catch(undefined)`: an unknown level reads as absent.
+    #[serde(default, deserialize_with = "deserialize_reasoning")]
     pub reasoning: Option<String>,
     #[serde(default)]
     pub source: Option<Source>,
@@ -574,6 +578,61 @@ impl std::fmt::Display for AgentInfoResponseError {
 }
 impl std::error::Error for AgentInfoResponseError {}
 
+/// eve's reasoning levels (`modelBaseFields.reasoning`).
+const REASONING_LEVELS: &[&str] = &[
+    "provider-default",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+];
+
+fn deserialize_reasoning<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .filter(|level| REASONING_LEVELS.contains(level))
+        .map(str::to_string))
+}
+
+/// The raw-payload half of eve's strict `agentModel` union: optional fields are not nullable,
+/// a static model needs a string `id` and a valid `endpoint` when present, and a dynamic model
+/// has neither (`z.never().optional()`). Returns the first issue as `"<path>: <message>"`.
+fn agent_model_issue(model: &serde_json::Value) -> Option<String> {
+    let object = model.as_object()?;
+    for key in ["contextWindowTokens", "endpoint", "id", "source"] {
+        if object.get(key).is_some_and(serde_json::Value::is_null) {
+            return Some(format!("agent.model.{key}: Invalid input"));
+        }
+    }
+    let dynamic = object
+        .get("routing")
+        .and_then(|routing| routing.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        == Some("dynamic");
+    if dynamic {
+        for key in ["id", "endpoint"] {
+            if object.contains_key(key) {
+                return Some(format!("agent.model.{key}: Invalid input"));
+            }
+        }
+        return None;
+    }
+    if !object.get("id").is_some_and(serde_json::Value::is_string) {
+        return Some("agent.model.id: Invalid input".to_string());
+    }
+    if let Some(endpoint) = object.get("endpoint")
+        && !is_valid_model_endpoint(endpoint)
+    {
+        return Some("agent.model.endpoint: Invalid input".to_string());
+    }
+    None
+}
+
 /// eve's `modelEndpoint` union (`client/agent-info-schema.ts`); every variant is `.strict()`.
 fn is_valid_model_endpoint(endpoint: &serde_json::Value) -> bool {
     let Some(object) = endpoint.as_object() else {
@@ -607,15 +666,11 @@ fn is_valid_model_endpoint(endpoint: &serde_json::Value) -> bool {
 pub fn parse_agent_info_result(body: &str) -> Result<AgentInfoResult, AgentInfoResponseError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|_| AgentInfoResponseError { issues: Vec::new() })?;
-    // eve's `modelEndpoint` is optional but not nullable, and each variant is strict; the typed
-    // `endpoint` field is an opaque value, so it is checked on the raw payload.
-    if let Some(endpoint) = value
-        .pointer("/agent/model")
-        .and_then(|model| model.get("endpoint"))
-        && !is_valid_model_endpoint(endpoint)
-    {
+    // The strict `agentModel` union's variant invariants and its opaque `endpoint` value are
+    // checked on the raw payload.
+    if let Some(issue) = value.pointer("/agent/model").and_then(agent_model_issue) {
         return Err(AgentInfoResponseError {
-            issues: vec!["agent.model.endpoint: Invalid input".to_string()],
+            issues: vec![issue],
         });
     }
     // eve formats each zod issue as `"<dotted.path>: <message>"`.
@@ -1173,5 +1228,128 @@ pub(crate) mod tests {
             "slack/:/events"
         );
         assert_eq!(normalize_route_pattern("slack/events/"), "slack/events");
+    }
+
+    fn parse_with_model(
+        model: serde_json::Value,
+    ) -> Result<AgentInfoResult, AgentInfoResponseError> {
+        let mut payload = valid_fixture();
+        payload["agent"]["model"] = model;
+        parse_agent_info_result(&payload.to_string())
+    }
+
+    fn dynamic_routing() -> serde_json::Value {
+        let owner = serde_json::json!({"kind": "application"});
+        serde_json::json!({
+            "kind": "dynamic",
+            "resolver": {
+                "binding": {
+                    "backing": {"externalDependencies": [], "kind": "filesystem", "sourcePath": "/tmp/test-agent/agent/model.ts"},
+                    "logicalPath": "model.ts",
+                    "owner": owner,
+                },
+                "eventNames": ["session.started"],
+                "logicalPath": "model.ts",
+                "owner": owner,
+                "slug": "model",
+                "sourceId": "model.ts",
+                "sourceKind": "module",
+            },
+        })
+    }
+
+    #[test]
+    fn model_object_rejects_unknown_keys_like_evens_strict_schema() {
+        let error = parse_with_model(serde_json::json!({
+            "endpointPending": "adam-model",
+            "id": "openai/gpt-5.5",
+            "routing": {"kind": "gateway", "target": "openai"},
+        }))
+        .expect_err("unknown model key");
+        assert!(error.issues[0].contains("endpointPending"), "{error}");
+        assert!(
+            parse_with_model(serde_json::json!({
+                "id": "openai/gpt-5.5",
+                "maxOutputTokens": 10,
+                "routing": {"kind": "gateway", "target": "openai"},
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn model_object_accepts_every_declared_key() {
+        let info = parse_with_model(serde_json::json!({
+            "contextWindowTokens": 200000,
+            "endpoint": {"kind": "gateway", "connected": true, "credential": "api-key"},
+            "id": "openai/gpt-5.5",
+            "providerOptions": {"openai": {"store": false}},
+            "reasoning": "high",
+            "routing": {"kind": "gateway", "target": "openai"},
+        }))
+        .expect("strict model parses");
+        assert_eq!(info.agent.model.reasoning.as_deref(), Some("high"));
+        assert_eq!(info.agent.model.context_window_tokens, Some(200000.0));
+    }
+
+    #[test]
+    fn model_reasoning_catches_an_unknown_level_as_absent() {
+        let info = parse_with_model(serde_json::json!({
+            "id": "openai/gpt-5.5",
+            "reasoning": "extreme",
+            "routing": {"kind": "gateway", "target": "openai"},
+        }))
+        .expect("an unknown reasoning level is caught");
+        assert_eq!(info.agent.model.reasoning, None);
+    }
+
+    #[test]
+    fn model_optional_fields_are_not_nullable() {
+        for key in ["contextWindowTokens", "endpoint", "source"] {
+            let mut model = serde_json::json!({
+                "id": "openai/gpt-5.5",
+                "routing": {"kind": "gateway", "target": "openai"},
+            });
+            model[key] = serde_json::Value::Null;
+            let error = parse_with_model(model).expect_err(key);
+            assert_eq!(
+                error.issues,
+                vec![format!("agent.model.{key}: Invalid input")]
+            );
+        }
+    }
+
+    #[test]
+    fn static_model_requires_an_id() {
+        let error = parse_with_model(serde_json::json!({
+            "routing": {"kind": "gateway", "target": "openai"},
+        }))
+        .expect_err("static model without id");
+        assert_eq!(error.issues, vec!["agent.model.id: Invalid input"]);
+    }
+
+    #[test]
+    fn dynamic_model_forbids_id_and_endpoint() {
+        let info = parse_with_model(serde_json::json!({ "routing": dynamic_routing() }))
+            .expect("dynamic model parses");
+        assert!(matches!(
+            info.agent.model.routing,
+            ModelRouting::Dynamic { .. }
+        ));
+        for (key, value) in [
+            ("id", serde_json::json!("openai/gpt-5.5")),
+            (
+                "endpoint",
+                serde_json::json!({"kind": "gateway", "connected": false}),
+            ),
+        ] {
+            let mut model = serde_json::json!({ "routing": dynamic_routing() });
+            model[key] = value;
+            let error = parse_with_model(model).expect_err(key);
+            assert_eq!(
+                error.issues,
+                vec![format!("agent.model.{key}: Invalid input")]
+            );
+        }
     }
 }

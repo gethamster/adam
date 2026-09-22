@@ -905,9 +905,13 @@ async fn drive(
             } => {
                 finish = Some((finish_reason, usage, provider_metadata));
             }
-            ModelStreamPart::Error { message } => {
+            ModelStreamPart::Error {
+                message,
+                error_type,
+            } => {
                 let error = HarnessError::Shape(crate::error::ErrorShape {
                     message,
+                    error_type,
                     ..Default::default()
                 });
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));

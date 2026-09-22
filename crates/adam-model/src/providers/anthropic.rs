@@ -716,11 +716,17 @@ fn handle_event(
             });
         }
         "error" => {
+            // The AI SDK surfaces Anthropic's `error` event as a stream error part carrying the
+            // provider's `{ type, message }`; the harness classifies it by `type`
+            // (`overloaded_error` retries), so the type must survive.
             let message = data["error"]["message"]
                 .as_str()
                 .unwrap_or("unknown Anthropic stream error")
                 .to_string();
-            return Err(ModelError::Other(message));
+            parts.push(ModelStreamPart::Error {
+                message,
+                error_type: data["error"]["type"].as_str().map(str::to_string),
+            });
         }
         _ => {}
     }
@@ -782,6 +788,27 @@ mod tests {
         assert_eq!(body["messages"][2]["role"], "user");
         assert_eq!(body["messages"][2]["content"][0]["is_error"], json!(true));
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+    }
+
+    #[tokio::test]
+    async fn surfaces_a_stream_error_event_with_its_provider_error_type() {
+        use futures::StreamExt;
+        let raw = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":1}}}\n\n",
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+        );
+        let parts: Vec<ModelStreamPart> =
+            parse_stream(futures::stream::iter(events(raw).into_iter().map(Ok)), None)
+                .filter_map(|part| async move { part.ok() })
+                .collect()
+                .await;
+        assert!(
+            parts.contains(&ModelStreamPart::Error {
+                message: "Overloaded".into(),
+                error_type: Some("overloaded_error".into()),
+            }),
+            "{parts:?}"
+        );
     }
 
     #[tokio::test]
