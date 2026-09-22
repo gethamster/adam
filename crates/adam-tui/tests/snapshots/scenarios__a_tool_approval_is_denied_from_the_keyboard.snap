@@ -1,0 +1,15 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== final ===
+
+│ clean up
+
+  ⚠ Run rm -rf build
+   input
+     {
+       "command": "rm -rf build"
+     }
+
+▲ Understood, leaving it.

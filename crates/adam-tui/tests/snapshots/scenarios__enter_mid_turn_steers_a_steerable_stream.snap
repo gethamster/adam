@@ -1,0 +1,22 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== steered mid-turn ===
+
+│ long task
+
+│ go north
+
+⠋ Thinking
+
+❯
+
+
+=== final ===
+
+│ long task
+
+│ go north
+
+▲ Heading north.

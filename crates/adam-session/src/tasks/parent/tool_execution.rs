@@ -40,10 +40,11 @@ use adam_harness::handles::store::{
 };
 use adam_harness::handles::transitions::apply_task_agent_handle_command;
 use adam_harness::types::{HarnessSession, StartedBackgroundTask, StepResult};
+use adam_protocol::activity::{ActivityWorkIdentityV1, ActivityWorkKind};
 use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
 use adam_protocol::{
-    JsonObject, JsonValue, SessionAuth, SessionTurn, TaskMetadata, WorkflowToolExecution,
-    WorkflowToolRunOwner,
+    ActivityObserverConfig, JsonObject, JsonValue, SessionAuth, SessionTurn, TaskMetadata,
+    WorkflowToolExecution, WorkflowToolRunOwner,
 };
 use adam_tasks::workflow_tool_runs::{
     BackgroundWorkflowToolRun, find_background_workflow_tool_run, register_workflow_tool_run,
@@ -377,7 +378,37 @@ impl BackgroundToolExecutionScope {
             }
             None => adam_tasks::workflow_tool_runs::TaskAgentDispatchContext::anonymous(),
         };
-        let task = prepare_background_task(PrepareBackgroundTaskInput {
+        // `deriveBackgroundTaskActivityObserver`: an observed parent hands the task a work
+        // identity of its own, parented to the step's work and labelled by the tool's start label.
+        let activity_label = definition
+            .label
+            .as_ref()
+            .and_then(|label| label.start.as_ref())
+            .map(|start| {
+                adam_harness::presentation_text::normalize_presentation_text(&start(&tool_input))
+            })
+            .filter(|label| !label.is_empty());
+        let activity_observer = self.context.as_ref().and_then(|ctx| {
+            ctx.lock()
+                .get(&adam_context::keys::ACTIVITY_OBSERVER_KEY)
+                .cloned()
+        });
+        let activity_observer = derive_background_task_activity_observer(
+            activity_observer.as_ref(),
+            BackgroundTaskActivityInput {
+                call_id: &call_id,
+                label: activity_label,
+                name: &metadata.name,
+                parent_session_id: &parent_session_id,
+                parent_turn_id: &parent_turn_id,
+                root_session_id: self
+                    .initial_session
+                    .root_session_id
+                    .as_deref()
+                    .unwrap_or(&parent_session_id),
+            },
+        );
+        let mut task = prepare_background_task(PrepareBackgroundTaskInput {
             call_id: &call_id,
             dispatch_context,
             metadata: metadata.clone(),
@@ -386,6 +417,8 @@ impl BackgroundToolExecutionScope {
             parent_turn_id: &parent_turn_id,
             session: &self.initial_session,
         });
+        task.task.activity_work_identity =
+            activity_observer.and_then(|observer| observer.work_identity);
         let task_id = task.task.task_id.clone();
 
         // The record joins the ledger before anything external happens, so a failure between
@@ -743,6 +776,72 @@ impl BackgroundToolExecutionScope {
             .map(|(index, _)| index)
             .collect()
     }
+}
+
+/// What [`derive_background_task_activity_observer`] derives one task's work identity from.
+struct BackgroundTaskActivityInput<'a> {
+    call_id: &'a str,
+    label: Option<String>,
+    name: &'a str,
+    parent_session_id: &'a str,
+    parent_turn_id: &'a str,
+    root_session_id: &'a str,
+}
+
+/// The observer config a background task reports under, or `None` when the parent is not
+/// observed (`deriveBackgroundTaskActivityObserver`, `execution/activity-work.ts`). A parent with
+/// no work identity of its own is treated as its root turn.
+fn derive_background_task_activity_observer(
+    activity_observer: Option<&ActivityObserverConfig>,
+    input: BackgroundTaskActivityInput<'_>,
+) -> Option<ActivityObserverConfig> {
+    let observer = activity_observer?;
+    let parent_work = observer
+        .work_identity
+        .clone()
+        .unwrap_or_else(|| ActivityWorkIdentityV1 {
+            call_id: None,
+            id: derive_root_turn_activity_work_id(input.parent_session_id, input.parent_turn_id),
+            kind: ActivityWorkKind::RootTurn,
+            label: None,
+            name: None,
+            parent_id: None,
+            root_session_id: input.root_session_id.to_string(),
+            root_turn_id: input.parent_turn_id.to_string(),
+            session_id: Some(input.parent_session_id.to_string()),
+            turn_id: Some(input.parent_turn_id.to_string()),
+        });
+    Some(ActivityObserverConfig {
+        sink: observer.sink.clone(),
+        // `deriveChildWorkIdentity({ kind: "task", .. })`.
+        work_identity: Some(ActivityWorkIdentityV1 {
+            call_id: Some(input.call_id.to_string()),
+            id: format!(
+                "work:{}",
+                adam_harness::handles::operation_id::derive_agent_operation_id(
+                    input.call_id,
+                    input.parent_session_id,
+                    input.parent_turn_id,
+                )
+            ),
+            kind: ActivityWorkKind::Task,
+            label: input.label,
+            name: Some(input.name.to_string()),
+            parent_id: Some(parent_work.id),
+            root_session_id: parent_work.root_session_id,
+            root_turn_id: parent_work.root_turn_id,
+            session_id: None,
+            turn_id: None,
+        }),
+    })
+}
+
+/// `root:<sha256(JSON.stringify([sessionId, turnId]))>` (`deriveRootTurnActivityWorkId`).
+fn derive_root_turn_activity_work_id(session_id: &str, turn_id: &str) -> String {
+    use sha2::Digest;
+    let tuple = serde_json::json!([session_id, turn_id]);
+    let digest = sha2::Sha256::digest(tuple.to_string().as_bytes());
+    format!("root:{}", hex::encode(digest))
 }
 
 /// The session auth one dispatch context carries (`buildCallbackContext().session.auth`).

@@ -126,7 +126,7 @@ pub async fn execute_task_control_action(
 
     let mut views: Vec<TaskView> = Vec::new();
     for entry in &entries {
-        let view = cancel_owned_task(ctx, cursor, cancel_owned_work, entry).await?;
+        let view = cancel_owned_task(ctx, Some(&mut *cursor), cancel_owned_work, entry).await?;
         // `session = { ...session, state: recordWorkflowTaskView(session.state, view) }`: every
         // produced view (the previously recorded terminal view, or a freshly cancelled one) is
         // written back before the next entry (or a later call) looks the task up again, so a
@@ -139,9 +139,13 @@ pub async fn execute_task_control_action(
 }
 
 /// Cancels task-owned work and records the outcome in the parent session (`cancelOwnedTask`).
+///
+/// `cursor` is eve's optional `session`: without one, the owned work is still cancelled and
+/// settled, but no parent notification is queued (and the executor-owned cancellation sees no
+/// serialized context or session state).
 pub async fn cancel_owned_task(
     ctx: &WorkflowCtx,
-    cursor: &mut SessionStateCursor,
+    cursor: Option<&mut SessionStateCursor>,
     cancel_owned_work: Option<&dyn TaskExecutorCancel>,
     entry: &BackgroundWorkflowToolRun,
 ) -> SessionResult<TaskView> {
@@ -173,14 +177,18 @@ pub async fn cancel_owned_task(
         cancel_owned_work,
         TaskExecutorCancelContext {
             entry,
-            serialized_context: Some(cursor.serialized_context()),
-            session_state: Some(cursor.session_state()),
+            serialized_context: cursor
+                .as_deref()
+                .map(SessionStateCursor::serialized_context),
+            session_state: cursor.as_deref().map(SessionStateCursor::session_state),
         },
     )
     .await?;
-    // Queue settlement even when the child cannot report: the parent records this control result
-    // before routing queued notifications; late outcomes lose (`notifyTaskParent({ view })` onto
-    // the parent's own session inbox).
-    notify_task_parent_view(ctx, &cursor.session_state().session().session_id, &view).await?;
+    if let Some(cursor) = cursor {
+        // Queue settlement even when the child cannot report: the parent records this control
+        // result before routing queued notifications; late outcomes lose
+        // (`notifyTaskParent({ view })` onto the parent's own session inbox).
+        notify_task_parent_view(ctx, &cursor.session_state().session().session_id, &view).await?;
+    }
     Ok(view)
 }
