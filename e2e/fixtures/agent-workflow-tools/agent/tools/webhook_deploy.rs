@@ -1,4 +1,5 @@
 use adam::prelude::*;
+use adam_definitions::tool::{WebhookOptions, WebhookResponse};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Input {
@@ -11,23 +12,21 @@ pub struct Output {
 }
 
 /// Verify a deploy callback through the public workflow webhook route
-/// (`agent/tools/webhook_deploy.ts`).
-///
-/// TODO(adam-workflow): eve's body opens a real public callback URL with `workflow`'s
-/// `createWebhook`, POSTs to it over HTTP (`agent/lib/webhook.ts`), and awaits the inbound
-/// request. adam's authored `WorkflowToolContext` has no `create_webhook`/public-callback
-/// primitive yet (see the same gap noted in `agent/tools/fanout_deploy.rs`), so there is no way
-/// for an authored tool to open one. This substitutes the closest available primitive: the
-/// callback payload is constructed directly instead of round-tripping it over a real inbound HTTP
-/// request. Because that public-webhook-route plumbing is exactly what `webhook-deploy.eval.ts`
-/// exists to exercise, the `webhook-deploy` eval IS `t.skip`-ed for this gap rather than left
-/// looking exercised when it is not.
+/// (`agent/tools/webhook_deploy.ts`): the body opens a webhook, POSTs to its public URL from a
+/// durable step (`agent/lib/webhook.ts`), and awaits the inbound request.
 #[adam::workflow_tool]
 pub async fn webhook_deploy(
     input: Input,
-    _ctx: &dyn WorkflowToolContext,
+    ctx: &dyn WorkflowToolContext,
 ) -> Result<Output, anyhow::Error> {
+    let callback = ctx.create_webhook(WebhookOptions {
+        respond_with: Some(WebhookResponse::new(202, "callback accepted")),
+    })?;
+    callback.get_conflict().await?;
+    crate::support::webhook::post_workflow_callback(ctx, callback.url(), &input.service).await?;
+    let request = callback.next().await?;
+    callback.dispose();
     Ok(Output {
-        callback: adam::serde_json::json!({ "service": input.service }),
+        callback: request.json()?,
     })
 }

@@ -263,7 +263,16 @@ pub async fn run_session_step(
                 default_deliver_result(payload)
             };
             if let Some(result) = outcome {
-                results.push(result);
+                // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
+                // messages with the `execution.background_task` framework kind.
+                results.push(
+                    if adam_tasks::delivery_context::background_task_delivery_id(delivery).is_some()
+                    {
+                        adam_tasks::delivery_context::mark_background_task_step_input(result)
+                    } else {
+                        result
+                    },
+                );
             }
         }
         resolved = results

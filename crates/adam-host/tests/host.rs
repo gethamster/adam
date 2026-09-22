@@ -667,3 +667,62 @@ async fn reserved_route_collision_cannot_be_shadowed_by_a_channel() {
     );
     assert_eq!(json["ok"], true);
 }
+
+/// Port of eve's `toOwnedSource(manifest, schedule)` projection: a schedule's `sourceKind` comes
+/// from the compiled schedule itself, so a module-authored schedule (which carries a compiled
+/// binding) is projected as `"module"` while a markdown schedule stays unbound `"markdown"`.
+#[test]
+fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
+    use adam_compiler::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
+
+    let mut manifest = (*test_manifest()).clone();
+    let config_source_id = manifest.config.source.source_id.clone();
+    let mut binding = manifest
+        .node
+        .resources
+        .bindings
+        .get(&config_source_id)
+        .expect("agent config carries a module binding")
+        .clone();
+    let owner = binding.owner.clone();
+    binding.logical_path = "schedules/nightly.ts".into();
+    manifest
+        .node
+        .resources
+        .bindings
+        .insert("schedules/nightly.ts".into(), binding);
+    manifest.node.resources.schedules = vec![
+        CompiledScheduleDefinition {
+            cron: "0 0 * * *".into(),
+            has_run: true,
+            logical_path: "schedules/nightly.ts".into(),
+            name: "nightly".into(),
+            source_id: "schedules/nightly.ts".into(),
+            source_kind: CompiledScheduleSourceKind::Module,
+            markdown: None,
+            owner: None,
+        },
+        CompiledScheduleDefinition {
+            cron: "0 9 * * 1".into(),
+            has_run: false,
+            logical_path: "schedules/weekly.md".into(),
+            name: "weekly".into(),
+            source_id: "schedules/weekly.md".into(),
+            source_kind: CompiledScheduleSourceKind::Markdown,
+            markdown: Some("Send the weekly digest.".into()),
+            owner: Some(owner),
+        },
+    ];
+
+    let info = adam_host::agent_info::build_agent_info_response(&manifest, HostMode::Production);
+    let schedules = info["schedules"].as_array().expect("schedules array");
+    assert_eq!(schedules[0]["sourceKind"], "module");
+    assert_eq!(
+        schedules[0]["binding"]["logicalPath"],
+        "schedules/nightly.ts"
+    );
+    assert_eq!(schedules[0]["hasRun"], true);
+    assert_eq!(schedules[1]["sourceKind"], "markdown");
+    assert!(schedules[1].get("binding").is_none());
+    assert_eq!(schedules[1]["markdown"], "Send the weekly digest.");
+}

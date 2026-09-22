@@ -79,7 +79,7 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    skipped: both runtime gaps are fixed — bundled sources now seed from the resolved app root and `SkillsProvider` binds
    `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
    `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
-   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) agent-workflow-tools 15/15 (no skips).
 4. **Mock model**: framework-authored user messages (skills/agents reminders) no longer count toward the scripted
    step index (adam-model mock.rs), which made authored skills work end to end: agent-skills 5/6 (`prompt-prefix`
    still gets no `capture_prompt` call — check its queue against the injected prefix message), extensions 10/10,
@@ -91,17 +91,26 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    channel metadata is projected onto new sessions, narrower dynamic-tool scopes shadow wider ones); and the evals eve runs against a programmatic `mockModel({respond})`
    (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
    programmatic-mock seam.
-5. **TUI**: setup panels/pickers are now painted and key-driven (`setup_flow_pump.rs`, raced against the bridge
-   dispatch in `run_loop.rs`) and `run_wizard` runs on `--onboard`. Still missing vs eve: planner batch navigation
-   (back/skip), the model picker's fixed/pick + external-routing + custom-tier pages, the provider picker's async
-   key-validation phase and two-stage Esc, and buffering keys pressed between questions; no scenario snapshots
-   for the setup panels yet. `crates/adam-cli/src/setup_tui_bridge.rs` uses a narrow `unsafe` lifetime extension for the prompter
-   adapter — replace with an owned renderer handle.
+5. **TUI**: setup panels/pickers are painted and key-driven from a real terminal. Landed: planner batch navigation
+   (back/skip), model-picker page gating (fixed/pick, external routing, custom tier), provider-default reasoning tier
+   and known-vs-unknown capabilities, the provider picker's cancellable async key-validation phase and two-stage Esc,
+   key buffering between questions, scenario snapshots for all of these (#15 and before), and the setup bridge in
+   `crates/adam-cli/src/setup_tui_bridge.rs` no longer uses `unsafe` (a channel of renderer calls served inside the
+   bridge call). The live input path is wired too: `run_loop.rs` opens stdout plus raw mode/bracketed paste
+   (`screen::HostTerminalMode`) and spawns a reader over `crossterm`'s `EventStream` (`terminal_input.rs`,
+   `TerminalRenderer::attach_input`, eve's `#attachInput`/`#feedRaw`) that queues keys for whichever reader is
+   active — the prompt editor, or the setup pump while `/login`, `/add`, `/deploy`, `/model` or the `--onboard`
+   wizard has a question parked. `next_key` now awaits the next key on a live source (no 10ms idle give-up), and
+   the idle pump also wakes when a question parks (`TuiPrompter::question_opened`); covered by
+   `a_live_terminal_drives_model_selection_through_the_setup_pump` (injected event stream, not `push_key`).
+   Still missing vs eve: bare `/model` offers only the currently authored model (no catalog/provider model listing
+   in `adam-model`), no resize-driven reflow beyond repainting the live region, and keys are not read while a turn
+   streams (Esc/Ctrl+C mid-turn, `ask`/tool-approval panels) — those readers still need the same routing.
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
-   (`agent-tools/schema-validation`). `WorkflowToolContext` has no `create_webhook` primitive (`webhook-deploy`).
+   (`agent-tools/schema-validation`).
 8. Extension config never reaches `extension::config()` at runtime (`ctx.extension_config::<C>()` unwired in
    adam-runtime); `seed_files` is passed empty in `crates/adam-sandbox/src/lazy_backend.rs:128`.
 9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by
