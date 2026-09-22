@@ -241,14 +241,12 @@ async fn run_background_owner(
     } else {
         result.outcome
     };
-    tracing::debug!(task_id = %owner.view.task_id, outcome = ?outcome, "DIAG run_background_owner body settled");
     let transitioned = owner.apply_transition(TaskTransitionCommand::Outcome(
         WorkflowToolRunOutcomeMessage {
             from,
             result: outcome,
         },
     ));
-    tracing::debug!(task_id = %owner.view.task_id, transitioned, status = ?owner.view.status(), "DIAG run_background_owner transition applied");
     if transitioned || owner.view.status() == adam_protocol::TaskStatus::Cancelled {
         owner.notify_view().await?;
     }
@@ -428,7 +426,6 @@ impl BackgroundOwner {
         &self,
         notification: TaskParentNotification,
     ) -> Result<(), WorkflowError> {
-        tracing::debug!(task_id = %self.view.task_id, parent_session_id = %self.parent_session_id, "DIAG notify_parent invoked");
         let token = session_command_hook_token(&self.parent_session_id);
         let notification = serde_json::to_value(&notification)
             .map_err(|error| WorkflowError::failed(error.to_string()))?;

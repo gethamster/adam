@@ -78,6 +78,14 @@ crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
 crate = "webpki-roots"
 
+[[licenses.exceptions]]
+# borrow-or-share (pulled in by fluent-uri -> referencing -> jsonschema, adam-harness's tool-call
+# input-schema validation stage) is MIT-0 (MIT No Attribution): strictly more permissive than MIT
+# (drops only the attribution clause), OSI-approved. Scoped to this one crate rather than a
+# blanket allow so future MIT-0 dependents get a second look.
+allow = ["MIT-0"]
+crate = "borrow-or-share"
+
 [licenses.private]
 # Every adam-* crate and every e2e/examples/docs fixture crate is `publish = false` (or has no
 # `license` field set precisely because it will never ship to crates.io); don't fail the license

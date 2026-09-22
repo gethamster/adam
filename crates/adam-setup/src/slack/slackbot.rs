@@ -98,11 +98,10 @@ pub fn real_delay(duration: Duration, signal: Signal) -> BoxFuture<'static, Setu
 
 /// Patches the app id recorded in `agent/channels/slack.rs` (eve
 /// `updateSlackChannelConnectorUid`, via `#setup/scaffold/update/update-slack-channel.js`).
-/// `crate::scaffold::update::update_slack_channel` is owned by another agent
-/// in this port and was still a placeholder at the time of this port, so it
-/// is taken as an injected seam here rather than called directly; wire the
-/// real implementation in once that module lands. Returns whether the patch
-/// succeeded.
+/// The real implementation is
+/// `crate::scaffold::update::update_slack_channel::update_slack_channel_app_id`; it is taken
+/// as an injected seam here (rather than called directly) so this module stays free of a
+/// dependency edge onto `crate::scaffold::update`. Returns whether the patch succeeded.
 pub type PatchSlackChannelAppId =
     Arc<dyn Fn(&Path, &str) -> BoxFuture<'static, SetupResult<bool>> + Send + Sync>;
 

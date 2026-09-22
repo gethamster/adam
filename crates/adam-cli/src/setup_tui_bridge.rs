@@ -23,23 +23,21 @@
 //! [`adam_tui::setup_bridge::SetupBridge`]'s methods as `&'a dyn SetupFlowRenderer` — borrowed for
 //! exactly the call. `adam_setup::prompter::Prompter` (and the flow entry points built on it —
 //! `DeployFlowOptions`, `RunIntegrationSetupOptions`, `SetupServices`) is carried as
-//! `Arc<dyn Prompter>`, which defaults to `Arc<dyn Prompter + 'static>`: nothing in `adam-setup`
-//! takes a borrowed prompter with an explicit lifetime (`adam-setup` is `#![forbid(unsafe_code)]`
-//! and was never written expecting a non-`'static` caller). Rewriting those signatures to carry an
-//! explicit lifetime would touch every flow entry point and every other `SetupServices` caller
-//! (`AdamSetupBridge` in `bridge.rs`) for a seam only the TUI needs — out of scope here.
+//! `Arc<dyn Prompter>`, which defaults to `Arc<dyn Prompter + 'static>`, so the adapter cannot
+//! simply hold the borrowed renderer.
 //!
-//! `TuiPrompter::attach` (this module's private `Prompter` adapter constructor) bridges the two
-//! with a narrow, documented `unsafe` lifetime extension
-//! (`adam-cli`, unlike `adam-tui`/`adam-setup`, does not `#![forbid(unsafe_code)]`; `dev/worker.rs`
-//! already carries one for `SIGTERM`). Every call site in this file builds the `Arc<dyn Prompter>`
-//! fresh inside the same `async` block that owns `renderer`'s real borrow, drives exactly one
-//! `adam-setup` flow to completion, and drops the `Arc` (with it, every clone the flow made of it)
-//! before returning — so the extended `'static` reference never outlives the real one. This is
-//! *not* airtight against a future `adam-setup` flow that detaches a task holding the prompter past
-//! its own return (see `slack/slackbot.rs`'s `tokio::spawn` for an example that currently *joins*
-//! before returning, which stays sound): a flow doing that later would need re-auditing here.
+//! The adapter therefore owns no renderer at all. `TuiPrompter` holds only the sending half of
+//! a channel of renderer calls (boxed closures over `&dyn SetupFlowRenderer`), which is `'static`.
+//! `serve_prompter` runs inside the bridge call that owns the real borrow: it drives the
+//! `adam-setup` flow future and, concurrently, executes each call the flow sends against the
+//! borrowed renderer — interactive questions (`read_*`) as in-flight futures whose answers go
+//! back over a oneshot, fire-and-forget effects (`render_line`, `replace_content`) inline and in
+//! order. Once the flow returns, queued effects are flushed and serving stops; a prompter clone
+//! that outlives the call (say, one a flow moved into a detached task) just sees its questions
+//! come back cancelled and its effects dropped. Nothing extends a lifetime, so there is no
+//! `unsafe` here.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -54,7 +52,7 @@ use adam_setup::prompter::{
 use adam_setup::{SetupError, SetupResult, Signal, SystemClock};
 use adam_tui::setup_bridge::{BridgeFuture, RegistryEntry, SetupBridge, SetupOutcome};
 use adam_tui::setup_flow::{
-    LineTone, PlannerNavigation as FlowPlannerNavigation, SearchActionOption,
+    FlowFuture, LineTone, PlannerNavigation as FlowPlannerNavigation, SearchActionOption,
     SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice, SetupEditableField,
     SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator, SetupFlowRenderer,
     SetupSelectRequest, SetupSelectRequestBase, SetupSelectResult, SingleSelectLayout,
@@ -63,6 +61,8 @@ use adam_tui::setup_issues::{
     BootDetectionContext, SetupIssue, default_boot_detections, detect_setup_issues,
 };
 use adam_tui::setup_panel::SetupPanelOption;
+use futures::StreamExt;
+use tokio::sync::{mpsc, oneshot};
 
 /// Environment variable carrying the OAuth vault's encryption secret; matches `adam`'s own
 /// `OAUTH_SECRET_ENV` (`crates/adam/src/connections.rs`) so a deployed agent and its `adam dev`
@@ -73,58 +73,155 @@ const OAUTH_SECRET_ENV: &str = "ADAM_OAUTH_SECRET";
 // The `Asker`-adapter's `Prompter` half (eve's `createTuiPrompter`)
 // -------------------------------------------------------------------------------------------
 
-/// Renders `adam-setup`'s questions through a live [`SetupFlowRenderer`] instead of stdio. Built
-/// fresh per bridge call by [`TuiPrompter::attach`]; see the module doc for the lifetime it
-/// extends and why that is sound only when used the way every method below uses it.
+/// One unit of renderer work a [`TuiPrompter`] asks [`serve_prompter`] to run against the
+/// borrowed renderer.
+type RendererCall = Box<dyn for<'r> FnOnce(&'r dyn SetupFlowRenderer) -> FlowFuture<'r, ()> + Send>;
+
+/// Pins a closure to [`RendererCall`]'s higher-ranked signature so the compiler infers it.
+fn renderer_call<F>(call: F) -> RendererCall
+where
+    F: for<'r> FnOnce(&'r dyn SetupFlowRenderer) -> FlowFuture<'r, ()> + Send + 'static,
+{
+    Box::new(call)
+}
+
+enum PrompterCall {
+    /// A fire-and-forget paint (`render_line`, `replace_content`, ...): run inline, in order,
+    /// and flushed when the flow finishes.
+    Effect(RendererCall),
+    /// An interactive question whose answer travels back over a oneshot; runs concurrently with
+    /// further calls.
+    Request(RendererCall),
+}
+
+/// The `'static` half of the adapter: sends renderer calls to whichever [`serve_prompter`] is
+/// driving the flow.
+#[derive(Clone)]
+struct PrompterChannel {
+    calls: mpsc::UnboundedSender<PrompterCall>,
+}
+
+impl PrompterChannel {
+    fn effect<F>(&self, paint: F)
+    where
+        F: FnOnce(&dyn SetupFlowRenderer) + Send + 'static,
+    {
+        // A send only fails once the serving bridge call has returned; the paint has nowhere to
+        // go then, same as a line logged after eve's prompter was disposed.
+        let _ = self
+            .calls
+            .send(PrompterCall::Effect(renderer_call(move |renderer| {
+                paint(renderer);
+                Box::pin(std::future::ready(()))
+            })));
+    }
+
+    /// Runs `ask` against the renderer and awaits its answer; `None` when no bridge call is
+    /// serving this prompter any more (the caller treats that as a cancellation).
+    async fn request<T, F>(&self, ask: F) -> Option<T>
+    where
+        T: Send + 'static,
+        F: for<'r> FnOnce(&'r dyn SetupFlowRenderer) -> FlowFuture<'r, T> + Send + 'static,
+    {
+        let (respond, answer) = oneshot::channel();
+        let call = renderer_call(move |renderer| {
+            Box::pin(async move {
+                let value = ask(renderer).await;
+                let _ = respond.send(value);
+            })
+        });
+        self.calls.send(PrompterCall::Request(call)).ok()?;
+        answer.await.ok()
+    }
+}
+
+/// Drives `flow` to completion while serving every renderer call its [`TuiPrompter`] sends
+/// through `calls` against the borrowed `renderer` (see the module doc).
+async fn serve_prompter<T>(
+    renderer: &dyn SetupFlowRenderer,
+    mut calls: mpsc::UnboundedReceiver<PrompterCall>,
+    flow: impl Future<Output = T>,
+) -> T {
+    let mut in_flight = futures::stream::FuturesUnordered::new();
+    tokio::pin!(flow);
+    loop {
+        tokio::select! {
+            biased;
+            Some(call) = calls.recv() => match call {
+                PrompterCall::Effect(paint) => paint(renderer).await,
+                PrompterCall::Request(ask) => in_flight.push(ask(renderer)),
+            },
+            Some(()) = in_flight.next(), if !in_flight.is_empty() => {}
+            value = &mut flow => {
+                // Paints the flow queued on its way out still land; questions nobody awaits
+                // any more are dropped unasked.
+                while let Ok(call) = calls.try_recv() {
+                    if let PrompterCall::Effect(paint) = call {
+                        paint(renderer).await;
+                    }
+                }
+                return value;
+            }
+        }
+    }
+}
+
+/// Renders `adam-setup`'s questions through a live [`SetupFlowRenderer`] instead of stdio, by
+/// way of a [`PrompterChannel`] that [`serve_prompter`] answers (see the module doc).
 struct TuiPrompter {
-    renderer: &'static dyn SetupFlowRenderer,
+    channel: PrompterChannel,
     log: TuiPrompterLog,
 }
 
-/// [`TuiPrompter::log`]'s target: the same renderer, wrapped so unrelated log lines never need
+/// [`TuiPrompter::log`]'s target: the same channel, wrapped so unrelated log lines never need
 /// to know about the parent struct.
 struct TuiPrompterLog {
-    renderer: &'static dyn SetupFlowRenderer,
+    channel: PrompterChannel,
+}
+
+impl TuiPrompterLog {
+    fn line(&self, text: &str, tone: LineTone) {
+        let text = text.to_string();
+        self.channel
+            .effect(move |renderer| renderer.render_line(&text, tone));
+    }
 }
 
 impl PrompterLog for TuiPrompterLog {
     fn message(&self, text: &str) {
-        self.renderer.render_line(text, LineTone::Info);
+        self.line(text, LineTone::Info);
     }
     fn info(&self, text: &str) {
-        self.renderer.render_line(text, LineTone::Info);
+        self.line(text, LineTone::Info);
     }
     fn success(&self, text: &str) {
-        self.renderer.render_line(text, LineTone::Success);
+        self.line(text, LineTone::Success);
     }
     fn warning(&self, text: &str) {
-        self.renderer.render_line(text, LineTone::Warning);
+        self.line(text, LineTone::Warning);
     }
     fn error(&self, text: &str) {
-        self.renderer.render_line(text, LineTone::Error);
+        self.line(text, LineTone::Error);
     }
     fn command_output(&self, text: &str) {
-        self.renderer.render_output(text);
+        let text = text.to_string();
+        self.channel
+            .effect(move |renderer| renderer.render_output(&text));
     }
 }
 
 impl TuiPrompter {
-    /// Builds a `Prompter` over `renderer`, valid only for the call that constructs it.
-    ///
-    /// # Safety
-    ///
-    /// The caller must drop the returned `Arc` (and every clone it makes of it while driving one
-    /// `adam-setup` flow to completion) before the enclosing `async` block — the one that owns
-    /// `renderer`'s real, non-extended borrow — returns. See the module doc.
-    unsafe fn attach(renderer: &dyn SetupFlowRenderer) -> Arc<dyn Prompter> {
-        // SAFETY: see this function's doc and the module doc above `TuiPrompter`.
-        let extended: &'static dyn SetupFlowRenderer = unsafe {
-            std::mem::transmute::<&dyn SetupFlowRenderer, &'static dyn SetupFlowRenderer>(renderer)
-        };
-        Arc::new(Self {
-            renderer: extended,
-            log: TuiPrompterLog { renderer: extended },
-        })
+    /// A prompter plus the receiver [`serve_prompter`] answers it from.
+    fn channel() -> (Arc<dyn Prompter>, mpsc::UnboundedReceiver<PrompterCall>) {
+        let (calls, receiver) = mpsc::unbounded_channel();
+        let channel = PrompterChannel { calls };
+        let prompter = Arc::new(Self {
+            log: TuiPrompterLog {
+                channel: channel.clone(),
+            },
+            channel,
+        });
+        (prompter, receiver)
     }
 }
 
@@ -235,37 +332,51 @@ fn multi_select_request(opts: &MultiSelectOptions) -> SetupSelectRequest {
 impl Prompter for TuiPrompter {
     async fn text(&self, opts: TextOptions) -> SetupResult<String> {
         let notices = opts.notices.iter().map(convert_notice).collect();
-        self.renderer
-            .read_text(
-                opts.message,
-                opts.placeholder,
-                opts.default_value,
-                false,
-                notices,
-            )
+        self.channel
+            .request(move |renderer| {
+                renderer.read_text(
+                    opts.message,
+                    opts.placeholder,
+                    opts.default_value,
+                    false,
+                    notices,
+                )
+            })
             .await
+            .flatten()
             .ok_or(SetupError::Cancelled)
     }
 
     async fn password(&self, opts: PasswordOptions) -> SetupResult<String> {
-        self.renderer
-            .read_text(opts.message, None, None, true, Vec::new())
+        self.channel
+            .request(move |renderer| renderer.read_text(opts.message, None, None, true, Vec::new()))
             .await
+            .flatten()
             .ok_or(SetupError::Cancelled)
     }
 
     async fn select(&self, opts: SingleSelectOptions) -> SetupResult<String> {
         let request = single_select_request(&opts);
-        match self.renderer.read_select(request).await {
-            SetupSelectResult::Chosen(mut values) if !values.is_empty() => Ok(values.remove(0)),
+        match self
+            .channel
+            .request(move |renderer| renderer.read_select(request))
+            .await
+        {
+            Some(SetupSelectResult::Chosen(mut values)) if !values.is_empty() => {
+                Ok(values.remove(0))
+            }
             _ => Err(SetupError::Cancelled),
         }
     }
 
     async fn select_many(&self, opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
         let request = multi_select_request(&opts);
-        match self.renderer.read_select(request).await {
-            SetupSelectResult::Chosen(values) => Ok(values),
+        match self
+            .channel
+            .request(move |renderer| renderer.read_select(request))
+            .await
+        {
+            Some(SetupSelectResult::Chosen(values)) => Ok(values),
             _ => Err(SetupError::Cancelled),
         }
     }
@@ -287,15 +398,15 @@ impl Prompter for TuiPrompter {
             default_value: opts.editable_default.clone(),
             hint,
         };
+        let message = opts.single.common.message.clone();
+        let initial_value = opts.single.initial_value.clone();
         let result = self
-            .renderer
-            .read_editable_select(
-                opts.single.common.message.clone(),
-                options,
-                opts.single.initial_value.clone(),
-                editable,
-            )
-            .await;
+            .channel
+            .request(move |renderer| {
+                renderer.read_editable_select(message, options, initial_value, editable)
+            })
+            .await
+            .ok_or(SetupError::Cancelled)?;
         Ok(result.map(|result| match result {
             SetupEditableSelectResult::Selected { value } => {
                 EditableSelectResult::Selected { value }
@@ -307,10 +418,10 @@ impl Prompter for TuiPrompter {
     }
 
     async fn acknowledge(&self, opts: AcknowledgeOptions) -> SetupResult<()> {
-        self.renderer
-            .read_acknowledge(opts.message, opts.lines)
-            .await;
-        Ok(())
+        self.channel
+            .request(move |renderer| renderer.read_acknowledge(opts.message, opts.lines))
+            .await
+            .ok_or(SetupError::Cancelled)
     }
 
     fn note(&self, message: &str, title: Option<&str>, tone: NoteTone) {
@@ -322,7 +433,8 @@ impl Prompter for TuiPrompter {
             NoteTone::Warning => LineTone::Warning,
             NoteTone::Success => LineTone::Success,
         };
-        self.renderer.render_line(&text, line_tone);
+        self.channel
+            .effect(move |renderer| renderer.render_line(&text, line_tone));
     }
 
     fn intro(&self, title: &str, subtitle: Option<&str>) {
@@ -334,30 +446,34 @@ impl Prompter for TuiPrompter {
                 }]
             })
             .unwrap_or_default();
-        self.renderer.replace_content(Some(SetupFlowContent {
+        let content = SetupFlowContent {
             headline: title.to_string(),
             facts,
-        }));
+        };
+        self.channel
+            .effect(move |renderer| renderer.replace_content(Some(content)));
     }
 
     fn outro(&self, message: &str) {
-        self.renderer.render_line(message, LineTone::Success);
+        let message = message.to_string();
+        self.channel
+            .effect(move |renderer| renderer.render_line(&message, LineTone::Success));
     }
 
     fn replace_content(&self, content: Option<ReplaceContent>) {
-        self.renderer.replace_content(content.map(|content| {
-            SetupFlowContent {
-                headline: content.headline,
-                facts: content
-                    .facts
-                    .into_iter()
-                    .map(|fact| FlowSelectMetadata {
-                        label: fact.label,
-                        value: fact.value,
-                    })
-                    .collect(),
-            }
-        }));
+        let content = content.map(|content| SetupFlowContent {
+            headline: content.headline,
+            facts: content
+                .facts
+                .into_iter()
+                .map(|fact| FlowSelectMetadata {
+                    label: fact.label,
+                    value: fact.value,
+                })
+                .collect(),
+        });
+        self.channel
+            .effect(move |renderer| renderer.replace_content(content));
     }
 
     fn log(&self) -> &dyn PrompterLog {
@@ -430,10 +546,7 @@ impl AdamSetupTuiBridge {
         let keyring = adam_setup::credentials::OsKeyring;
         let clock = SystemClock;
         let signal = Signal::none();
-        // SAFETY: see `TuiPrompter::attach`'s doc — `prompter` and everything `run_login_flow`
-        // derives from it are dropped at the end of this function, before `renderer`'s real
-        // borrow (owned by the caller's `async move` block) goes out of scope.
-        let prompter = unsafe { TuiPrompter::attach(renderer) };
+        let (prompter, calls) = TuiPrompter::channel();
         let input = LoginFlowInput {
             project_root: &self.app_root,
             keyring: &keyring,
@@ -444,7 +557,7 @@ impl AdamSetupTuiBridge {
             force,
             allow_login: true,
         };
-        match run_login_flow(input).await {
+        match serve_prompter(renderer, calls, run_login_flow(input)).await {
             Ok(LoginFlowResult::Already) => SetupOutcome::NoChange {
                 summary: "A model credential is already connected.".to_string(),
             },
@@ -496,12 +609,16 @@ impl AdamSetupTuiBridge {
             }
         };
 
-        // SAFETY: see `TuiPrompter::attach`'s doc — the `Arc` (and `services`, its only owner
-        // here) is dropped at the end of this function.
-        let prompter = unsafe { TuiPrompter::attach(renderer) };
+        let (prompter, calls) = TuiPrompter::channel();
         let services = adam_setup::SetupServices::new(prompter);
         let request = adam_setup::api::IntegrationRequest::new(kind.clone(), &self.app_root);
-        match adam_setup::api::integration_add(request, &services).await {
+        let added = serve_prompter(
+            renderer,
+            calls,
+            adam_setup::api::integration_add(request, &services),
+        )
+        .await;
+        match added {
             Ok(adam_setup::integrations::IntegrationSetupResult::Done(completion)) => {
                 let mut summary = format!("Configured {kind}.");
                 if let Some(fact) = completion.facts.first() {
@@ -556,11 +673,12 @@ impl AdamSetupTuiBridge {
     }
 
     async fn run_deploy(&self, renderer: &dyn SetupFlowRenderer) -> SetupOutcome {
-        // SAFETY: see `TuiPrompter::attach`'s doc.
-        let prompter = unsafe { TuiPrompter::attach(renderer) };
+        let (prompter, calls) = TuiPrompter::channel();
         let request = adam_setup::api::DeployRequest::new(&self.app_root).interactive(true);
         let services = adam_setup::SetupServices::new(prompter);
-        match adam_setup::api::deploy(request, &services).await {
+        let deployed =
+            serve_prompter(renderer, calls, adam_setup::api::deploy(request, &services)).await;
+        match deployed {
             Ok(adam_setup::api::DeployFlowResult::Deployed { production_url }) => {
                 let summary = match production_url {
                     Some(url) => format!("Deployed \u{2014} {url}"),
@@ -747,6 +865,62 @@ mod tests {
         std::fs::create_dir_all(&channels_dir).expect("mkdir");
         std::fs::write(channels_dir.join("slack.rs"), "// stub\n").expect("write");
         assert!(bridge.is_installed("slack"));
+    }
+
+    fn pick_one() -> SingleSelectOptions {
+        SingleSelectOptions {
+            common: SelectCommon {
+                message: "Pick one".to_string(),
+                options: vec![
+                    PromptOption {
+                        value: "a".to_string(),
+                        label: "A".to_string(),
+                        ..PromptOption::default()
+                    },
+                    PromptOption {
+                        value: "b".to_string(),
+                        label: "B".to_string(),
+                        ..PromptOption::default()
+                    },
+                ],
+                ..SelectCommon::default()
+            },
+            ..SingleSelectOptions::default()
+        }
+    }
+
+    /// The owned, `'static` prompter reaches the borrowed renderer only through
+    /// `serve_prompter`: a question the flow asks parks on the renderer and its answer comes
+    /// back; once serving stops, a surviving prompter clone sees a cancellation rather than
+    /// touching a renderer it no longer has any claim on.
+    #[tokio::test]
+    async fn the_channel_prompter_asks_through_the_borrowed_renderer_only_while_served() {
+        let renderer = adam_tui::tui_prompter::TuiPrompter::new();
+        let (prompter, calls) = TuiPrompter::channel();
+        let asking = prompter.clone();
+        let flow = async move {
+            asking.log().info("starting");
+            asking.select(pick_one()).await
+        };
+        let answer = async {
+            for _ in 0..1000 {
+                if renderer.pending_select().is_some() {
+                    renderer.answer_select(SetupSelectResult::Chosen(vec!["b".to_string()]));
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+            false
+        };
+        let (chosen, answered) = tokio::join!(serve_prompter(&renderer, calls, flow), answer);
+        assert!(answered, "the question parked on the renderer");
+        assert_eq!(chosen.expect("chosen"), "b");
+
+        assert!(matches!(
+            prompter.select(pick_one()).await,
+            Err(SetupError::Cancelled)
+        ));
+        assert!(renderer.pending_select().is_none());
     }
 
     #[tokio::test]

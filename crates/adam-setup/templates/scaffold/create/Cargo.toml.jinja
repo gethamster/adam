@@ -11,12 +11,12 @@ publish = false
 [package.metadata.adam]
 
 [dependencies]
-adam = "{{ adam_version }}"
+adam = {{ adam_dependency }}
 anyhow = "1"
 schemars = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 
 [build-dependencies]
-adam-build = "{{ adam_version }}"
+adam-build = {{ adam_build_dependency }}
 

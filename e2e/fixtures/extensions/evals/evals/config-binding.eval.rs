@@ -19,7 +19,7 @@ async fn config_binding(t: adam_evals::EvalContext) -> Result<(), adam_evals::Ev
         "toolkit__toolkit_lookup",
         ToolCallMatchOptions::default().output(serde_json::json!({
             "account": "acme",
-            "api_key": "sk-e2e-toolkit",
+            "apiKey": "sk-e2e-toolkit",
             "tier": "pro",
         })),
     );

@@ -10,6 +10,34 @@ pub fn normalize_serializable_error(error: &dyn std::fmt::Display) -> JsonValue 
     JsonValue::Object(object)
 }
 
+/// A non-`Error` value a workflow body threw (`throw result.output` in `invoke-agent.ts`).
+///
+/// eve's `normalizeSerializableError` passes anything that is not an `Error` instance through
+/// unchanged, so a delegated child's `{ code, message }` failure reaches the task outcome as that
+/// object rather than as an `Error` wrapping its JSON text. Carried inside
+/// `ToolError::Other` so the body can recover it with [`normalize_tool_error`].
+#[derive(Debug, Clone)]
+pub struct ThrownValue(pub JsonValue);
+
+impl std::fmt::Display for ThrownValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&serializable_error_message(&self.0))
+    }
+}
+
+impl std::error::Error for ThrownValue {}
+
+/// `normalizeSerializableError` for a tool body's error: a [`ThrownValue`] passes through as
+/// the value itself; every other error becomes the `{ name, message }` object.
+pub fn normalize_tool_error(error: &adam_definitions::tool::ToolError) -> JsonValue {
+    if let adam_definitions::tool::ToolError::Other(inner) = error
+        && let Some(thrown) = inner.downcast_ref::<ThrownValue>()
+    {
+        return thrown.0.clone();
+    }
+    normalize_serializable_error(error)
+}
+
 /// Reads the message out of a normalized error payload, falling back to its JSON text.
 pub fn serializable_error_message(value: &JsonValue) -> String {
     value
@@ -22,6 +50,18 @@ pub fn serializable_error_message(value: &JsonValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thrown_value_passes_through_unchanged() {
+        let value = serde_json::json!({ "code": "SUBAGENT_EXECUTION_FAILED", "message": "boom" });
+        let error = adam_definitions::tool::ToolError::Other(Box::new(ThrownValue(value.clone())));
+        assert_eq!(normalize_tool_error(&error), value);
+        let plain = adam_definitions::tool::ToolError::message("boom");
+        assert_eq!(
+            normalize_tool_error(&plain),
+            serde_json::json!({ "name": "Error", "message": "boom" })
+        );
+    }
 
     #[test]
     fn normalizes_errors_into_serializable_objects() {

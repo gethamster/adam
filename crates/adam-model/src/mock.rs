@@ -5,7 +5,7 @@ use std::sync::Arc;
 use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{
     AssistantContentPart, AssistantMessageContent, JsonValue, ModelMessage, ToolContentPart,
-    ToolResultOutput, UserContentPart, UserMessageContent,
+    ToolResultOutput, UserContentPart, UserMessageContent, UserMessageKind,
 };
 use parking_lot::Mutex;
 
@@ -270,18 +270,28 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
         })
         .collect();
     // `messages` is the whole prompt, exactly as eve's `createRequest` builds it: responders
-    // inspect framework messages too (e.g. the compaction checkpoint marker).
+    // inspect framework messages too (the compaction checkpoint marker, the `[Agents]` notice).
     messages.extend(request.messages.iter().map(|message| MockModelMessage {
         role: message.role().to_string(),
         text: extract_message_text(message),
     }));
-    // Framework-authored user-role messages (skills/agents reminders, pending-approval notices,
-    // the compaction checkpoint) are not authored turns: scripted responders key off the
-    // human's messages, so they must not shift a scripted queue's step index.
+    // Authored-instruction reminders (skills/agents content loaded onto the session) are not
+    // authored turns: eve's scripted responders key off the human's messages, so they must not
+    // count as user messages. Unlike eve, these carry arbitrary authored text with no
+    // recognizable prefix `is_framework_scaffolding` could match, so they are excluded by their
+    // `UserMessageKind` instead. Every other framework-authored kind (background-task
+    // notifications, continuations, retries, ...) stays a user message, matching eve's
+    // `createRequest`, where only `isFrameworkScaffolding` narrows `userMessages`.
     let user_messages: Vec<String> = request
         .messages
         .iter()
-        .filter(|message| message.role() == "user" && !message.is_framework_user_message())
+        .filter(|message| {
+            message.role() == "user"
+                && !matches!(
+                    message.user_kind(),
+                    Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
+                )
+        })
         .map(extract_message_text)
         .filter(|text| !is_framework_scaffolding(text))
         .collect();
@@ -505,26 +515,28 @@ mod tests {
     }
 
     /// eve's `createRequest` keeps every prompt message in `messages` (the compaction-envelope
-    /// fixture's responder looks for the framework checkpoint marker there), while only authored
-    /// user messages count as user turns.
+    /// fixture's responder looks for the framework checkpoint marker there); authored-instruction
+    /// reminders alone are left out of the user messages.
     #[test]
-    fn framework_messages_stay_in_messages_but_not_in_user_turns() {
+    fn framework_messages_stay_in_messages_but_reminders_are_not_user_turns() {
         let request = ModelRequest::new(vec![
             ModelMessage::user_text("seed"),
+            ModelMessage::framework_user(UserMessageKind::ContextInstruction, "skill reminder"),
             ModelMessage::framework_user(
-                adam_protocol::UserMessageKind::ContextCompaction,
+                UserMessageKind::ContextCompaction,
                 "Summary of our conversation so far:",
             ),
             ModelMessage::user_text("follow-up"),
         ]);
         let mock = create_mock_request(&request);
-        assert!(
-            mock.messages
-                .iter()
-                .any(|message| message.text == "Summary of our conversation so far:")
+        for text in ["skill reminder", "Summary of our conversation so far:"] {
+            assert!(mock.messages.iter().any(|message| message.text == text));
+        }
+        assert_eq!(
+            mock.user_messages,
+            vec!["seed", "Summary of our conversation so far:", "follow-up"]
         );
-        assert_eq!(mock.user_messages, vec!["seed", "follow-up"]);
-        assert_eq!(mock.user_message_count, 2);
+        assert_eq!(mock.last_user_message.as_deref(), Some("follow-up"));
     }
 
     #[tokio::test]

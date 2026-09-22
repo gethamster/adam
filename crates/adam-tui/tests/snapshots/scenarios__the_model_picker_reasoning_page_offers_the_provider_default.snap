@@ -1,0 +1,26 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== reasoning page ===
+
+? Select reasoning
+› Provider default  Use the model's default reasoning
+  None  No reasoning
+  Minimal  The least thinking
+  Low  Less thinking, quicker answers
+  Medium  Balance thinking and response time
+  High  More thinking for harder tasks
+  Extra high  The most thinking, slower answers
+
+
+=== final ===
+
+? Select reasoning
+› Provider default  Use the model's default reasoning
+  None  No reasoning
+  Minimal  The least thinking
+  Low  Less thinking, quicker answers
+  Medium  Balance thinking and response time
+  High  More thinking for harder tasks
+  Extra high  The most thinking, slower answers

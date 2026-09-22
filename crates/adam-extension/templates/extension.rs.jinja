@@ -6,7 +6,8 @@
 //! `defineExtension`-equivalent top-level macro today (eve's authoring side is `export default
 //! defineExtension(...)`; there is no adam analog yet). Package identity comes from this crate's
 //! `Cargo.toml` `[package].name`; the mount configuration schema (if any) comes from
-//! `adam-extension.schema.json` next to `Cargo.toml`, not from this file.
+//! `adam-extension.schema.json` next to `Cargo.toml`, not from this file. Contributions read the
+//! bound mount configuration with `crate::PACKAGE.config::<Config>()` (eve's `extension.config`).
 //!
 //! TODO(adam-definitions / adam-macros): once a package-level extension declaration macro exists,
 //! replace this comment with a call to it, e.g. `adam::extension_package! { description: "..." }`.

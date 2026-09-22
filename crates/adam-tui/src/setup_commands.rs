@@ -31,7 +31,7 @@ use adam_source_change::{
 };
 
 use crate::model_picker::{
-    ModelChoice, ModelSettingsRequest, ModelSettingsResult, ReasoningEffort,
+    ModelChoice, ModelSettingsRequest, ModelSettingsResult, ReasoningEffort, ReasoningSetting,
 };
 use crate::prompt_commands::PromptCommandExtensionName;
 use crate::setup_bridge::{SetupBridge, SetupOutcome};
@@ -578,7 +578,7 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
     let request = ModelSettingsRequest {
         models: model_choices_for(current_model.as_deref()),
         current_model: current_model.clone(),
-        current_reasoning: ReasoningEffort::None,
+        current_reasoning: ReasoningSetting::ProviderDefault,
         current_fast: false,
         preselect: None,
         settings_editable: true,
@@ -601,10 +601,13 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
 fn apply_model_settings(app_root: &str, result: &ModelSettingsResult) -> ModelFlowResult {
     let patch = AgentModelSettingsPatch {
         model: FieldPatch::Set(result.model.clone()),
-        reasoning: if result.reasoning == ReasoningEffort::None {
-            FieldPatch::Remove
-        } else {
-            FieldPatch::Set(reasoning_effort_to_definition(result.reasoning))
+        // eve's `"default"` removes the authored setting; an explicit level (including `none`)
+        // is written.
+        reasoning: match result.reasoning {
+            ReasoningSetting::ProviderDefault => FieldPatch::Remove,
+            ReasoningSetting::Level(level) => {
+                FieldPatch::Set(reasoning_effort_to_definition(level))
+            }
         },
         gateway_service_tier: if result.fast {
             FieldPatch::Set("priority".to_string())
@@ -683,21 +686,23 @@ fn format_apply_model_settings_outcome(
     )
 }
 
-fn reasoning_label(effort: ReasoningEffort) -> &'static str {
-    match effort {
-        ReasoningEffort::None => "provider default",
-        ReasoningEffort::Low => "low",
-        ReasoningEffort::Medium => "medium",
-        ReasoningEffort::High => "high",
+/// eve's `formatApplyModelSettingsOutcome` reasoning label: `outcome.reasoning ?? "provider
+/// default"`.
+fn reasoning_label(setting: ReasoningSetting) -> &'static str {
+    match setting {
+        ReasoningSetting::ProviderDefault => "provider default",
+        ReasoningSetting::Level(level) => level.as_str(),
     }
 }
 
 fn reasoning_effort_to_definition(effort: ReasoningEffort) -> adam_definitions::agent::Reasoning {
     match effort {
         ReasoningEffort::None => adam_definitions::agent::Reasoning::None,
+        ReasoningEffort::Minimal => adam_definitions::agent::Reasoning::Minimal,
         ReasoningEffort::Low => adam_definitions::agent::Reasoning::Low,
         ReasoningEffort::Medium => adam_definitions::agent::Reasoning::Medium,
         ReasoningEffort::High => adam_definitions::agent::Reasoning::High,
+        ReasoningEffort::XHigh => adam_definitions::agent::Reasoning::Xhigh,
     }
 }
 
@@ -1163,7 +1168,7 @@ mod tests {
     fn format_apply_model_settings_outcome_matches_eve_wording() {
         let result = ModelResult {
             model: "openai/gpt-5.6".to_string(),
-            reasoning: ReasoningEffort::High,
+            reasoning: ReasoningSetting::Level(ReasoningEffort::High),
             fast: true,
         };
         assert_eq!(
