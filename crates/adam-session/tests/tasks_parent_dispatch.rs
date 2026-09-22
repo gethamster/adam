@@ -200,8 +200,10 @@ async fn hard_cancels_a_task_run_that_does_not_unwind_cooperatively() {
         RunStatus::Running
     );
 
-    clock.advance(chrono::Duration::milliseconds(WORKFLOW_CANCELLATION_SETTLE_MS + 1));
-    let outcome = pump_to_terminal(&engine, handle.run_id(), 200).await;
+    clock.advance(chrono::Duration::milliseconds(
+        WORKFLOW_CANCELLATION_SETTLE_MS + 1,
+    ));
+    let outcome = pump_to_terminal(&engine, handle.run_id(), 8).await;
     assert!(
         matches!(outcome, ExecutionOutcome::Terminal(RunStatus::Completed)),
         "expected cancel_owned_task's own run to finish, got {outcome:?}"
@@ -275,8 +277,11 @@ async fn cooperative_cleanup_finishing_inside_the_settle_window_avoids_a_hard_ca
     );
 
     clock.advance(chrono::Duration::milliseconds(250));
-    let outcome = pump_to_terminal(&engine, handle.run_id(), 200).await;
-    assert!(matches!(outcome, ExecutionOutcome::Terminal(RunStatus::Completed)));
+    let outcome = pump_to_terminal(&engine, handle.run_id(), 8).await;
+    assert!(matches!(
+        outcome,
+        ExecutionOutcome::Terminal(RunStatus::Completed)
+    ));
 
     let view = handle
         .return_value()
@@ -308,7 +313,10 @@ async fn retries_child_cancellation_after_the_cancelled_tasks_inbox_has_closed()
             _input: TaskExecutorCancelContext<'a>,
         ) -> adam_definitions::BoxFuture<'a, SessionResult<()>> {
             Box::pin(async move {
-                if !self.failed_once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if !self
+                    .failed_once
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
                     return Err(adam_session::error::SessionError::message(
                         "Child cancellation failed",
                     ));
@@ -327,23 +335,20 @@ async fn retries_child_cancellation_after_the_cancelled_tasks_inbox_has_closed()
     let entry = entry_with_outcome(None);
     let first_entry = entry.clone();
     let first_cancel = Arc::clone(&cancel_owned_work);
-    let (_engine, first_result) = support::run_ctx_on(&engine, "dispatch-retry-first", move |ctx| {
-        let entry = first_entry.clone();
-        let cancel_owned_work = Arc::clone(&first_cancel);
-        async move {
-            let mut cursor = parent_session_cursor(&ctx);
-            let view = cancel_owned_task(
-                &ctx,
-                &mut cursor,
-                Some(cancel_owned_work.as_ref()),
-                &entry,
-            )
-            .await
-            .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
-            Ok(serde_json::to_value(view).expect("view serializes"))
-        }
-    })
-    .await;
+    let (_engine, first_result) =
+        support::run_ctx_on(&engine, "dispatch-retry-first", move |ctx| {
+            let entry = first_entry.clone();
+            let cancel_owned_work = Arc::clone(&first_cancel);
+            async move {
+                let mut cursor = parent_session_cursor(&ctx);
+                let view =
+                    cancel_owned_task(&ctx, &mut cursor, Some(cancel_owned_work.as_ref()), &entry)
+                        .await
+                        .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                Ok(serde_json::to_value(view).expect("view serializes"))
+            }
+        })
+        .await;
     assert!(
         first_result.is_err(),
         "the first attempt must propagate the child's cancellation failure"
@@ -356,14 +361,10 @@ async fn retries_child_cancellation_after_the_cancelled_tasks_inbox_has_closed()
             let cancel_owned_work = Arc::clone(&cancel_owned_work);
             async move {
                 let mut cursor = parent_session_cursor(&ctx);
-                let view = cancel_owned_task(
-                    &ctx,
-                    &mut cursor,
-                    Some(cancel_owned_work.as_ref()),
-                    &entry,
-                )
-                .await
-                .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                let view =
+                    cancel_owned_task(&ctx, &mut cursor, Some(cancel_owned_work.as_ref()), &entry)
+                        .await
+                        .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
                 Ok(serde_json::to_value(view).expect("view serializes"))
             }
         })

@@ -37,10 +37,16 @@ pub fn build_engine() -> Arc<Engine> {
 /// Builds a fresh engine (`MemoryStore`, one deployment) whose clock is the given
 /// [`ManualClock`] instead of the system clock, so a test can jump virtual time forward (e.g. past
 /// `WORKFLOW_CANCELLATION_SETTLE_MS`) without an equivalent real-time wait. `ctx.now()` inside a
-/// workflow body tracks committed event timestamps, which the engine stamps from this clock, so
+/// workflow body tracks committed event timestamps, which the store stamps from this same clock, so
 /// advancing it and re-driving the run (via [`pump`]) is enough to fire due `ctx.sleep`s.
 pub fn build_engine_with_clock(clock: Arc<ManualClock>) -> Arc<Engine> {
-    let store: adam_workflow::store::SharedStore = Arc::new(MemoryStore::default());
+    // The store must share the engine's clock: it stamps every event's `created_at`, and
+    // `ctx.now()` is advanced from those stamps. A `MemoryStore::default()` stamps with the system
+    // clock, so jumping only the engine's `ManualClock` fires due timers (the executor reads the
+    // engine clock) while `ctx.now()` keeps crawling along in real time — a deadline loop such as
+    // the cancellation watchdog's then spins through thousands of instantly-firing 250ms sleeps
+    // for the full real-time settle window instead of observing the jump.
+    let store: adam_workflow::store::SharedStore = Arc::new(MemoryStore::with_clock(clock.clone()));
     let registry = adam_workflow::WorkflowRegistry::new();
     Engine::with_clock(
         store,
@@ -74,7 +80,11 @@ pub async fn pump(engine: &Arc<Engine>, run_id: &str) -> adam_workflow::executor
 /// [`run_ctx_on`], but returns the started handle instead of driving it — for tests that need to
 /// [`pump`] the run themselves between virtual-time advances instead of letting [`Engine::drive`]
 /// sleep in real wall-clock time.
-pub async fn start_ctx<F, Fut>(engine: &Arc<Engine>, run_id: &str, body: F) -> adam_workflow::RunHandle
+pub async fn start_ctx<F, Fut>(
+    engine: &Arc<Engine>,
+    run_id: &str,
+    body: F,
+) -> adam_workflow::RunHandle
 where
     F: Fn(WorkflowCtx) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<JsonValue, WorkflowError>> + Send + 'static,
