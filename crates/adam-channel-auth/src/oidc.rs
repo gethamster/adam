@@ -176,6 +176,24 @@ fn select_key(keys: &JwkSet, alg: &str, kid: Option<&str>) -> Result<JwtKey, Key
         .map_err(|error| KeySelectError::Import(error.to_string()))
 }
 
+/// Pre-populates the discovery and JWKS caches for one issuer so verifier tests never touch the
+/// network (eve's tests stub `globalThis.fetch` for the same two URLs).
+#[cfg(test)]
+pub(crate) fn seed_oidc_issuer_for_tests(discovery_url: &str, jwks_uri: &str, keys: JwkSet) {
+    let remote = Arc::new(RemoteJwks {
+        url: jwks_uri.to_string(),
+        state: AsyncMutex::new(Some((Instant::now(), keys))),
+    });
+    JWKS_CACHE.lock().insert(jwks_uri.to_string(), remote);
+    DISCOVERY_CACHE.lock().insert(
+        discovery_url.to_string(),
+        Arc::new(OidcDiscoveryDocument {
+            issuer: None,
+            jwks_uri: jwks_uri.to_string(),
+        }),
+    );
+}
+
 async fn get_oidc_discovery_document(
     discovery_url: &str,
 ) -> Result<Arc<OidcDiscoveryDocument>, BoxError> {
