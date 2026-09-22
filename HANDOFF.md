@@ -120,15 +120,15 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 - Fixture evals by hand: pass `ADAM_DB=<fresh file>` like `xtask` does.
 - `gh`/other Homebrew tools may not be on a fresh shell's `PATH`; check `/opt/homebrew/bin` explicitly.
 
-## Postgres e2e world triage — interrupted, session restarted (2026-09-22)
+## Postgres e2e world triage — complete (2026-09-22)
 
-Task: run `xtask e2e --world postgres` against a throwaway Docker `postgres:16` and fix any
-Postgres-store bugs 1:1 with sqlite behaviour. The session was restarted mid-triage before any store
-code was touched. See PR `claude/postgres-e2e-world` for the partial per-fixture table (9/34 fixtures
-run: 6 pass, 3 fail — `agent-background-tools` fails identically on sqlite (not a Postgres bug, leave
-as-is), `agent-cancellation`/`agent-compaction-envelope`/`agent-compaction-measured` fail on postgres
-but were not yet compared against sqlite to categorize). `xtask conformance --world postgres` also
-hit an unexplained JSON-parse-EOF on its very first fixture (works fine run by hand) — worth a look
-but out of scope for the store-bug hunt. Next session: finish the sweep, diff each `fail` against
-sqlite, fix genuine `crates/adam-workflow/src/postgres_store.rs` (or adam-context/adam-tasks store)
-bugs with a Postgres-gated test, and remember to `docker stop` whatever Postgres container it starts.
+Every e2e fixture (except `agent-background-tools` and `fixture-tasks`, owned elsewhere) was run
+against a fresh `postgres:16` database (`ADAM_POSTGRES_URL`, one `CREATE DATABASE` per fixture) and
+every failure was re-run against a fresh sqlite `ADAM_DB`. **No Postgres-specific failure was
+found**: each fixture that fails on Postgres fails identically on sqlite, and every fixture that
+passes on sqlite passes on Postgres (row counts confirmed the Postgres store was really in use).
+The per-fixture Postgres-vs-sqlite table lives in PR #7. The remaining failures are shared
+runtime/fixture gaps (dynamic-model `modelContextWindowTokens` config rejection, markdown
+`schedules.N.binding` info-route error, compaction/token-limit, extension build failures, etc.),
+not store bugs. `xtask conformance --world postgres`'s first-fixture JSON-parse EOF was not
+investigated (out of scope).
