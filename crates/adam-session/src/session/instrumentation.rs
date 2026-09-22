@@ -13,7 +13,7 @@ use std::sync::Arc;
 use adam_context::SharedContext;
 use adam_definitions::BoxFuture;
 use adam_harness::types::HarnessInstrumentation;
-use adam_protocol::{JsonObject, JsonValue};
+use adam_protocol::{JsonObject, JsonValue, TaskView};
 use parking_lot::RwLock;
 
 use crate::session::event_sink::SessionEventSinkExtensions;
@@ -56,12 +56,41 @@ impl BoundSessionInstrumentation {
     }
 }
 
+/// What a parent tells the installer when it accepts terminal background-task views
+/// (`recordTerminalTaskViewsStep`'s `settleBackgroundTaskActions`).
+pub struct PublishBackgroundTaskSettlementsInput<'a> {
+    /// The parent's live context. Binding may write to it (the conversation id), so the caller
+    /// re-serializes it when the installer reports it bound.
+    pub ctx: &'a SharedContext,
+    pub agent_name: &'a str,
+    pub root_session_id: &'a str,
+    pub session_id: &'a str,
+    /// When the parent accepted the views; `None` lets the runtime read its own clock.
+    pub accepted_at_ms: Option<f64>,
+    /// The accepted terminal views, in acceptance order.
+    pub views: &'a [TaskView],
+}
+
 /// Binds the process instrumentation runtime to one durable turn step.
 pub trait SessionInstrumentationInstaller: Send + Sync {
     fn bind<'a>(
         &'a self,
         input: BindSessionInstrumentationInput<'a>,
     ) -> BoxFuture<'a, BoundSessionInstrumentation>;
+
+    /// Settles the actions whose model-facing result was an admitted background-task receipt,
+    /// then flushes (`bindSessionInstrumentation(...)?.publishBackgroundTaskSettlements` +
+    /// `flush`).
+    ///
+    /// Resolves `true` when the runtime bound to the session (the caller must then re-serialize
+    /// `ctx`), `false` when there was nothing to bind to. The default binds nothing.
+    fn publish_background_task_settlements<'a>(
+        &'a self,
+        input: PublishBackgroundTaskSettlementsInput<'a>,
+    ) -> BoxFuture<'a, bool> {
+        let _ = input;
+        Box::pin(async { false })
+    }
 }
 
 static INSTALLER: RwLock<Option<Arc<dyn SessionInstrumentationInstaller>>> = RwLock::new(None);
