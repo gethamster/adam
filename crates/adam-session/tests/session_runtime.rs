@@ -472,6 +472,8 @@ async fn cancel_reports_no_active_turn_for_a_parked_session() {
     drive(&harness.engine, &handle.session_id).await;
 }
 
+// The test drives the engine from outside any workflow body, so it may sleep between drives.
+#[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn reset_retires_the_session_and_its_address() {
     install_bundle().await;
@@ -483,21 +485,34 @@ async fn reset_retires_the_session_and_its_address() {
         .expect("create session");
     drive(&harness.engine, &handle.session_id).await;
 
-    let result = harness
-        .runtime
-        .dispatch_session(
-            &handle.session_id,
-            SessionCommand::Reset(Default::default()),
-        )
-        .await
-        .expect("reset");
+    // A reset answers only once the retiring session has released its inbox (eve's
+    // `waitForHookRelease`), so the session has to run while the dispatch is pending.
+    let dispatch = tokio::spawn({
+        let runtime = harness.runtime.clone();
+        let session_id = handle.session_id.clone();
+        async move {
+            runtime
+                .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
+                .await
+        }
+    });
+    let mut driven = false;
+    for _ in 0..200 {
+        if dispatch.is_finished() {
+            break;
+        }
+        drive(&harness.engine, &handle.session_id).await;
+        driven = true;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(driven, "the reset must not answer before the session ran");
+    let result = dispatch.await.expect("join").expect("reset");
     assert_eq!(
         result,
         SessionCommandResult::Reset(ResetSessionResult::Reset {
             previous_session_id: handle.session_id.clone()
         })
     );
-    drive(&harness.engine, &handle.session_id).await;
     let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
     assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
 

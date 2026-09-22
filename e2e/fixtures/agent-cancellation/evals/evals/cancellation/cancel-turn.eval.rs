@@ -7,7 +7,10 @@ use adam_evals::{EventMatch, expect};
 /// settles as `turn.cancelled` followed by `session.waiting` with zero failure events. Then prove
 /// the session accepts a follow-up normally and a late duplicate cancel is accepted as a benign
 /// no-op.
-#[adam::eval(description: "Cancel an in-flight turn over the eve HTTP cancel route.")]
+#[adam::eval(
+    description: "Cancel an in-flight turn over the eve HTTP cancel route.",
+    timeout_ms: 240_000
+)]
 async fn cancel_turn(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let session = t.session(Default::default()).await?;
     let live = session

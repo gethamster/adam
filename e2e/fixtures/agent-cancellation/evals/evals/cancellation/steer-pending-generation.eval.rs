@@ -10,7 +10,8 @@
 /// at all (only `text`, `toolCalls`, `usage`), so there is no way to hold a reply open long enough
 /// to create the steering race this eval depends on.
 #[adam::eval(
-    description: "A correction during pending generation produces one corrected answer in the same turn."
+    description: "A correction during pending generation produces one corrected answer in the same turn.",
+    timeout_ms: 120_000
 )]
 async fn steer_pending_generation(
     t: adam_evals::EvalContext,

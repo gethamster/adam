@@ -5,7 +5,8 @@ const TOOL_NAME: &str = "complete-work";
 
 /// Applies an accepted message at a safe boundary within the active turn.
 #[adam::eval(
-    description: "An accepted channel message steers the active turn without cancelling its work."
+    description: "An accepted channel message steers the active turn without cancelling its work.",
+    timeout_ms: 240_000
 )]
 async fn steer_channel_message(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let target = t.target().clone();

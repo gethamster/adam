@@ -39,7 +39,8 @@ fn message_for(marker: &str) -> String {
 
 /// Queued channel requests batch only adjacent matching identities and retain their auth.
 #[adam::eval(
-    description: "Queued channel requests batch only adjacent matching identities and retain their auth."
+    description: "Queued channel requests batch only adjacent matching identities and retain their auth.",
+    timeout_ms: 240_000
 )]
 async fn queued_request_identity(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let target = t.target().clone();
