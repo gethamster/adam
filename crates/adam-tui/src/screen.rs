@@ -234,6 +234,13 @@ pub trait Screen {
     fn leave_alt_screen(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+
+    /// Paints one full-screen frame on the alternate screen (eve's `AltScreen#paint`). The
+    /// default treats the frame as the live region, which is what a surface with no second
+    /// buffer shows.
+    fn paint_alt_screen(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
+        self.set_live_region(lines)
+    }
 }
 
 /// The production [`Screen`]: ANSI on a real terminal through `crossterm`.
@@ -244,6 +251,9 @@ pub struct TerminalScreen<W: Write> {
     out: W,
     size: (u16, u16),
     live_rows: usize,
+    /// The main screen's live-region height while the alternate screen is up, so leaving it
+    /// re-anchors on the region the terminal restores.
+    saved_live_rows: Option<usize>,
     tty: bool,
     color: bool,
 }
@@ -315,6 +325,7 @@ impl<W: Write> TerminalScreen<W> {
             out,
             size,
             live_rows: 0,
+            saved_live_rows: None,
             tty,
             color,
         }
@@ -329,6 +340,11 @@ impl<W: Write> TerminalScreen<W> {
     }
 
     fn write_line(&mut self, line: &Line<'static>) -> std::io::Result<()> {
+        self.write_span_run(line)?;
+        writeln!(self.out, "\r")
+    }
+
+    fn write_span_run(&mut self, line: &Line<'static>) -> std::io::Result<()> {
         if self.color {
             for span in &line.spans {
                 let style = line.style.patch(span.style);
@@ -344,7 +360,7 @@ impl<W: Write> TerminalScreen<W> {
                 write!(self.out, "{}", span.content)?;
             }
         }
-        writeln!(self.out, "\r")
+        Ok(())
     }
 
     fn clear_live_region(&mut self) -> std::io::Result<()> {
@@ -411,6 +427,7 @@ impl<W: Write> Screen for TerminalScreen<W> {
         if self.tty {
             write!(self.out, "\x1b[?1049h")?;
         }
+        self.saved_live_rows = Some(self.live_rows);
         self.live_rows = 0;
         Ok(())
     }
@@ -419,7 +436,27 @@ impl<W: Write> Screen for TerminalScreen<W> {
         if self.tty {
             write!(self.out, "\x1b[?1049l")?;
         }
-        self.live_rows = 0;
+        // The terminal restores the main screen exactly as it was, live region included, so
+        // the next paint re-anchors on the same row count (eve's `#closeTraceViewer`).
+        self.live_rows = self.saved_live_rows.take().unwrap_or(0);
+        Ok(())
+    }
+
+    fn paint_alt_screen(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
+        if !self.tty {
+            return self.set_live_region(lines);
+        }
+        // A full-screen frame: home the cursor and overwrite row by row, clearing each row's
+        // tail and everything below the frame, so nothing scrolls.
+        write!(self.out, "\x1b[H")?;
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 {
+                write!(self.out, "\r\n")?;
+            }
+            self.write_span_run(line)?;
+            write!(self.out, "\x1b[K")?;
+        }
+        write!(self.out, "\x1b[J")?;
         Ok(())
     }
 }

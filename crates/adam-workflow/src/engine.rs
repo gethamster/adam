@@ -102,7 +102,8 @@ impl Engine {
         clock: SharedClock,
     ) -> Arc<Self> {
         Arc::new(Self {
-            store,
+            // Debug builds reject store calls made from inside a workflow body poll.
+            store: crate::body_guard::guard(store),
             registry,
             clock,
             config,

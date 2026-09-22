@@ -402,6 +402,19 @@ async fn start_local(
         .get()
         .await
         .expect("child run");
+    // `startSubagent({ taskId })` → `buildSubagentRunInput`: the child run belongs to the task
+    // that started it.
+    assert_eq!(
+        child.input["taskId"],
+        serde_json::json!(task_id),
+        "the child run input carries its owning task: {}",
+        child.input
+    );
+    assert_eq!(
+        child.input["serializedContext"]["eve.channel"]["state"]["taskId"],
+        serde_json::json!(task_id),
+        "the child's subagent adapter state carries its owning task"
+    );
     child.input["serializedContext"]
         .get("eve.activityObserver")
         .filter(|value| !value.is_null())
