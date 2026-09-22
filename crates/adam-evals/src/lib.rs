@@ -133,6 +133,8 @@ pub use cli::eval::{RunOptions, RunOutcome, run};
 /// package depending on `inventory` directly.
 pub use inventory;
 #[cfg(test)]
+mod judge_eve_ports;
+#[cfg(test)]
 mod session_eve_ports;
 #[cfg(test)]
 mod target_eve_ports;

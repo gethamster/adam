@@ -26,9 +26,11 @@ use super::reporters::types::{
     EvalCompleteContext, EvalReporter, EvalSessionStartEvent, EvalStartEvent,
 };
 use super::run_evals::{RunEvalsOptions, run_evals};
-use crate::context::EvalContext;
 use crate::conformance::testing::*;
-use crate::testing::{SCRIPTED_DELIVERY_ID, accepted_response, scripted_client, stream_response_for};
+use crate::context::EvalContext;
+use crate::testing::{
+    SCRIPTED_DELIVERY_ID, accepted_response, scripted_client, stream_response_for,
+};
 use crate::types::{
     Eval, EvalAbort, EvalConfigInput, EvalDefinition, EvalInput, EvalJudgeConfig, EvalResult,
     EvalRunSummary, Target, TargetCapabilities, TargetKind,
@@ -439,9 +441,9 @@ async fn streams_every_captured_workflow_run_id_through_verbose_output() {
         }
         let id = if request.url.contains("wrun_secondary") {
             "wrun_secondary"
-        } else if request.url.contains("wrun_primary") {
-            "wrun_primary"
-        } else if created.fetch_add(1, Ordering::SeqCst) == 0 {
+        } else if request.url.contains("wrun_primary")
+            || created.fetch_add(1, Ordering::SeqCst) == 0
+        {
             "wrun_primary"
         } else {
             "wrun_secondary"
@@ -462,7 +464,9 @@ async fn streams_every_captured_workflow_run_id_through_verbose_output() {
         transport,
     );
     options.on_eval_log = Some(Arc::new(move |id: &str, line: &str| {
-        sink.lock().unwrap().push((id.to_string(), line.to_string()));
+        sink.lock()
+            .unwrap()
+            .push((id.to_string(), line.to_string()));
     }));
     run_evals(options).await.unwrap();
 
@@ -497,7 +501,10 @@ async fn scopes_eval_defined_reporters_to_the_evals_referencing_them() {
     impl EvalReporter for Scoped {
         async fn on_run_start(&self, evaluations: &[Eval], _: &Target) -> Result<(), String> {
             let ids: Vec<&str> = evaluations.iter().map(|e| e.id.as_str()).collect();
-            self.0.lock().unwrap().push(format!("start:{}", ids.join(",")));
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("start:{}", ids.join(",")));
             Ok(())
         }
         async fn on_eval_complete(
@@ -665,10 +672,8 @@ async fn drives_config_reporters_across_every_eval_and_dedupes_eval_references()
 
 #[tokio::test]
 async fn writes_run_artifacts_once_with_the_aggregated_summary() {
-    let app_root = std::env::temp_dir().join(format!(
-        "adam-evals-run-artifacts-{}",
-        std::process::id()
-    ));
+    let app_root =
+        std::env::temp_dir().join(format!("adam-evals-run-artifacts-{}", std::process::id()));
     let _ = tokio::fs::remove_dir_all(&app_root).await;
     let mut options = run(vec![noop("one")]);
     options.app_root = app_root.clone();
