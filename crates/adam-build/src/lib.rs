@@ -185,7 +185,15 @@ pub fn extension_with(options: BuildOptions) -> Result<GeneratedSource, BuildErr
             "extension crates declare their roots under [package.metadata.adam.extension] (source = \"agent\", dist = \"dist\")".into(),
         )
     })?;
-    let source_root = manifest_dir.join(roots.source.as_deref().unwrap_or("agent"));
+    // Consuming agents always resolve a mounted extension's module root through
+    // `adam_discover::extensions::locate_extension_mount`'s `dist_root` (matching eve, which
+    // consumes a transpiled/bundled `dist`; see the 13 `adam-discover` `agent_integration` tests
+    // that pin this). So this crate's own build script must register its `LinkedLoader` modules
+    // (the `#[path = ...]` embeds `generate_extension_source` below produces) under that same
+    // `dist` root, not the optional `source` authoring root — otherwise the two paths disagree and
+    // `adam::link::LinkedLoader::load` fails with "is not linked into this binary" the moment a
+    // consuming agent's compiled manifest looks up a module by its (dist-rooted) source id.
+    let source_root = manifest_dir.join(&roots.dist);
     let source = DiskProjectSource;
     let source_root_text = source_root.to_string_lossy().into_owned();
     let manifest_dir_text = manifest_dir.to_string_lossy().into_owned();

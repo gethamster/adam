@@ -274,6 +274,12 @@ impl Generator<'_> {
                 .and_then(|rest| rest.strip_suffix(" }"))
                 .unwrap_or_default()
                 .to_string();
+            // The mount file itself is also a normal linked module (the compiled manifest lists
+            // `extensions/<namespace>.rs` as its own `sourceId`, e.g. for `LinkedLoader::load`
+            // callers that resolve it generically rather than through `LinkedExtension.export`
+            // below), so it needs a `LinkedModule` entry here too, not just the `#[path]` embed
+            // `add_module` already recorded.
+            modules.push(module.clone());
             let crate_path = resolved.specifier.replace('-', "_");
             if !self.packages.contains_key(&crate_path)
                 && !self.packages.contains_key(&resolved.specifier)
@@ -287,6 +293,51 @@ impl Generator<'_> {
                 "::adam::LinkedExtension {{ namespace: {}, package: &{crate_path}::PACKAGE, export: {export_path} }}",
                 rust_str(&resolved.namespace)
             ));
+            // A directory-form mount (`extensions/<namespace>/`) may sit alongside authored
+            // slot files of its own (`crates/adam-discover/src/discover_agent.rs`'s
+            // `overrides_root`/`collect_extension_mounts`) that shadow the mounted extension's
+            // same-named contributions. Those override files are authored directly in the
+            // agent's own tree, not inside the dependency crate `add_module` above already
+            // linked, so they need their own `#[path]` embeds here or the compiled manifest
+            // (which lists them under the extension's composed slots, per
+            // `adam-compiler`'s `AgentSourceComposition`) ends up pointing at a module this
+            // binary never linked.
+            if let Some(overrides) = &resolved.overrides {
+                // The override directory's modules are embedded (and their `LinkedModule`
+                // registered) as part of *this* enclosing `LinkedNode`, whose `root` stays
+                // `agent_root` — so each override's `logical_path` must be relative to
+                // `agent_root` too (not to the override directory itself), or the runtime
+                // `join(node.root, module.logical_path)` lookup in `adam::link::LinkedLoader`
+                // won't match the compiled manifest's `agentRoot`-relative source id for it.
+                let overrides_prefix = overrides
+                    .agent_root
+                    .strip_prefix(&root)
+                    .map(|rest| rest.trim_start_matches('/'))
+                    .unwrap_or_default();
+                let prefixed = |logical_path: &str| -> String {
+                    if overrides_prefix.is_empty() {
+                        logical_path.to_string()
+                    } else {
+                        format!("{overrides_prefix}/{logical_path}")
+                    }
+                };
+                for module in overrides
+                    .tools
+                    .iter()
+                    .chain(&overrides.channels)
+                    .chain(&overrides.hooks)
+                    .chain(&overrides.instrumentation)
+                {
+                    modules.push(self.add_module(
+                        node_prefix,
+                        &root,
+                        &prefixed(&module.logical_path),
+                    ));
+                }
+                for module in &overrides.lib {
+                    self.add_lib_module(node_prefix, &root, &prefixed(&module.logical_path));
+                }
+            }
         }
         // Single-file subagents belong to this node; directory subagents become nodes of their own.
         let mut child_nodes: Vec<(

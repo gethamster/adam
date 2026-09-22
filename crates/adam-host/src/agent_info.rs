@@ -16,9 +16,9 @@
 //!   `"pending": "adam-model"` marker rather than fabricated.
 //! - `chatgptAuth`: same crate, omitted entirely (eve only includes it for ChatGPT-routed models).
 //!
-//! One smaller, rarer gap: a *dynamic* subagent's `configResolver` binding is looked up against
-//! the root manifest's `bindings` rather than that dynamic subagent's own resource tree (eve looks
-//! it up against the subagent node itself) — static subagents (the common case) are unaffected.
+//! A *dynamic* subagent's `configResolver` binding is looked up against that dynamic subagent's
+//! own resource tree (`node.resources().bindings`), matching eve's lookup against the subagent
+//! node itself rather than the root manifest's bindings.
 
 use adam_compiler::manifest::{
     CompiledAgentManifest, CompiledAgentResources, CompiledSubagentAgent, CompiledToolDefinition,
@@ -360,8 +360,11 @@ fn subagents_local(manifest: &CompiledAgentManifest, bindings: &Bindings) -> Val
                 config_resolver, ..
             } = &node.agent
             {
+                // eve looks this up against the dynamic subagent's own resource tree, not the
+                // root manifest's bindings (the config resolver module is compiled as part of
+                // that subagent's own resources).
                 obj["configResolver"] = dynamic_resolver(
-                    bindings,
+                    &node.resources().bindings,
                     &config_resolver.source_id,
                     &config_resolver.logical_path,
                     config_resolver.export_name.as_deref(),
