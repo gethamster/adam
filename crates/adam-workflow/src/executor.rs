@@ -228,6 +228,37 @@ async fn stop_signal(stop: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
+/// Awaits one of the executor's own store operations while still polling the body whenever
+/// something outside the journal wakes it (a store call the body awaits directly, a detached
+/// stream write). The executor is the body's only poller: were it to block on, say, the SQLite
+/// writer permit while the body sits unpolled on a query holding that permit's connection, both
+/// would wait forever. A body that finishes meanwhile leaves its result in `finished`.
+async fn alongside_body<T>(
+    op: impl std::future::Future<Output = T>,
+    body: &mut Body,
+    flag: &Arc<FlagWaker>,
+    waker: &std::task::Waker,
+    finished: &mut Option<Result<JsonValue, WorkflowError>>,
+) -> T {
+    tokio::pin!(op);
+    loop {
+        let notified = flag.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        while finished.is_none() && flag.woken.swap(false, Ordering::SeqCst) {
+            let mut cx = Context::from_waker(waker);
+            if let Poll::Ready(result) = body.as_mut().poll(&mut cx) {
+                *finished = Some(result);
+            }
+        }
+        tokio::select! {
+            biased;
+            output = &mut op => return output,
+            () = &mut notified => {}
+        }
+    }
+}
+
 enum BodyProgress {
     Pending,
     Done(Result<JsonValue, WorkflowError>),
@@ -258,8 +289,20 @@ impl Executor {
             tokio::time::interval(Duration::from_millis((lease_ms / 3).max(50) as u64));
         lease_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         lease_tick.tick().await;
+        let flag = Arc::clone(&self.flag);
+        let waker = self.body_waker.clone();
+        // A body result reached while the executor was awaiting one of its own store operations.
+        let mut finished: Option<Result<JsonValue, WorkflowError>> = None;
+        macro_rules! alongside {
+            ($op:expr) => {
+                alongside_body($op, body, &flag, &waker, &mut finished).await
+            };
+        }
 
         loop {
+            if let Some(result) = finished.take() {
+                return self.finish(result).await;
+            }
             // 1. Let the body register every op it can before we look at the log.
             match self.poll_to_quiescence(body) {
                 BodyProgress::Done(result) => return self.finish(result).await,
@@ -287,14 +330,14 @@ impl Executor {
             }
 
             // 3. Log exhausted: materialize new ops, then wait for something to happen.
-            let materialized = self.materialize().await?;
+            let materialized = alongside!(self.materialize())?;
             if materialized {
                 continue;
             }
-            if self.fire_due_timers().await? {
+            if alongside!(self.fire_due_timers())? {
                 continue;
             }
-            if self.sync_events().await? {
+            if alongside!(self.sync_events())? {
                 continue;
             }
 
@@ -318,9 +361,12 @@ impl Executor {
                 if now.duration_since(idle_since) >= park_after {
                     let wake_at = if has_timers { next_timer } else { None };
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
-                    store
-                        .release_lease(self.run_id(), &self.lease.worker_id, wake_at, seen)
-                        .await?;
+                    alongside!(store.release_lease(
+                        self.run_id(),
+                        &self.lease.worker_id,
+                        wake_at,
+                        seen
+                    ))?;
                     return Ok(ExecutionOutcome::Parked { wake_at });
                 }
             } else {
@@ -351,38 +397,41 @@ impl Executor {
                     // are aborted like every other exit path (at-least-once; see `execute_run`).
                     let now = self.engine.clock().now();
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
-                    store
-                        .release_lease(self.run_id(), &self.lease.worker_id, Some(now), seen)
-                        .await?;
+                    alongside!(store.release_lease(
+                        self.run_id(),
+                        &self.lease.worker_id,
+                        Some(now),
+                        seen
+                    ))?;
                     return Ok(ExecutionOutcome::Parked { wake_at: Some(now) });
                 }
                 notice = self.notices.recv() => {
                     match notice {
                         Ok(StoreNotice::RunEvent { run_id, .. }) if run_id == self.lease.run_id => {
-                            self.sync_events().await?;
+                            alongside!(self.sync_events())?;
                         }
                         Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => { self.sync_events().await?; }
+                        Err(broadcast::error::RecvError::Lagged(_)) => { alongside!(self.sync_events())?; }
                         Err(broadcast::error::RecvError::Closed) => return Ok(ExecutionOutcome::LeaseLost),
                     }
                 }
                 _ = tokio::time::sleep(sleep_for) => {
-                    self.fire_due_timers().await?;
-                    self.sync_events().await?;
+                    alongside!(self.fire_due_timers())?;
+                    alongside!(self.sync_events())?;
                 }
                 () = self.flag.notify.notified() => {
                     // The body was woken outside the journal; the loop re-polls it.
                 }
                 _ = lease_tick.tick() => {
                     let now = self.engine.clock().now();
-                    if !store.renew_lease(self.run_id(), &self.lease.worker_id, now, lease_ms).await? {
+                    if !alongside!(store.renew_lease(self.run_id(), &self.lease.worker_id, now, lease_ms))? {
                         return Ok(ExecutionOutcome::LeaseLost);
                     }
                 }
                 Some(joined) = self.step_tasks.join_next(), if !self.step_tasks.is_empty() => {
                     // A step attempt ended. If its outcome is not in the log (a lost write or a
                     // panic), the attempt is treated as crashed and the step runs again.
-                    self.sync_events().await?;
+                    alongside!(self.sync_events())?;
                     if let Ok(correlation) = joined {
                         self.step_aborts.remove(&correlation);
                         self.respawn_if_unsettled(&correlation);

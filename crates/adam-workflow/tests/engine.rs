@@ -77,7 +77,6 @@ fn config() -> EngineConfig {
         poll_interval: Duration::from_millis(20),
         park_after: Duration::ZERO,
         step_retry_delay: Duration::from_millis(5),
-        non_durable_wait_limit: Duration::from_millis(500),
         ..Default::default()
     }
 }
@@ -1181,7 +1180,14 @@ async fn unregistered_workflows_and_non_durable_waits_fail_loudly() {
                 Ok(json!(0))
             })
         });
-        let engine = engine(fixture.store.clone(), registry);
+        let engine = Engine::new(
+            fixture.store.clone(),
+            registry,
+            EngineConfig {
+                non_durable_wait_limit: Duration::from_millis(200),
+                ..config()
+            },
+        );
         let missing = engine
             .start(
                 &workflow_id("adam", "nope"),
