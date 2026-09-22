@@ -20,6 +20,24 @@ pub fn stream_name(namespace: Option<&str>) -> String {
     }
 }
 
+/// Runs a store write on its own task and awaits it.
+///
+/// Workflow bodies write their streams directly (not through a step), and the executor polls a
+/// body only between its own store operations. A write transaction left suspended inside an
+/// unpolled body keeps holding the SQLite store's single writer permit, so the executor's next
+/// append (materializing a hook dispose, say) would wait on it forever. On its own task the
+/// write completes, and releases the permit, whether or not the body is polled meanwhile.
+async fn detached<T: Send + 'static>(
+    write: impl std::future::Future<Output = Result<T, WorldError>> + Send + 'static,
+) -> Result<T, WorldError> {
+    match tokio::spawn(write).await {
+        Ok(result) => result,
+        Err(error) => Err(WorldError::Storage(format!(
+            "stream write task failed: {error}"
+        ))),
+    }
+}
+
 /// Writer for one named stream of a run.
 #[derive(Clone)]
 pub struct RunWritable {
@@ -56,9 +74,7 @@ impl RunWritable {
 
     /// Appends one chunk; returns its absolute index.
     pub async fn write(&self, chunk: impl Into<Bytes>) -> Result<u64, WorldError> {
-        self.store
-            .stream_write(&self.run_id, &self.name, vec![chunk.into()])
-            .await
+        self.write_many(vec![chunk.into()]).await
     }
 
     pub async fn write_many(&self, chunks: Vec<Bytes>) -> Result<u64, WorldError> {
@@ -66,13 +82,13 @@ impl RunWritable {
             let info = self.store.stream_info(&self.run_id, &self.name).await?;
             return Ok((info.tail_index + 1) as u64);
         }
-        self.store
-            .stream_write(&self.run_id, &self.name, chunks)
-            .await
+        let (store, run_id, name) = (self.store.clone(), self.run_id.clone(), self.name.clone());
+        detached(async move { store.stream_write(&run_id, &name, chunks).await }).await
     }
 
     pub async fn close(&self) -> Result<(), WorldError> {
-        self.store.stream_close(&self.run_id, &self.name).await
+        let (store, run_id, name) = (self.store.clone(), self.run_id.clone(), self.name.clone());
+        detached(async move { store.stream_close(&run_id, &name).await }).await
     }
 
     pub async fn tail_index(&self) -> Result<i64, WorldError> {
