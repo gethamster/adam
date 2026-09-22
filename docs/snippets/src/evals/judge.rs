@@ -149,3 +149,49 @@ async fn per_call_model_override(t: EvalContext) -> Result<(), EvalAbort> {
     );
     Ok(())
 }
+
+/// A deterministic judge for fixture evals: `mock_evaluation_model` answers each question from
+/// the evaluated state instead of calling a provider (eve's inline `doEvaluate` judge).
+pub fn fixture_judge() -> EvaluationModel {
+    use adam_evals::{MockEvaluationQuestionType, MockEvaluationRequest, MockEvaluationResponse};
+    use adam_model::evaluate::EvaluationAnswer;
+
+    adam_evals::mock_evaluation_model("fixture-judge", |request: &MockEvaluationRequest| {
+        let cites_source = request.state_json().contains("Source:");
+        let answers = request
+            .questions
+            .iter()
+            .map(|(id, kind)| {
+                let answer = match kind {
+                    MockEvaluationQuestionType::Boolean => EvaluationAnswer::Boolean {
+                        value: cites_source,
+                        reasoning: None,
+                    },
+                    MockEvaluationQuestionType::Score => EvaluationAnswer::Score {
+                        score: if cites_source { 1.0 } else { 0.0 },
+                        reasoning: None,
+                    },
+                    MockEvaluationQuestionType::Choice => EvaluationAnswer::Choice {
+                        choice: "yes".to_string(),
+                        reasoning: None,
+                    },
+                    MockEvaluationQuestionType::Text => EvaluationAnswer::Text {
+                        text: String::new(),
+                    },
+                };
+                (id.clone(), answer)
+            })
+            .collect::<IndexMap<_, _>>();
+        MockEvaluationResponse::from(answers)
+    })
+}
+
+/// Using the fixture judge for one eval.
+#[adam::eval(judge: { model: fixture_judge() })]
+async fn cites_a_source(t: EvalContext) -> Result<(), EvalAbort> {
+    t.send_text("Summarize the report and cite it.").await?;
+    t.judge
+        .criteria("The response cites a source.")
+        .gate(Some(0.8));
+    Ok(())
+}

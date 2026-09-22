@@ -1,51 +1,367 @@
 ---
 title: "CLI"
-description: "Reference for the adam-cli development commands and the compiled agent binary's own subcommands."
+description: "Reference for every adam CLI command: init, set, info, build, start, dev, invoke, logs, traces, link, deploy, eval, channels, extension, registry, integration, and telemetry — plus the compiled agent binary's own subcommands."
 ---
 
-adam splits eve's single `eve` CLI into two layers, because adam has no bundler hiding the
-distinction the way eve's Nitro host does:
+adam has two command layers, because adam has no bundler hiding the distinction the way eve's
+Nitro host does:
 
-1. **`adam-cli`** (the `adam` binary you install): development-time tooling — scaffolding,
-   building, inspecting, and running your agent crate. It shells out to `cargo` and to your
-   agent's own built binary.
-2. **The compiled agent binary itself** (what `adam build`/`adam start`/`adam dev` produce and
-   run — e.g. `target/release/my-agent`): its own small subcommand set, from `adam::main!()`
+1. **`adam`** (the `adam-cli` crate): development-time tooling — scaffolding, building,
+   inspecting, running, evaluating, and deploying your agent crate. It shells out to `cargo` and
+   to your agent's own built binary.
+2. **The compiled agent binary itself** (what `adam build` produces — e.g.
+   `target/release/my-agent`): its own small subcommand set, from `adam::main!()`
    (`crates/adam/src/entry.rs`). This is what actually serves `/eve/v1/*`.
 
-`adam-cli` commands run from the application root or any directory beneath it (`--cwd DIR` is a
-global flag on every subcommand, and overrides directory inference).
+Relevant `adam` commands run from the application root or any directory beneath it; `--cwd DIR`
+is a global flag that overrides directory inference. Running `adam` with no command runs
+`adam dev` inside an adam project, and `adam init` otherwise.
 
-## `adam-cli` commands
+## Commands
 
 | Command | Description |
 | --- | --- |
-| `adam` (bare) | Prints a usage line. Unlike eve, there is no dispatch-to-`init`-or-`dev` default yet — check `crates/adam-cli/src/main.rs` if this matters to you, it may have changed. |
-| `adam init [target] [--model M] [--reasoning R] [--name NAME] [--adam-path DIR]` | Create a new agent, or add one to an existing project directory |
-| `adam build [--release]` | Build the current adam application (`cargo build`, then freeze the compiled manifest) |
-| `adam info [--json] [--no-build]` | Print resolved application information |
-| `adam start [--release] [--port N] [--bind HOST:PORT] [--no-build]` | Build the agent and serve it in the foreground |
-| `adam dev [--port N] [--bind HOST:PORT] [--no-build]` | Build the agent and serve it as a development server |
-| `adam set [--model M] [--reasoning R]` | Change root agent model settings |
+| `adam` | Initialize the current directory, or start development when it is already an adam project |
+| `adam init [target]` | Create a new agent, or add an agent to an existing crate |
+| `adam info` | Print the resolved application: discovered capabilities, routes, artifact paths, and diagnostics |
+| `adam build` | Build the agent binary and freeze its compiled manifest |
+| `adam start` | Build the agent and serve it in the foreground |
+| `adam dev` | Start the local dev server (file watcher, hot rebuild) and open the terminal UI |
+| `adam dev <url>` | Connect the UI to an existing server URL instead of booting a local server |
+| `adam invoke [prompt]` | Run one turn without a terminal UI and print a resumable JSON result |
+| `adam acp [url]` | Serve the local application or an existing server URL as an ACP v1 agent over stdio |
+| `adam logs [logid]` / `adam logs ls` | Print or list `adam dev` diagnostic logs |
+| `adam traces [trace]` / `adam traces ls` | Show or list locally captured agent traces |
+| `adam link` | Link the directory to a Docker or systemd deploy target |
+| `adam deploy` | Deploy the agent to the linked target (links first if needed) |
+| `adam eval` | Run evals against the local app or a remote target |
+| `adam channels list` | List user-authored channels |
+| `adam extension init [target]` / `adam extension build` | Create or build an extension crate |
+| `adam set` | Change the root agent's model and reasoning effort |
+| `adam add <item>` | Install an item from the official or a configured registry |
+| `adam registry <command>` | Add registry mappings and list, search, or show catalog items |
+| `adam integration setup <kind>` / `adam integration list` | Run or list built-in integration setup flows |
+| `adam telemetry <command>` | Show, enable, or disable the CLI telemetry preference |
 
-### Not yet implemented in `adam-cli`
+## `adam init`
 
-eve's CLI has a larger surface. These commands have no `adam-cli` subcommand yet — some have a
-real library crate behind them already (noted below), some don't:
+```bash
+adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>] [-y]
+```
 
-| eve command | adam status |
+Creates a new agent crate or adds an agent to an existing crate. Always installs dependencies
+(`cargo fetch`). New projects also initialize Git.
+
+| Target | What happens |
 | --- | --- |
-| `eve deploy`, `eve link` | No deploy tooling yet (no docker/systemd/fly/ssh targets); see [Deployment](../guides/deployment/overview). |
-| `eve eval` | The eval runner exists as a library (`adam-evals`); no `adam eval` subcommand wires it up yet. Run evals via `cargo test` on a sibling `evals/` package today. |
-| `eve acp [url]` | `adam-acp` implements the protocol as a library (`adam_acp::run_acp`); no `adam acp` subcommand yet. |
-| `eve logs`, `eve logs ls` | No adam equivalent yet. |
-| `eve traces`, `eve traces ls` | `adam-tracing` has a local trace store; no `adam traces` viewer subcommand yet. |
-| `eve telemetry <command>` | Not applicable — adam collects no CLI telemetry by design; see [CLI telemetry](./telemetry). |
-| `eve channels list` | No adam equivalent yet. |
-| `eve extension init`, `eve extension build` | `adam-extension` implements both as library functions (`init_extension`, `build_extension`); no CLI subcommand yet. |
-| `eve add <item>`, `eve registry <command>` | `adam-registry` implements install/search/list/show as library functions; no CLI subcommand yet. |
-| `eve integration setup <kind>` | No adam equivalent yet (part of the not-yet-built `adam-setup` interactive flows). |
-| `eve invoke` | No adam equivalent yet; the compiled binary's own `adam-invoke` subcommand (below) covers the "run one turn without a server" case today. |
+| `adam init my-agent` | Creates an agent crate in `my-agent/` |
+| `adam init` or `adam init .` in an empty directory | Creates an agent crate in the current directory |
+| `adam init` or `adam init .` in a non-empty directory with no `Cargo.toml` | Asks whether to use the directory anyway or create a named subdirectory; refuses when non-interactive |
+| `adam init` or `adam init .` in an existing crate | Adds `agent/` plus missing dependencies. Requires `Cargo.toml` and no existing `agent/` files |
+| `adam init path/to/crate` | Adds an agent to the existing crate at `path/to/crate` |
+| Any target that is already an adam project | Refuses, and tells you to run `adam dev` from that directory instead |
+
+A target counts as an existing adam project when it is itself an agent root, when it has a
+project marker (`Cargo.toml` or `adam.toml`) plus an `agent/` agent root, or when it has a
+`Cargo.toml` plus an `agents/<name>/` workspace entry. Directories holding only environment
+metadata (`.git`, `.gitignore`, `.vscode`, `.idea`, `.DS_Store`, and similar) count as empty.
+
+For an existing crate, adam never overwrites files the crate owns. It writes `build.rs` only when
+there is none, leaves `src/main.rs` alone, and prints any wiring still needed as `Next:` lines.
+It reports `Created …`, `Added dependencies: …`, and `Updated …` lines and warns when it had to
+raise `rust-version`. It does not initialize Git. If `cargo fetch` fails, the agent files stay in
+place: resolve the cargo error and run `cargo fetch` in the crate; do not rerun `adam init`.
+
+For a fresh project, a failed scaffold or install is cleaned up: a directory `adam init` created
+is removed, and a directory that already existed is restored to its original entries. The error
+shows the tail of cargo's output and the command to retry. A Git failure is reported as a warning;
+if only the initial commit failed, the repository and staged files are kept.
+
+After scaffolding in an interactive terminal, adam opens the terminal UI directly (`adam dev`,
+with `--onboard` for a fresh project). Non-interactive runs (`--yes`, or no terminal) print next
+steps and return. Coding-agent invocations (detected from environment markers such as
+`CLAUDECODE`, `CODEX_SANDBOX`, or `CURSOR_AGENT`) print a ready summary and the dev handoff
+instructions instead.
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--model <model>` | string | `openai/gpt-5.6-luna-fast` | Set the root agent's model. |
+| `--reasoning <effort>` | enum | provider default | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored. |
+| `--name <name>` | string | target directory name | Package name. |
+| `--adam-path <dir>` | string (env `ADAM_PATH`) | none | Use path dependencies on an adam checkout instead of published crates, for fresh and existing crates. |
+| `-y`, `--yes` | flag | off | Skip interactive prompts; refuse instead of guessing where a prompt is required. |
+
+eve's `--channel-web-nextjs` has no adam counterpart; add a web channel with `adam add` instead.
+
+## `adam extension`
+
+Commands for reusable [extension](../extensions) crates. An extension declares its authoring and
+distribution roots in `Cargo.toml`:
+
+```toml
+[package.metadata.adam.extension]
+source = "extension"
+dist = "dist/extension"
+```
+
+### `adam extension init`
+
+```bash
+adam extension init [target]
+```
+
+Creates a new extension crate in `target` (or the current directory) and prints next steps
+instead of starting `adam dev`.
+
+### `adam extension build`
+
+```bash
+adam extension build
+```
+
+Mirrors the discoverable source tree into the configured dist root and writes the compatibility
+manifest (`dist/extension/_manifest.json`) that consuming agents read at build time. Cargo
+compiles the Rust itself; there is no transpilation step.
+
+## Set model settings
+
+Change the root agent's model and reasoning effort without opening the dev TUI:
+
+```bash
+adam set --model openai/gpt-5.6-sol --reasoning high
+```
+
+Pass either flag by itself to change one setting. When you pass both, adam writes them to
+`agent/agent.rs` in one source edit. `--reasoning` accepts `provider-default`, `none`, `minimal`,
+`low`, `medium`, `high`, or `xhigh`; `provider-default` removes the authored `reasoning` field.
+
+The command uses the same model ID validation and source editor (`adam-source-change`) as
+`/model` in the local dev TUI. It does not configure model credentials. `--model` cannot rewrite a
+model defined with `adam::dynamic!`, an environment lookup, or another computed expression; change
+those models in `agent.rs`.
+
+## Registry items
+
+```bash
+adam add channel/slack
+adam add extension/agent-browser --overwrite
+adam registry add-mapping @acme=https://example.com/r/{name}.json
+adam registry list [--registry <source>] [--json]
+adam registry search browser [--registry <source>] [--limit <n>] [--json]
+adam registry show @acme/my-extension [--json]
+adam integration list [--json]
+adam integration setup slack [--non-interactive --answer key=value ...] [--force] [-y]
+```
+
+`adam add` installs a registry item (relative addresses use the official adam registry) and runs
+any setup it declares. `adam registry add-mapping` records a namespace mapping in `Cargo.toml`.
+`adam integration setup <kind>` runs a built-in setup flow directly; with `--non-interactive`,
+supply answers with repeatable `--answer key=value`. Do not put secrets in command-line answers.
+
+## `adam info`
+
+```bash
+adam info [--json] [--no-build]
+```
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--json` | flag | off | Output as JSON |
+| `--no-build` | flag | off | Skip `cargo build` and use the existing binary and artifacts |
+
+Run this first when something behaves unexpectedly. It confirms a file was discovered, lists the
+active surface from the compiled manifest (`.adam/compile/compiled-agent-manifest.json`), and
+surfaces discovery diagnostics, all faster than booting the dev server.
+
+## `adam build`
+
+```bash
+adam build [--release]
+```
+
+Runs `cargo build` for the agent crate, then freezes the compiled manifest (the binary's own
+`adam-compile`) and prints the built executable's path and the compiled manifest's path.
+
+## `adam start`
+
+```bash
+adam start [--release] [--port <port>] [--bind <host:port>] [--no-build]
+```
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--release` | flag | off | Build with the release profile |
+| `--port <port>` | number | the binary's default | Port to listen on |
+| `--bind <host:port>` | string | none | Bind address; overrides `--port` |
+| `--no-build` | flag | off | Skip freezing the compiled manifest and run the built binary as-is |
+
+Builds the agent, then runs the built binary's own `serve` subcommand in the foreground.
+
+## `adam dev`
+
+```bash
+adam dev [options]
+adam dev https://your-agent.example.com
+```
+
+Without a URL, `adam dev` builds the agent and supervises it: a public reverse proxy in front of
+the current worker, a file watcher whose debounced batches are classified as unchanged, runtime,
+or structural changes, and — for structural changes — a candidate worker that is built,
+health-checked, and swapped in before the old one drains. Worker and supervisor output goes to
+`.adam/logs/`. Pass a bare URL and the UI connects to that server instead of booting a local one
+(same as `--url`), which lets you smoke-test a deployment.
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--host <host>` | string | all interfaces | Host interface to bind |
+| `--port <port>` | number | `$PORT`, then 2000 | Port to listen on |
+| `-u, --url <url>` | string | none | Connect to an existing server URL instead of starting one |
+| `-H, --header <header>` | string | none | Request header for a URL target, in `Name: value` form; repeat for multiple headers |
+| `--no-ui` | flag | UI on | Start the server without an interactive UI |
+| `--name <name>` | string | package name | Title shown in the terminal UI |
+| `--input <text>` | string | none | Pre-fill the prompt input |
+| `--tools <mode>` | enum | `auto-collapsed` | Tool-call rendering: `full` \| `collapsed` \| `auto-collapsed` \| `hidden` |
+| `--reasoning <mode>` | enum | `auto-collapsed` | Reasoning rendering: `full` \| `collapsed` \| `auto-collapsed` \| `hidden` |
+| `--subagents <mode>` | enum | `full` | Subagent-section rendering: `full` \| `collapsed` \| `auto-collapsed` \| `hidden` |
+| `--connection-auth <mode>` | enum | `full` | Connection-authorization rendering: `full` \| `collapsed` \| `auto-collapsed` \| `hidden` |
+| `--assistant-response-stats <mode>` | enum | `tokensPerSecond` | Assistant header statistic: `tokens` \| `tokensPerSecond` |
+| `--context-size <tokens>` | number | none | Model context window size, shown as a usage percentage |
+| `--logs <mode>` | enum | `stderr` | Server/agent logs to show: `all` \| `stderr` \| `sandbox` \| `none` |
+
+A fresh `adam init` opens the UI with the hidden `--onboard` flag, which reuses an available model
+connection or opens `/login`. Use `/model` to change models and settings, and `/add` to install an
+addition. See [Terminal UI](../guides/dev-tui) for commands, keys, and credentials.
+
+For a URL target protected by HTTP Basic auth, put the credentials in the URL; for bearer tokens or
+custom schemes, pass explicit headers with `-H`:
+
+```bash
+adam dev https://user:pass@your-agent.example.com
+adam dev https://your-agent.example.com -H 'Authorization: Bearer your_token_here'
+```
+
+`adam acp [url] [-H <header>...]` reserves stdin and stdout for newline-delimited JSON-RPC and
+sends diagnostics to stderr. Without a URL, it supervises a local development server for the life
+of the connection; with a URL, it bridges ACP to that server's HTTP API. See
+[Agent Client Protocol (ACP)](../protocols/acp).
+
+### `adam invoke`
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `[prompt]` | string | none | Prompt, follow-up, or answer to a pending input |
+| `-u, --url <url>` | string | local | Invoke an existing server |
+| `-H, --header <header>` | string | none | Request header for a URL target; repeatable |
+| `--resume` | flag | off | Read a previous resumable result from stdin |
+| `--json-schema` | flag | off | Print the result JSON Schema and exit |
+
+Use `adam invoke` to submit a turn without opening the TUI. It emits JSON after the invocation
+completes or reaches a blocking input or authorization event.
+
+```bash
+adam invoke "Summarize station telemetry"
+result=$(adam invoke "Deploy the application")
+printf '%s' "$result" | adam invoke --resume "approve"
+adam invoke --json-schema
+```
+
+`--resume` reads a complete previous result from stdin. Supply text for a `ready` follow-up or a
+pending input; a `running` or `authorization-required` result is resumed without text; a `failed`
+result cannot be resumed. Paused invocations (`input-required`, `authorization-required`) exit `3`.
+eve's `--scope` (a Vercel team) has no adam counterpart.
+
+## `adam logs`
+
+```bash
+adam logs            # print the most recent diagnostic log
+adam logs ls         # list logs, most recent first (--json for machine-readable output)
+adam logs <logid>    # print a specific log
+adam logs --dump     # prepend the log's environment dump
+adam logs --events   # interleave session events from the local workflow store
+```
+
+Each `adam dev` process writes diagnostic logs under `.adam/logs/`: the supervisor's transaction
+log and every worker generation's stdout/stderr, regardless of what the transcript shows.
+
+## `adam traces`
+
+```bash
+adam traces ls              # list traces, most recent first
+adam traces ls --json       # machine-readable trace summaries
+adam traces                 # show the most recent span tree
+adam traces <trace>         # show one span tree
+adam traces --verbose       # expand every span with all attributes and events
+adam traces --json          # dump the full trace as JSON
+```
+
+Reads the local trace segments under `.adam/traces/v1`, so `adam dev` need not be running. See
+[OpenTelemetry](../guides/instrumentation/otel) for capture and retention settings.
+
+## `adam link`
+
+```bash
+adam link [--target docker|systemd] [--non-interactive]
+```
+
+Links the current directory to a self-hosted deploy target. adam has no Vercel dependency; the
+built-in targets are Docker and systemd. See [Deployment](../guides/deployment/overview).
+
+## `adam deploy`
+
+```bash
+adam deploy
+adam deploy --non-interactive --yes
+```
+
+Deploys the agent to the linked target, linking first when needed. Both targets build the release
+binary locally, then hand off to the platform tool (`docker build`, `systemctl`) rather than
+starting a system service on your behalf. For CI or an agent, pass `--non-interactive --yes`;
+`--yes` explicitly confirms the deployment, and an unlinked directory is refused before any
+effect.
+
+## `adam eval`
+
+```bash
+adam eval [evalId...] [--url <url>] [options]
+```
+
+Builds the sibling `evals/` package and runs all discovered evals when no eval ids are given; ids
+match exactly or by directory prefix (`adam eval weather` runs everything under `evals/weather/`).
+Exits `0` when every eval passed its checks, `1` when any eval failed (a failed check, an execution
+error, or a `--strict` threshold miss), and `2` on configuration errors.
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--url <url>` | string | none | Remote agent URL (skip local host startup) |
+| `--tag <tag>` | string | none | Run only evals carrying a tag (repeatable) |
+| `--exclude-tag <tag>` | string | none | Skip evals carrying a tag (repeatable) |
+| `--strict` | flag | off | Below-threshold scores also fail the exit code |
+| `--list` | flag | off | Print evals selected by the tag filters, without running them |
+| `--timeout <ms>` | number | none | Per-eval timeout in milliseconds |
+| `--max-concurrency <n>` | number | 8 | Max concurrent eval executions |
+| `--json` | flag | off | Output results as JSON |
+| `--junit <path>` | string | none | Write JUnit XML results to a file |
+| `--skip-report` | flag | off | Skip eval-defined reporters (e.g. Braintrust) |
+| `--verbose` | flag | off | Stream per-eval logs and workflow run IDs to stdout |
+
+See [Evals](../evals/overview) for authoring evals.
+
+## `adam channels list`
+
+```bash
+adam channels list [--json]
+```
+
+Lists the user-authored channels in the compiled manifest's route plan.
+
+## `adam telemetry`
+
+```bash
+adam telemetry status|enable|disable
+```
+
+Records a machine-level preference in `~/.adam/telemetry.json`. adam ships no analytics backend,
+so nothing is sent either way; see [CLI telemetry](./telemetry).
 
 ## The compiled agent binary's own subcommands
 
@@ -63,85 +379,12 @@ Every agent binary built with `adam::main!()` accepts these (`crates/adam/src/en
 | --- | --- |
 | `serve [--dev]` | Stands up the full HTTP deployment: compiled artifacts, durable store, session runtime, worker, cron. `--dev`/`--development` marks the process as a development server (the framework `channels/eve` auth defaults trust a synthetic `local-dev` principal only in this mode). `--bind`/`--host` and `--port` set the listen address; `--cwd`/`--app-root` sets the app root. |
 | `adam-worker` | Runs the durable worker with no HTTP listener. |
-| `adam-compile [START_PATH]` | Writes the compiled manifest under `.adam/compile/` (defaults to the agent's own root when `START_PATH` is omitted) and prints its path. This is Tier 2 compilation — see [Project Structure](../concepts/project-structure) for the two-tier model. |
+| `adam-compile [START_PATH]` | Writes the compiled manifest under `.adam/compile/` (defaults to the agent's own root when `START_PATH` is omitted) and prints its path. See [Project Structure](../concepts/project-structure) for the two-tier model. |
 | `adam-info` | Prints every linked slot (`logical_path`, export kind, source path) and every embedded resource (markdown, skill packages, workspace files), one line per entry. |
 | `adam-invoke MESSAGE` | Runs one session in-process against `MESSAGE` and prints its NDJSON stream, without starting a server. |
 
-`adam start`/`adam dev` (the `adam-cli` layer) build your agent, then exec the built binary's own
-`serve` subcommand with the flags you passed translated through — `adam dev` adds `--dev`.
-
-## `adam init`
-
-```bash
-adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>]
-```
-
-Creates a new agent app or adds an agent to an existing project directory. Always non-interactive
-(the interactive onboarding wizard eve ships is not built yet — see the note on
-[getting started](../getting-started)).
-
-| Flag | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--model <model>` | string | `DEFAULT_AGENT_MODEL_ID` (see `adam_definitions::agent`) | Set the root agent's model. |
-| `--reasoning <effort>` | enum | provider default | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored. |
-| `--name <name>` | string | target directory name | Package name. |
-| `--adam-path <dir>` | string (env `ADAM_PATH`) | none | Use path dependencies on an adam checkout instead of published crates — useful before `adam` is published. |
-| `-y`, `--yes` | flag | off | Accepted for compatibility with eve's flag; has no effect (adam init has no prompts to skip). |
-
-`adam init` writes `Cargo.toml` (with `[package.metadata.adam]` marking the crate as an adam
-application root), `build.rs` (`adam_build::agent()`), `src/main.rs` (`adam::main!();`),
-`agent/agent.rs` (an `adam::agent!` block with your `--model`/`--reasoning`), `agent/instructions.md`,
-a `.gitignore` (`target`, `.env*`, `.adam`, `.DS_Store`), a `README.md`, and an `AGENTS.md` file
-oriented at coding agents working in the project.
-
-## `adam set`
-
-```bash
-adam set --model openai/gpt-5.6-sol --reasoning high
-```
-
-Changes the root agent's model and reasoning effort without a running dev server. Pass either flag
-by itself to change one setting. `adam set` uses `adam-source-change`'s AST-surgical editor (`syn`
-span-based literal replacement) to rewrite `agent/agent.rs` in place — the same mechanism eve's
-`/model` TUI picker and `eve set` use. It bails rather than guessing when the model expression is
-computed (an environment lookup, a `dynamic!` resolver) instead of a literal.
-
-## `adam build`
-
-```bash
-adam build [--release]
-```
-
-Runs `cargo build` for the agent crate, then compiles the manifest (`adam-compile`) and prints the
-built executable's path and the compiled manifest's path.
-
-## `adam start` / `adam dev`
-
-```bash
-adam start [--release] [--port <n>] [--bind <host:port>] [--no-build]
-adam dev [--port <n>] [--bind <host:port>] [--no-build]
-```
-
-Builds the agent (unless `--no-build`), then execs the built binary's own `serve` subcommand in
-the foreground; `adam dev` adds `--dev`. `--bind` overrides `--port` when both are given. Unlike
-eve's `eve dev`, there is no supervisor loop yet (file watcher, rebuild transaction, process swap,
-embedded TUI) — `adam dev` today is closer to eve's `eve start` with the dev-auth flag set; check
-`crates/adam-cli/src/start.rs`, this is an early implementation and likely to grow.
-
-## `adam info`
-
-```bash
-adam info [--json] [--no-build]
-```
-
-| Flag | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--json` | flag | off | Output as JSON |
-| `--no-build` | flag | off | Skip `cargo build` and use the existing binary and artifacts |
-
-Prints the resolved application: discovered capabilities and routes from the compiled manifest
-(`.adam/compile/compiled-agent-manifest.json`), compile status, and artifact paths. Run this first
-when something behaves unexpectedly — it's faster than booting the dev server.
+`adam start` builds your agent, then runs the built binary's `serve` subcommand with your flags
+translated through; `adam dev` runs `serve --dev` workers behind its supervisor.
 
 ## Recommended loop
 
@@ -151,8 +394,8 @@ when something behaves unexpectedly — it's faster than booting the dev server.
 4. `adam build --release` before shipping.
 5. `adam start --release` to smoke-test the built output locally.
 
-## Read next
+## What to read next
 
 - [Agent Files](./agent-files): what `adam info` discovers.
 - [Reference: Rust API](./rust-api): the macros these commands compile.
-- [Deployment](../guides/deployment/overview): `adam build` and `adam start` in production.
+- [Deployment](../guides/deployment/overview): `adam build`, `adam start`, and `adam deploy` in production.
