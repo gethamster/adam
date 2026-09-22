@@ -5,6 +5,10 @@
 //!   sibling `evals/` package against `e2e/matrix.toml`'s worlds/models (see `matrix.rs`).
 //! - `conformance`: run the whole matrix for every fixture's evals and print a
 //!   fixture × eval × world → pass/ignored/fail parity table.
+//! - `prepare-extensions`: run `adam extension build` for every extension fixture under
+//!   `e2e/fixtures/` (dependency order) so their gitignored `dist/` exists before consuming fixtures
+//!   build; `e2e`, `conformance`, and `ci` run it automatically (see `extension_fixtures.rs`).
+//!   `e2e`/`conformance` also accept `--fixture <dir>` (repeatable) to run only those fixtures.
 //! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
 //! - `ci`: run the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, locally and
 //!   in the same order (decision 14's "Static gates"), so a contributor can reproduce a CI
@@ -23,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{MetadataCommand, Package};
 
+mod extension_fixtures;
 mod matrix;
 
 mod soak;
@@ -272,7 +277,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         )?),
         "ci" => ci(),
-        _ => bail!("usage: cargo xtask <check-deps|e2e|conformance|soak|ci>"),
+        "prepare-extensions" => {
+            extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
+        }
+        _ => bail!("usage: cargo xtask <check-deps|e2e|conformance|soak|ci|prepare-extensions>"),
     }
 }
 
@@ -303,6 +311,9 @@ fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> 
 /// never reproduced locally.
 fn ci() -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+
+    println!("xtask ci: cargo xtask prepare-extensions");
+    extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)?;
 
     run_ci_step(
         "cargo fmt --all -- --check",
@@ -553,9 +564,14 @@ fn run_fixture_evals(
 /// fixture's own `agent/agent.rs` doc comment); those still pass under a real `--model` since an
 /// unmigrated fixture simply keeps using its named mock model regardless of `ADAM_E2E_MODEL`.
 fn e2e(extra: &[String]) -> Result<()> {
+    let (selected_fixtures, extra) = extension_fixtures::parse_fixture_filter(extra);
+    let extra = extra.as_slice();
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let mut fixtures = discover_fixtures(&meta)?;
     fixtures.sort_by(|a, b| a.dir.cmp(&b.dir));
+    let fixtures =
+        extension_fixtures::filter_fixtures(fixtures, &selected_fixtures, |f| f.dir.as_str())?;
+    extension_fixtures::prepare(&meta)?;
     if fixtures.is_empty() {
         bail!("no e2e fixture packages found under e2e/fixtures/*");
     }
@@ -677,9 +693,14 @@ fn print_json_summary(stdout: &str) {
 /// forwarded to each fixture's evals process as `ADAM_E2E_MODEL`. When more than one model is
 /// requested, the eval id column is prefixed `<model>:` to disambiguate rows.
 fn conformance(extra: &[String]) -> Result<()> {
+    let (selected_fixtures, extra) = extension_fixtures::parse_fixture_filter(extra);
+    let extra = extra.as_slice();
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let mut fixtures = discover_fixtures(&meta)?;
     fixtures.sort_by(|a, b| a.dir.cmp(&b.dir));
+    let fixtures =
+        extension_fixtures::filter_fixtures(fixtures, &selected_fixtures, |f| f.dir.as_str())?;
+    extension_fixtures::prepare(&meta)?;
 
     let matrix = matrix::Matrix::load(&meta.workspace_root.clone().into_std_path_buf())?;
     let (requested_worlds, requested_models, rest) = parse_matrix_flags(extra);
