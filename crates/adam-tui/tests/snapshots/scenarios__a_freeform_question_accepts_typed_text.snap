@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 425
 expression: screen.transcript_snapshot()
 ---
 === freeform panel open ===
@@ -14,5 +13,8 @@ expression: screen.transcript_snapshot()
 
 
 === final ===
+
+? What should I name the branch?
+   ⎿  chore/rename-tui
 
 ⠋ Thinking

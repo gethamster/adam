@@ -1,17 +1,10 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 463
 expression: screen.transcript_snapshot()
 ---
 === approval panel open ===
 
-  Run `rm -rf build`?
-
-   › 1. Yes, run it ↵
-     2. No, deny
-
-  Esc to dismiss
-
+· Approve Run `rm -rf build`??  (y/n)
 
 === final ===
 

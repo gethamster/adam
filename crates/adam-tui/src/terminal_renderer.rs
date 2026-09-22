@@ -39,10 +39,10 @@ use crate::prompt_commands::is_prompt_control_command;
 use crate::rail::TOOL_COLUMN_LEAD;
 use crate::remote_connection_types::RemoteConnectionSnapshot;
 use crate::runner::{
-    AgentTUIAgentHeader, AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle,
-    AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions,
-    AgentTUIStreamEvent, AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse,
-    ConnectionAuthUpdate, RendererFuture, ResultTone, StartupPhase,
+    AgentTUIAgentHeader, AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer,
+    AgentTUISessionOptions, AgentTUIStreamEvent, AgentTUIStreamOutcome, AgentTUIStreamResult,
+    AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, ConnectionAuthUpdate,
+    RendererFuture, ResultTone, StartupPhase,
 };
 use crate::screen::Screen;
 use crate::setup_flow::SetupFlowRenderer;
@@ -59,6 +59,8 @@ use crate::tool_block_groups::{GroupToolBlocksOptions, group_tool_blocks_for_dis
 use crate::turn_clock::TurnClock;
 use crate::types::{TerminalPartDisplayMode, TuiDisplayOptions};
 use crate::vercel_status::VercelStatusSnapshot;
+
+mod live_input;
 
 /// eve's `caretBlinkMs`: how long each half of the caret's blink lasts.
 pub const CARET_BLINK_MS: i64 = 500;
@@ -432,8 +434,24 @@ struct RendererState {
     message_queue: MessageQueue,
     /// The setup attention line (eve's `#setupAttention`).
     setup_attention: Option<String>,
-    /// The open HITL question panel's rows (eve's `#questionPanel`).
-    question_panel: Option<Vec<Line<'static>>>,
+    /// The open HITL question and its interaction state (eve's `#questionPanel` closure over
+    /// `readInputQuestion`'s cursor/editor/mode); the overlay is painted from it on every frame.
+    question: Option<live_input::OpenQuestion>,
+    /// The quiet status row an open tool approval shows in the prompt's place (eve's
+    /// `Approve …?  (y/n)` status).
+    approval_status: Option<String>,
+    /// The draft typed while a turn streams (eve's `#streamDraft`); carried into the next prompt.
+    stream_draft: LineState,
+    /// Carries a pending-cancel interrupt into the next prompt as the first exit press (eve's
+    /// `#armExitOnNextPrompt`).
+    arm_exit_on_next_prompt: bool,
+    /// Whether this stream's own keys requested cancellation (eve's `#cancelRequestedByUser`).
+    cancel_requested_by_user: bool,
+    /// The prompt submitted for the streaming turn, for external-cancel recovery (eve's
+    /// `#currentSubmittedPrompt`).
+    current_submitted_prompt: Option<String>,
+    /// Provenance of the next runner-submitted prompt (eve's `#nextSubmittedPromptOrigin`).
+    next_submitted_prompt_origin: Option<crate::blocks::PromptOrigin>,
     /// The active setup-flow question's rows (`self.prompter`'s pending
     /// select/text/acknowledge/picker/choice), painted by [`TerminalRenderer::pump_setup_input`].
     setup_panel: Option<Vec<Line<'static>>>,
@@ -584,7 +602,13 @@ impl TerminalRenderer {
             todo_items: None,
             message_queue: MessageQueue::new(),
             setup_attention: None,
-            question_panel: None,
+            question: None,
+            approval_status: None,
+            stream_draft: LineState::default(),
+            arm_exit_on_next_prompt: false,
+            cancel_requested_by_user: false,
+            current_submitted_prompt: None,
+            next_submitted_prompt_origin: None,
             setup_panel: None,
             connection_auth_pending: 0,
             status: STATUS_PROCESSING.to_string(),
@@ -688,11 +712,26 @@ impl TerminalRenderer {
     }
 
     /// Opens the prompt with `draft` seeded, as `read_prompt` does before its first paint.
+    ///
+    /// Like eve's `readPrompt`, a draft typed during the turn carries into the prompt (an
+    /// explicit `draft` wins over it), and queued messages the runner never drained — an
+    /// interrupted or failed turn — fold back in ahead of it instead of vanishing. A pending-cancel
+    /// interrupt arms the first Ctrl+C to exit.
     pub fn begin_prompt(&self, draft: Option<String>) {
         let mut state = self.state.lock();
-        state.editor = LineState::new(draft.unwrap_or_default());
+        let undelivered = state.message_queue.restore_draft();
+        let carried = draft.unwrap_or_else(|| state.stream_draft.text().to_string());
+        let seeded = match undelivered {
+            None => carried,
+            Some(undelivered) if carried.is_empty() => undelivered,
+            Some(undelivered) => format!("{undelivered}\n\n{carried}"),
+        };
+        state.stream_draft = LineState::default();
+        state.editor = LineState::new(seeded);
         state.input_active = true;
-        state.exit_armed = false;
+        state.prompt_placeholder_active = true;
+        state.exit_armed = state.arm_exit_on_next_prompt;
+        state.arm_exit_on_next_prompt = false;
         state.refresh_typeahead();
         state.paint();
     }
@@ -829,53 +868,6 @@ impl TerminalRenderer {
         }
     }
 
-    /// Answers the open question panel. The driver calls this; `ask` is parked on it.
-    pub fn answer_question(&self, answer: Option<AgentTUIInputQuestionResponse>) {
-        let mut state = self.state.lock();
-        state.answer = Some(answer);
-        state.question_panel = None;
-        state.paint();
-        if let Some(waker) = state.answer_waker.take() {
-            waker.wake();
-        }
-    }
-
-    /// Opens the bottom question panel and waits for an answer (eve's `#readInputQuestion`).
-    ///
-    /// eve resolves a `Promise` only on a real event — an answering key press, or the reader
-    /// being torn down — and otherwise waits indefinitely; there is no "nobody answered in time"
-    /// timeout. This parks the same way, on a stored [`std::task::Waker`] that `answer_question`,
-    /// `shutdown` and `request_interrupt` wake, rather than polling on an interval (which would
-    /// either race a slow driver under a real sleeper or, under a scenario's instantly-resolving
-    /// one, never yield at all).
-    async fn ask(&self, question: AgentTUIInputQuestion) -> Option<AgentTUIInputQuestionResponse> {
-        {
-            let mut state = self.state.lock();
-            let width = state.width();
-            state.question_panel = Some(state.render_question(&question, width));
-            state.answer = None;
-            state.input_active = false;
-            state.paint();
-        }
-        std::future::poll_fn(|cx| {
-            let mut state = self.state.lock();
-            if let Some(answer) = state.answer.take() {
-                state.question_panel = None;
-                state.answer_waker = None;
-                state.paint();
-                return std::task::Poll::Ready(answer);
-            }
-            if state.shut_down || state.exit_requested {
-                state.question_panel = None;
-                state.answer_waker = None;
-                return std::task::Poll::Ready(None);
-            }
-            state.answer_waker = Some(cx.waker().clone());
-            std::task::Poll::Pending
-        })
-        .await
-    }
-
     /// Arms the turn clock and echoes the submitted prompt (eve's `#startWorking`).
     fn begin_turn(&self, submitted_prompt: Option<String>) {
         let mut state = self.state.lock();
@@ -890,12 +882,21 @@ impl TerminalRenderer {
         state.turn_clock.arm();
         state.activity_pulse_started_at_ms = state.ambient.now_ms();
         state.status = STATUS_PROCESSING.to_string();
+        // Per-stream key state (eve's `renderStream` preamble): a fresh stream has not been
+        // interrupted or cancelled by its own keys yet, and remembers its prompt so a cancel it
+        // did not ask for can hand the prompt back.
+        state.interrupted = false;
+        state.cancel_requested_by_user = false;
+        state.current_submitted_prompt = submitted_prompt.clone();
+        state.message_queue.begin_turn();
+        let origin = state.next_submitted_prompt_origin.take();
         if let Some(prompt) = submitted_prompt {
             state.has_user_message = true;
             state.push_block(Block {
                 kind: BlockKind::User,
                 body: Some(prompt),
                 live: Some(false),
+                prompt_origin: origin,
                 ..Block::default()
             });
         }
@@ -912,12 +913,34 @@ impl TerminalRenderer {
     /// Settles the turn and renders the end-of-turn coda (eve's `#finishTurn`).
     fn settle_turn(&self, continue_session: bool) {
         let mut state = self.state.lock();
-        // Every block the turn left open settles with it: scrollback cannot be corrected later.
-        for block in &mut state.blocks {
-            block.live = Some(false);
-        }
         let cancelled = state.turn.as_ref().is_some_and(|turn| turn.cancelled);
         let interrupted = state.interrupted;
+        // eve's `#finalizeAllBlocks`: the blocks the turn left open settle with it (scrollback
+        // cannot be corrected later) — except a call still awaiting its approval decision or
+        // result, and a pending authorization, which stay live past this stream boundary so the
+        // resumed stream's update replaces the same block. An interrupted or cancelled turn gets
+        // no further updates for its in-flight calls, so those settle as interrupted instead
+        // (eve's `#settleCurrentTurnToolBlocks`), rather than wedging the settled prefix.
+        let abandoned = interrupted || cancelled;
+        for block in &mut state.blocks {
+            if abandoned
+                && block.kind == BlockKind::Tool
+                && block.status == Some(ToolStatus::Running)
+            {
+                block.status = Some(ToolStatus::Error);
+                block.live = Some(false);
+                continue;
+            }
+            let awaiting = matches!(
+                block.status,
+                Some(ToolStatus::Approval) | Some(ToolStatus::Running)
+            );
+            let pending_auth = block.kind == BlockKind::ConnectionAuth && block.live == Some(true);
+            if awaiting || pending_auth {
+                continue;
+            }
+            block.live = Some(false);
+        }
         if let Some(settled) = state.turn_clock.settle() {
             // The coda renders only for turns that were long or expensive; a quick cheap
             // exchange closes silently.
@@ -1403,7 +1426,7 @@ impl RendererState {
 
         // The HITL question overlay owns the footer down to the status bar — no indicator or
         // hint row beneath it (the panel carries its own).
-        if let Some(panel) = &self.question_panel {
+        if let Some(panel) = self.question_overlay_rows(width) {
             rows.extend(panel.iter().cloned());
             rows.push(Line::default());
             self.push_status_line(&mut rows, width);
@@ -1497,8 +1520,48 @@ impl RendererState {
             return rows;
         }
 
+        // An open tool approval is an interactive prompt: a quiet dot-led status row in the
+        // prompt's place (eve's `Approve …?  (y/n)`), with no ticking spinner.
+        if let Some(approval) = &self.approval_status {
+            rows.push(clip_visible(
+                &Line::from(vec![
+                    self.theme.dim(self.theme.glyph.dot),
+                    self.theme.plain_span(" "),
+                    self.theme.plain_span(approval.clone()),
+                ]),
+                width,
+            ));
+            self.push_status_line(&mut rows, width);
+            return rows;
+        }
+
         // Every waiting state — a streaming turn, a just-submitted prompt — shows the activity
-        // line in the prompt's place.
+        // line in the prompt's place; while a stream owns the turn the inert prompt holding the
+        // mid-turn draft is anchored beneath it (eve's `#pushStreamingPrompt`).
+        if self.streaming {
+            rows.push(clip_visible(
+                &Line::from(vec![
+                    self.theme
+                        .yellow(format!("{} ", self.theme.spinner_frame(self.spinner_index))),
+                    self.theme.dim(self.status.clone()),
+                ]),
+                width,
+            ));
+            rows.push(Line::default());
+            rows.extend(prompt_input_rows(&PromptInputRowsInput {
+                editor: &self.stream_draft,
+                width,
+                theme: &self.theme,
+                caret_visible: true,
+                is_command: false,
+                ghost: None,
+                max_rows: 4,
+                placeholder: self.stream_draft.is_empty().then(String::new),
+                inert: true,
+            }));
+            self.push_status_line(&mut rows, width);
+            return rows;
+        }
         rows.push(clip_visible(
             &Line::from(vec![
                 self.theme
@@ -1582,11 +1645,12 @@ impl RendererState {
                 PromptKeyOutcome::Submitted(draft)
             }
             TerminalKey::CtrlC => {
-                if self.exit_armed || self.editor.is_empty() {
+                if self.exit_armed {
                     self.exit_requested = true;
                     return PromptKeyOutcome::Exit;
                 }
-                // A typed draft is cleared first; a second press exits.
+                // eve's idle Ctrl+C: the first press clears the draft (if any) and arms; only a
+                // second press exits.
                 self.editor = LineState::default();
                 self.exit_armed = true;
                 self.refresh_typeahead();
@@ -1843,8 +1907,24 @@ impl RendererState {
                 });
             }
             Event::TurnCancelled => {
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.cancelled = true;
+                let Some(turn) = self.turn.as_mut() else {
+                    return;
+                };
+                turn.cancelled = true;
+                // A cancellation nobody asked for through THIS prompt — a stale cancel from the
+                // previous turn landing late, or `/cancel` from another client — must not eat
+                // the submitted message: hand it back as the next draft.
+                if !self.cancel_requested_by_user
+                    && self.stream_draft.is_empty()
+                    && let Some(prompt) = self.current_submitted_prompt.clone()
+                {
+                    self.stream_draft = LineState::new(prompt);
+                    self.push_block(Block {
+                        kind: BlockKind::Notice,
+                        body: Some(live_input::CANCELLED_FROM_OUTSIDE.to_string()),
+                        live: Some(false),
+                        ..Block::default()
+                    });
                 }
             }
             Event::Finish { usage } => {
@@ -1999,44 +2079,6 @@ impl RendererState {
             block.status = Some(status);
             block.live = Some(matches!(status, ToolStatus::Running | ToolStatus::Approval));
         }
-    }
-
-    /// Renders the bottom question panel for `question` (eve's `#questionPanel`).
-    fn render_question(
-        &self,
-        question: &AgentTUIInputQuestion,
-        width: usize,
-    ) -> Vec<Line<'static>> {
-        let options: Vec<crate::question_panel::QuestionPanelOption> = question
-            .options
-            .iter()
-            .map(|option| crate::question_panel::QuestionPanelOption {
-                id: option.id.clone(),
-                label: option.label.clone(),
-                description: option.description.clone(),
-                style: match option.style {
-                    AgentTUIInputOptionStyle::Primary => {
-                        crate::question_panel::QuestionOptionStyle::Primary
-                    }
-                    AgentTUIInputOptionStyle::Danger => {
-                        crate::question_panel::QuestionOptionStyle::Danger
-                    }
-                    AgentTUIInputOptionStyle::Default => {
-                        crate::question_panel::QuestionOptionStyle::Default
-                    }
-                },
-            })
-            .collect();
-        let state = crate::question_panel::QuestionPanelState {
-            prompt: question.prompt.clone(),
-            options,
-            cursor: 0,
-            editor: LineState::default(),
-            allow_freeform: question.allow_freeform
-                || question.display == AgentTUIInputDisplay::Text,
-            caret_visible: self.caret_visible,
-        };
-        crate::question_panel::render_question_panel(&state, &self.theme, width)
     }
 
     /// Recomputes the `/` popup for the current draft.
@@ -2411,11 +2453,18 @@ impl AgentTUIRenderer for TerminalRenderer {
 
     fn take_queued_prompt(&self) -> Option<String> {
         let mut state = self.state.lock();
+        let steering = state.message_queue.view().steering;
         let taken = state
             .message_queue
             .take_steering()
             .or_else(|| state.message_queue.take_prompt());
         if taken.is_some() {
+            // The echoed user block wears the gutter of the queue it came through.
+            state.next_submitted_prompt_origin = Some(if steering {
+                crate::blocks::PromptOrigin::Steer
+            } else {
+                crate::blocks::PromptOrigin::Queue
+            });
             state.paint();
         }
         taken
@@ -2432,42 +2481,7 @@ impl AgentTUIRenderer for TerminalRenderer {
         request: AgentTUIToolApprovalRequest,
         _options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, AgentTUIToolApprovalResponse> {
-        Box::pin(async move {
-            let question = AgentTUIInputQuestion {
-                request_id: request.approval_id.clone(),
-                prompt: request
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| format!("Allow {}?", request.tool_name)),
-                display: AgentTUIInputDisplay::Select,
-                options: vec![
-                    AgentTUIInputOption {
-                        id: "approve".into(),
-                        label: "Yes, run it".into(),
-                        description: None,
-                        style: AgentTUIInputOptionStyle::Primary,
-                    },
-                    AgentTUIInputOption {
-                        id: "deny".into(),
-                        label: "No, deny".into(),
-                        description: None,
-                        style: AgentTUIInputOptionStyle::Danger,
-                    },
-                ],
-                allow_freeform: false,
-            };
-            match self.ask(question).await {
-                Some(answer) => AgentTUIToolApprovalResponse {
-                    approved: answer.option_id.as_deref() == Some("approve"),
-                    reason: answer.text,
-                },
-                // A dismissed approval is a denial: a tool must never run because a panel closed.
-                None => AgentTUIToolApprovalResponse {
-                    approved: false,
-                    reason: None,
-                },
-            }
-        })
+        Box::pin(self.read_approval_keys(request))
     }
 
     fn read_input_question<'a>(
@@ -2475,7 +2489,7 @@ impl AgentTUIRenderer for TerminalRenderer {
         question: AgentTUIInputQuestion,
         _options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, Option<AgentTUIInputQuestionResponse>> {
-        Box::pin(self.ask(question))
+        Box::pin(self.read_question_keys(question))
     }
 
     fn render_stream<'a>(
@@ -2484,12 +2498,17 @@ impl AgentTUIRenderer for TerminalRenderer {
         options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, ()> {
         Box::pin(async move {
-            self.begin_turn(options.submitted_prompt.clone());
-            for event in events {
-                self.apply_stream_event(&event);
-            }
-            self.settle_turn(options.continue_session);
+            self.render_live_stream(AgentTUIStreamResult::from_events(events), options)
+                .await;
         })
+    }
+
+    fn render_stream_result<'a>(
+        &'a self,
+        result: AgentTUIStreamResult,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, AgentTUIStreamOutcome> {
+        Box::pin(self.render_live_stream(result, options))
     }
 
     fn render_idle_stream<'a>(
@@ -2622,7 +2641,9 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.committed_transcript_rows.clear();
         state.last_committed = None;
         state.todo_items = None;
-        state.question_panel = None;
+        state.question = None;
+        state.approval_status = None;
+        state.stream_draft = LineState::default();
         state.message_queue.reset();
         state.child_tool_call_ids.clear();
         state.parent_tool_block_ids.clear();
@@ -2653,6 +2674,9 @@ impl AgentTUIRenderer for TerminalRenderer {
 
     fn suspend_prompt_for_input(&self) {
         let mut state = self.state.lock();
+        // The suspended draft carries into the prompt that reopens after the request is
+        // answered (eve's `#streamDraft = { cursor, text }` of the input).
+        state.stream_draft = state.editor.clone();
         state.input_active = false;
         state.typeahead = None;
         state.paint();
