@@ -1,6 +1,8 @@
 //! `tasks/delivery-context.ts`.
 
-use adam_protocol::{DeliverHookPayload, JsonObject, JsonValue, TaskViewState};
+use adam_protocol::{
+    DeliverHookPayload, JsonObject, JsonValue, StepInput, TaskViewState, UserMessageKind,
+};
 
 use crate::cohorts::get_task_cohort_id;
 use crate::error::TaskResult;
@@ -34,6 +36,19 @@ pub fn get_background_task_delivery(input: &JsonValue) -> Option<(DeliverHookPay
 /// Returns the task delivery id when a decoded deliver payload is task-owned.
 pub fn background_task_delivery_id(payload: &DeliverHookPayload) -> Option<&str> {
     payload.task_delivery_id.as_deref()
+}
+
+/// Marks a task-produced user message before the harness coalesces delivery results
+/// (`markBackgroundTaskStepInput`): a step input carrying a message is stamped with the
+/// `execution.background_task` framework kind; one without a message is returned unchanged.
+pub fn mark_background_task_step_input(input: StepInput) -> StepInput {
+    if input.message.is_none() {
+        return input;
+    }
+    StepInput {
+        framework_message_kind: Some(UserMessageKind::ExecutionBackgroundTask),
+        ..input
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

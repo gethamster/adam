@@ -531,7 +531,11 @@ pub fn build_agent_info_response(
             "sourceKind": "module",
         },
         "schedules": manifest.schedules.iter().map(|s| {
-            let mut obj = owned_source(bindings, &s.source_id, &s.logical_path, "markdown", s.owner.as_ref(), None);
+            let source_kind = match s.source_kind {
+                adam_compiler::manifest::CompiledScheduleSourceKind::Markdown => "markdown",
+                adam_compiler::manifest::CompiledScheduleSourceKind::Module => "module",
+            };
+            let mut obj = owned_source(bindings, &s.source_id, &s.logical_path, source_kind, s.owner.as_ref(), None);
             obj["cron"] = json!(s.cron);
             obj["hasRun"] = json!(s.has_run);
             obj["markdown"] = json!(s.markdown);

@@ -67,3 +67,43 @@ fn derive_schedule_name(logical_path: &str) -> String {
         .unwrap_or(&stripped)
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use adam_definitions::source_ref::MarkdownSourceKind;
+
+    use super::*;
+    use crate::source_graph::AgentSourceOwner;
+
+    #[test]
+    fn markdown_schedule_compiles_unbound_with_its_owner() {
+        let owner = AgentSourceOwner::Application;
+        let source = MarkdownSourceRef {
+            definition: MarkdownScheduleDefinition {
+                cron: "0 9 * * 1".to_string(),
+                markdown: "\nSend the weekly digest.\n".to_string(),
+            },
+            source_kind: MarkdownSourceKind,
+            logical_path: "schedules/reports/weekly.md".to_string(),
+            source_id: "schedules/reports/weekly.md".to_string(),
+        };
+        let compiled = compile_markdown_schedule(
+            &source,
+            &SourceDefinitionCompileOptions {
+                binding: None,
+                load_namespace: None,
+                owner: &owner,
+            },
+        );
+        assert_eq!(compiled.source_kind, CompiledScheduleSourceKind::Markdown);
+        assert!(!compiled.is_module());
+        assert!(!compiled.has_run);
+        assert_eq!(compiled.name, "reports/weekly");
+        assert_eq!(compiled.cron, "0 9 * * 1");
+        assert_eq!(
+            compiled.markdown.as_deref(),
+            Some("Send the weekly digest.")
+        );
+        assert_eq!(compiled.owner, Some(owner));
+    }
+}

@@ -1,23 +1,26 @@
 {
   "agent-schedules": [
-    { "toolCalls": [{ "name": "check-alerts", "input": {} }] },
-    { "text": "<eve-empty-delivery/>" },
+    { "whenUserMessageIncludes": "`check-alerts` tool", "toolCalls": [{ "name": "check-alerts", "input": {} }] },
+    { "whenUserMessageIncludes": "`check-alerts` tool", "text": "<eve-empty-delivery/>" },
     {
+      "whenUserMessageIncludes": "`record-heartbeat` tool",
       "toolCalls": [
         { "name": "record-heartbeat", "input": { "note": "cron-tick" } }
       ]
     },
-    { "text": "Heartbeat recorded." },
+    { "whenUserMessageIncludes": "`record-heartbeat` tool", "text": "Heartbeat recorded." },
     {
+      "whenUserMessageIncludes": "`lookup-step-a` tool",
       "toolCalls": [
         { "name": "lookup-step-a", "input": { "topic": "demo" } }
       ]
     },
     {
+      "whenUserMessageIncludes": "`lookup-step-a` tool",
       "toolCalls": [
         { "name": "lookup-step-b", "input": { "step_key": "K-9F2X" } }
       ]
     },
-    { "text": "phoenix-rising-9F2X" }
+    { "whenUserMessageIncludes": "`lookup-step-a` tool", "text": "phoenix-rising-9F2X" }
   ]
 }
