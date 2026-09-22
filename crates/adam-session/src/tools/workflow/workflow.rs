@@ -174,6 +174,18 @@ async fn run_background_owner(
         update_index: 0,
         view,
     };
+    // The claimed owner reports the task's `work.started` to its activity observer.
+    if let Err(error) = crate::tasks::child::notify::emit_task_activity(
+        &ctx,
+        &owner.view,
+        input.activity_observer.as_ref(),
+    )
+    .await
+    {
+        commands.dispose();
+        owner_channel.dispose();
+        return Err(error);
+    }
     let abort = CancelToken::new();
 
     // Owner traffic must wait until the parent has acknowledged task dispatch.

@@ -14,7 +14,7 @@ use adam_protocol::user_content::UserContent;
 use futures::StreamExt;
 use tokio::sync::watch;
 
-use crate::abort::EvalSignal;
+use crate::abort::{EvalSignal, run_until_aborted};
 use crate::assertions::collector::AssertionCollector;
 use crate::assertions::run::AssertionSubject;
 use crate::assertions::{EvalAssertions, EvalOutputAssertions, ScopedRecorder};
@@ -683,8 +683,15 @@ impl EvalLiveTurn {
         tokio::spawn(async move {
             let mut saw_boundary = false;
             let mut error: Option<String> = None;
+            // The stream request already carries the eval signal, but a transport that ignores
+            // it would keep this follow loop (and its request) alive after the eval timed out;
+            // racing each read against the signal drops the stream at the deadline.
+            let signal = session.inner.signal.clone();
             loop {
-                let next = events.next().await;
+                let Some(next) = run_until_aborted(events.next(), &signal).await else {
+                    error = Some("The eval timed out before the turn boundary.".to_string());
+                    break;
+                };
                 let Some(item) = next else { break };
                 match item {
                     Err(stream_error) => {

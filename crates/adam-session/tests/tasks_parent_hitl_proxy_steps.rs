@@ -1,5 +1,5 @@
-//! Port of eve's `execution/tasks/parent/hitl-proxy-steps.test.ts`, `describe("recordTaskInputRequestStep")`
-//! and the first case of `describe("recordTerminalTaskViewsStep")`.
+//! Port of eve's `execution/tasks/parent/hitl-proxy-steps.test.ts`: `describe("recordTaskInputRequestStep")`
+//! and `describe("recordTerminalTaskViewsStep")`.
 //!
 //! `record_task_input_request` (`crates/adam-session/src/tasks/parent/hitl_proxy_steps.rs`) is a
 //! plain sync function over `DurableSessionState` — it needs no `WorkflowCtx`/engine at all, so
@@ -7,25 +7,20 @@
 //! `create_durable_session_state` rather than eve's `vi.mock(#execution/durable-session-store.js)`
 //! + `createTestSessionState` combination.
 //!
-//! `describe("recordTerminalTaskViewsStep")`'s first case ("records an owned outcome and releases
-//! its agent lease and input routes") is ported below against a real `Engine`-backed
-//! `SessionStateCursor` (the `support::run_ctx` harness), with a minimal fake `ChildSessionRuntime`
-//! that only overrides `release_workflow_agent_owner`, reusing the production
-//! `release_agent_invocation_owner` state transform (`crates/adam-subagents/src/tools/
-//! invoke_step.rs`) rather than eve's mocked `bindSessionInstrumentation` /
-//! `cancel_agent_invocation_owner` machinery, since the fixture task here is never turn-owned and
-//! this crate cannot depend on `adam-subagents` (the dependency runs the other way).
+//! `describe("recordTerminalTaskViewsStep")`'s cases run against a real `Engine`-backed
+//! `SessionStateCursor` (the `support::run_ctx` harness). The first ("records an owned outcome and
+//! releases its agent lease and input routes") uses a minimal fake `ChildSessionRuntime` that only
+//! overrides `release_workflow_agent_owner`, reusing the production `ReleaseOwner` state transform
+//! rather than eve's mocked machinery, since this crate cannot depend on `adam-subagents`.
 //!
-//! eve's second case ("settles instrumentation from an accepted terminal task view") is NOT
-//! ported: it asserts that `recordTerminalTaskViewsStep` calls `bindSessionInstrumentation` /
-//! `publishBackgroundTaskSettlements` / `flush` and returns `{ subagentCompletions,
-//! serializedContext }`. adam's `record_terminal_task_views` has no instrumentation-binding or
-//! `subagentCompletions` machinery at all — it returns a plain `Vec<TaskView>` of accepted views
-//! and never touches `serialized_context`. Grepping the crate for `bind_session_instrumentation`,
-//! `publish_background_task_settlements`, and `subagent_completions` turns up nothing; this is a
-//! real, pre-existing parity gap (not a bug this test file should fix), tracked in the crate's
-//! `HANDOFF.md` gap list (item 2) and left for a follow-up that ports the instrumentation
-//! settlement path itself.
+//! The second ("settles instrumentation from an accepted terminal task view") stands in for eve's
+//! mocked `bindSessionInstrumentation` with a recording `SessionInstrumentationInstaller` — the
+//! host-installed seam `adam-instrumentation-runtime` implements — and for eve's mocked
+//! `getCompiledRuntimeAgentBundle` with a bundled compiled artifact whose turn agent is
+//! `parent-agent`. eve returns `subagentCompletions` (empty for this `tool` task); adam writes
+//! `subagent.completed` straight onto the session stream and only for a `subagent` task, so that
+//! half has no return value to assert. eve's `serializedContext` identity check becomes: the
+//! context the runtime wrote to while binding is re-serialized onto the cursor.
 
 #[path = "support/mod.rs"]
 mod support;
@@ -64,6 +59,14 @@ fn task_metadata() -> adam_protocol::TaskMetadata {
 }
 
 fn session_with_task(outcome: Option<serde_json::Value>) -> HarnessSession {
+    session_with_observed_task(outcome, None)
+}
+
+/// [`session_with_task`] whose task recorded an activity work identity at dispatch.
+fn session_with_observed_task(
+    outcome: Option<serde_json::Value>,
+    activity_work_identity: Option<adam_protocol::activity::ActivityWorkIdentityV1>,
+) -> HarnessSession {
     let session = HarnessSession {
         session_id: "parent-session".to_string(),
         continuation_token: "parent-token".to_string(),
@@ -75,6 +78,7 @@ fn session_with_task(outcome: Option<serde_json::Value>) -> HarnessSession {
         TaskAgentDispatchContext::anonymous(),
     );
     task.outcome = outcome;
+    task.activity_work_identity = activity_work_identity;
     let entry = WorkflowToolRun::Background(BackgroundWorkflowToolRun {
         call_id: "task-1".to_string(),
         tool_name: "export".to_string(),
@@ -377,5 +381,337 @@ mod terminal_task_views {
         .await;
 
         outcome.expect("record_terminal_task_views step completes");
+    }
+
+    /// What the recording installer saw for one settlement.
+    #[derive(Clone, Debug, PartialEq)]
+    struct SettlementCall {
+        agent_name: String,
+        root_session_id: String,
+        session_id: String,
+        accepted_at_ms: Option<f64>,
+        views: Vec<TaskView>,
+    }
+
+    /// eve's mocked `bindSessionInstrumentation` + `publishBackgroundTaskSettlements` + `flush`.
+    #[derive(Default)]
+    struct RecordingInstaller {
+        calls: parking_lot::Mutex<Vec<SettlementCall>>,
+    }
+
+    impl adam_session::session::instrumentation::SessionInstrumentationInstaller
+        for RecordingInstaller
+    {
+        fn bind<'a>(
+            &'a self,
+            _input: adam_session::session::instrumentation::BindSessionInstrumentationInput<'a>,
+        ) -> BoxFuture<'a, adam_session::session::instrumentation::BoundSessionInstrumentation>
+        {
+            Box::pin(async { Default::default() })
+        }
+
+        fn publish_background_task_settlements<'a>(
+            &'a self,
+            input: adam_session::session::instrumentation::PublishBackgroundTaskSettlementsInput<
+                'a,
+            >,
+        ) -> BoxFuture<'a, bool> {
+            Box::pin(async move {
+                self.calls.lock().push(SettlementCall {
+                    agent_name: input.agent_name.to_string(),
+                    root_session_id: input.root_session_id.to_string(),
+                    session_id: input.session_id.to_string(),
+                    accepted_at_ms: input.accepted_at_ms,
+                    views: input.views.to_vec(),
+                });
+                // Binding writes to the context (the real runtime seeds the conversation id).
+                input.ctx.lock().set(
+                    &adam_context::keys::CONVERSATION_ID_KEY,
+                    "parent-session".to_string(),
+                );
+                true
+            })
+        }
+    }
+
+    /// Installs a single-agent compiled bundle whose turn agent is `parent-agent`
+    /// (eve: `vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle)`).
+    async fn parent_agent_bundle() -> adam_runtime::runtime_context_keys::CompiledBundle {
+        use adam_compiler::manifest::{
+            CompiledAgentCompactionDefinition, CompiledAgentDefinition,
+            CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
+        };
+        let config = CompiledAgentDefinition {
+            build: None,
+            compaction: CompiledAgentCompactionDefinition::default(),
+            default_tools: Some(false),
+            description: None,
+            experimental: None,
+            name: "parent-agent".into(),
+            output_schema: None,
+            reasoning: None,
+            limits: None,
+            source: adam_definitions::source_ref::ModuleSourceRef::new("agent", "agent.rs"),
+            tool: None,
+            model: None,
+            dynamic_model: None,
+        };
+        let binding = |logical_path: &str, runtime_entry: bool| {
+            adam_compiler::source_graph::CompiledModuleBinding {
+                backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
+                    dependencies: None,
+                    module_id: logical_path.into(),
+                    parameters: None,
+                    registry_id: "tests".into(),
+                    revision: "1".into(),
+                    semantic_revision: None,
+                },
+                logical_path: logical_path.into(),
+                owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+                usage: adam_compiler::source_graph::CompiledModuleUsage {
+                    compile: true,
+                    runtime_entry,
+                },
+            }
+        };
+        let mut bindings = indexmap::IndexMap::new();
+        bindings.insert("agent".to_string(), binding("agent.rs", false));
+        bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+        let manifest = create_compiled_agent_manifest(
+            CreateCompiledAgentResourcesInput {
+                agent_root: "/app/agent".into(),
+                app_root: "/app".into(),
+                bindings,
+                sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
+                    backend_name: None,
+                    description: None,
+                    inherits_parent: None,
+                    export_name: None,
+                    logical_path: "sandbox.rs".into(),
+                    revalidation_key: None,
+                    source_hash: "test".into(),
+                    source_id: "sandbox".into(),
+                    source_kind: Default::default(),
+                }),
+                ..Default::default()
+            },
+            config,
+            Vec::new(),
+        )
+        .expect("manifest");
+        let mut modules = indexmap::IndexMap::new();
+        modules.insert(
+            "sandbox".to_string(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Sandbox(std::sync::Arc::new(
+                    adam_definitions::sandbox::SandboxDefinition::Own(
+                        adam_definitions::sandbox::OwnSandboxDefinition {
+                            backend: None,
+                            description: None,
+                            on_session: None,
+                            bootstrap: None,
+                            revalidation_key: None,
+                        },
+                    ),
+                )),
+            ),
+        );
+        let mut nodes = indexmap::IndexMap::new();
+        nodes.insert(
+            adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
+            adam_compiler::module_map::CompiledModuleNodeScope { modules },
+        );
+        adam_runtime::runtime_session::install_bundled_compiled_artifacts(
+            adam_runtime::runtime_session::BundledCompiledArtifacts {
+                manifest: std::sync::Arc::new(manifest),
+                metadata: None,
+                module_map: std::sync::Arc::new(adam_compiler::module_map::CompiledModuleMap {
+                    nodes,
+                }),
+            },
+        );
+        adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+            &adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource::Bundled,
+            None,
+        )
+        .await
+        .expect("the bundled agent resolves")
+    }
+
+    fn completed_export_view() -> TaskView {
+        TaskView {
+            task_id: "task-1".to_string(),
+            metadata: task_metadata(),
+            usage: None,
+            state: TaskViewState::Completed {
+                last_output: TaskResultOutput {
+                    output_type: Default::default(),
+                    data: serde_json::json!("done"),
+                },
+            },
+        }
+    }
+
+    /// eve: "settles instrumentation from an accepted terminal task view".
+    #[tokio::test]
+    async fn settles_instrumentation_from_an_accepted_terminal_task_view() {
+        let bundle = parent_agent_bundle().await;
+        let mut context = adam_context::ContextContainer::new();
+        context.set(&adam_runtime::runtime_context_keys::BUNDLE_KEY, bundle);
+        let serialized_context =
+            adam_context::serialize_context(&context).expect("serializes the context");
+        let installer = std::sync::Arc::new(RecordingInstaller::default());
+        adam_session::install_session_instrumentation(installer.clone());
+
+        let session_state = create_durable_session_state(&session_with_task(None));
+        let view = completed_export_view();
+
+        let original_context = serialized_context.clone();
+        let (_engine, outcome) = support::run_ctx("terminal-task-view-settles", move |ctx| {
+            let session_state = session_state.clone();
+            let serialized_context = serialized_context.clone();
+            let view = view.clone();
+            async move {
+                let inbox = SessionInbox::new(ctx.clone(), "parent-session");
+                let writable = ctx.writable(None);
+                let mut cursor =
+                    SessionStateCursor::new(inbox, writable, serialized_context, session_state);
+                let accepted = record_terminal_task_views(
+                    &mut cursor,
+                    &ReleasesAgentOwnerRuntime,
+                    std::slice::from_ref(&view),
+                )
+                .await
+                .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                assert_eq!(accepted, vec![view]);
+                Ok(serde_json::Value::Object(
+                    cursor.serialized_context().clone(),
+                ))
+            }
+        })
+        .await;
+        adam_session::reset_session_instrumentation();
+
+        let next_context = outcome.expect("record_terminal_task_views step completes");
+        let calls = installer.calls.lock().clone();
+        assert_eq!(
+            calls,
+            vec![SettlementCall {
+                agent_name: "parent-agent".to_string(),
+                root_session_id: "parent-session".to_string(),
+                session_id: "parent-session".to_string(),
+                // eve: `acceptedAtMs: expect.any(Number)`; adam lets the runtime read its clock.
+                accepted_at_ms: None,
+                views: vec![completed_export_view()],
+            }]
+        );
+        assert_ne!(
+            next_context,
+            serde_json::Value::Object(original_context),
+            "the context the runtime wrote to is re-serialized onto the cursor"
+        );
+        assert_eq!(
+            next_context.get("eve.conversationId"),
+            Some(&serde_json::json!("parent-session"))
+        );
+    }
+
+    /// Records every submitted batch against a fixed clock.
+    #[derive(Default)]
+    struct RecordingSubmitter {
+        batches: parking_lot::Mutex<Vec<(String, Vec<adam_protocol::activity::ActivityEventV1>)>>,
+    }
+
+    impl adam_session::tasks::child::TaskActivitySubmitter for RecordingSubmitter {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            use chrono::TimeZone;
+            chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+        }
+
+        fn submit<'a>(
+            &'a self,
+            sink: &'a adam_protocol::ActivitySinkV1,
+            events: Vec<adam_protocol::activity::ActivityEventV1>,
+        ) -> BoxFuture<'a, ()> {
+            self.batches.lock().push((sink.url.clone(), events));
+            Box::pin(async {})
+        }
+    }
+
+    /// eve's `settleBackgroundTaskActions`: each accepted terminal view settles its task's
+    /// recorded work on the parent's activity observer.
+    #[tokio::test]
+    async fn submits_the_settled_tasks_activity_to_the_parents_observer() {
+        use adam_protocol::activity::{
+            ActivityEventV1, ActivityVersion1, ActivityWorkIdentityV1, ActivityWorkKind,
+            ActivityWorkPhase,
+        };
+        let sink_url = "https://parent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456";
+        let mut context = adam_context::ContextContainer::new();
+        context.set(
+            &adam_context::keys::ACTIVITY_OBSERVER_KEY,
+            adam_protocol::ActivityObserverConfig {
+                sink: adam_protocol::ActivitySinkV1 {
+                    url: sink_url.into(),
+                    version: ActivityVersion1,
+                },
+                work_identity: None,
+            },
+        );
+        let serialized_context =
+            adam_context::serialize_context(&context).expect("serializes the context");
+        let submitter = std::sync::Arc::new(RecordingSubmitter::default());
+        adam_session::tasks::child::install_task_activity_submitter(submitter.clone());
+
+        let work = ActivityWorkIdentityV1 {
+            call_id: Some("task-1".into()),
+            id: "work:task-1".into(),
+            kind: ActivityWorkKind::Task,
+            label: None,
+            name: Some("export".into()),
+            parent_id: Some("work:root".into()),
+            root_session_id: "parent-session".into(),
+            root_turn_id: "turn-1".into(),
+            session_id: None,
+            turn_id: None,
+        };
+        let session_state =
+            create_durable_session_state(&session_with_observed_task(None, Some(work)));
+        let view = completed_export_view();
+        let (_engine, outcome) = support::run_ctx("terminal-task-view-activity", move |ctx| {
+            let session_state = session_state.clone();
+            let serialized_context = serialized_context.clone();
+            let view = view.clone();
+            async move {
+                let inbox = SessionInbox::new(ctx.clone(), "parent-session");
+                let writable = ctx.writable(None);
+                let mut cursor =
+                    SessionStateCursor::new(inbox, writable, serialized_context, session_state);
+                record_terminal_task_views(
+                    &mut cursor,
+                    &ReleasesAgentOwnerRuntime,
+                    std::slice::from_ref(&view),
+                )
+                .await
+                .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                Ok(serde_json::Value::Null)
+            }
+        })
+        .await;
+        adam_session::tasks::child::reset_task_activity_submitter();
+        outcome.expect("record_terminal_task_views step completes");
+
+        assert_eq!(
+            submitter.batches.lock().clone(),
+            vec![(
+                sink_url.to_string(),
+                vec![ActivityEventV1::WorkSettled {
+                    event_id: "work:task-1:settled:completed".into(),
+                    outcome: ActivityWorkPhase::Completed,
+                    settled_at: "2026-01-01T00:00:00.000Z".into(),
+                    work_id: "work:task-1".into(),
+                }],
+            )]
+        );
     }
 }

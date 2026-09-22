@@ -2,3 +2,5 @@
 //! that reference these items.
 
 pub mod overview;
+
+pub mod workflows;

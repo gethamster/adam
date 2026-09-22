@@ -626,6 +626,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "crossterm",
  "futures",
  "http-body-util",
  "hyper",
@@ -640,6 +641,7 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+ "url",
 ]
 
 [[package]]
@@ -1400,6 +1402,7 @@ dependencies = [
  "adam-tools",
  "adam-workflow",
  "async-trait",
+ "chrono",
  "futures",
  "hex",
  "http",
@@ -1502,6 +1505,7 @@ dependencies = [
  "adam-protocol",
  "adam-source-change",
  "anyhow",
+ "async-stream",
  "async-trait",
  "chrono",
  "crossterm",

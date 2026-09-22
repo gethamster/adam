@@ -1,0 +1,20 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== dismissed ===
+
+│ ship it
+
+? Which environment should I deploy to?
+   ⎿  Dismissed.
+
+❯
+
+
+=== final ===
+
+│ ship it
+
+? Which environment should I deploy to?
+   ⎿  Dismissed.

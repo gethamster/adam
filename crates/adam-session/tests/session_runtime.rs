@@ -118,11 +118,30 @@ fn approvals_channel() -> adam_channel::compiled_channel::Channel {
     )
 }
 
-/// Installs a single-agent compiled bundle on the process-default runtime session.
+/// Installs a single-agent compiled bundle on the process-default runtime session, once per
+/// process, and resolves it before any session starts.
 ///
 /// Durable steps run on engine-owned tasks, so a task-scoped runtime session would not reach
 /// them: the bundle is installed process-wide exactly the way a host installs it at boot.
-fn install_bundle() {
+///
+/// Both halves matter under parallel tests. Every install of a fresh snapshot clears the
+/// process bundle cache, and a session workflow body resolves the bundle while deserializing its
+/// context: a body that finds another test's resolution in flight awaits it, and a body that
+/// suspends on anything but a durable operation fails its run with `REPLAY_DIVERGENCE` ("Workflow
+/// body suspended without a pending durable operation"). Installing one snapshot and warming the
+/// cache from the test itself (outside any workflow body) means every body finds it resolved.
+async fn install_bundle() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(install_bundle_snapshot);
+    adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+        &RuntimeCompiledArtifactsSource::bundled(),
+        None,
+    )
+    .await
+    .expect("the bundled agent resolves");
+}
+
+fn install_bundle_snapshot() {
     let config = CompiledAgentDefinition {
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
@@ -317,7 +336,7 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn a_session_runs_one_turn_and_parks_waiting() {
-    install_bundle();
+    install_bundle().await;
     {
         let harness = harness(MockModel::respond(|_| "Hello from the mock".to_string()));
         let handle = harness
@@ -356,7 +375,7 @@ async fn a_session_runs_one_turn_and_parks_waiting() {
 
 #[tokio::test]
 async fn a_second_send_runs_another_turn_on_the_same_session() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|request| {
         format!("reply {}", request.user_message_count)
     }));
@@ -401,7 +420,7 @@ async fn a_second_send_runs_another_turn_on_the_same_session() {
 
 #[tokio::test]
 async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -431,7 +450,7 @@ async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
 
 #[tokio::test]
 async fn cancel_reports_no_active_turn_for_a_parked_session() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -457,7 +476,7 @@ async fn cancel_reports_no_active_turn_for_a_parked_session() {
 #[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn reset_retires_the_session_and_its_address() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -510,7 +529,7 @@ async fn reset_retires_the_session_and_its_address() {
 
 #[tokio::test]
 async fn a_session_timeout_completes_the_session() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(1));
     let handle = harness
         .runtime
@@ -540,7 +559,7 @@ async fn a_session_timeout_completes_the_session() {
 
 #[tokio::test]
 async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
-    install_bundle();
+    install_bundle().await;
     let model = MockModel::respond(|_| "recovered".to_string());
     install_default_model_resolver(Arc::new(MockResolver(model.clone())));
     let registry = WorkflowRegistry::new();
@@ -585,7 +604,7 @@ async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
 
 #[tokio::test]
 async fn a_session_answers_on_its_channel_address() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -631,7 +650,7 @@ async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
     // `SessionRuntime` (dispatch, inbox admission, turn selection) without being rejected or
     // dropped before it ever reaches the channel adapter. The next test proves the channel's own
     // `deliver` hook is the only consumer of that patch.
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -683,7 +702,7 @@ async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch(
     // merges `pendingApprovalCards` with the existing entries winning, so a tool-approval
     // response that re-anchors a card must not overwrite the recorded activity id. A generic
     // runtime-side merge before the hook would have replaced the whole value already.
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let live_card = json!({ "activityId": "live-activity", "prompt": "live prompt" });
     let adapter = ChannelAdapter::bare(APPROVALS_ADAPTER_KIND).with_state(
@@ -776,7 +795,7 @@ async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch(
 
 #[tokio::test]
 async fn commands_to_an_unknown_session_report_it_inactive() {
-    install_bundle();
+    install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     assert_eq!(
         harness

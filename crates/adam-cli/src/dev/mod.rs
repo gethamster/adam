@@ -50,6 +50,10 @@ pub struct DevOptions {
     pub assistant_response_stats: Option<adam_tui::AssistantResponseStatsMode>,
     pub context_size: Option<u64>,
     pub logs: Option<adam_tui::LogDisplayMode>,
+    /// Extra environment for every worker generation, on top of the inherited environment (a
+    /// test seam: e.g. `ADAM_MOCK_SCRIPT`/`ADAM_DB` for a fixture run without mutating this
+    /// process's own environment).
+    pub worker_env: Vec<(String, String)>,
 }
 
 /// `resolveTuiDisplayOptions` (`cli/dev/ui-options.ts`): `adam dev`'s own defaults —
@@ -117,6 +121,7 @@ pub async fn run(
             headers: options.headers.clone(),
             display: display.clone(),
             onboard: options.onboard,
+            remote: !crate::bridge::is_loopback_url(url),
         })
         .await?;
         return Ok(0);
@@ -132,14 +137,14 @@ pub async fn run(
     let builder: Box<dyn CandidateBuilder> =
         Box::new(move || cargo_build_package(&builder_root, &builder_name, "adam-dev", true));
 
-    let mut supervisor = DevSupervisor::start(
-        app_root.clone(),
-        name.clone(),
-        public_bind,
-        builder,
-        WorkerLaunch::serve_dev(),
-    )
-    .await?;
+    let mut supervisor =
+        DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
+            let mut launch = WorkerLaunch::serve_dev();
+            let worker_env = options.worker_env.clone();
+            launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
+            launch
+        })
+        .await?;
 
     let (mut batches, _watch_handle) = watcher::watch(&app_root)?;
     let server_url = format!("http://{}", supervisor.public_addr());
@@ -175,6 +180,7 @@ pub async fn run(
         headers: options.headers.clone(),
         display,
         onboard: options.onboard,
+        remote: false,
     };
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);

@@ -92,7 +92,7 @@ adam::agent! {
 
 `model` accepts a bare string (resolved through the model catalog/gateway), or an expression —
 `adam::models::anthropic(..)`, `adam::models::openai(..)`, `adam::models::chatgpt(..)`,
-`adam::models::gateway(..)`, `adam::models::ollama(..)`, `adam::models::mock(..)`, or
+`adam::models::gateway(..)`, `adam::models::ollama(..)`, `adam::models::mock(..)`, `adam::models::mock_fn(..)`, or
 `adam::dynamic!(model { .. })`. `reasoning` is `"provider-default" | "none" | "minimal" | "low" |
 "medium" | "high" | "xhigh"`.
 
@@ -102,7 +102,7 @@ adam::agent! {
 `label = "Verb {field}" | <path>`, `available_in_subagents = false`, `output_schema = false`,
 `to_model_output = <path>`, `streaming` (bare flag). `#[adam::workflow_tool]` additionally accepts
 a bare `background` flag for durable background tools (its signature is
-`async fn(input: Input, ctx: Arc<dyn WorkflowToolContext>)`, vs. `#[adam::tool]`'s
+`async fn(input: Input, ctx: &dyn WorkflowToolContext)`, or with `Arc<dyn WorkflowToolContext>`, vs. `#[adam::tool]`'s
 `async fn(input: Input, ctx: &dyn ToolContext) -> Result<Output, E>`).
 
 Tool-wide types (`ToolContext`, `WorkflowToolContext`, `ToolError`, approval types) come from the
@@ -113,7 +113,7 @@ Tool-wide types (`ToolContext`, `WorkflowToolContext`, `ToolError`, approval typ
 
 ## Runtime context (`ctx`)
 
-`ctx: &dyn ToolContext` (or `Arc<dyn WorkflowToolContext>` for workflow tools) is passed to your
+`ctx: &dyn ToolContext` (or `&dyn WorkflowToolContext` for workflow tools) is passed to your
 tool's `execute` function, hook handlers, and connection auth/header resolvers. It is live only
 while authored code is running. See [Session context](../guides/session-context) for the full
 model; `adam-context` (`crates/adam-context/src/lib.rs`) implements the underlying `Ctx`/
@@ -125,6 +125,17 @@ model; `adam-context` (`crates/adam-context/src/lib.rs`) implements the underlyi
 | sandbox accessor | Live sandbox handle |
 | skill accessor | Handle for a named skill visible to the current agent |
 | `get_token`/`require_auth` | Resolve or re-authorize a bearer token for an inline connection auth provider |
+| `abort()` | The call's `CancelToken` (eve's `abortSignal`) |
+
+Inside an extension crate, `crate::PACKAGE.config::<C>()` returns the consumer's validated mount
+config (eve's `extension.config`); see [Extensions](../extensions#add-configuration-and-contributions).
+
+Workflow tools additionally get `ask`, `agents`, `agent`, `sleep`, `step` (eve's `"use step"`), and
+`create_webhook` (eve's `createWebhook`); see [Workflows as tools](../tools/workflows).
+
+Eval fixtures use `adam::models::mock_fn` for a deterministic agent model and
+`adam_evals::mock_evaluation_model` for a deterministic judge; see
+[Deterministic fixture models](../evals/overview#deterministic-fixture-models).
 
 Tools accept `available_in_subagents = false` to restrict a tool to top-level root sessions.
 

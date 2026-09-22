@@ -265,6 +265,18 @@ fn format_value(value: &JsonValue) -> String {
     }
 }
 
+/// True for a tool message carrying only approval responses. eve's mock sees the provider
+/// prompt, where the AI SDK strips (non-provider-executed) approval responses and drops the
+/// tool messages left empty, so a resumed approval does not read as an extra tool result.
+fn is_approval_response_only(message: &ModelMessage) -> bool {
+    match message {
+        ModelMessage::Tool { content, .. } => content
+            .iter()
+            .all(|part| matches!(part, ToolContentPart::ToolApprovalResponse { .. })),
+        _ => false,
+    }
+}
+
 /// Builds the responder-facing request from a model request.
 pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
     let mut messages: Vec<MockModelMessage> = request
@@ -275,9 +287,15 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
-    // `messages` is the whole prompt, exactly as eve's `createRequest` builds it: responders
-    // inspect framework messages too (the compaction checkpoint marker, the `[Agents]` notice).
-    messages.extend(request.messages.iter().map(|message| MockModelMessage {
+    // `messages` is the whole prompt the provider would see, exactly as eve's `createRequest`
+    // builds it: responders inspect framework messages too (the compaction checkpoint marker, the
+    // `[Agents]` notice). Approval-response-only tool messages never reach a provider prompt.
+    let prompt: Vec<&ModelMessage> = request
+        .messages
+        .iter()
+        .filter(|message| !is_approval_response_only(message))
+        .collect();
+    messages.extend(prompt.iter().map(|message| MockModelMessage {
         role: message.role().to_string(),
         text: extract_message_text(message),
     }));
@@ -296,25 +314,24 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             )
             && !is_framework_scaffolding(&extract_message_text(message))
     };
-    let user_messages: Vec<String> = request
-        .messages
+    let user_messages: Vec<String> = prompt
         .iter()
         .filter(|message| is_authored_user(message))
-        .map(extract_message_text)
+        .map(|message| extract_message_text(message))
         .collect();
     let mut prior_model_calls = user_messages.len().saturating_sub(1);
     let mut index = 0;
-    while index < request.messages.len() {
-        if request.messages[index].role() != "tool" {
+    while index < prompt.len() {
+        if prompt[index].role() != "tool" {
             index += 1;
             continue;
         }
-        let batch_end = request.messages[index..]
+        let batch_end = prompt[index..]
             .iter()
             .position(|message| message.role() != "tool")
-            .map_or(request.messages.len(), |offset| index + offset);
+            .map_or(prompt.len(), |offset| index + offset);
         // Reminders between the batch and what follows it are not turns of their own.
-        let next = request.messages[batch_end..]
+        let next = prompt[batch_end..]
             .iter()
             .find(|message| message.role() != "user" || is_authored_user(message));
         if !next.is_some_and(|message| message.role() == "user") {
@@ -565,6 +582,36 @@ mod tests {
             vec!["seed", "Summary of our conversation so far:", "follow-up"]
         );
         assert_eq!(mock.last_user_message.as_deref(), Some("follow-up"));
+    }
+
+    #[test]
+    fn omits_approval_response_only_tool_messages_like_the_provider_prompt() {
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("go"),
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolApprovalResponse {
+                    approval_id: "approval_call-1".into(),
+                    approved: true,
+                    reason: None,
+                }],
+                provider_options: None,
+            },
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call-1".into(),
+                    tool_name: "echo".into(),
+                    output: ToolResultOutput::Json {
+                        value: serde_json::json!({"ok": true}),
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            },
+        ]);
+        let mock = create_mock_request(&request);
+        let roles: Vec<&str> = mock.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "tool"]);
+        assert_eq!(mock.tool_results.len(), 1);
     }
 
     #[tokio::test]

@@ -417,3 +417,121 @@ mod deliver_task_input_responses_step_tests {
         assert_eq!(received, json!({ "optionId": "approve", "text": null }));
     }
 }
+
+mod emit_task_activity_step_tests {
+    //! eve: `describe("emitTaskActivityStep")`.
+
+    use super::*;
+    use adam_definitions::BoxFuture;
+    use adam_protocol::activity::{
+        ActivityEventV1, ActivityVersion1, ActivityWorkIdentityV1, ActivityWorkKind,
+    };
+    use adam_protocol::{ActivityObserverConfig, ActivitySinkV1};
+    use adam_session::tasks::child::{TaskActivitySubmitter, emit_task_activity_step};
+    use chrono::{DateTime, TimeZone, Utc};
+    use parking_lot::Mutex;
+    use tokio::sync::oneshot;
+
+    /// Records each submission, then parks until the test releases it.
+    struct GatedSubmitter {
+        submitted: Mutex<Option<oneshot::Sender<Vec<ActivityEventV1>>>>,
+        release: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl TaskActivitySubmitter for GatedSubmitter {
+        fn now(&self) -> DateTime<Utc> {
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+        }
+
+        fn submit<'a>(
+            &'a self,
+            _sink: &'a ActivitySinkV1,
+            events: Vec<ActivityEventV1>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if let Some(submitted) = self.submitted.lock().take() {
+                    let _ = submitted.send(events);
+                }
+                let release = self.release.lock().take();
+                if let Some(release) = release {
+                    let _ = release.await;
+                }
+            })
+        }
+    }
+
+    fn observer() -> ActivityObserverConfig {
+        ActivityObserverConfig {
+            sink: ActivitySinkV1 {
+                url: "https://parent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456"
+                    .into(),
+                version: ActivityVersion1,
+            },
+            work_identity: Some(ActivityWorkIdentityV1 {
+                call_id: Some("task-1".into()),
+                id: "work:task".into(),
+                kind: ActivityWorkKind::Task,
+                label: None,
+                name: Some("reviewer".into()),
+                parent_id: Some("work:root".into()),
+                root_session_id: "root".into(),
+                root_turn_id: "turn".into(),
+                session_id: None,
+                turn_id: None,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_for_best_effort_activity_submission_before_the_step_finishes() {
+        let (submitted_tx, submitted_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let submitter = Arc::new(GatedSubmitter {
+            submitted: Mutex::new(Some(submitted_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let step = tokio::spawn({
+            let submitter = submitter.clone();
+            let finished = finished.clone();
+            async move {
+                let observer = observer();
+                emit_task_activity_step(&completed_view(), Some(&observer), Some(&*submitter))
+                    .await;
+                finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let events = submitted_rx.await.expect("the step submitted");
+        assert_eq!(
+            events,
+            vec![ActivityEventV1::WorkSettled {
+                event_id: "work:task:settled:completed".into(),
+                outcome: adam_protocol::activity::ActivityWorkPhase::Completed,
+                settled_at: "2026-01-01T00:00:00.000Z".into(),
+                work_id: "work:task".into(),
+            }]
+        );
+        tokio::task::yield_now().await;
+        assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
+        release_tx.send(()).expect("the submission is parked");
+        step.await.expect("the step finishes");
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn submits_nothing_without_a_submitter_or_a_work_identity() {
+        let unidentified = ActivityObserverConfig {
+            work_identity: None,
+            ..observer()
+        };
+        let (submitted_tx, mut submitted_rx) = oneshot::channel();
+        let submitter = GatedSubmitter {
+            submitted: Mutex::new(Some(submitted_tx)),
+            release: Mutex::new(None),
+        };
+        emit_task_activity_step(&completed_view(), Some(&unidentified), Some(&submitter)).await;
+        emit_task_activity_step(&completed_view(), None, Some(&submitter)).await;
+        emit_task_activity_step(&completed_view(), Some(&observer()), None).await;
+        assert!(submitted_rx.try_recv().is_err());
+    }
+}

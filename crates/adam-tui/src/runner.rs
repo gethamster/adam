@@ -244,6 +244,101 @@ pub struct AgentTUIToolApprovalRequest {
     pub input: JsonValue,
 }
 
+/// A boxed stream of turn events.
+pub type AgentTUIEventStream =
+    Pin<Box<dyn futures::Stream<Item = AgentTUIStreamEvent> + Send + 'static>>;
+
+/// A turn control the renderer may fire from a key (eve's `cancel` / `abort` members).
+pub type TurnControlFn = Arc<dyn Fn() + Send + Sync>;
+
+/// Submits one steering message to the active session (eve's `steer`); resolves once the
+/// session admitted it, or with the failure text.
+pub type TurnSteerFn =
+    Arc<dyn Fn(String) -> RendererFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// One streaming turn as the renderer consumes it (eve's `AgentTUIStreamResult`): the events,
+/// plus the controls mid-turn keys reach for.
+pub struct AgentTUIStreamResult {
+    /// The turn's events, in order; the stream ending is the turn's boundary.
+    pub events: AgentTUIEventStream,
+    /// Requests cooperative server-side cancellation (Esc / Ctrl+C on an empty queue,
+    /// `/cancel` mid-turn). The stream still reaches its boundary normally.
+    pub cancel: Option<TurnControlFn>,
+    /// Abandons the stream (a hard Ctrl+C while a cancel is already pending).
+    pub abort: Option<TurnControlFn>,
+    /// Sends a mid-turn message to the running turn instead of queueing it.
+    pub steer: Option<TurnSteerFn>,
+}
+
+impl std::fmt::Debug for AgentTUIStreamResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentTUIStreamResult")
+            .field("cancel", &self.cancel.is_some())
+            .field("abort", &self.abort.is_some())
+            .field("steer", &self.steer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentTUIStreamResult {
+    /// A result over already-collected events, with no controls.
+    #[must_use]
+    pub fn from_events(events: Vec<AgentTUIStreamEvent>) -> Self {
+        Self::from_stream(Box::pin(futures::stream::iter(events)))
+    }
+
+    /// A result over a live event stream, with no controls.
+    #[must_use]
+    pub fn from_stream(events: AgentTUIEventStream) -> Self {
+        Self {
+            events,
+            cancel: None,
+            abort: None,
+            steer: None,
+        }
+    }
+}
+
+/// How a rendered turn ended, as far as the runner needs to know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentTUIStreamOutcome {
+    /// The stream reached its boundary (including a cooperative cancel).
+    #[default]
+    Completed,
+    /// The user interrupted the stream (eve's `#interrupted`): the turn was abandoned, so queued
+    /// mid-turn input is not submitted; the next prompt restores it as a draft instead.
+    Interrupted,
+}
+
+/// Human input the server parked a turn on (eve's `turnState.pendingApprovals` /
+/// `pendingQuestions`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingTurnInput {
+    /// Tool calls awaiting approval.
+    pub approvals: Vec<AgentTUIToolApprovalRequest>,
+    /// Agent-asked questions awaiting an answer.
+    pub questions: Vec<AgentTUIInputQuestion>,
+}
+
+impl PendingTurnInput {
+    /// Whether nothing is parked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.approvals.is_empty() && self.questions.is_empty()
+    }
+}
+
+/// One answer to a parked request, posted back to resume the turn (eve's `InputResponse`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTUIInputResponse {
+    /// The approval or question request id.
+    pub request_id: String,
+    /// The chosen option (`approve` / `cancel` for an approval).
+    pub option_id: Option<String>,
+    /// The typed answer, for a text or freeform question.
+    pub text: Option<String>,
+}
+
 /// What the user decided about a tool call (eve's `AgentTUIToolApprovalResponse`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentTUIToolApprovalResponse {
@@ -458,6 +553,25 @@ pub trait AgentTUIRenderer: Send + Sync {
         options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, ()>;
 
+    /// Renders one live turn to completion while owning the keys (eve's `renderStream`): typed
+    /// text becomes a draft that Enter steers or queues, and Esc / Ctrl+C cancel or interrupt
+    /// through the result's controls.
+    ///
+    /// The default collects the events and hands them to
+    /// [`AgentTUIRenderer::render_stream`], for renderers with no key reader.
+    fn render_stream_result<'a>(
+        &'a self,
+        result: AgentTUIStreamResult,
+        options: AgentTUISessionOptions,
+    ) -> RendererFuture<'a, AgentTUIStreamOutcome> {
+        Box::pin(async move {
+            use futures::StreamExt;
+            let events: Vec<AgentTUIStreamEvent> = result.events.collect().await;
+            self.render_stream(events, options).await;
+            AgentTUIStreamOutcome::Completed
+        })
+    }
+
     /// Renders a server-initiated turn while `read_prompt` still owns input.
     ///
     /// Unlike [`AgentTUIRenderer::render_stream`], this must not replace the active key consumer
@@ -569,8 +683,12 @@ pub struct RunnerOptions {
     /// The renderer to paint through. `None` builds a
     /// [`crate::terminal_renderer::TerminalRenderer`] over `screen`.
     pub renderer: Option<Arc<dyn AgentTUIRenderer>>,
-    /// Where turns come from. `None` opens a session against `target` through `adam-client`.
+    /// Where turns come from. `None` answers every prompt with an empty turn; `run_tui` (the
+    /// `adam dev` entry) supplies a [`crate::client_turns::ClientTurnSource`] against `target`.
     pub turns: Option<Arc<dyn TurnSource>>,
+    /// Where bare `/model` reads its model listing from. `None` fetches the live AI Gateway
+    /// listing (eve's `fetchGatewayCatalog`).
+    pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
 }
 
 impl std::fmt::Debug for RunnerOptions {
@@ -610,6 +728,7 @@ impl RunnerOptions {
             events: None,
             renderer: None,
             turns: None,
+            model_catalog: None,
         }
     }
 }
@@ -632,6 +751,40 @@ pub trait TurnSource: Send + Sync {
     /// `turn.cancelled` → `session.waiting`, so the stream reaches its boundary normally and the
     /// session keeps its context. Best-effort and idempotent.
     fn cancel(&self) {}
+
+    /// Dispatches `prompt` as a live stream (eve's `#streamTurn`), when this source can stream.
+    ///
+    /// `None` (the default) makes the runner fall back to [`TurnSource::send`], wrapped so the
+    /// renderer still owns the keys while the send is in flight, with [`TurnSource::cancel`] as
+    /// the cancel control.
+    fn stream_turn(&self, _prompt: &str) -> Option<AgentTUIStreamResult> {
+        None
+    }
+
+    /// Posts answers to parked requests as a live stream (eve's `#streamTurn({ inputResponses
+    /// })`), when this source can stream. `None` (the default) falls back to
+    /// [`TurnSource::respond`].
+    fn stream_respond(
+        &self,
+        _responses: Vec<AgentTUIInputResponse>,
+    ) -> Option<AgentTUIStreamResult> {
+        None
+    }
+
+    /// Human input the last streamed turn parked on (eve's `result.turnState.pendingApprovals`
+    /// and `pendingQuestions`), read once the turn's stream has ended.
+    fn pending_input(&self) -> PendingTurnInput {
+        PendingTurnInput::default()
+    }
+
+    /// Posts answers to parked requests and yields the resumed turn's events (eve's
+    /// `#streamTurn({ inputResponses })`, with no prompt).
+    fn respond<'a>(
+        &'a self,
+        _responses: Vec<AgentTUIInputResponse>,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
 
     /// Clears the session's context (`/clear`).
     fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
@@ -659,6 +812,11 @@ pub struct ScriptedTurnSource {
     turns: parking_lot::Mutex<std::collections::VecDeque<Vec<AgentTUIStreamEvent>>>,
     prompts: parking_lot::Mutex<Vec<String>>,
     cancelled: std::sync::atomic::AtomicBool,
+    /// What each dispatched turn parks on, in dispatch order (sends and responses alike).
+    parked: parking_lot::Mutex<std::collections::VecDeque<PendingTurnInput>>,
+    /// What the most recently dispatched turn parked on.
+    pending: parking_lot::Mutex<PendingTurnInput>,
+    responses: parking_lot::Mutex<Vec<Vec<AgentTUIInputResponse>>>,
 }
 
 impl std::fmt::Debug for ScriptedTurnSource {
@@ -677,7 +835,29 @@ impl ScriptedTurnSource {
             turns: parking_lot::Mutex::new(turns.into()),
             prompts: parking_lot::Mutex::new(Vec::new()),
             cancelled: std::sync::atomic::AtomicBool::new(false),
+            parked: parking_lot::Mutex::new(std::collections::VecDeque::new()),
+            pending: parking_lot::Mutex::new(PendingTurnInput::default()),
+            responses: parking_lot::Mutex::new(Vec::new()),
         }
+    }
+
+    /// Scripts what each dispatched turn parks on: the `n`th entry is what the `n`th dispatch (a
+    /// prompt or a set of responses) leaves pending; dispatches past the list park on nothing.
+    #[must_use]
+    pub fn with_pending_input(self, parked: Vec<PendingTurnInput>) -> Self {
+        *self.parked.lock() = parked.into();
+        self
+    }
+
+    /// Every set of responses the runner posted, in order.
+    #[must_use]
+    pub fn responses(&self) -> Vec<Vec<AgentTUIInputResponse>> {
+        self.responses.lock().clone()
+    }
+
+    fn dispatch_next(&self) -> Vec<AgentTUIStreamEvent> {
+        *self.pending.lock() = self.parked.lock().pop_front().unwrap_or_default();
+        self.turns.lock().pop_front().unwrap_or_default()
     }
 
     /// Every prompt the runner dispatched, in order.
@@ -699,13 +879,26 @@ impl TurnSource for ScriptedTurnSource {
         prompt: &'a str,
     ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
         self.prompts.lock().push(prompt.to_string());
-        let turn = self.turns.lock().pop_front().unwrap_or_default();
+        let turn = self.dispatch_next();
         Box::pin(std::future::ready(Ok(turn)))
     }
 
     fn cancel(&self) {
         self.cancelled
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn pending_input(&self) -> PendingTurnInput {
+        self.pending.lock().clone()
+    }
+
+    fn respond<'a>(
+        &'a self,
+        responses: Vec<AgentTUIInputResponse>,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
+        self.responses.lock().push(responses);
+        let turn = self.dispatch_next();
+        Box::pin(std::future::ready(Ok(turn)))
     }
 }
 

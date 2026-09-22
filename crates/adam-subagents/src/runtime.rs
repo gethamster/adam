@@ -1315,6 +1315,12 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
     crate::execute_workflow::register_subagent_tool_execute_workflow();
     crate::workflow_delegate::install_workflow_agent_delegate();
     crate::workflow_delegate::install_background_agent_steerer();
+    adam_session::tasks::child::install_task_activity_submitter(Arc::new(
+        crate::submit_activity::HttpTaskActivitySubmitter::new(
+            runtime.config().engine.clone(),
+            runtime.config().http.clone(),
+        ),
+    ));
     set_installed_subagent_tier_config(runtime.config().clone());
     runtime
 }

@@ -1,0 +1,307 @@
+//! A [`WorldStore`] wrapper that records every `create_event` call and can fail chosen ones
+//! before they commit — a predicate-driven counterpart to
+//! [`adam_workflow::testing::ChaosStore`], which only fails the N-th call overall (a count too
+//! fragile to aim at one specific resume in a multi-run test).
+//!
+//! eve's parent-task tests assert on mocked calls (`resumeSessionInbox`, `cancelRun`) and on their
+//! `invocationCallOrder`; here the equivalent evidence is the store's own ordered append log: a
+//! `hook_received` on a session inbox token is a `resumeSessionInbox` delivery, and a
+//! `run_cancelled` is a `cancelRun`. Tests push their own markers into the same log with
+//! [`ObservedStore::mark`], so an injected double's calls interleave with the store appends.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use adam_workflow::error::WorldError;
+use adam_workflow::model::*;
+use adam_workflow::store::*;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use serde_json::Value as JsonValue;
+use tokio::sync::broadcast;
+
+/// One entry in the observed, ordered log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Observed {
+    /// `hook_received`, `run_cancelled`, …, or a test marker's own name.
+    pub kind: String,
+    pub run_id: Option<String>,
+    /// The resumed hook token (`hook_received` only).
+    pub token: Option<String>,
+    /// The delivered payload (`hook_received`) or cancel reason (`run_cancelled`).
+    pub payload: Option<JsonValue>,
+    /// Whether this append was failed by the injected fault (and so never committed).
+    pub faulted: bool,
+}
+
+type FaultPredicate = Box<dyn Fn(&Observed) -> bool + Send + Sync>;
+
+/// See the [module docs](self).
+pub struct ObservedStore {
+    inner: Arc<dyn WorldStore>,
+    log: parking_lot::Mutex<Vec<Observed>>,
+    fault: parking_lot::Mutex<Option<(FaultPredicate, String)>>,
+}
+
+impl ObservedStore {
+    pub fn new(inner: Arc<dyn WorldStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            log: parking_lot::Mutex::new(Vec::new()),
+            fault: parking_lot::Mutex::new(None),
+        })
+    }
+
+    /// Fails (before commit, with a storage error carrying `message`) every append matching
+    /// `predicate`, until [`ObservedStore::disarm`].
+    pub fn fail_when(
+        &self,
+        message: impl Into<String>,
+        predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
+    ) {
+        *self.fault.lock() = Some((Box::new(predicate), message.into()));
+    }
+
+    pub fn disarm(&self) {
+        *self.fault.lock() = None;
+    }
+
+    /// Appends a test-owned marker (e.g. an injected double's call) to the ordered log.
+    pub fn mark(&self, kind: &str) {
+        self.log.lock().push(Observed {
+            kind: kind.to_string(),
+            run_id: None,
+            token: None,
+            payload: None,
+            faulted: false,
+        });
+    }
+
+    pub fn log(&self) -> Vec<Observed> {
+        self.log.lock().clone()
+    }
+
+    /// Every `hook_received` append addressed to `token`, faulted or not, in order.
+    pub fn resumes_of(&self, token: &str) -> Vec<Observed> {
+        self.log()
+            .into_iter()
+            .filter(|entry| entry.kind == "hook_received" && entry.token.as_deref() == Some(token))
+            .collect()
+    }
+
+    /// Every committed `run_cancelled` append for `run_id`.
+    pub fn cancellations_of(&self, run_id: &str) -> Vec<Observed> {
+        self.log()
+            .into_iter()
+            .filter(|entry| {
+                entry.kind == "run_cancelled"
+                    && entry.run_id.as_deref() == Some(run_id)
+                    && !entry.faulted
+            })
+            .collect()
+    }
+
+    /// Position of the first log entry satisfying `predicate`.
+    pub fn position(&self, predicate: impl Fn(&Observed) -> bool) -> Option<usize> {
+        self.log().iter().position(predicate)
+    }
+}
+
+fn observe(run_id: Option<&str>, request: &CreateEvent) -> Observed {
+    let (token, payload) = match &request.data {
+        EventData::HookReceived { token, payload } => (token.clone(), Some(payload.clone())),
+        EventData::RunCancelled { cancel_reason } => {
+            (None, cancel_reason.clone().map(JsonValue::String))
+        }
+        _ => (None, None),
+    };
+    Observed {
+        kind: request.data.event_type().as_str().to_string(),
+        run_id: run_id.map(str::to_string),
+        token,
+        payload,
+        faulted: false,
+    }
+}
+
+impl WorldStore for ObservedStore {
+    fn create_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let mut observed = observe(run_id.or(params.run_id.as_deref()), &request);
+            let failure = self
+                .fault
+                .lock()
+                .as_ref()
+                .filter(|(predicate, _)| predicate(&observed))
+                .map(|(_, message)| message.clone());
+            if let Some(message) = failure {
+                observed.faulted = true;
+                self.log.lock().push(observed);
+                return Err(WorldError::Storage(message));
+            }
+            let result = self.inner.create_event(run_id, request, params).await;
+            if result.is_ok() {
+                self.log.lock().push(observed);
+            }
+            result
+        })
+    }
+    fn list_events<'a>(
+        &'a self,
+        run_id: &'a str,
+        after_slot: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
+        self.inner.list_events(run_id, after_slot, limit)
+    }
+    fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        self.inner.get_run(run_id)
+    }
+    fn list_runs<'a>(
+        &'a self,
+        params: ListRunsParams,
+    ) -> BoxFuture<'a, StoreResult<Page<WorkflowRun>>> {
+        self.inner.list_runs(params)
+    }
+    fn wait_for_terminal_status<'a>(
+        &'a self,
+        run_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        self.inner.wait_for_terminal_status(run_id, timeout)
+    }
+    fn set_attributes<'a>(
+        &'a self,
+        run_id: &'a str,
+        changes: Vec<AttributeChange>,
+        allow_reserved: bool,
+    ) -> BoxFuture<'a, StoreResult<BTreeMap<String, String>>> {
+        self.inner.set_attributes(run_id, changes, allow_reserved)
+    }
+    fn get_step<'a>(
+        &'a self,
+        run_id: &'a str,
+        step_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<Step>> {
+        self.inner.get_step(run_id, step_id)
+    }
+    fn list_steps<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Step>>> {
+        self.inner.list_steps(run_id)
+    }
+    fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.inner.get_hook(hook_id)
+    }
+    fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.inner.get_hook_by_token(token)
+    }
+    fn list_hooks<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Hook>>> {
+        self.inner.list_hooks(run_id)
+    }
+    fn list_waits<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Wait>>> {
+        self.inner.list_waits(run_id)
+    }
+    fn stream_write<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        self.inner.stream_write(run_id, name, chunks)
+    }
+    fn stream_close<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.stream_close(run_id, name)
+    }
+    fn stream_info<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, StoreResult<StreamInfo>> {
+        self.inner.stream_info(run_id, name)
+    }
+    fn stream_chunks<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        start_index: u64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
+        self.inner.stream_chunks(run_id, name, start_index, limit)
+    }
+    fn list_streams<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner.list_streams(run_id)
+    }
+    fn claim_due_runs<'a>(
+        &'a self,
+        worker_id: &'a str,
+        deployment_id: Option<&'a str>,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<RunLease>>> {
+        self.inner
+            .claim_due_runs(worker_id, deployment_id, now, lease_ms, limit)
+    }
+    fn claim_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<Option<RunLease>>> {
+        self.inner.claim_run(run_id, worker_id, now, lease_ms)
+    }
+    fn renew_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        now: DateTime<Utc>,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
+        self.inner.renew_lease(run_id, worker_id, now, lease_ms)
+    }
+    fn release_lease<'a>(
+        &'a self,
+        run_id: &'a str,
+        worker_id: &'a str,
+        wake_at: Option<DateTime<Utc>>,
+        seen_event_count: u64,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner
+            .release_lease(run_id, worker_id, wake_at, seen_event_count)
+    }
+    fn wake_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        at: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.wake_run(run_id, at)
+    }
+    fn purge_run<'a>(
+        &'a self,
+        run_id: &'a str,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.purge_run(run_id, now)
+    }
+    fn list_retention_due<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+        self.inner.list_retention_due(now, limit)
+    }
+    fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
+        self.inner.subscribe()
+    }
+}
