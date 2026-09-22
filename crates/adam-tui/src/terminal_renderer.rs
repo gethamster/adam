@@ -889,10 +889,16 @@ impl TerminalRenderer {
     /// waits for a key, and applies it — either updating the tracked state or resolving the
     /// question through the matching `answer_*` call. Between questions (`set_status`'s working
     /// gap) an armed [`crate::setup_flow::SetupFlowRenderer::wait_for_interrupt`] trap still
-    /// takes Ctrl+C/Esc; a key with nothing parked to receive it is dropped, same as eve's
-    /// readline would buffer it for a listener that never arrives while none is registered.
+    /// takes Ctrl+C/Esc; any other key pressed while nothing is parked is held in
+    /// `buffered_keys` for the next question that parks, rather than dropped — eve's readline
+    /// stream buffers keystrokes at the OS/stream level for a listener that has not yet attached;
+    /// this queue is this poll-based renderer's equivalent. The queue is only drained once a
+    /// question is actually parked (never replayed into an empty gap), so a command that parks no
+    /// question at all still just awaits fresh keys, with no busy-loop.
     async fn run_setup_pump(&self) {
         let mut current: Option<crate::setup_flow_pump::PendingSetup> = None;
+        let mut buffered_keys: std::collections::VecDeque<crate::stream_format::TerminalKey> =
+            std::collections::VecDeque::new();
         loop {
             if current.is_none() {
                 current = crate::setup_flow_pump::PendingSetup::from_prompter(&self.prompter);
@@ -903,15 +909,23 @@ impl TerminalRenderer {
                 Some(pending) => self.set_setup_panel(Some(pending.render(&theme, width))),
                 None => self.set_setup_panel(None),
             }
-            let Some(key) = self.next_key().await else {
-                // The key source gave up (a scripted run drained its script, or the renderer shut
-                // down): nothing left will answer a parked question, but the racing bridge call
-                // may not touch the setup flow at all (most commands don't), so this must not
-                // look like a resolved question to the caller — just stop painting the panel and
-                // let the future stay pending until the dispatch it was raced against wins.
-                self.set_setup_panel(None);
-                std::future::pending::<()>().await;
-                unreachable!("pending future never resolves");
+            let key = if current.is_some()
+                && let Some(key) = buffered_keys.pop_front()
+            {
+                key
+            } else {
+                let Some(key) = self.next_key().await else {
+                    // The key source gave up (a scripted run drained its script, or the renderer
+                    // shut down): nothing left will answer a parked question, but the racing
+                    // bridge call may not touch the setup flow at all (most commands don't), so
+                    // this must not look like a resolved question to the caller — just stop
+                    // painting the panel and let the future stay pending until the dispatch it
+                    // was raced against wins.
+                    self.set_setup_panel(None);
+                    std::future::pending::<()>().await;
+                    unreachable!("pending future never resolves");
+                };
+                key
             };
             current = match current.take() {
                 Some(pending) => self.apply_setup_key(pending, &key),
@@ -933,6 +947,8 @@ impl TerminalRenderer {
                         {
                             self.prompter.answer_interrupt(interrupt);
                         }
+                    } else {
+                        buffered_keys.push_back(key);
                     }
                     None
                 }

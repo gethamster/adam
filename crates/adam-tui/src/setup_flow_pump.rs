@@ -73,15 +73,29 @@ fn select_kind(request: &SetupSelectRequest) -> SetupSelectInputKind {
         SetupSelectRequest::Search { .. } => SetupSelectInputKind::Search,
         SetupSelectRequest::Multi { required, .. } => SetupSelectInputKind::Multi {
             required: *required,
-            planner_navigation: false,
+            planner_navigation: base(request).navigation.is_some(),
         },
         SetupSelectRequest::SearchableMulti { required, .. } => {
             SetupSelectInputKind::SearchableMulti {
                 required: *required,
-                planner_navigation: false,
+                planner_navigation: base(request).navigation.is_some(),
             }
         }
     }
+}
+
+/// eve's `plannerDirection` bounds check (`terminal-renderer.ts`'s `#readSetupSelect`), lifted
+/// out of [`crate::setup_flow::PlannerNavigation`]'s own `can_go_back`/`can_go_forward` flags
+/// into the reducer's navigation-capability shape.
+fn select_navigation(
+    request: &SetupSelectRequest,
+) -> Option<crate::setup_selection_input::SetupSelectNavigation> {
+    base(request).navigation.as_ref().map(|navigation| {
+        crate::setup_selection_input::SetupSelectNavigation {
+            can_go_back: navigation.can_go_back,
+            can_go_forward: navigation.can_go_forward,
+        }
+    })
 }
 
 fn select_initial_state(
@@ -136,15 +150,28 @@ fn model_picker_pages(
     model: Option<&ModelChoice>,
 ) -> Vec<ModelPickerPhase> {
     let mut pages = vec![ModelPickerPhase::Model];
+    // eve's `nextStep`: once the agent config can't carry reasoning/tier edits at all, the
+    // model page is the whole journey, fixed or picked.
+    if !request.settings_editable {
+        return pages;
+    }
     if let Some(model) = model {
-        if model.supports_fast {
+        // The speed page only makes sense against the Gateway's own tiers: a direct external
+        // provider has no Gateway tier to set, and an authored tier eve/adam doesn't recognize
+        // ("custom") must be left alone rather than silently replaced by Standard/Fast.
+        if model.supports_fast
+            && !request.external_routing
+            && !matches!(
+                request.service_tier,
+                crate::model_picker::ServiceTierKind::Custom
+            )
+        {
             pages.push(ModelPickerPhase::Speed);
         }
         if model.supports_reasoning {
             pages.push(ModelPickerPhase::Reasoning);
         }
     }
-    let _ = request;
     pages
 }
 
@@ -351,12 +378,14 @@ impl PendingSetup {
             Self::Select { request, select } => {
                 let options = to_selection_options(&base(&request).options);
                 let kind = select_kind(&request);
+                let navigation = select_navigation(&request);
                 let outcome = reduce_setup_select_input(&SetupSelectInputState {
                     key: key.clone(),
                     options: &options,
                     search_action: None,
                     select: select.clone(),
                     kind,
+                    navigation,
                 });
                 match outcome {
                     SetupSelectInputResult::Cancel => {
@@ -364,6 +393,12 @@ impl PendingSetup {
                     }
                     SetupSelectInputResult::Submit { values } => {
                         PumpKeyOutcome::AnswerSelect(SetupSelectResult::Chosen(values))
+                    }
+                    SetupSelectInputResult::Navigate { direction, values } => {
+                        PumpKeyOutcome::AnswerSelect(SetupSelectResult::Navigate {
+                            direction,
+                            values,
+                        })
                     }
                     SetupSelectInputResult::Update { select } => {
                         PumpKeyOutcome::Update(Self::Select { request, select })
@@ -416,6 +451,7 @@ impl PendingSetup {
                     search_action: None,
                     select: select.clone(),
                     kind: SetupSelectInputKind::Single,
+                    navigation: None,
                 });
                 match outcome {
                     SetupSelectInputResult::Cancel => PumpKeyOutcome::AnswerChoice(None),
@@ -531,6 +567,7 @@ impl PendingSetup {
             search_action: None,
             select: select.clone(),
             kind: SetupSelectInputKind::Single,
+            navigation: None,
         });
         match outcome {
             SetupSelectInputResult::Cancel => PumpKeyOutcome::AnswerEditableSelect(None),
@@ -570,6 +607,7 @@ impl PendingSetup {
                     search_action: None,
                     select: select.clone(),
                     kind: SetupSelectInputKind::Single,
+                    navigation: None,
                 });
                 match outcome {
                     SetupSelectInputResult::Cancel => PumpKeyOutcome::AnswerProviderPicker(None),
@@ -645,7 +683,7 @@ impl PendingSetup {
                 TerminalKey::Enter => {
                     let text = editor.text().trim().to_string();
                     if text.is_empty() {
-                        PumpKeyOutcome::Update(Self::ProviderPicker {
+                        return PumpKeyOutcome::Update(Self::ProviderPicker {
                             request,
                             select,
                             stage: ProviderPickerStage::Key {
@@ -653,12 +691,40 @@ impl PendingSetup {
                                 editor,
                                 error: Some("API key cannot be empty.".to_string()),
                             },
-                        })
-                    } else {
-                        PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
+                        });
+                    }
+                    // eve's `validate` transition: the field moves through `validating` before
+                    // it can settle, and a rejection lands back on `invalid` with the gateway's
+                    // message rather than submitting. adam has no non-blocking terminal-key loop
+                    // to race a real network call against here, so the seam runs to completion
+                    // in place of the async `validating` gap `ProviderPickerPhase::Validating`
+                    // models for rendering; a slow validator still blocks the key that triggered
+                    // it, which is the one behavior this port does not carry over (see
+                    // `ProviderKeyValidation` docs).
+                    match request.validate_key.clone() {
+                        Some(validate) => match validate(&text) {
+                            crate::provider_picker::ProviderKeyValidation::Valid => {
+                                PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
+                                    provider: provider_id,
+                                    api_key: Some(text),
+                                }))
+                            }
+                            crate::provider_picker::ProviderKeyValidation::Invalid { message } => {
+                                PumpKeyOutcome::Update(Self::ProviderPicker {
+                                    request,
+                                    select,
+                                    stage: ProviderPickerStage::Key {
+                                        provider_id,
+                                        editor,
+                                        error: Some(message),
+                                    },
+                                })
+                            }
+                        },
+                        None => PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
                             provider: provider_id,
                             api_key: Some(text),
-                        }))
+                        })),
                     }
                 }
                 _ => match line_editor::apply_line_editor_key(
@@ -710,6 +776,7 @@ impl PendingSetup {
             search_action: None,
             select: select.clone(),
             kind,
+            navigation: None,
         });
         match outcome {
             SetupSelectInputResult::Cancel => {
@@ -1175,6 +1242,271 @@ mod tests {
         assert!(matches!(
             pending.apply_key(&TerminalKey::Enter),
             PumpKeyOutcome::AnswerAcknowledge
+        ));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Planner batch navigation (item 1)
+    // -----------------------------------------------------------------------------------------
+
+    fn planner_select_request(
+        navigation: crate::setup_flow::PlannerNavigation,
+    ) -> SetupSelectRequest {
+        SetupSelectRequest::Multi {
+            base: SetupSelectRequestBase {
+                message: "Pick features".to_string(),
+                options: options(),
+                navigation: Some(navigation),
+                ..SetupSelectRequestBase::default()
+            },
+            initial_values: Vec::new(),
+            required: false,
+        }
+    }
+
+    #[test]
+    fn right_arrow_navigates_forward_through_a_planner_multi_select() {
+        let request = planner_select_request(crate::setup_flow::PlannerNavigation {
+            step: 1,
+            total: 3,
+            can_go_back: false,
+            can_go_forward: true,
+        });
+        let pending = PendingSetup::Select {
+            select: select_initial_state(&request, &to_selection_options(&options())),
+            request,
+        };
+        let PumpKeyOutcome::AnswerSelect(SetupSelectResult::Navigate { direction, values }) =
+            pending.apply_key(&TerminalKey::Right)
+        else {
+            panic!("expected navigate");
+        };
+        assert_eq!(direction, crate::setup_flow::NavigationDirection::Forward);
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn left_arrow_is_inert_when_the_journey_cannot_go_back() {
+        let request = planner_select_request(crate::setup_flow::PlannerNavigation {
+            step: 1,
+            total: 3,
+            can_go_back: false,
+            can_go_forward: true,
+        });
+        let pending = PendingSetup::Select {
+            select: select_initial_state(&request, &to_selection_options(&options())),
+            request,
+        };
+        assert!(matches!(
+            pending.apply_key(&TerminalKey::Left),
+            PumpKeyOutcome::Ignored(_)
+        ));
+    }
+
+    #[test]
+    fn a_select_without_navigation_never_reaches_the_navigate_outcome() {
+        let pending = PendingSetup::Select {
+            request: select_request(),
+            select: select_initial_state(&select_request(), &to_selection_options(&options())),
+        };
+        assert!(matches!(
+            pending.apply_key(&TerminalKey::Right),
+            PumpKeyOutcome::Ignored(_)
+        ));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Model picker pages (item 2)
+    // -----------------------------------------------------------------------------------------
+
+    fn fast_reasoning_model() -> ModelChoice {
+        ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            supports_reasoning: true,
+            supports_fast: true,
+            ..ModelChoice::default()
+        }
+    }
+
+    #[test]
+    fn a_fixed_model_offers_one_informational_row() {
+        let request = ModelSettingsRequest {
+            model_kind: crate::model_picker::ModelKind::Fixed {
+                reason: "Configured with gateway(...)".into(),
+            },
+            current_model: Some("anthropic/claude".into()),
+            settings_editable: true,
+            ..ModelSettingsRequest::default()
+        };
+        let rows = model_options(&request);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].value, "fixed");
+        assert_eq!(rows[0].label, "anthropic/claude");
+    }
+
+    #[test]
+    fn settings_editable_false_stops_after_the_model_page() {
+        let request = ModelSettingsRequest {
+            models: vec![fast_reasoning_model()],
+            settings_editable: false,
+            ..ModelSettingsRequest::default()
+        };
+        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        assert_eq!(pages, vec![ModelPickerPhase::Model]);
+    }
+
+    #[test]
+    fn external_routing_drops_the_speed_page() {
+        let request = ModelSettingsRequest {
+            models: vec![fast_reasoning_model()],
+            settings_editable: true,
+            external_routing: true,
+            ..ModelSettingsRequest::default()
+        };
+        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        assert_eq!(
+            pages,
+            vec![ModelPickerPhase::Model, ModelPickerPhase::Reasoning]
+        );
+    }
+
+    #[test]
+    fn a_custom_service_tier_drops_the_speed_page() {
+        let request = ModelSettingsRequest {
+            models: vec![fast_reasoning_model()],
+            settings_editable: true,
+            service_tier: crate::model_picker::ServiceTierKind::Custom,
+            ..ModelSettingsRequest::default()
+        };
+        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        assert_eq!(
+            pages,
+            vec![ModelPickerPhase::Model, ModelPickerPhase::Reasoning]
+        );
+    }
+
+    #[test]
+    fn an_ordinary_fast_reasoning_model_offers_every_page() {
+        let request = ModelSettingsRequest {
+            models: vec![fast_reasoning_model()],
+            settings_editable: true,
+            ..ModelSettingsRequest::default()
+        };
+        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        assert_eq!(
+            pages,
+            vec![
+                ModelPickerPhase::Model,
+                ModelPickerPhase::Speed,
+                ModelPickerPhase::Reasoning
+            ]
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Provider picker key validation (item 3)
+    // -----------------------------------------------------------------------------------------
+
+    fn provider_request(
+        validate: Option<crate::provider_picker::ValidateProviderKey>,
+    ) -> ProviderPickerRequest {
+        ProviderPickerRequest {
+            message: "Pick a provider".to_string(),
+            providers: vec![crate::provider_picker::ProviderChoice {
+                id: "openai".into(),
+                name: "OpenAI".into(),
+                env_var: "OPENAI_API_KEY".into(),
+                configured: false,
+            }],
+            initial_value: Some("openai".into()),
+            validate_key: validate,
+        }
+    }
+
+    fn key_pending(request: ProviderPickerRequest, text: &str) -> PendingSetup {
+        PendingSetup::ProviderPicker {
+            select: initial_selection_state(InitialSelectionStateInput {
+                options: &to_selection_options(&provider_options(&request)),
+                ..InitialSelectionStateInput::default()
+            }),
+            stage: ProviderPickerStage::Key {
+                provider_id: "openai".to_string(),
+                editor: line_editor::line_of(text),
+                error: None,
+            },
+            request,
+        }
+    }
+
+    #[test]
+    fn a_rejected_key_shows_the_gateways_message_and_stays_editable() {
+        let request = provider_request(Some(std::sync::Arc::new(|_key: &str| {
+            crate::provider_picker::ProviderKeyValidation::Invalid {
+                message: "That key doesn't look right.".to_string(),
+            }
+        })));
+        let pending = key_pending(request, "sk-bad");
+        let PumpKeyOutcome::Update(PendingSetup::ProviderPicker { stage, .. }) =
+            pending.apply_key(&TerminalKey::Enter)
+        else {
+            panic!("expected update");
+        };
+        let ProviderPickerStage::Key { editor, error, .. } = stage else {
+            panic!("expected key stage");
+        };
+        assert_eq!(error.as_deref(), Some("That key doesn't look right."));
+        assert_eq!(editor.text(), "sk-bad");
+    }
+
+    #[test]
+    fn an_accepted_key_answers_the_picker() {
+        let request = provider_request(Some(std::sync::Arc::new(|_key: &str| {
+            crate::provider_picker::ProviderKeyValidation::Valid
+        })));
+        let pending = key_pending(request, "sk-good");
+        let PumpKeyOutcome::AnswerProviderPicker(Some(choice)) =
+            pending.apply_key(&TerminalKey::Enter)
+        else {
+            panic!("expected answer");
+        };
+        assert_eq!(choice.provider, "openai");
+        assert_eq!(choice.api_key.as_deref(), Some("sk-good"));
+    }
+
+    #[test]
+    fn no_validator_submits_the_key_directly() {
+        let request = provider_request(None);
+        let pending = key_pending(request, "sk-anything");
+        assert!(matches!(
+            pending.apply_key(&TerminalKey::Enter),
+            PumpKeyOutcome::AnswerProviderPicker(Some(_))
+        ));
+    }
+
+    #[test]
+    fn escape_clears_a_non_empty_key_before_cancelling() {
+        let request = provider_request(None);
+        let pending = key_pending(request, "sk-typed");
+        let PumpKeyOutcome::Update(PendingSetup::ProviderPicker { stage, .. }) =
+            pending.apply_key(&TerminalKey::Escape)
+        else {
+            panic!("expected update (first Esc clears)");
+        };
+        let ProviderPickerStage::Key { editor, .. } = &stage else {
+            panic!("expected key stage");
+        };
+        assert_eq!(editor.text(), "");
+
+        let request2 = provider_request(None);
+        let pending2 = key_pending(request2, "");
+        assert!(matches!(
+            pending2.apply_key(&TerminalKey::Escape),
+            PumpKeyOutcome::Update(PendingSetup::ProviderPicker {
+                stage: ProviderPickerStage::Select,
+                ..
+            })
         ));
     }
 }

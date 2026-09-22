@@ -1,0 +1,12 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== model picker settled ===
+
+⠋ Thinking
+
+
+=== final ===
+
+⠋ Thinking

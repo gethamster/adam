@@ -56,6 +56,34 @@ impl ReasoningEffort {
     }
 }
 
+/// Whether `/model` may rewrite the model at all (eve's `ModelSettingsRequest.model`
+/// discriminant). A source-backed SDK call (`gateway(...)`, `anthropic(...)`) is not a string
+/// literal the source editor can rewrite, so the picker shows it as a single, uneditable row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModelKind {
+    /// The model page offers the real catalog and can be changed.
+    #[default]
+    Pick,
+    /// The model page shows one informational row; only later pages (if any) are live.
+    Fixed {
+        /// Why it can't be changed, shown under the row.
+        reason: String,
+    },
+}
+
+/// The Gateway service tier an agent's config authors (eve's `GatewayServiceTierState.kind`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServiceTierKind {
+    /// Ordinary throughput.
+    #[default]
+    Standard,
+    /// The Gateway's priority ("fast") tier.
+    Priority,
+    /// An authored tier string `/model` doesn't recognize and must leave alone — the speed page
+    /// never shows, since offering Standard/Fast would silently discard it.
+    Custom,
+}
+
 /// What `/model` was asked to pick (eve's `ModelSettingsRequest`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelSettingsRequest {
@@ -69,6 +97,16 @@ pub struct ModelSettingsRequest {
     pub current_fast: bool,
     /// A model id typed as `/model <argument>`, which preselects and may skip the list.
     pub preselect: Option<String>,
+    /// Whether the model page is a real catalog pick or a fixed, informational row.
+    pub model_kind: ModelKind,
+    /// The authored Gateway service tier.
+    pub service_tier: ServiceTierKind,
+    /// True for a direct external provider, where Gateway tiers (and so the speed page) don't
+    /// apply.
+    pub external_routing: bool,
+    /// Whether the agent config object can carry reasoning/tier edits at all. `false` stops the
+    /// picker after the model page, same as eve's `nextStep` returning `undefined` unconditionally.
+    pub settings_editable: bool,
 }
 
 /// What `/model` produced (eve's `ModelSettingsResult`).
@@ -97,6 +135,15 @@ pub enum ModelPickerPhase {
 /// Builds the rows the model page shows for `request`.
 #[must_use]
 pub fn model_options(request: &ModelSettingsRequest) -> Vec<SetupPanelOption> {
+    if let ModelKind::Fixed { reason } = &request.model_kind {
+        let label = request
+            .current_model
+            .clone()
+            .unwrap_or_else(|| "Configured in agent.ts".to_string());
+        let mut option = SetupPanelOption::new("fixed", label);
+        option.hint = Some(reason.clone());
+        return vec![option];
+    }
     request
         .models
         .iter()

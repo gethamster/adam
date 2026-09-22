@@ -18,12 +18,19 @@ use adam_tui::blocks::{Block, BlockKind};
 use adam_tui::env::Ambient;
 use adam_tui::log_display_mode::LogDisplayMode;
 use adam_tui::mock::MockScreen;
+use adam_tui::model_picker::{ModelChoice, ModelKind, ModelSettingsRequest};
+use adam_tui::provider_picker::{ProviderChoice, ProviderKeyValidation, ProviderPickerRequest};
 use adam_tui::runner::{
     AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
     AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
     AgentTUIStreamUsage, ConnectionAuthChallenge, ConnectionAuthState, ConnectionAuthUpdate,
     ResultTone, RunnerOptions, ScriptedTurnSource,
 };
+use adam_tui::setup_flow::{
+    NavigationDirection, PlannerNavigation, SetupSelectRequest, SetupSelectRequestBase,
+    SetupSelectResult,
+};
+use adam_tui::setup_panel::SetupPanelOption;
 use adam_tui::stream_format::{TerminalKey, TextFraming};
 use adam_tui::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate};
 use adam_tui::target::{DevelopmentTargetBase, DevelopmentTuiTarget};
@@ -1264,5 +1271,164 @@ fn a_tool_call_settles_into_its_result() {
     ));
     screen.checkpoint("tool settled");
     assert!(screen.contains("Ran ls"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 16. Setup-flow panels and pickers — planner batch navigation, the model picker's pages, and
+//     the provider picker's key-validation cycle (ported from eve's `setup-selection-input.ts`,
+//     `model-picker.ts` and `provider-picker.ts`; adam had no scenario coverage for any of the
+//     setup panels before this).
+// ---------------------------------------------------------------------------------------------
+
+/// Drives a [`SetupFlowRenderer`] future to completion against the same renderer's
+/// `pump_setup_input()`, exactly as `run_loop.rs` races a bridge dispatch against the pump: the
+/// pump never resolves on its own, so whichever of the two finishes first wins.
+async fn drive_setup<T>(
+    renderer: &TerminalRenderer,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    use adam_tui::runner::AgentTUIRenderer;
+    let pump = renderer.pump_setup_input();
+    futures::pin_mut!(future);
+    futures::pin_mut!(pump);
+    match futures::future::select(future, pump).await {
+        futures::future::Either::Left((value, _)) => value,
+        futures::future::Either::Right(((), _)) => {
+            unreachable!("pump_setup_input resolves only if the renderer chooses to end it")
+        }
+    }
+}
+
+fn planner_options() -> Vec<SetupPanelOption> {
+    vec![
+        SetupPanelOption::new("web", "Web Chat"),
+        SetupPanelOption::new("slack", "Slack"),
+    ]
+}
+
+/// eve's planner batch navigation: a multi-select inside a numbered journey answers Left/Right
+/// with a `navigate` result instead of treating them as ordinary select keys, so a batch wizard
+/// can step back through earlier pages without losing the in-progress checklist.
+#[test]
+fn a_planner_batch_select_navigates_with_the_arrow_keys() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+
+    let request = SetupSelectRequest::Multi {
+        base: SetupSelectRequestBase {
+            message: "Which channels should this agent use?".into(),
+            options: planner_options(),
+            navigation: Some(PlannerNavigation {
+                step: 2,
+                total: 3,
+                can_go_back: true,
+                can_go_forward: true,
+            }),
+            ..SetupSelectRequestBase::default()
+        },
+        initial_values: Vec::new(),
+        required: false,
+    };
+
+    renderer.push_key(TerminalKey::Right);
+
+    let result =
+        futures::executor::block_on(drive_setup(&renderer, flow.read_select(request.clone())));
+    assert_eq!(
+        result,
+        SetupSelectResult::Navigate {
+            direction: NavigationDirection::Forward,
+            values: Vec::new(),
+        }
+    );
+    screen.checkpoint("planner select navigated forward");
+    insta::assert_snapshot!(screen.transcript_snapshot());
+
+    renderer.push_key(TerminalKey::Left);
+    let result = futures::executor::block_on(drive_setup(&renderer, flow.read_select(request)));
+    assert_eq!(
+        result,
+        SetupSelectResult::Navigate {
+            direction: NavigationDirection::Back,
+            values: Vec::new(),
+        }
+    );
+}
+
+/// eve's model picker: a model with both Fast mode and reasoning support sequences three pages
+/// (Model, Speed, Reasoning) in order.
+#[test]
+fn the_model_picker_walks_speed_then_reasoning() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+
+    let request = ModelSettingsRequest {
+        models: vec![ModelChoice {
+            id: "openai/gpt-5".into(),
+            name: "GPT-5".into(),
+            provider: "OpenAI".into(),
+            supports_reasoning: true,
+            supports_fast: true,
+            ..ModelChoice::default()
+        }],
+        current_model: None,
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
+    };
+
+    renderer.push_key(TerminalKey::Enter); // choose the model
+    renderer.push_key(TerminalKey::Enter); // choose the speed
+    renderer.push_key(TerminalKey::Enter); // choose the reasoning effort
+
+    let result =
+        futures::executor::block_on(drive_setup(&renderer, flow.read_model_picker(request)));
+    assert!(result.is_some(), "the picker should settle a result");
+    screen.checkpoint("model picker settled");
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+fn provider_picker_request(
+    validate: Option<adam_tui::provider_picker::ValidateProviderKey>,
+) -> ProviderPickerRequest {
+    ProviderPickerRequest {
+        message: "Which provider should this agent use?".into(),
+        providers: vec![ProviderChoice {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            env_var: "OPENAI_API_KEY".into(),
+            configured: false,
+        }],
+        initial_value: Some("openai".into()),
+        validate_key: validate,
+    }
+}
+
+/// The two-stage Esc: the first Esc on a non-empty key field clears it instead of leaving the
+/// provider picker outright.
+#[test]
+fn escape_clears_the_provider_key_before_it_cancels_the_picker() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let flow = renderer.setup_flow().expect("setup flow renderer");
+
+    let request = provider_picker_request(None);
+
+    renderer.push_key(TerminalKey::Enter); // choose the provider, opening the key field
+    for key in typed("sk-typed") {
+        renderer.push_key(key);
+    }
+    renderer.push_key(TerminalKey::Escape); // first Esc: clears the field, does not cancel
+
+    let asking = renderer.clone();
+    futures::executor::block_on(async move {
+        let pending = drive_setup(&asking, flow.read_provider_picker(request));
+        futures::pin_mut!(pending);
+        futures::future::poll_immediate(&mut pending).await;
+    });
+    screen.checkpoint("key cleared, picker still open");
+    assert!(!screen.contains("sk-typed"));
     insta::assert_snapshot!(screen.transcript_snapshot());
 }

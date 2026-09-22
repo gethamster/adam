@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::line_editor::previous_grapheme_boundary;
+use crate::setup_flow::NavigationDirection;
 use crate::stream_format::{TerminalKey, TextFraming};
 
 // ---------------------------------------------------------------------------------------------
@@ -501,8 +502,30 @@ pub enum SetupSelectInputResult {
         /// The message.
         message: String,
     },
+    /// The user moved through an enclosing batch-planner journey (Left/Right) instead of
+    /// answering. Only reachable when [`SetupSelectInputState::navigation`] allows that
+    /// direction (eve computes this in `terminal-renderer.ts`'s `#readSetupSelect` ahead of
+    /// calling `reduceSetupSelectInput`; this port folds it into the reducer itself so the
+    /// whole key grammar stays in one pure, unit-testable function).
+    Navigate {
+        /// Which way.
+        direction: NavigationDirection,
+        /// The values selected at the time (empty for a single-select surface).
+        values: Vec<String>,
+    },
     /// The key does not apply to this surface.
     Ignore,
+}
+
+/// Which directions an enclosing batch-planner journey currently allows this select to move,
+/// via the Left/Right keys (eve's `plannerStep.activeStep`/`firstNavigableStep`/`steps.length`
+/// bounds check, computed by the caller and passed in as two booleans).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetupSelectNavigation {
+    /// Left arrow steps back.
+    pub can_go_back: bool,
+    /// Right arrow skips forward.
+    pub can_go_forward: bool,
 }
 
 /// Which of the six setup select surfaces `reduce_setup_select_input` is driving (eve's
@@ -580,6 +603,10 @@ pub struct SetupSelectInputState<'a> {
     pub select: SelectionState,
     /// Which surface is being driven.
     pub kind: SetupSelectInputKind,
+    /// Batch-planner navigation bounds, if this select sits inside a multi-step journey.
+    /// `None` when the select is not part of a planner (Left/Right then fall through to the
+    /// ordinary grammar, same as eve when `opts.navigation` is absent).
+    pub navigation: Option<SetupSelectNavigation>,
 }
 
 fn updated_select(
@@ -672,6 +699,25 @@ fn edit_setup_select(input: &SetupSelectInputState<'_>) -> SetupSelectInputResul
 /// lifecycle stay outside.
 #[must_use]
 pub fn reduce_setup_select_input(input: &SetupSelectInputState<'_>) -> SetupSelectInputResult {
+    // eve's `plannerDirection` bounds check, computed ahead of `reduceSetupSelectInput` in
+    // `terminal-renderer.ts`'s `#readSetupSelect`; this port folds it into the reducer itself
+    // (see `SetupSelectInputResult::Navigate`'s doc) so the whole grammar is one pure function.
+    if let Some(navigation) = input.navigation {
+        let direction = match input.key {
+            TerminalKey::Left if navigation.can_go_back => Some(NavigationDirection::Back),
+            TerminalKey::Right if navigation.can_go_forward => Some(NavigationDirection::Forward),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            let values = if input.kind.is_multi_select() {
+                ordered_selection(input.options, &input.select.selected)
+            } else {
+                Vec::new()
+            };
+            return SetupSelectInputResult::Navigate { direction, values };
+        }
+    }
+
     let intent = setup_selection_intent(&input.key, !input.kind.is_searchable_select());
     match intent {
         Some(SetupSelectionIntent::Cancel) => {
@@ -792,12 +838,14 @@ mod tests {
                 search_action: None,
                 select: completed.clone(),
                 kind: SetupSelectInputKind::Single,
+                navigation: None,
             }),
             SetupSelectInputResult::Ignore
         );
 
         assert_eq!(
             reduce_setup_select_input(&SetupSelectInputState {
+                navigation: None,
                 key: TerminalKey::Enter,
                 options: &options,
                 search_action: None,
@@ -823,6 +871,7 @@ mod tests {
         });
         assert_eq!(
             reduce_setup_select_input(&SetupSelectInputState {
+                navigation: None,
                 key: TerminalKey::Enter,
                 options: &options,
                 search_action: None,
@@ -851,6 +900,7 @@ mod tests {
             search_action: None,
             select: initial.clone(),
             kind: SetupSelectInputKind::Single,
+            navigation: None,
         });
         let SetupSelectInputResult::Update {
             select: moved_select,
@@ -866,6 +916,7 @@ mod tests {
             search_action: None,
             select: moved_select,
             kind: SetupSelectInputKind::Single,
+            navigation: None,
         });
         let SetupSelectInputResult::Update {
             select: back_select,
@@ -881,6 +932,7 @@ mod tests {
             search_action: None,
             select: initial,
             kind: SetupSelectInputKind::Search,
+            navigation: None,
         });
         let SetupSelectInputResult::Update {
             select: searched_select,
@@ -895,6 +947,7 @@ mod tests {
     fn uses_enter_to_toggle_a_planner_checklist() {
         let opts = options(&[("web", "Web Chat")]);
         let toggled = reduce_setup_select_input(&SetupSelectInputState {
+            navigation: None,
             key: TerminalKey::Enter,
             options: &opts,
             search_action: None,
@@ -914,6 +967,7 @@ mod tests {
     fn also_uses_space_to_toggle_a_planner_checklist() {
         let opts = options(&[("web", "Web Chat")]);
         let toggled = reduce_setup_select_input(&SetupSelectInputState {
+            navigation: None,
             key: text(" "),
             options: &opts,
             search_action: None,
@@ -939,6 +993,7 @@ mod tests {
             search_action: None,
             select: initial,
             kind: SetupSelectInputKind::Search,
+            navigation: None,
         });
         let SetupSelectInputResult::Update {
             select: filtered_select,
@@ -954,6 +1009,7 @@ mod tests {
                 search_action: None,
                 select: filtered_select,
                 kind: SetupSelectInputKind::Search,
+                navigation: None,
             }),
             SetupSelectInputResult::Submit {
                 values: vec!["slack".to_string()]
@@ -976,6 +1032,7 @@ mod tests {
             search_action: None,
             select: searched,
             kind: SetupSelectInputKind::Search,
+            navigation: None,
         });
         let SetupSelectInputResult::Update { select } = cleared else {
             panic!("expected update");
@@ -990,6 +1047,7 @@ mod tests {
                 search_action: None,
                 select: init(&opts),
                 kind: SetupSelectInputKind::Search,
+                navigation: None,
             }),
             SetupSelectInputResult::Cancel
         );
@@ -1004,6 +1062,7 @@ mod tests {
             search_action: None,
             select: init(&opts),
             kind: SetupSelectInputKind::Search,
+            navigation: None,
         });
         let SetupSelectInputResult::Update { select } = result else {
             panic!("expected update");
@@ -1021,6 +1080,7 @@ mod tests {
                 search_action: None,
                 select: init(&opts),
                 kind: SetupSelectInputKind::Single,
+                navigation: None,
             }),
             SetupSelectInputResult::Ignore
         );
@@ -1036,6 +1096,7 @@ mod tests {
         });
         assert_eq!(
             reduce_setup_select_input(&SetupSelectInputState {
+                navigation: None,
                 key: pasted(" "),
                 options: &opts,
                 search_action: None,
@@ -1093,5 +1154,97 @@ mod tests {
         assert_eq!(visible[0].label, "Search for \"zzz\"");
         assert_eq!(search_action_query(&visible[0].value), Some("zzz"));
         assert_eq!(search_action_query("web"), None);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Batch-planner navigation (Left/Right through `SetupSelectNavigation`)
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn left_navigates_back_when_the_journey_allows_it() {
+        let opts = options(&[("a", "A"), ("b", "B")]);
+        let state = init(&opts);
+        let result = reduce_setup_select_input(&SetupSelectInputState {
+            key: TerminalKey::Left,
+            options: &opts,
+            search_action: None,
+            select: state,
+            kind: SetupSelectInputKind::Single,
+            navigation: Some(SetupSelectNavigation {
+                can_go_back: true,
+                can_go_forward: false,
+            }),
+        });
+        assert_eq!(
+            result,
+            SetupSelectInputResult::Navigate {
+                direction: NavigationDirection::Back,
+                values: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn right_navigates_forward_and_carries_the_live_multi_select_values() {
+        let opts = options(&[("a", "A"), ("b", "B")]);
+        let mut state = init(&opts);
+        state.selected.insert("a".to_string());
+        let result = reduce_setup_select_input(&SetupSelectInputState {
+            key: TerminalKey::Right,
+            options: &opts,
+            search_action: None,
+            select: state,
+            kind: SetupSelectInputKind::Multi {
+                required: false,
+                planner_navigation: true,
+            },
+            navigation: Some(SetupSelectNavigation {
+                can_go_back: true,
+                can_go_forward: true,
+            }),
+        });
+        assert_eq!(
+            result,
+            SetupSelectInputResult::Navigate {
+                direction: NavigationDirection::Forward,
+                values: vec!["a".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn navigation_out_of_bounds_falls_through_to_the_ordinary_grammar() {
+        let opts = options(&[("a", "A"), ("b", "B")]);
+        let state = init(&opts);
+        // Left at the first navigable step (can_go_back: false) is not a navigate: it falls
+        // through to whatever the ordinary select grammar does with a key it doesn't recognize
+        // (ignored, since Left isn't part of `setupSelectionIntent`).
+        let result = reduce_setup_select_input(&SetupSelectInputState {
+            key: TerminalKey::Left,
+            options: &opts,
+            search_action: None,
+            select: state,
+            kind: SetupSelectInputKind::Single,
+            navigation: Some(SetupSelectNavigation {
+                can_go_back: false,
+                can_go_forward: true,
+            }),
+        });
+        assert_eq!(result, SetupSelectInputResult::Ignore);
+    }
+
+    #[test]
+    fn no_navigation_capability_leaves_left_right_unhandled() {
+        let opts = options(&[("a", "A")]);
+        let state = init(&opts);
+        let result = reduce_setup_select_input(&SetupSelectInputState {
+            key: TerminalKey::Right,
+            options: &opts,
+            search_action: None,
+            select: state,
+            kind: SetupSelectInputKind::Single,
+            navigation: None,
+        });
+        assert_eq!(result, SetupSelectInputResult::Ignore);
     }
 }

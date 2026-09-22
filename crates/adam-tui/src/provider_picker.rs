@@ -6,6 +6,8 @@
 //! `crate::model_picker`'s module doc for the real gap this leaves (no terminal paint/key path
 //! answers a parked request yet).
 
+use std::sync::Arc;
+
 use crate::setup_panel::SetupPanelOption;
 
 /// A provider the picker can offer.
@@ -21,8 +23,26 @@ pub struct ProviderChoice {
     pub configured: bool,
 }
 
+/// What checking a typed key against the gateway (eve's `GatewayKeyValidation`, narrowed to the
+/// two outcomes the picker's state machine branches on) came back with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderKeyValidation {
+    /// The key was accepted.
+    Valid,
+    /// The key was rejected.
+    Invalid {
+        /// Why, shown under the field.
+        message: String,
+    },
+}
+
+/// The gateway key-validation seam (eve's `opts.validateInlineKey`): checks a typed key before
+/// the picker will submit it. Boxed so [`ProviderPickerRequest`] stays one concrete type across
+/// a real gateway call and a scripted test double.
+pub type ValidateProviderKey = Arc<dyn Fn(&str) -> ProviderKeyValidation + Send + Sync>;
+
 /// What the provider picker was asked for (eve's `ProviderPickerRequest`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct ProviderPickerRequest {
     /// The question.
     pub message: String,
@@ -30,7 +50,33 @@ pub struct ProviderPickerRequest {
     pub providers: Vec<ProviderChoice>,
     /// The provider selected when the panel opens.
     pub initial_value: Option<String>,
+    /// Checks a typed key before it's accepted, driving the `validating`/`invalid` cycle
+    /// (eve's `opts.validateInlineKey`). `None` skips straight from `editing` to submit, same as
+    /// a request that never wires the gateway seam.
+    pub validate_key: Option<ValidateProviderKey>,
 }
+
+impl std::fmt::Debug for ProviderPickerRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderPickerRequest")
+            .field("message", &self.message)
+            .field("providers", &self.providers)
+            .field("initial_value", &self.initial_value)
+            .field("validate_key", &self.validate_key.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for ProviderPickerRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+            && self.providers == other.providers
+            && self.initial_value == other.initial_value
+            && self.validate_key.is_some() == other.validate_key.is_some()
+    }
+}
+
+impl Eq for ProviderPickerRequest {}
 
 /// What the provider picker produced (eve's `ProviderPickerChoice`).
 #[derive(Clone, Debug, PartialEq, Eq)]

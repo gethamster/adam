@@ -581,6 +581,8 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
         current_reasoning: ReasoningEffort::None,
         current_fast: false,
         preselect: None,
+        settings_editable: true,
+        ..ModelSettingsRequest::default()
     };
 
     let Some(result) = renderer.read_model_picker(request).await else {
