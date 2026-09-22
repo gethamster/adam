@@ -82,7 +82,16 @@ pub async fn finalize_session(
     if context.mode == RunMode::Task {
         context
             .children
-            .finalize_delegated_session(
+            .fire_session_callback(
+                context.serialized_context,
+                settled.output.clone(),
+                settled.is_error,
+                settled.session_usage.clone(),
+            )
+            .await?;
+        context
+            .children
+            .notify_delegated_parent(
                 context.serialized_context,
                 settled.output.clone(),
                 settled.is_error,

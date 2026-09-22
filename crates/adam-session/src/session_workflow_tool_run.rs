@@ -118,6 +118,13 @@ async fn handle_workflow_tool_run_outcome(
         message.result,
         adam_protocol::WorkflowToolRunOutcome::Cancelled { .. }
     );
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &message.from.run_id,
+        )
+        .await?;
     let released = children
         .release_workflow_agent_owner(
             cursor.serialized_context(),
@@ -268,6 +275,13 @@ pub async fn record_terminal_task_view(
     }
 
     let cancelled = matches!(view.state, TaskViewState::Cancelled);
+    children
+        .cancel_workflow_agent_owner(
+            cursor.serialized_context(),
+            cursor.session_state(),
+            &task_id,
+        )
+        .await?;
     let released = children
         .release_workflow_agent_owner(
             cursor.serialized_context(),

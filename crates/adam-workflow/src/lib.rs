@@ -22,6 +22,7 @@
 // `WorkflowError` carries the structured error verbatim; boxing it would only obscure the API.
 #![allow(clippy::result_large_err)]
 
+pub mod body_guard;
 pub mod clock;
 pub mod ctx;
 pub mod engine;
