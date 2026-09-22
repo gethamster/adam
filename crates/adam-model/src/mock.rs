@@ -5,7 +5,7 @@ use std::sync::Arc;
 use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{
     AssistantContentPart, AssistantMessageContent, JsonValue, ModelMessage, ToolContentPart,
-    ToolResultOutput, UserContentPart, UserMessageContent,
+    ToolResultOutput, UserContentPart, UserMessageContent, UserMessageKind,
 };
 use parking_lot::Mutex;
 
@@ -269,14 +269,28 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
-    // Framework-authored user-role messages (skills/agents reminders, pending-approval notices)
-    // are not authored turns: eve's scripted responders key off the human's messages, so they
-    // must not shift a scripted queue's step index.
+    // Authored-instruction reminders (skills/agents content loaded onto the session) are not
+    // authored turns: eve's scripted responders key off the human's messages, so they must not
+    // shift a scripted queue's step index. Unlike eve, these carry arbitrary authored text with
+    // no recognizable prefix `is_framework_scaffolding` could match, so they are excluded by
+    // their `UserMessageKind` instead. Every other framework-authored kind (background-task
+    // notifications, continuations, retries, task-state snippets, ...) stays visible, matching
+    // eve's `createRequest`, which does not filter by kind at all — only `isFrameworkScaffolding`
+    // narrows the derived `userMessages` below.
     messages.extend(
         request
             .messages
             .iter()
-            .filter(|message| !message.is_framework_user_message())
+            .filter(|message| {
+                // Context reminders (skills/agents announcements, context-state snapshots) are
+                // not authored turns and must not shift a scripted queue; execution-kind
+                // framework messages (background-task notifications, continuations, retries)
+                // are real turns the responder must see, exactly as eve's mock does.
+                !matches!(
+                    message.user_kind(),
+                    Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
+                )
+            })
             .map(|message| MockModelMessage {
                 role: message.role().to_string(),
                 text: extract_message_text(message),

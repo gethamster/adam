@@ -26,6 +26,21 @@ pub enum AgentInvocationReply {
     Event(HookPayload),
 }
 
+/// Why an `agent()` invocation did not produce the child's output.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InvokeAgentError {
+    /// The invocation itself failed (invalid input, a closed hook, an unsendable request).
+    Message(String),
+    /// The child settled with an error: its output value, thrown as-is (`throw result.output`).
+    Thrown(JsonValue),
+}
+
+impl From<String> for InvokeAgentError {
+    fn from(message: String) -> Self {
+        InvokeAgentError::Message(message)
+    }
+}
+
 /// Parses one raw hook payload into an [`AgentInvocationReply`].
 pub fn parse_agent_invocation_reply(value: &JsonValue) -> Option<AgentInvocationReply> {
     match value.get("kind").and_then(JsonValue::as_str)? {
@@ -65,12 +80,13 @@ pub fn validate_agent_input(input: &InternalAgentInput) -> Result<(), String> {
 
 /// Invokes an agent with a framework-selected replay-stable invocation id.
 ///
-/// Returns the child's terminal output, or an error carrying the child's error output.
+/// Returns the child's terminal output, or [`InvokeAgentError::Thrown`] carrying the child's
+/// error output.
 pub async fn invoke_agent(
     call: WorkflowDelegateCall<'_>,
     input: InternalAgentInput,
     invocation_id: Option<String>,
-) -> Result<JsonValue, String> {
+) -> Result<JsonValue, InvokeAgentError> {
     validate_agent_input(&input)?;
     let ctx: &WorkflowCtx = call.ctx;
     let replies = ctx.create_hook(HookOptions::default());
@@ -88,7 +104,7 @@ async fn run_invocation(
     replies: &adam_workflow::HookHandle,
     input: &InternalAgentInput,
     invocation_id: &str,
-) -> Result<JsonValue, String> {
+) -> Result<JsonValue, InvokeAgentError> {
     send_request(
         ctx,
         call.owner_inbox,
@@ -104,9 +120,7 @@ async fn run_invocation(
 
     loop {
         let raw = replies.next().await.map_err(|error| error.to_string())?;
-        tracing::debug!(invocation_id = %invocation_id, raw = %raw, "DIAG invoke_agent reply received");
         let Some(reply) = parse_agent_invocation_reply(&raw) else {
-            tracing::debug!(invocation_id = %invocation_id, "DIAG invoke_agent unparsed reply, skipping");
             continue;
         };
         match reply {
@@ -151,9 +165,9 @@ async fn run_invocation(
                         }
                     }
                 }
-                tracing::debug!(invocation_id = %invocation_id, is_error = result.is_error(), "DIAG invoke_agent settled");
                 if result.is_error() {
-                    return Err(serde_json::to_string(result.output()).unwrap_or_default());
+                    // `throw result.output`: the child's error value itself, not an `Error`.
+                    return Err(InvokeAgentError::Thrown(result.output().clone()));
                 }
                 return Ok(result.output().clone());
             }

@@ -934,7 +934,6 @@ impl SubagentChildRuntime {
                     .map_err(SessionError::message)
             }
             TurnReplyTo::Hook { token } => {
-                tracing::debug!(call_id = %result.call_id, %token, is_error = ?result.is_error, "DIAG deliver_settled_result resuming caller hook");
                 // A caller whose hook is already gone is not an error: the turn still settled.
                 if let Err(error) = self
                     .resume(
