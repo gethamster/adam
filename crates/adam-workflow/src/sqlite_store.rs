@@ -221,13 +221,33 @@ impl SqliteStore {
     }
 
     pub async fn connect(url: &str) -> Result<Self, WorldError> {
+        Self::connect_with_pool_size(url, 8).await
+    }
+
+    /// [`SqliteStore::connect`] with an explicit pool size. Exists for regression tests that
+    /// need to force pool-connection contention deterministically (e.g. size 1); production
+    /// code should keep using [`SqliteStore::connect`]/[`SqliteStore::open`].
+    pub async fn connect_with_pool_size(
+        url: &str,
+        max_connections: u32,
+    ) -> Result<Self, WorldError> {
         let options = SqliteConnectOptions::from_str(url)
             .map_err(storage)?
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(10));
-        Self::connect_with(options, 8).await
+        Self::connect_with(options, max_connections).await
+    }
+
+    /// [`SqliteStore::open`] with an explicit pool size; see
+    /// [`SqliteStore::connect_with_pool_size`].
+    pub async fn open_with_pool_size(
+        path: impl AsRef<std::path::Path>,
+        max_connections: u32,
+    ) -> Result<Self, WorldError> {
+        let url = format!("sqlite://{}", path.as_ref().display());
+        Self::connect_with_pool_size(&url, max_connections).await
     }
 
     async fn connect_with(
@@ -236,6 +256,22 @@ impl SqliteStore {
     ) -> Result<Self, WorldError> {
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
+            // Bounds `pool.acquire()` (used directly by `get_hook_by_token` and indirectly by
+            // every `write_transaction`). Without this, a pool that is transiently exhausted --
+            // e.g. many concurrent `resume_hook` calls each briefly holding a connection for
+            // `get_hook_by_token` while one of them also holds the sole writer's connection for
+            // its `create_event` transaction -- waits forever: sqlx's default acquire has no
+            // timeout, so a connection that never frees (a stuck query, a starved fairness
+            // ordering under load) hangs the caller indefinitely with the runtime otherwise idle,
+            // which is exactly what the nested-hook-resume hang looks like from the outside
+            // (`resume_hook_with_id` stuck in `get_hook_by_token`, zero CPU). `busy_timeout`
+            // above bounds SQLite's own `SQLITE_BUSY` retries once a connection is in hand; this
+            // bounds waiting for the connection itself. Set comfortably above `busy_timeout` so a
+            // legitimately slow-but-progressing writer is never cut off first. A step body that
+            // hits this returns a `Storage` error, which the executor's normal step-retry
+            // (`StepOptions::max_retries`) already retries -- turning a silent hang into a bounded
+            // wait plus an automatic retry once the transient contention clears.
+            .acquire_timeout(Duration::from_secs(20))
             .connect_with(options)
             .await
             .map_err(storage)?;

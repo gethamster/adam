@@ -1718,3 +1718,174 @@ async fn concurrent_hook_resumes_across_many_runs_do_not_deadlock() {
         }
     }
 }
+
+/// Fixtures for [`nested_resume_from_within_a_resumed_step_does_not_deadlock`]: `memory` plus a
+/// `sqlite` store opened with a pool of exactly one connection, so any code path that (directly
+/// or via a second, concurrently-scheduled task) needs a second pooled connection while already
+/// holding one deadlocks deterministically instead of merely being slow. Kept separate from
+/// [`fixtures`] (pool size 8) because forcing pool size 1 is a deadlock-detection tool, not
+/// representative of how `SqliteStore` is actually configured.
+async fn nested_fixtures() -> Vec<Fixture> {
+    let tempdir = tempfile::tempdir().unwrap();
+    let sqlite = SqliteStore::open_with_pool_size(tempdir.path().join("world.db"), 1)
+        .await
+        .unwrap();
+    vec![
+        Fixture {
+            name: "memory",
+            store: Arc::new(MemoryStore::new()),
+            _tempdir: None,
+        },
+        Fixture {
+            name: "sqlite-pool1",
+            store: Arc::new(sqlite),
+            _tempdir: Some(tempdir),
+        },
+    ]
+}
+
+/// The real shape behind `agent-cancellation/generated-program-child-hitl`'s ~1-in-20 hang:
+/// answering a parent run's own hook drives the parent, whose body runs a *step* (its own spawned
+/// task, per `Executor`'s `JoinSet`) that itself calls `resume_hook` for a **different** run's
+/// hook (the child session's inbox) before the parent's own resume has returned to its caller.
+/// `resume_hook_with_id` -> `get_hook_by_token`/`create_event` must tolerate this nesting: a
+/// resume for run B starting while a resume for run A (whose own drive spawned it) is still
+/// in flight. Unlike `concurrent_hook_resumes_across_many_runs_do_not_deadlock` (flat, sibling
+/// resumes only -- doesn't reliably reproduce), this drives many (parent, child) pairs where each
+/// parent's *own* resume causes the nested child resume, and runs every pair concurrently so the
+/// nesting genuinely overlaps across runs.
+#[tokio::test]
+async fn nested_resume_from_within_a_resumed_step_does_not_deadlock() {
+    const PAIRS: usize = 16;
+
+    for fixture in nested_fixtures().await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "nested-child"), move |ctx, input| {
+            Box::pin(async move {
+                let token = input
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+                    .to_string();
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(token),
+                    ..Default::default()
+                });
+                let payload = hook.next().await?;
+                Ok(payload)
+            })
+        });
+        registry.register_fn(workflow_id("adam", "nested-parent"), move |ctx, input| {
+            Box::pin(async move {
+                let parent_token = input
+                    .get("parent_token")
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+                    .to_string();
+                let child_token = input
+                    .get("child_token")
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+                    .to_string();
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(parent_token),
+                    ..Default::default()
+                });
+                let _payload = hook.next().await?;
+                // The nested resume: this step is its own spawned task, executing concurrently
+                // with the outer `resume_hook` call (for THIS run's own hook) that unparked the
+                // body and is still returning to its caller.
+                let result = ctx
+                    .step("nested-resume", json!(null), move |step_ctx, _input| {
+                        let child_token = child_token.clone();
+                        async move {
+                            step_ctx
+                                .engine()
+                                .resume_hook(&child_token, json!("nested-answer"))
+                                .await
+                                .map(|r| json!(r.event.slot))
+                                .map_err(|e| StepError::from(e.to_string()))
+                        }
+                    })
+                    .await?;
+                Ok(result)
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+
+        let mut pairs = Vec::with_capacity(PAIRS);
+        for i in 0..PAIRS {
+            let child_token = format!("nested-child-token-{i}");
+            let parent_token = format!("nested-parent-token-{i}");
+            let child = engine
+                .start(
+                    &workflow_id("adam", "nested-child"),
+                    json!({ "token": child_token }),
+                    StartOptions::default(),
+                )
+                .await
+                .unwrap();
+            engine.execute_once(child.run_id()).await.unwrap();
+            let parent = engine
+                .start(
+                    &workflow_id("adam", "nested-parent"),
+                    json!({ "parent_token": parent_token, "child_token": child_token }),
+                    StartOptions::default(),
+                )
+                .await
+                .unwrap();
+            engine.execute_once(parent.run_id()).await.unwrap();
+            pairs.push((
+                child.run_id().to_string(),
+                parent.run_id().to_string(),
+                parent_token,
+            ));
+        }
+
+        // Resume + fully drive every parent concurrently: each parent's own resume is still
+        // in flight (its `create_event` may not have returned to `resume_hook`'s caller) when
+        // its spawned step fires the nested child resume, and this happens for all PAIRS runs
+        // at once so the nesting overlaps across runs on one engine/store.
+        let tasks = pairs.iter().map(|(_, parent_id, parent_token)| {
+            let engine = engine.clone();
+            let parent_id = parent_id.clone();
+            let parent_token = parent_token.clone();
+            tokio::spawn(async move {
+                engine.resume_hook(&parent_token, json!("go")).await?;
+                engine.drive(&parent_id).await
+            })
+        });
+
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(20), futures::future::join_all(tasks)).await;
+        let results = outcome.unwrap_or_else(|_| {
+            panic!(
+                "{}: {PAIRS} nested (parent resume -> spawned step -> child resume) pairs did not \
+                 all complete within 20s (deadlock)",
+                fixture.name
+            )
+        });
+        for (i, result) in results.into_iter().enumerate() {
+            let outcome = result
+                .unwrap_or_else(|e| panic!("{}: pair {i} panicked: {e}", fixture.name))
+                .unwrap_or_else(|e| panic!("{}: pair {i} drive failed: {e}", fixture.name));
+            assert_eq!(
+                outcome,
+                ExecutionOutcome::Terminal(RunStatus::Completed),
+                "{} pair {i}",
+                fixture.name
+            );
+        }
+
+        // The nested child resumes landed; driving each child to completion confirms it.
+        for (child_id, _, _) in &pairs {
+            let outcome = engine.drive(child_id).await.unwrap();
+            assert_eq!(
+                outcome,
+                ExecutionOutcome::Terminal(RunStatus::Completed),
+                "{} child {child_id}",
+                fixture.name
+            );
+        }
+    }
+}
