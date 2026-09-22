@@ -132,10 +132,31 @@ fn derive_key_parts(
     source_id: &str,
     template_plan: &RuntimeSandboxTemplatePlan,
 ) -> KeyParts {
+    derive_key_parts_in_env(
+        session,
+        &|name| std::env::var(name).ok(),
+        backend_name,
+        source,
+        node_id,
+        source_id,
+        template_plan,
+    )
+}
+
+/// [`derive_key_parts`] with the compile metadata read off `source` and an injected environment.
+fn derive_key_parts_in_env(
+    session: &RuntimeSession,
+    env: &dyn Fn(&str) -> Option<String>,
+    backend_name: &str,
+    source: &RuntimeCompiledArtifactsSource,
+    node_id: &str,
+    source_id: &str,
+    template_plan: &RuntimeSandboxTemplatePlan,
+) -> KeyParts {
     let metadata = load_compile_metadata(session, source).ok().flatten();
     derive_key_parts_with(
         metadata,
-        &|name| std::env::var(name).ok(),
+        env,
         backend_name,
         source,
         node_id,
@@ -263,6 +284,10 @@ fn sanitize_key(value: &str) -> String {
     }
     out.chars().take(120).collect()
 }
+
+#[cfg(test)]
+#[path = "sandbox_keys_scenario_tests.rs"]
+mod scenario_tests;
 
 #[cfg(test)]
 mod tests {

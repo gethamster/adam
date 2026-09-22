@@ -721,4 +721,250 @@ mod tests {
         assert_eq!(projected.get("isError"), Some(&json!(true)));
         assert!(projected.get("content").is_some());
     }
+
+    // ---- eve `runtime/connections/mcp-client.test.ts`, 1:1 names ----
+
+    // passesToolFilter
+
+    #[test]
+    fn passes_all_tools_when_filter_is_undefined() {
+        assert!(passes_tool_filter("anything", None));
+    }
+
+    #[test]
+    fn passes_tools_in_the_allow_list() {
+        let filter = ToolFilter::Allow(vec!["a".into(), "b".into()]);
+        assert!(passes_tool_filter("a", Some(&filter)));
+        assert!(passes_tool_filter("b", Some(&filter)));
+    }
+
+    #[test]
+    fn rejects_tools_not_in_the_allow_list() {
+        let filter = ToolFilter::Allow(vec!["a".into()]);
+        assert!(!passes_tool_filter("c", Some(&filter)));
+    }
+
+    #[test]
+    fn rejects_all_tools_when_allow_list_is_empty() {
+        let filter = ToolFilter::Allow(vec![]);
+        assert!(!passes_tool_filter("a", Some(&filter)));
+    }
+
+    #[test]
+    fn passes_tools_not_in_the_block_list() {
+        let filter = ToolFilter::Block(vec!["x".into()]);
+        assert!(passes_tool_filter("a", Some(&filter)));
+    }
+
+    #[test]
+    fn rejects_tools_in_the_block_list() {
+        let filter = ToolFilter::Block(vec!["x".into(), "y".into()]);
+        assert!(!passes_tool_filter("x", Some(&filter)));
+        assert!(!passes_tool_filter("y", Some(&filter)));
+    }
+
+    #[test]
+    fn passes_all_tools_when_block_list_is_empty() {
+        let filter = ToolFilter::Block(vec![]);
+        assert!(passes_tool_filter("a", Some(&filter)));
+    }
+
+    // isMcpAuthRequiredError
+
+    #[test]
+    fn treats_a_401_invalid_token_as_authorization_required() {
+        assert!(is_mcp_auth_required_error(&SseTransportError::Status(401)));
+    }
+
+    #[test]
+    fn detects_a_401_from_the_message_when_no_status_field_is_present() {
+        assert!(is_mcp_auth_required_error(&wrapped(
+            "Streamable HTTP error: HTTP 401: invalid_token",
+            None
+        )));
+    }
+
+    #[test]
+    fn detects_a_401_nested_on_the_cause_chain() {
+        let error = wrapped("outer", Some(wrapped("HTTP 401 Unauthorized", None)));
+        assert!(is_mcp_auth_required_error(&error));
+    }
+
+    #[test]
+    fn does_not_treat_403_500_network_errors_as_authorization_required() {
+        assert!(!is_mcp_auth_required_error(&SseTransportError::Status(403)));
+        assert!(!is_mcp_auth_required_error(&SseTransportError::Status(500)));
+        assert!(!is_mcp_auth_required_error(&wrapped("ECONNRESET", None)));
+    }
+
+    // resolveHeaders
+
+    fn recording_provider(
+        owner: CredentialOwner,
+        requests: Arc<parking_lot::Mutex<Vec<adam_definitions::connection::TokenRequest>>>,
+    ) -> ConnectionAuthDefinition {
+        ConnectionAuthDefinition::Provider(Arc::new(StaticAuthorization {
+            credential_owner: owner,
+            display_name: None,
+            connector: None,
+            get_token: Arc::new(move |request| {
+                requests.lock().push(request);
+                Box::pin(async {
+                    Ok(TokenResult {
+                        token: "tok".into(),
+                        expires_at: None,
+                        provider_subject: None,
+                    })
+                })
+            }),
+            evict: None,
+        }))
+    }
+
+    #[tokio::test]
+    async fn produces_a_bearer_header_from_authorization() {
+        let headers = resolve_headers(&connection(Some(provider("abc")), None, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers,
+            BTreeMap::from([("Authorization".to_string(), "Bearer abc".to_string())])
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_principal_type_app_to_get_token_for_app_typed_connections() {
+        let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        resolve_headers(&connection(
+            Some(recording_provider(CredentialOwner::App, requests.clone())),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            requests.lock()[0].principal,
+            adam_definitions::connection::ConnectionPrincipal::App
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_connection_url_to_get_token_so_authorization_callbacks_can_read_the_mcp_url() {
+        let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        resolve_headers(&connection(
+            Some(recording_provider(CredentialOwner::App, requests.clone())),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            requests.lock()[0].connection.url,
+            "https://mcp.linear.app/mcp"
+        );
+    }
+
+    #[tokio::test]
+    async fn propagates_errors_thrown_from_get_token() {
+        let failing = ConnectionAuthDefinition::Provider(Arc::new(StaticAuthorization {
+            credential_owner: CredentialOwner::App,
+            display_name: None,
+            connector: None,
+            get_token: Arc::new(|_request| {
+                Box::pin(async { Err(ConnectionAuthError::Other("token fetch failed".into())) })
+            }),
+            evict: None,
+        }));
+        let error = resolve_headers(&connection(Some(failing), None, None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("token fetch failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn resolves_static_headers() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([(
+            "X-Custom".to_string(),
+            HeaderValue::Static("value".into()),
+        )]));
+        let headers = resolve_headers(&connection(None, Some(definition), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers,
+            BTreeMap::from([("X-Custom".to_string(), "value".to_string())])
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_function_valued_headers() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([(
+            "X-Dynamic".to_string(),
+            HeaderValue::Resolver(Arc::new(|_ctx| {
+                Box::pin(async { Ok("dynamic".to_string()) })
+            })),
+        )]));
+        let headers = resolve_headers(&connection(None, Some(definition), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers.get("X-Dynamic").map(String::as_str),
+            Some("dynamic")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_a_function_form_headers_definition() {
+        let definition = HeadersDefinition::Resolver(Arc::new(|_ctx| {
+            Box::pin(async { Ok(BTreeMap::from([("X-Whole".to_string(), "map".to_string())])) })
+        }));
+        let headers = resolve_headers(&connection(None, Some(definition), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers,
+            BTreeMap::from([("X-Whole".to_string(), "map".to_string())])
+        );
+    }
+
+    #[tokio::test]
+    async fn merges_authorization_and_headers() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([(
+            "X-Custom".to_string(),
+            HeaderValue::Static("value".into()),
+        )]));
+        let headers = resolve_headers(&connection(Some(provider("abc")), Some(definition), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers,
+            BTreeMap::from([
+                ("Authorization".to_string(), "Bearer abc".to_string()),
+                ("X-Custom".to_string(), "value".to_string()),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn allows_authorization_in_headers_when_authorization_is_absent() {
+        let definition = HeadersDefinition::Map(BTreeMap::from([(
+            "Authorization".to_string(),
+            HeaderValue::Static("Bearer manual".into()),
+        )]));
+        let headers = resolve_headers(&connection(None, Some(definition), None))
+            .await
+            .unwrap();
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Bearer manual")
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_empty_object_when_neither_authorization_nor_headers() {
+        let headers = resolve_headers(&connection(None, None, None))
+            .await
+            .unwrap();
+        assert!(headers.is_empty());
+    }
 }
