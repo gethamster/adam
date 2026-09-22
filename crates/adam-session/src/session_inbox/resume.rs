@@ -93,6 +93,39 @@ pub async fn resolve_session_inbox(
     })
 }
 
+/// How long a reset waits for the retired owner to release its inbox
+/// (`COMMAND_HOOK_READY_TIMEOUT_MS` in `execution/workflow-runtime.ts`).
+pub const COMMAND_HOOK_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const HOOK_RELEASE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Waits until `owner_run_id` no longer owns the physical inbox hook `token`: the hook is gone
+/// or another run has claimed it (`waitForHookRelease` in `execution/workflow-runtime.ts`). A
+/// reset only reports success once its session has let go of the address, so the very next
+/// message on that address starts a fresh session instead of reaching the retiring one.
+pub async fn wait_for_hook_release(
+    engine: &Engine,
+    token: &str,
+    owner_run_id: &str,
+) -> SessionResult<()> {
+    let deadline = tokio::time::Instant::now() + COMMAND_HOOK_READY_TIMEOUT;
+    loop {
+        match engine.get_hook_by_token(token).await {
+            Ok(hook) if hook.run_id != owner_run_id => return Ok(()),
+            Ok(_) => {}
+            Err(error) => match map_hook_error(error, token) {
+                SessionError::HookNotFound(_) => return Ok(()),
+                other => return Err(other),
+            },
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(SessionError::message(format!(
+                "Timed out waiting for session \"{owner_run_id}\" to release inbox \"{token}\"."
+            )));
+        }
+        tokio::time::sleep(HOOK_RELEASE_POLL_INTERVAL).await;
+    }
+}
+
 /// Reads the public session identity out of hook metadata.
 pub fn require_session_id(metadata: Option<&JsonValue>) -> SessionResult<String> {
     metadata

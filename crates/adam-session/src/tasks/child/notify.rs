@@ -6,7 +6,7 @@
 //! delegated subagent. Two of the four eve exports need an outbound transport this crate does
 //! not have (an HTTP client, and the workflow-tool-run answer resume that only the subagent tier
 //! wires): [`emit_task_activity_step`] and [`deliver_task_input_responses_step`] take that
-//! transport as an injected trait object, following the same layering [`crate::child_session_runtime`]
+//! transport as an injected trait object, following the same layering [`mod@crate::child_session_runtime`]
 //! already uses for the subagent tier reaching back down into this crate.
 
 use std::collections::HashSet;

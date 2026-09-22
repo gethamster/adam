@@ -370,8 +370,10 @@ pub mod mock {
     /// The index is derived from the prompt rather than kept in a counter, so it is a pure
     /// function of the request: every session starts at reply 0 no matter how many other
     /// sessions the process has served, and a replayed durable step re-derives the same answer.
-    /// `user_messages - 1 + tool_results` counts exactly the model calls this session has made
-    /// before this one — one per user turn, plus one per tool result fed back in.
+    /// The number of assistant messages in the prompt counts exactly the model calls this
+    /// session has made before this one: every answered call leaves one assistant message,
+    /// however many tool results it fanned out into, whether or not its turn was cancelled
+    /// before a follow-up call, and however many steering messages landed in between.
     ///
     /// Selection (which slice of the catalog this session's index counts into) is likewise a
     /// pure function of the request's own history: it never consults any other session, so one
@@ -386,30 +388,33 @@ pub mod mock {
         MockModel::respond(move |request| {
             append_mock_capture(&model_name, &request);
             // A session's script is the replies whose marker at least one of the session's own
-            // authored user messages (any turn so far, not only the opening one) satisfies, in
-            // catalog order. This set can only grow turn over turn as new messages unlock new
-            // markers, and a marker's catalog position is stable, so a later call always finds
-            // its already-matched markers at the same prefix of `matched` it found on earlier
-            // calls; the freshly authored message's own marker, when there is one, lands last.
+            // authored user messages (any turn so far, not only the opening one) satisfies,
+            // ordered by the first message that unlocked each marker, then by catalog order.
+            // This set can only grow turn over turn as new messages unlock new markers, and
+            // entries unlocked by earlier messages keep their place, so a later call always
+            // finds its already-matched markers at the same prefix of `matched` it found on
+            // earlier calls; the freshly authored message's markers land last even when their
+            // entries sit earlier in the catalog.
             // A session that matches at least one marker runs *only* those replies, so an eval
             // with its own scripted branch is never offset by another eval's entries sharing
             // this model; a session that matches none runs the unmarked replies, exactly as a
             // catalog with no markers at all always has (the plain positional queue, kept for
             // fixtures that serve one eval per model instance).
-            let matched: Vec<&ScriptedReply> = replies
+            let mut unlocked: Vec<(usize, usize, &ScriptedReply)> = replies
                 .iter()
-                .filter(|reply| {
-                    reply
-                        .when_user_message_includes
-                        .as_ref()
-                        .is_some_and(|marker| {
-                            request
-                                .user_messages
-                                .iter()
-                                .any(|message| message.contains(marker.as_str()))
-                        })
+                .enumerate()
+                .filter_map(|(position, reply)| {
+                    let marker = reply.when_user_message_includes.as_ref()?;
+                    request
+                        .user_messages
+                        .iter()
+                        .position(|message| message.contains(marker.as_str()))
+                        .map(|first| (first, position, reply))
                 })
                 .collect();
+            unlocked.sort_by_key(|(first, position, _)| (*first, *position));
+            let matched: Vec<&ScriptedReply> =
+                unlocked.into_iter().map(|(_, _, reply)| reply).collect();
             let selected: Vec<&ScriptedReply> = if matched.is_empty() {
                 replies
                     .iter()
@@ -419,9 +424,10 @@ pub mod mock {
                 matched
             };
             let index = request
-                .user_message_count
-                .saturating_sub(1)
-                .saturating_add(request.tool_results.len());
+                .messages
+                .iter()
+                .filter(|message| message.role == "assistant")
+                .count();
             let index = index.min(selected.len().saturating_sub(1));
             let Some(reply) = selected.get(index).copied() else {
                 return MockModelResponse::from("Mock response");
@@ -566,8 +572,8 @@ pub mod mock {
         /// Diagnostic for the agent-skills fixture regression: an unmarked, two-entry queue
         /// (`[toolCall, text]`, exactly `mock.json`'s `agent-skills-echo-marker` shape) must
         /// answer the session's very first model call — one user message, no tool results yet —
-        /// with entry 0 (the tool call), not entry 1 (the text). `index = user_message_count - 1
-        /// + tool_results.len()` should read `1 - 1 + 0 = 0` here.
+        /// with entry 0 (the tool call), not entry 1 (the text): the prompt carries no assistant
+        /// message yet, so the index is 0.
         #[tokio::test]
         async fn first_call_of_a_two_entry_unmarked_queue_returns_the_tool_call_not_the_text() {
             let model = scripted_model(
@@ -791,6 +797,73 @@ pub mod mock {
             .await;
             assert_eq!(first, "WAIT-TOOL-ACK");
             assert_eq!(second, "CANCELLATION-FOLLOW-UP-OK");
+        }
+
+        /// agent-cancellation/queued-request-identity: a call that fanned out into two parallel
+        /// tool results is still one model call, and a turn cancelled while its tool ran never
+        /// made a follow-up call — neither may skip the next scripted entry.
+        #[tokio::test]
+        async fn index_counts_model_calls_not_tool_results() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("wait", "WAIT"),
+                    marked("carol", "CAROL-TOOLS"),
+                    marked("carol", "CAROL-TEXT"),
+                ],
+            );
+            // Turn 1 was cancelled after its tool call; its result was recorded anyway.
+            let carol_first = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("wait"),
+                    ModelMessage::assistant_text("WAIT"),
+                    tool_result_message("w1", "wait", serde_json::json!("cancelled")),
+                    ModelMessage::user_text("carol"),
+                ],
+            )
+            .await;
+            assert_eq!(carol_first, "CAROL-TOOLS");
+            // The follow-up after two parallel tool results is the next entry, not one past it.
+            let carol_second = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("wait"),
+                    ModelMessage::assistant_text("WAIT"),
+                    tool_result_message("w1", "wait", serde_json::json!("cancelled")),
+                    ModelMessage::user_text("carol"),
+                    ModelMessage::assistant_text("CAROL-TOOLS"),
+                    tool_result_message("c1", "record", serde_json::json!("one")),
+                    tool_result_message("c2", "record", serde_json::json!("two")),
+                ],
+            )
+            .await;
+            assert_eq!(carol_second, "CAROL-TEXT");
+        }
+
+        /// agent-cancellation/unified-http-session-operations: a later message that unlocks a
+        /// marker sitting *earlier* in the catalog must not shift the entries the session's
+        /// earlier messages already unlocked.
+        #[tokio::test]
+        async fn a_later_marker_earlier_in_the_catalog_lands_last() {
+            let model = scripted_model(
+                "m",
+                vec![
+                    marked("wait for cancellation", "GENERIC-WAIT"),
+                    marked("INITIAL-OK", "INITIAL-OK"),
+                    marked("INITIAL-OK", "SESSION-WAIT"),
+                ],
+            );
+            let second = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("Reply with exactly INITIAL-OK."),
+                    ModelMessage::assistant_text("INITIAL-OK"),
+                    ModelMessage::user_text("Please wait for cancellation."),
+                ],
+            )
+            .await;
+            assert_eq!(second, "SESSION-WAIT");
         }
 
         /// Backward compatibility: a catalog with no markers at all still behaves as a single

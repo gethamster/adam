@@ -26,7 +26,10 @@ use crate::ndjson_stream::parse_ndjson_event_stream;
 use crate::runtime_context::build_run_context;
 use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
-use crate::session_inbox::resume::{SessionAddress, resolve_session_inbox, resume_session_inbox};
+use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
+use crate::session_inbox::resume::{
+    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
+};
 
 /// How a [`SessionRuntime`] finds the compiled artifacts of the agent it runs.
 #[derive(Clone, Debug)]
@@ -177,7 +180,26 @@ impl SessionRuntime {
     ) -> SessionResult<SessionCommandResult> {
         let payload = serde_json::to_value(&command)?;
         match resume_session_inbox(&self.engine, &address, payload).await {
-            Ok(resumed) => Ok(active_command_result(&command, &resumed.session_id)),
+            Ok(resumed) => {
+                if matches!(command, SessionCommand::Reset(_)) {
+                    // eve's `dispatchWorkflowCommand`: a reset reports success only after the
+                    // retired owner released both its own inbox and the addressed one.
+                    let addressed = address.logical_token()?;
+                    let mut tokens = vec![session_command_hook_token(&resumed.session_id)];
+                    if !tokens.contains(&addressed) {
+                        tokens.push(addressed);
+                    }
+                    let physical: Vec<String> = tokens
+                        .iter()
+                        .map(|token| session_inbox_hook_token(token))
+                        .collect();
+                    futures::future::try_join_all(physical.iter().map(|token| {
+                        wait_for_hook_release(&self.engine, token, &resumed.owner_run_id)
+                    }))
+                    .await?;
+                }
+                Ok(active_command_result(&command, &resumed.session_id))
+            }
             Err(error) if error.is_inactive_command_target() => {
                 // A session whose run is still starting has no inbox yet; a send is retryable.
                 if let (SessionCommand::Send(_), Some(session_id)) =
