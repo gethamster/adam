@@ -2079,4 +2079,48 @@ mod tests {
             HarnessError::Message(_) | HarnessError::StreamWrite { .. }
         ));
     }
+
+    #[tokio::test]
+    async fn emits_tool_labels_for_provider_executed_calls() {
+        let mut search =
+            HarnessToolDefinition::new("web_search", "Search the web.", object_schema());
+        search.label = Some(ToolLabel {
+            start: Some(Arc::new(
+                crate::provider_tools::resolve_web_search_activity_label,
+            )),
+            delta: None,
+            complete: None,
+        });
+        let log = EmitLog::new();
+
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                provider_tool_call(
+                    "search-1",
+                    "web_search",
+                    json!({ "action": { "queries": ["eve framework"] } }),
+                ),
+                HarnessStreamPart::FinishStep {
+                    finish_reason: adam_model::FinishReason::Stop,
+                },
+            ]),
+            Some(&options(
+                [("web_search".to_string(), search)].into_iter().collect(),
+            )),
+        )
+        .await
+        .unwrap();
+
+        let requested = log
+            .events()
+            .into_iter()
+            .find(|event| event.event_type() == "actions.requested")
+            .expect("actions.requested");
+        assert_eq!(
+            serde_json::to_value(requested).unwrap()["data"]["presentation"],
+            json!({ "search-1": { "label": "Search eve framework" } })
+        );
+    }
 }

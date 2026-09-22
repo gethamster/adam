@@ -18,3 +18,56 @@ pub fn create_runtime_tool_call_action_from_tool_call(
         tool_name: tool_name.to_string(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! The `createRuntimeToolCallActionFromToolCall` cases of `harness/input-requests.test.ts`.
+    //! eve's "omits undefined properties from tool call input objects" has no Rust counterpart:
+    //! a `JsonValue` object cannot hold an `undefined` property.
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn creates_a_tool_call_action_from_a_typed_tool_call() {
+        let result = create_runtime_tool_call_action_from_tool_call(
+            "call-123",
+            "bash",
+            &json!({ "command": "ls -la" }),
+        )
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({
+                "callId": "call-123",
+                "input": { "command": "ls -la" },
+                "kind": "tool-call",
+                "toolName": "bash",
+            })
+        );
+    }
+
+    #[test]
+    fn defaults_to_empty_object_when_input_is_undefined() {
+        let result = create_runtime_tool_call_action_from_tool_call(
+            "call-456",
+            "read_file",
+            &JsonValue::Null,
+        )
+        .unwrap();
+
+        assert!(result.input.is_empty());
+    }
+
+    #[test]
+    fn includes_the_tool_name_when_tool_call_input_is_not_a_json_object() {
+        let error = create_runtime_tool_call_action_from_tool_call("call-123", "bash", &json!([]))
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Failed to parse tool-call arguments for \"bash\" (call-123): Expected a JSON-serializable object."
+        );
+    }
+}

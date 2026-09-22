@@ -12,7 +12,7 @@ use crate::error::{ModelError, ModelResult};
 const RESPONSE_BODY_SNIPPET_LIMIT: usize = 1_000;
 
 /// User-Agent product token sent on every model request (`internal/user-agent.ts`).
-pub const USER_AGENT: &str = concat!("adam/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("eve/", env!("CARGO_PKG_VERSION"));
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
