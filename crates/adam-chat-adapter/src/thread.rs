@@ -21,6 +21,7 @@ pub enum ChannelVisibility {
     Workspace,
     Private,
     External,
+    Unknown,
 }
 
 /// Adapter-reported facts about a thread (`chat`'s `ThreadInfo`, returned by
@@ -32,7 +33,7 @@ pub struct ThreadInfo {
     pub channel_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_visibility: Option<ChannelVisibility>,
-    #[serde(default)]
+    #[serde(default, rename = "isDM", alias = "isDm")]
     pub is_dm: bool,
     #[serde(default)]
     pub metadata: serde_json::Map<String, serde_json::Value>,
@@ -50,7 +51,9 @@ pub struct SerializedThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_visibility: Option<ChannelVisibility>,
     pub id: String,
-    #[serde(default)]
+    /// eve's wire key is `isDM` (not the camel-cased `isDm`); `isDm` is still read for state
+    /// persisted before the rename.
+    #[serde(default, rename = "isDM", alias = "isDm")]
     pub is_dm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_message: Option<Message>,
