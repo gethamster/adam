@@ -160,12 +160,25 @@ pub trait HttpTransport: Send + Sync {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    /// Serves `RedirectPolicy::Manual`/`Error` requests: reqwest has no per-request redirect
+    /// override, so a second client never follows (a credential-bearing request must not reach
+    /// another origin, eve's `redirect: "manual"`).
+    no_redirect_client: reqwest::Client,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ReqwestTransport {
+    /// `client` serves `RedirectPolicy::Follow` requests; non-following requests use a default
+    /// client with redirects disabled.
     pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+        let no_redirect_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| client.clone());
+        Self {
+            client,
+            no_redirect_client,
+        }
     }
 }
 
@@ -188,22 +201,17 @@ impl HttpTransport for ReqwestTransport {
             return Err(TransportError::Aborted);
         }
 
-        let mut builder = self
-            .client
-            .request(request.method.as_reqwest(), &request.url);
+        let client = match request.redirect {
+            RedirectPolicy::Follow => &self.client,
+            RedirectPolicy::Error | RedirectPolicy::Manual => &self.no_redirect_client,
+        };
+        let mut builder = client.request(request.method.as_reqwest(), &request.url);
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
-        // `reqwest::RequestBuilder` has no per-request redirect override (only a client-level
-        // one); credential-bearing callers should build their `reqwest::Client` with
-        // `redirect(Policy::none())` and interpret 3xx responses themselves. `request.redirect`
-        // is carried on the request for callers that build such a client, but this default
-        // transport does not act on it.
-        let _ = request.redirect;
-
         let signal = request.signal.clone();
         let send = builder.send();
         let response = match signal {
@@ -217,6 +225,14 @@ impl HttpTransport for ReqwestTransport {
         .map_err(classify_reqwest_error)?;
 
         let status = response.status().as_u16();
+        // fetch's `redirect: "error"` rejects a redirect response instead of returning it.
+        if request.redirect == RedirectPolicy::Error
+            && matches!(status, 301 | 302 | 303 | 307 | 308)
+        {
+            return Err(TransportError::Other(format!(
+                "unexpected redirect (status {status}) with redirect: \"error\""
+            )));
+        }
         let headers = response
             .headers()
             .iter()
