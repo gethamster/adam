@@ -119,3 +119,16 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
   count to 30+ and starved the shared target-dir lock), foreground builds, commit each slice as soon as it is green.
 - Fixture evals by hand: pass `ADAM_DB=<fresh file>` like `xtask` does.
 - `gh`/other Homebrew tools may not be on a fresh shell's `PATH`; check `/opt/homebrew/bin` explicitly.
+
+## Postgres e2e world triage — interrupted, session restarted (2026-09-22)
+
+Task: run `xtask e2e --world postgres` against a throwaway Docker `postgres:16` and fix any
+Postgres-store bugs 1:1 with sqlite behaviour. The session was restarted mid-triage before any store
+code was touched. See PR `claude/postgres-e2e-world` for the partial per-fixture table (9/34 fixtures
+run: 6 pass, 3 fail — `agent-background-tools` fails identically on sqlite (not a Postgres bug, leave
+as-is), `agent-cancellation`/`agent-compaction-envelope`/`agent-compaction-measured` fail on postgres
+but were not yet compared against sqlite to categorize). `xtask conformance --world postgres` also
+hit an unexplained JSON-parse-EOF on its very first fixture (works fine run by hand) — worth a look
+but out of scope for the store-bug hunt. Next session: finish the sweep, diff each `fail` against
+sqlite, fix genuine `crates/adam-workflow/src/postgres_store.rs` (or adam-context/adam-tasks store)
+bugs with a Postgres-gated test, and remember to `docker stop` whatever Postgres container it starts.
