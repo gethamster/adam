@@ -30,6 +30,7 @@ pub mod cancelled_model_call_batch;
 pub mod cancelled_turn_message;
 pub mod channel_context;
 pub mod child_session_runtime;
+pub mod child_session_steps;
 pub mod compaction;
 pub mod connection_authorization_resume;
 pub mod connection_provider;
