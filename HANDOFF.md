@@ -73,8 +73,11 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
    fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
    the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
-   skipped: skill `scripts/` are not mounted into the sandbox at MODEL_SKILL_ROOT/<skill>/scripts — see
-   crates/adam-tools/src/skill_paths.rs). Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   skipped: two confirmed runtime gaps — (a) a Bundled artifact source never seeds static skills into the sandbox
+   (`adam-session sandbox_provider::collect_seed_files` returns empty for Bundled; `adam_runtime::workspace::
+   materialize_linked_workspace` is never called), and (b) `load_skill` cannot resolve authored/static skills because
+   `AUTHORED_SKILLS_KEY` (crates/adam-tools/src/skills.rs) is never bound by the runtime. seed_workspace now
+   resolves the `$HOME/.agents/skills` model prefix like eve's writeSandboxSeedFiles.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
 4. **Mock model**: the scripted catalog now matches `whenUserMessageIncludes` markers against any user message in
    the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
    open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
