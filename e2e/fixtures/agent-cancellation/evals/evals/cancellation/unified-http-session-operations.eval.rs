@@ -156,9 +156,9 @@ async fn unified_http_session_operations(
     )
     .await?;
     if status != 409 || rejected["ok"] != false || rejected["code"] != "session_not_active" {
-        return Err(adam_evals::EvalAbort::failed(
-            "a reset session ID cannot send or create a replacement",
-        ));
+        return Err(adam_evals::EvalAbort::failed(format!(
+            "a reset session ID cannot send or create a replacement: {status} {rejected}"
+        )));
     }
 
     let (status, replacement) = crate::helpers::post_json(

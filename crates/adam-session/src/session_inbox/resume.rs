@@ -126,6 +126,22 @@ pub async fn wait_for_hook_release(
     }
 }
 
+/// Waits (bounded by [`COMMAND_HOOK_READY_TIMEOUT`], best effort) until `run_id` is terminal or
+/// gone. Used after a reset released its inbox, so the retired session reads as inactive.
+pub async fn wait_for_run_settled(engine: &std::sync::Arc<Engine>, run_id: &str) {
+    let deadline = tokio::time::Instant::now() + COMMAND_HOOK_READY_TIMEOUT;
+    loop {
+        match engine.get_run(run_id).status().await {
+            Ok(status) if !status.is_terminal() => {}
+            _ => return,
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(HOOK_RELEASE_POLL_INTERVAL).await;
+    }
+}
+
 /// Reads the public session identity out of hook metadata.
 pub fn require_session_id(metadata: Option<&JsonValue>) -> SessionResult<String> {
     metadata

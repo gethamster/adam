@@ -29,6 +29,7 @@ use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
 use crate::session_inbox::resume::{
     SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
+    wait_for_run_settled,
 };
 
 /// How a [`SessionRuntime`] finds the compiled artifacts of the agent it runs.
@@ -197,6 +198,11 @@ impl SessionRuntime {
                         wait_for_hook_release(&self.engine, token, &resumed.owner_run_id)
                     }))
                     .await?;
+                    // adam's terminal path journals its events as separate steps after the inbox
+                    // is released, so the retired run can still be `running` here; a send to the
+                    // reset session ID would then read the retryable `session_not_ready` instead
+                    // of `session_not_active`. Let the run settle first (bounded; best effort).
+                    wait_for_run_settled(&self.engine, &resumed.owner_run_id).await;
                 }
                 Ok(active_command_result(&command, &resumed.session_id))
             }
