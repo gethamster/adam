@@ -1,0 +1,419 @@
+//! Port of eve's `execution/tasks/child/notify.test.ts`.
+//!
+//! eve mocks `resumeSessionInbox`, `resumeWorkflowToolRunAnswers` and `submitActivity` and
+//! asserts on the mock's recorded calls. adam has no such module-level mock seam, so this harness
+//! parks a real hook on a real in-memory [`adam_workflow::Engine`] (mirroring
+//! `crates/adam-session/tests/support/mod.rs`'s approach for the parent-task tests) and asserts
+//! on the payload the parked run actually received once driven to completion.
+
+#[path = "support/mod.rs"]
+mod support;
+
+use std::sync::Arc;
+
+use adam_protocol::{
+    InputResponse, TaskInboundAnswerInput, TaskMetadata, TaskResultOutput, TaskView, TaskViewState,
+    WorkflowToolAgentRequest, WorkflowToolExecution, WorkflowToolRunRef,
+    WorkflowToolRunRequestMessage,
+};
+use adam_session::session_inbox::address::session_inbox_hook_token;
+use adam_session::tasks::child::{
+    DeliverTaskInputOutcome, RemoteTaskInputDelivery, TaskParentNotification,
+    deliver_task_input_responses_step, notify_task_parent, project_task_activity,
+};
+use adam_workflow::{Engine, HookOptions, StartOptions};
+use serde_json::{Value as JsonValue, json};
+
+fn metadata() -> TaskMetadata {
+    TaskMetadata {
+        kind: "tool".into(),
+        name: "reviewer".into(),
+        extra: Default::default(),
+    }
+}
+
+fn completed_view() -> TaskView {
+    TaskView {
+        task_id: "task-1".into(),
+        metadata: metadata(),
+        usage: None,
+        state: TaskViewState::Completed {
+            last_output: TaskResultOutput {
+                output_type: Default::default(),
+                data: json!("done"),
+            },
+        },
+    }
+}
+
+/// Parks a run whose hook is the session-inbox physical token derived from `logical_token`
+/// (what [`notify_task_parent`] and the local branch of [`deliver_task_input_responses_step`]
+/// address through `resume_session_inbox`).
+async fn park_hook(logical_token: &str) -> (Arc<Engine>, String) {
+    // `resume_session_inbox` reads the owning session id back off the hook's own metadata for a
+    // bare-token address; a real session-inbox hook always carries it (`create_session_inbox`).
+    let metadata = json!({ "sessionId": "sess-1" });
+    park_hook_with_metadata(&session_inbox_hook_token(logical_token), Some(metadata)).await
+}
+
+/// Parks a run whose hook is exactly `token` (no session-inbox wrapping) — what the
+/// workflow-tool-run answer-hook branch of [`deliver_task_input_responses_step`] resumes
+/// directly through `engine.resume_hook`.
+async fn park_hook_raw(token: &str) -> (Arc<Engine>, String) {
+    park_hook_with_metadata(token, None).await
+}
+
+async fn park_hook_with_metadata(
+    token: &str,
+    metadata: Option<JsonValue>,
+) -> (Arc<Engine>, String) {
+    let engine = support::build_engine();
+    let run_id = "notify-target".to_string();
+    let workflow_id = format!("workflow//adam-session-tests//{run_id}");
+    let hook_token = token.to_string();
+    engine
+        .registry()
+        .register_fn(workflow_id.clone(), move |ctx, _input| {
+            let hook_token = hook_token.clone();
+            let metadata = metadata.clone();
+            Box::pin(async move {
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(hook_token),
+                    metadata,
+                    ..Default::default()
+                });
+                let payload = hook.next().await?;
+                Ok(payload)
+            })
+        });
+    let handle = engine
+        .start(
+            &workflow_id,
+            JsonValue::Null,
+            StartOptions {
+                run_id: Some(run_id.clone()),
+                ..StartOptions::default()
+            },
+        )
+        .await
+        .expect("start parked run");
+    engine.drive(handle.run_id()).await.expect("drive to park");
+    (engine, run_id)
+}
+
+async fn drive_and_read(engine: &Arc<Engine>, run_id: &str) -> JsonValue {
+    engine.drive(run_id).await.expect("drive to completion");
+    let handle = engine.get_run(run_id);
+    handle.return_value().await.expect("run completes")
+}
+
+mod notify_task_parent_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preserves_the_payload_and_deduplication_identity() {
+        let token = "parent-token";
+        let (engine, run_id) = park_hook(token).await;
+        notify_task_parent(
+            &engine,
+            token,
+            TaskParentNotification::View {
+                view: completed_view(),
+                update: None,
+            },
+        )
+        .await
+        .expect("notify succeeds");
+        let received = drive_and_read(&engine, &run_id).await;
+        assert_eq!(received["kind"], json!("send"));
+        assert_eq!(received["taskDeliveryId"], json!("task-1:ready:completed"));
+        assert_eq!(
+            received["payload"]["message"],
+            json!("Background task task-1 (reviewer) is completed.\n\nResult:\ndone")
+        );
+        assert_eq!(
+            received["payload"]["task"]["views"][0]["taskId"],
+            json!("task-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn tolerates_an_ended_parent() {
+        // No hook was ever created at this token: resume_hook reports it not found, which
+        // resume_session_inbox surfaces as an inactive command target.
+        let engine = support::build_engine();
+        let result = notify_task_parent(
+            &engine,
+            "parent-token",
+            TaskParentNotification::View {
+                view: completed_view(),
+                update: None,
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "an ended parent is tolerated: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn forwards_an_agent_invocation_through_the_typed_task_envelope() {
+        let token = "parent-token";
+        let (engine, run_id) = park_hook(token).await;
+        let request = WorkflowToolRunRequestMessage {
+            from: WorkflowToolRunRef {
+                call_id: "call-1".into(),
+                execution: WorkflowToolExecution::Background,
+                input: Default::default(),
+                run_id: "run-1".into(),
+                sequence: 0,
+                step_index: 0,
+                tool_name: "research".into(),
+                turn_id: "turn-1".into(),
+                task_id: None,
+            },
+            reply_to: "agent-reply".into(),
+            request: adam_protocol::WorkflowToolRequest::Agent(
+                WorkflowToolAgentRequest::AgentInvoke {
+                    input: adam_protocol::InternalAgentInput {
+                        agent_id: None,
+                        message: adam_protocol::UserContent::text("Find it"),
+                        output_schema: None,
+                        target: "research".into(),
+                    },
+                    invocation_id: "call-1:research".into(),
+                },
+            ),
+            request_coordinates: None,
+        };
+        notify_task_parent(
+            &engine,
+            token,
+            TaskParentNotification::Request {
+                task_id: "task-1".into(),
+                request,
+            },
+        )
+        .await
+        .expect("notify succeeds");
+        let received = drive_and_read(&engine, &run_id).await;
+        assert_eq!(
+            received["taskDeliveryId"],
+            json!("task-1:agent:run-1:call-1:research")
+        );
+        let delivered = &received["payload"]["task"]["agentRequests"][0];
+        assert_eq!(delivered["taskId"], json!("task-1"));
+        assert_eq!(delivered["replyTo"], json!("agent-reply"));
+        assert_eq!(
+            delivered["request"]["invocationId"],
+            json!("call-1:research")
+        );
+    }
+}
+
+mod project_task_activity_tests {
+    use super::*;
+    use adam_protocol::activity::{ActivityEventV1, ActivityWorkKind, ActivityWorkPhase};
+    use adam_protocol::{ActivityObserverConfig, ActivitySinkV1, activity::ActivityVersion1};
+
+    fn sink() -> ActivitySinkV1 {
+        ActivitySinkV1 {
+            url: "https://parent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456".into(),
+            version: ActivityVersion1,
+        }
+    }
+
+    #[test]
+    fn projects_terminal_task_settlement() {
+        let observer = ActivityObserverConfig {
+            sink: sink(),
+            work_identity: Some(adam_protocol::activity::ActivityWorkIdentityV1 {
+                call_id: None,
+                id: "work:task".into(),
+                kind: ActivityWorkKind::Task,
+                label: None,
+                name: None,
+                parent_id: None,
+                root_session_id: "root".into(),
+                root_turn_id: "turn".into(),
+                session_id: None,
+                turn_id: None,
+            }),
+        };
+        let events = project_task_activity(
+            Some(&observer),
+            "2026-01-01T00:00:00.000Z",
+            &completed_view(),
+        );
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            ActivityEventV1::WorkSettled {
+                outcome, work_id, ..
+            } => {
+                assert_eq!(*outcome, ActivityWorkPhase::Completed);
+                assert_eq!(work_id, "work:task");
+            }
+            other => panic!("expected work.settled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn projects_task_work_when_execution_starts() {
+        let work_identity = adam_protocol::activity::ActivityWorkIdentityV1 {
+            call_id: None,
+            id: "work:task".into(),
+            kind: ActivityWorkKind::Task,
+            label: None,
+            name: Some("export".into()),
+            parent_id: Some("work:root".into()),
+            root_session_id: "root".into(),
+            root_turn_id: "turn".into(),
+            session_id: None,
+            turn_id: None,
+        };
+        let observer = ActivityObserverConfig {
+            sink: sink(),
+            work_identity: Some(work_identity.clone()),
+        };
+        let view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Working,
+        };
+        let events = project_task_activity(Some(&observer), "2026-01-01T00:00:00.000Z", &view);
+        assert_eq!(
+            events,
+            vec![ActivityEventV1::WorkStarted {
+                event_id: "work:task:started".into(),
+                started_at: "2026-01-01T00:00:00.000Z".into(),
+                work: work_identity,
+            }]
+        );
+    }
+
+    #[test]
+    fn does_nothing_without_activity_observation() {
+        let view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Working,
+        };
+        assert_eq!(
+            project_task_activity(None, "2026-01-01T00:00:00.000Z", &view),
+            Vec::new()
+        );
+    }
+}
+
+mod deliver_task_input_responses_step_tests {
+    use super::*;
+
+    fn answer() -> TaskInboundAnswerInput {
+        TaskInboundAnswerInput {
+            auth: None,
+            child_continuation_token: "eve:eve:op:0123456789abcdef0123456789abcdef".into(),
+            child_session_inbox: None,
+            child_response_url: None,
+            input_responses: vec![
+                InputResponse {
+                    option_id: Some("approve".into()),
+                    request_id: "req-1".into(),
+                    text: None,
+                },
+                InputResponse {
+                    option_id: None,
+                    request_id: "stale".into(),
+                    text: Some("ignore".into()),
+                },
+            ],
+            kind: Default::default(),
+            task_id: "task-1".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn delivers_a_local_child_answer_through_the_child_session_inbox() {
+        let answer = answer();
+        let (engine, run_id) = park_hook(&answer.child_continuation_token).await;
+        let outcome =
+            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".to_string()])
+                .await
+                .expect("delivery succeeds");
+        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        let received = drive_and_read(&engine, &run_id).await;
+        assert_eq!(received["taskDeliveryId"], json!("task-1:req-1"));
+        assert_eq!(
+            received["payload"]["inputResponses"],
+            json!([{ "optionId": "approve", "requestId": "req-1" }])
+        );
+    }
+
+    struct FakeRemote {
+        ok: bool,
+    }
+    impl RemoteTaskInputDelivery for FakeRemote {
+        fn post_input_responses<'a>(
+            &'a self,
+            _url: &'a str,
+            _input_responses: &'a [InputResponse],
+        ) -> adam_definitions::BoxFuture<'a, Result<bool, String>> {
+            let ok = self.ok;
+            Box::pin(async move { Ok(ok) })
+        }
+    }
+
+    #[tokio::test]
+    async fn posts_a_remote_child_answer_to_its_narrowed_task_input_route() {
+        let mut answer = answer();
+        answer.child_response_url = Some("https://remote.example/eve/v1/task-input/token".into());
+        let engine = support::build_engine();
+        let remote = FakeRemote { ok: true };
+        let outcome = deliver_task_input_responses_step(
+            &engine,
+            Some(&remote),
+            &answer,
+            None,
+            &["req-1".to_string()],
+        )
+        .await
+        .expect("delivery succeeds");
+        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_task_blocked_when_a_remote_child_no_longer_has_a_pending_input() {
+        let mut answer = answer();
+        answer.child_response_url = Some("https://remote.example/eve/v1/task-input/token".into());
+        let engine = support::build_engine();
+        let remote = FakeRemote { ok: false };
+        let outcome = deliver_task_input_responses_step(
+            &engine,
+            Some(&remote),
+            &answer,
+            None,
+            &["req-1".to_string()],
+        )
+        .await
+        .expect("delivery succeeds");
+        assert_eq!(outcome, DeliverTaskInputOutcome::Unreachable);
+    }
+
+    #[tokio::test]
+    async fn resumes_a_workflow_tools_private_answer_hook_directly() {
+        let mut answer = answer();
+        answer.child_continuation_token = "eve:workflow-tool-run-answer:run-1:0".into();
+        let (engine, run_id) = park_hook_raw(&answer.child_continuation_token).await;
+        let outcome = deliver_task_input_responses_step(
+            &engine,
+            None,
+            &answer,
+            Some("run-1"),
+            &["req-1".to_string()],
+        )
+        .await
+        .expect("delivery succeeds");
+        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        let received = drive_and_read(&engine, &run_id).await;
+        assert_eq!(received, json!({ "optionId": "approve", "text": null }));
+    }
+}

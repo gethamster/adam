@@ -471,10 +471,14 @@ pub async fn run_session_step(
                             ctx.clone(),
                             session,
                             // eve's `frameworkProviders` order: session, connection, sandbox,
-                            // then the background tool-execution scope.
+                            // then the background tool-execution scope. `SkillsProvider` has no
+                            // eve counterpart (eve reads `resolvedAgent.skills` straight off the
+                            // bundle inline in `load_skill`'s execute function); it runs after
+                            // sandbox since it only needs the bundle already on context.
                             &[
                                 &crate::connection_provider::ConnectionProvider,
                                 &crate::sandbox_provider::SandboxProvider,
+                                &crate::skills_provider::SkillsProvider,
                                 &background_tool_execution_provider,
                             ],
                             move |session| {

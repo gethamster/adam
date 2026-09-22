@@ -56,6 +56,7 @@ pub mod session;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
+pub mod skills_provider;
 pub mod task_input_capability;
 pub mod tasks;
 pub mod terminal_session_event;
@@ -92,6 +93,7 @@ pub use session::instrumentation::{
     session_instrumentation_installer,
 };
 pub use session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
+pub use skills_provider::SkillsProvider;
 pub use tools::registry::{register_workflow, register_workflow_tools};
 pub use workflow_registry::{register_framework_workflow_tools, register_session_workflows};
 pub use workflow_runtime::{SessionRuntime, SessionRuntimeConfig};

@@ -127,6 +127,7 @@ impl SubagentChildRuntime {
     async fn forward_child_delivery(
         &self,
         route_token: &str,
+        child_session_inbox: Option<&adam_protocol::inbox::SessionInboxAddress>,
         child_response_url: Option<&str>,
         task_id: Option<&str>,
         answer_hook: Option<&AnswerHookRoute>,
@@ -175,7 +176,9 @@ impl SubagentChildRuntime {
             };
         }
 
-        // A local child is addressed by the continuation token its adapter recorded.
+        // A local child is addressed by its persisted session address when the route recorded
+        // one (the continuation token it was proxied under may have rotated since), and by the
+        // continuation token otherwise.
         let command = SendCommand {
             payload: DeliverPayload {
                 input_responses: Some(responses),
@@ -183,11 +186,20 @@ impl SubagentChildRuntime {
             },
             ..Default::default()
         };
-        self.runtime_for(None)
-            .send_to_continuation(route_token, command)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        match child_session_inbox {
+            Some(inbox) => self
+                .runtime_for(None)
+                .send_to_session(&inbox.session_id, command)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            None => self
+                .runtime_for(None)
+                .send_to_continuation(route_token, command)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+        }
     }
 }
 
@@ -317,6 +329,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                     match self
                         .forward_child_delivery(
                             &bucket.child_continuation_token,
+                            bucket.child_session_inbox.as_ref(),
                             bucket.child_response_url.as_deref(),
                             bucket.task_id.as_deref(),
                             bucket.answer_hook.as_ref(),

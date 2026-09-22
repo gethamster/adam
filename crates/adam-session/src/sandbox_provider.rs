@@ -42,7 +42,6 @@ use adam_definitions::sandbox::{
 };
 use adam_definitions::{BoxError, BoxFuture};
 use adam_harness::types::{HarnessSession, StepResult};
-use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle;
 use adam_runtime::loaders::resolve_runtime_compiler_artifact_paths;
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
@@ -213,7 +212,6 @@ fn build_ensure_input(
         &definition,
         &keys.template_key,
         &workspace_resource_root,
-        &bundle.compiled_artifacts_source,
         &app_root,
     );
 
@@ -274,14 +272,12 @@ fn build_on_template_missing(
     definition: &ResolvedSandboxDefinition,
     template_key: &Option<String>,
     workspace_resource_root: &CompiledWorkspaceResourceRoot,
-    compiled_artifacts_source: &RuntimeCompiledArtifactsSource,
     app_root: &str,
 ) -> Option<OnTemplateMissingFn> {
     let template_key = template_key.clone()?;
     let bootstrap: Option<SandboxBootstrapFn> = definition.bootstrap.clone();
     let label = workspace_resource_root.logical_path.clone();
     let workspace_resource_root = workspace_resource_root.clone();
-    let compiled_artifacts_source = compiled_artifacts_source.clone();
     let app_root = app_root.to_string();
     let backend_for_target = backend;
     Some(Arc::new(move || {
@@ -290,11 +286,9 @@ fn build_on_template_missing(
         let template_key = template_key.clone();
         let label = label.clone();
         let workspace_resource_root = workspace_resource_root.clone();
-        let compiled_artifacts_source = compiled_artifacts_source.clone();
         let app_root = app_root.clone();
         Box::pin(async move {
-            let seed_files =
-                collect_seed_files(&workspace_resource_root, &compiled_artifacts_source)?;
+            let seed_files = collect_seed_files(&workspace_resource_root, &app_root)?;
             let target = PrewarmTarget {
                 backend,
                 label,
@@ -315,16 +309,17 @@ fn build_on_template_missing(
 }
 
 /// Materializes the on-disk workspace resource tree for one node into prewarm seed files.
-/// `Bundled` artifact sources (no on-disk app root) have nothing to walk here: their resources
-/// ship as embedded `LinkedResource` bytes, a separate materialization path outside this crate's
-/// scope.
+///
+/// `app_root` is the already-resolved application root (`build_ensure_input`'s
+/// `bundle.compiled_artifacts_source.sandbox_app_root()`, falling back to the process cwd for a
+/// `Bundled` source — matching eve's `prewarmBuiltAppSandboxes`, which passes its own `appRoot`
+/// into `collectPrewarmTargets` independently of the artifacts-source kind): the compiled
+/// `.adam/compile/<node>/` resource tree lives on disk under it either way, so this walk never
+/// needs to branch on the source kind itself.
 fn collect_seed_files(
     workspace_resource_root: &CompiledWorkspaceResourceRoot,
-    compiled_artifacts_source: &RuntimeCompiledArtifactsSource,
+    app_root: &str,
 ) -> Result<Vec<SandboxSeedFile>, BoxError> {
-    let Some(app_root) = compiled_artifacts_source.app_root() else {
-        return Ok(Vec::new());
-    };
     let paths = resolve_runtime_compiler_artifact_paths(app_root);
     let directory = std::path::Path::new(&paths.compile_directory_path)
         .join(&workspace_resource_root.logical_path);
@@ -371,6 +366,8 @@ pub fn clear_default_sandbox_backend_for_test() {
 
 #[cfg(test)]
 mod tests {
+    use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+
     use super::*;
 
     #[tokio::test]

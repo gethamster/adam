@@ -76,7 +76,7 @@ where
         .await
         .expect("start harness workflow");
     let _ = engine
-        .drive(&handle.run_id())
+        .drive(handle.run_id())
         .await
         .expect("drive harness workflow");
     let outcome = handle.return_value().await;
@@ -131,7 +131,7 @@ pub async fn seed_running_run(engine: &Arc<Engine>, run_id: &str) {
         .await
         .expect("start seeded running workflow");
     let outcome = engine
-        .drive(&handle.run_id())
+        .drive(handle.run_id())
         .await
         .expect("drive seeded running workflow");
     assert!(

@@ -167,3 +167,36 @@ pub fn load_skill() -> ToolDefinition {
     });
     definition
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Ports eve's `execution/tools/load-skill.test.ts`'s two definition-level cases; the
+    // authored-skill resolution cases ("loads an authored markdown skill from the active
+    // compiled bundle", "surfaces ... names when the requested id is missing") are ported as
+    // `load_skill_reads_authored_and_hints_connections` in `crates/adam-tools/tests/sandbox_tools.rs`,
+    // which already exercises `execute_load_skill_tool` through the real `AUTHORED_SKILLS_KEY`
+    // seam `crate::skills_provider::SkillsProvider` (adam-session) now binds every step.
+
+    #[test]
+    fn is_always_advertised() {
+        let definition = load_skill();
+        let behavior = definition.behavior.expect("load_skill declares behavior");
+        assert!(behavior.availability.is_empty());
+        assert_eq!(behavior.presentation, Some(ToolPresentation::LoadSkill));
+    }
+
+    #[test]
+    fn describes_when_skill_loading_should_be_used() {
+        assert!(
+            LOAD_SKILL_DESCRIPTION.contains("request clearly matches a listed skill description")
+        );
+        assert!(
+            LOAD_SKILL_DESCRIPTION
+                .contains("Loading adds the skill instructions to the current turn.")
+        );
+        assert!(LOAD_SKILL_DESCRIPTION.contains("Available skills block"));
+        assert!(!LOAD_SKILL_DESCRIPTION.contains("connection_search"));
+    }
+}

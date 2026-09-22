@@ -67,17 +67,17 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    Not yet: `recordTerminalTaskViewsStep`, `tool-execution.integration.test.ts`, `cancel-notification.integration
    .test.ts`, `child/notify.test.ts`. Real parity gaps found: eve's `cancelOwnedTask` has timer/watchdog machinery
    (hard-cancel after N seconds, retry after inbox closed) that adam's `tasks/parent/{dispatch,task_cancel}.rs`
-   lacks; the child-side task machinery (`emitTaskActivityStep`, `projectTaskActivity`, `notifyTaskParent`,
-   `deliverTaskInputResponsesStep` from eve `execution/tasks/child/`) is not implemented in adam-session — this is
-   why fixture-tasks' background children never reach a terminal state (item 3).
+   lacks; the child-side task machinery is now ported (`crates/adam-session/src/tasks/child/notify.rs`, tests in
+   `tests/tasks_child_notify.rs`) but not yet used by `BackgroundOwner` in `tools/workflow/workflow.rs` (which
+   still carries an inline duplicate of eve's workflow-owner-background loop) and `emit_task_activity_step` has no
+   caller; fixture-tasks' 21 skipped evals time out (120s) somewhere in that owner notify/poll cycle — trace it there.
 3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
    fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
    the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
-   skipped: two confirmed runtime gaps — (a) a Bundled artifact source never seeds static skills into the sandbox
-   (`adam-session sandbox_provider::collect_seed_files` returns empty for Bundled; `adam_runtime::workspace::
-   materialize_linked_workspace` is never called), and (b) `load_skill` cannot resolve authored/static skills because
-   `AUTHORED_SKILLS_KEY` (crates/adam-tools/src/skills.rs) is never bound by the runtime. seed_workspace now
-   resolves the `$HOME/.agents/skills` model prefix like eve's writeSandboxSeedFiles.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
+   skipped: both runtime gaps are fixed — bundled sources now seed from the resolved app root and `SkillsProvider` binds
+   `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
+   `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
+   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
 4. **Mock model**: the scripted catalog now matches `whenUserMessageIncludes` markers against any user message in
    the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
    open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
