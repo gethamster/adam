@@ -751,6 +751,10 @@ async fn dispatch(
 }
 
 #[cfg(test)]
+#[path = "run_loop_session_tests.rs"]
+mod session_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::MockScreen;

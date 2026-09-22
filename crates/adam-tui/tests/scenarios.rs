@@ -2815,3 +2815,142 @@ async fn escape_dismisses_a_question_and_returns_to_the_prompt() {
     assert!(turns.responses().is_empty());
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Server-initiated turns while the prompt is idle (eve's `renderIdleStream` /
+// `suspendPromptForInput`, `tui-background-task-hitl.ts`).
+// ---------------------------------------------------------------------------------------------
+
+fn wake_turn() -> adam_tui::runner::AgentTUIStreamResult {
+    adam_tui::runner::AgentTUIStreamResult::from_events(vec![
+        AgentTUIStreamEvent::ToolCall {
+            tool_call_id: "cancel-1".into(),
+            tool_name: "task_cancel".into(),
+            input: json(serde_json::json!({"taskIds": ["task_123"]})),
+        },
+        AgentTUIStreamEvent::ToolResult {
+            tool_call_id: "cancel-1".into(),
+            output: json(
+                serde_json::json!({"tasks": [{"status": "cancelled", "taskId": "task_123"}]}),
+            ),
+        },
+        AgentTUIStreamEvent::AssistantDelta {
+            id: "wake-1".into(),
+            delta: "Research finished.".into(),
+        },
+        AgentTUIStreamEvent::AssistantComplete {
+            id: "wake-1".into(),
+            text: None,
+        },
+        AgentTUIStreamEvent::Finish { usage: None },
+    ])
+}
+
+/// eve's "renders an idle wake turn without corrupting the active prompt draft": a
+/// background-task completion streams into the transcript while the prompt is open, and the
+/// draft the user was typing survives it and still submits.
+#[tokio::test]
+async fn an_idle_wake_turn_renders_around_the_open_prompt_draft() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.open_input();
+    let prompt = renderer.read_prompt(AgentTUISessionOptions::default());
+    let drive = async {
+        for key in typed("draft in progress") {
+            renderer.push_key(key);
+        }
+        wait_for_text(&screen, "❯ draft in progress").await;
+        renderer
+            .render_idle_stream(
+                wake_turn(),
+                AgentTUISessionOptions {
+                    continue_session: true,
+                    ..AgentTUISessionOptions::default()
+                },
+            )
+            .await;
+        screen.checkpoint("wake turn rendered under the open draft");
+        assert!(screen.contains("Research finished."));
+        assert!(screen.contains("draft in progress"));
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (submitted, ()) = tokio::join!(prompt, drive);
+    assert_eq!(submitted.as_deref(), Some("draft in progress"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's `suspendPromptForInput`: a server-initiated approval takes input from the idle prompt
+/// (its reader returns), and the draft carries into the prompt that reopens afterwards.
+#[tokio::test]
+async fn a_suspended_prompt_hands_input_over_and_keeps_its_draft() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    renderer.open_input();
+    let prompt = renderer.read_prompt(AgentTUISessionOptions::default());
+    let drive = async {
+        for key in typed("half a thought") {
+            renderer.push_key(key);
+        }
+        wait_for_text(&screen, "❯ half a thought").await;
+        renderer.suspend_prompt_for_input();
+    };
+    let (closed, ()) = tokio::join!(prompt, drive);
+    assert_eq!(
+        closed, None,
+        "a suspended prompt returns without submitting"
+    );
+    screen.checkpoint("prompt suspended for the idle request");
+
+    let reopened = renderer.read_prompt(AgentTUISessionOptions::default());
+    let drive = async {
+        wait_for_text(&screen, "❯ half a thought").await;
+        screen.checkpoint("the draft carries into the reopened prompt");
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (submitted, ()) = tokio::join!(reopened, drive);
+    assert_eq!(submitted.as_deref(), Some("half a thought"));
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// eve's "settles only the idle cancelled turn's top-level tools": a cancelled wake turn
+/// interrupts its own in-flight tool, while a backgrounded subagent's running child row stays
+/// live.
+#[tokio::test]
+async fn a_cancelled_idle_turn_settles_only_its_own_tools() {
+    let screen = scenario_screen();
+    let renderer = renderer(screen.clone());
+    let view = renderer.subagents().expect("subagent view");
+    view.begin("background", "researcher");
+    view.background("background");
+    view.upsert_tool(SubagentToolUpdate {
+        call_id: "background".into(),
+        subagent_name: "researcher".into(),
+        child_call_id: "child-bash".into(),
+        tool_name: "bash".into(),
+        input: json(serde_json::json!({"command": "background-child"})),
+        status: SubagentToolStatus::Executing,
+        output: None,
+        error_text: None,
+    });
+    renderer
+        .render_idle_stream(
+            adam_tui::runner::AgentTUIStreamResult::from_events(vec![
+                AgentTUIStreamEvent::ToolCall {
+                    tool_call_id: "current-bash".into(),
+                    tool_name: "bash".into(),
+                    input: json(serde_json::json!({"command": "idle-current"})),
+                },
+                AgentTUIStreamEvent::TurnCancelled,
+                AgentTUIStreamEvent::Finish { usage: None },
+            ]),
+            AgentTUISessionOptions {
+                continue_session: true,
+                ..AgentTUISessionOptions::default()
+            },
+        )
+        .await;
+    let snapshot = screen.snapshot();
+    assert!(snapshot.contains("background-child"), "{snapshot}");
+    assert!(snapshot.contains("idle-current"), "{snapshot}");
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}

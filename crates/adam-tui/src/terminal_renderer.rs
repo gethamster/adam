@@ -2729,17 +2729,21 @@ impl AgentTUIRenderer for TerminalRenderer {
         Box::pin(async move {
             use futures::StreamExt;
             let mut events = result.events;
-            {
+            // The wake turn's activity label is its own (eve keeps it on a local turn state);
+            // the prompt's status line comes back untouched once it settles.
+            let status = {
                 let mut state = self.state.lock();
                 state.committed_ids.clear();
                 state.turn = Some(RenderTurnState::default());
-            }
+                state.status.clone()
+            };
             while let Some(event) = events.next().await {
                 self.apply_stream_event(&event);
             }
             let mut state = self.state.lock();
             state.finalize_idle_blocks();
             state.turn = None;
+            state.status = status;
             state.paint();
         })
     }
