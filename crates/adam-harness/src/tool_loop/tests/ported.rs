@@ -3953,3 +3953,404 @@ async fn follow_up_message_precedes_a_late_approval_denial_in_committed_history(
         denied.session.state.as_ref()
     ));
 }
+
+// --- deferred input behind approvals, and ask_question ----------------------------------------
+
+fn request_input_config(
+    mode: RunMode,
+    tools: Vec<HarnessToolDefinition>,
+    model: &StdArc<ScriptedModel>,
+    collector: &StdArc<EventCollector>,
+) -> ToolLoopHarnessConfig {
+    let mut config = scripted_config(mode, tool_map(tools), model, collector);
+    config.capabilities = Some(adam_protocol::SessionCapabilities {
+        request_input: Some(true),
+    });
+    config
+}
+
+async fn defers_an_unrelated_message_behind_an_open_approval(delegated: bool) {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let executed = StdArc::new(PlMutex::new(0));
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Task,
+        vec![bash_tool(json!("ok"), &executed)],
+        &model,
+        &collector,
+    ));
+    let run = harness.run_step(
+        pending_approval_session("bash", json!({ "command": "pwd" }), None),
+        Some(user_input("Do something unrelated.")),
+    );
+    let result = if delegated {
+        adam_context::scoped(delegated_context(), run).await
+    } else {
+        run.await
+    }
+    .unwrap();
+
+    assert_eq!(model.calls(), 0);
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(pending_ids(&result.session), ids(&["approval-1"]));
+    assert!(crate::pending_input_batches::has_deferred_step_input(
+        &result.session
+    ));
+    assert!(!collector.types().contains(&"session.completed"));
+}
+
+#[tokio::test]
+async fn defers_an_unrelated_message_behind_an_open_approval_in_task_mode() {
+    defers_an_unrelated_message_behind_an_open_approval(false).await;
+}
+
+#[tokio::test]
+async fn defers_an_unrelated_message_behind_an_open_approval_in_delegated_task_mode() {
+    defers_an_unrelated_message_behind_an_open_approval(true).await;
+}
+
+async fn resolves_text_reply_before_replaying_a_deferred_task_message(approved: bool, text: &str) {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(reply("Approval resolved.", FinishReason::Stop))
+        } else {
+            Ok(reply("Task complete.", FinishReason::Stop))
+        }
+    });
+    let executed = StdArc::new(PlMutex::new(0));
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Task,
+        vec![bash_tool(json!("ok"), &executed)],
+        &model,
+        &EventCollector::new(),
+    ));
+    let deferred = harness
+        .run_step(
+            pending_approval_session("bash", json!({ "command": "pwd" }), None),
+            Some(user_input("Do something unrelated.")),
+        )
+        .await
+        .unwrap();
+    let resolved = harness
+        .run_step(deferred.session, Some(user_input(text)))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 1);
+    // The prompt ends on the tool side of the approval. An approved call's result follows the
+    // approval response as its own tool message (adam executes before the model call).
+    let prompt = prompt_at(&model, 0);
+    assert_eq!(prompt.last().unwrap()["role"], json!("tool"));
+    assert!(
+        prompt
+            .iter()
+            .filter(|message| message["role"] == json!("tool"))
+            .flat_map(|message| message["content"].as_array().unwrap().clone())
+            .any(|part| part["approvalId"] == json!("approval-1")
+                && part["approved"] == json!(approved)),
+        "{prompt:#?}"
+    );
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        resolved.session.state.as_ref()
+    ));
+    assert!(crate::pending_input_batches::has_deferred_step_input(
+        &resolved.session
+    ));
+    assert!(resolved.next.is_continue(), "{:?}", resolved.next);
+
+    let completed = harness.run_step(resolved.session, None).await.unwrap();
+    assert_eq!(model.calls(), 2);
+    assert_eq!(
+        prompt_at(&model, 1).last(),
+        Some(&user_message("Do something unrelated."))
+    );
+    let StepNext::Done(done) = &completed.next else {
+        panic!("expected done, got {:?}", completed.next);
+    };
+    assert_eq!(done.output, json!("Task complete."));
+    assert_eq!(done.is_error, None);
+}
+
+#[tokio::test]
+async fn resolves_text_approve_before_replaying_a_deferred_task_message() {
+    resolves_text_reply_before_replaying_a_deferred_task_message(true, "approve").await;
+}
+
+#[tokio::test]
+async fn resolves_text_cancel_before_replaying_a_deferred_task_message() {
+    resolves_text_reply_before_replaying_a_deferred_task_message(false, "cancel").await;
+}
+
+#[tokio::test]
+async fn continues_deferred_input_when_approval_resolution_raises_another_request() {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(vec![
+                tool_call(
+                    "question-1",
+                    "ask_question",
+                    json!({ "prompt": "Which color?" }),
+                ),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ])
+        } else {
+            Ok(reply("Handled the deferred message.", FinishReason::Stop))
+        }
+    });
+    let executed = StdArc::new(PlMutex::new(0));
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Conversation,
+        vec![bash_tool(json!("ok"), &executed), question_tool()],
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let first = harness
+        .run_step(
+            pending_approval_session("bash", json!({ "command": "pwd" }), None),
+            Some(StepInput {
+                input_responses: Some(vec![InputResponse {
+                    option_id: Some("cancel".into()),
+                    request_id: "approval-1".into(),
+                    text: None,
+                }]),
+                ..user_input("Use this instead.")
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    assert_eq!(pending_ids(&first.session), ids(&["question-1"]));
+
+    let result = harness.run_step(first.session, None).await.unwrap();
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert!(!crate::pending_input_batches::has_deferred_step_input(
+        &result.session
+    ));
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        result.session.state.as_ref()
+    ));
+    assert!(
+        history_json(&result.session)
+            .to_string()
+            .contains("Use this instead.")
+    );
+}
+
+#[tokio::test]
+async fn emits_input_requested_for_ask_question_and_does_not_emit_actions_requested() {
+    let collector = EventCollector::new();
+    let input = json!({ "options": [{ "id": "one", "label": "One" }], "prompt": "Choose one." });
+    let call_input = input.clone();
+    let model = ScriptedModel::new(move |_, _| {
+        let mut parts = text_parts("I need a choice.");
+        parts.push(tool_call("question-1", "ask_question", call_input.clone()));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Conversation,
+        vec![question_tool()],
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Choose for me.")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert!(!collector.types().contains(&"actions.requested"));
+    assert_eq!(
+        event_json(&collector, "input.requested"),
+        json!({
+            "type": "input.requested",
+            "data": {
+                "requests": [{
+                    "action": {
+                        "callId": "question-1",
+                        "input": input,
+                        "kind": "tool-call",
+                        "toolName": "ask_question",
+                    },
+                    "display": "select",
+                    "kind": "question",
+                    "options": [{ "id": "one", "label": "One" }],
+                    "prompt": "Choose one.",
+                    "requestId": "question-1",
+                }],
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "turn_0",
+            },
+        })
+    );
+}
+
+fn pending_question_session(input: JsonValue) -> HarnessSession {
+    let request: adam_protocol::InputRequest = serde_json::from_value(json!({
+        "action": { "callId": "question-1", "input": input, "kind": "tool-call", "toolName": "ask_question" },
+        "allowFreeform": true,
+        "display": "select",
+        "kind": "question",
+        "options": input["options"],
+        "prompt": input["prompt"],
+        "requestId": "question-1",
+    }))
+    .unwrap();
+    let mut session = test_session();
+    session.history = messages(json!([user_message("Help me choose.")]));
+    crate::pending_input_batches::append_pending_input_batch(
+        &session,
+        None,
+        None,
+        vec![request],
+        None,
+        messages(json!([{
+            "role": "assistant",
+            "content": [{ "type": "tool-call", "toolCallId": "question-1", "toolName": "ask_question", "input": input }],
+        }])),
+    )
+}
+
+fn message_received_after(collector: &EventCollector, from: usize) -> JsonValue {
+    collector.events.lock()[from..]
+        .iter()
+        .find(|event| event.event_type() == "message.received")
+        .map(|event| serde_json::to_value(event).unwrap())
+        .expect("message.received")
+}
+
+#[tokio::test]
+async fn delivers_a_stale_ask_question_selection_as_a_new_user_turn_while_another_question_is_pending()
+ {
+    let next_question = json!({
+        "allowFreeform": false,
+        "options": [{ "id": "alpha", "label": "Use alpha" }, { "id": "beta", "label": "Use beta" }],
+        "prompt": "Which new context should I use?",
+    });
+    let model = ScriptedModel::new(move |_, index| {
+        if index == 0 {
+            Ok(vec![
+                tool_call("question-2", "ask_question", next_question.clone()),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ])
+        } else {
+            Ok(reply("I will use the candidate.", FinishReason::Stop))
+        }
+    });
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Conversation,
+        vec![question_tool()],
+        &model,
+        &collector,
+    ));
+    let session = pending_question_session(json!({
+        "allowFreeform": true,
+        "options": [
+            { "description": "Use the current conversation context.", "id": "current", "label": "Use current context" },
+            { "description": "Use the candidate from the earlier question.", "id": "candidate", "label": "Use STALE-CANDIDATE-7Q4M" },
+        ],
+        "prompt": "Which context should I use?",
+    }));
+
+    let followup = harness
+        .run_step(session, Some(user_input("Use current context instead.")))
+        .await
+        .unwrap();
+    assert!(followup.next.is_park(), "{:?}", followup.next);
+    assert!(crate::pending_input_batches::has_pending_input_batch(
+        followup.session.state.as_ref()
+    ));
+    let second_turn = collector.events.lock().len();
+
+    let result = harness
+        .run_step(
+            followup.session,
+            Some(respond_to("question-1", "candidate")),
+        )
+        .await
+        .unwrap();
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        result.session.state.as_ref()
+    ));
+    let last = prompt_json(&model).last().cloned().unwrap();
+    assert_eq!(last["role"], json!("user"));
+    assert_eq!(last["kind"], json!("user"));
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .contains("STALE-CANDIDATE-7Q4M")
+    );
+    assert_eq!(
+        message_received_after(&collector, second_turn)["data"]["message"],
+        json!("Use STALE-CANDIDATE-7Q4M")
+    );
+}
+
+#[tokio::test]
+async fn delivers_a_stale_ask_question_selection_as_a_new_user_turn_when_nothing_is_pending() {
+    let model = ScriptedModel::new(|_, _| Ok(reply("Understood.", FinishReason::Stop)));
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(request_input_config(
+        RunMode::Conversation,
+        vec![question_tool()],
+        &model,
+        &collector,
+    ));
+    let session = pending_question_session(json!({
+        "allowFreeform": true,
+        "options": [
+            { "id": "current", "label": "Use current context" },
+            { "id": "candidate", "label": "Use STALE-CANDIDATE-7Q4M" },
+        ],
+        "prompt": "Which context should I use?",
+    }));
+
+    let followup = harness
+        .run_step(session, Some(user_input("Use current context instead.")))
+        .await
+        .unwrap();
+    assert!(followup.next.is_park(), "{:?}", followup.next);
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        followup.session.state.as_ref()
+    ));
+    let second_turn = collector.events.lock().len();
+
+    let result = harness
+        .run_step(
+            followup.session,
+            Some(respond_to("question-1", "candidate")),
+        )
+        .await
+        .unwrap();
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        result.session.state.as_ref()
+    ));
+    let prompt = prompt_json(&model);
+    let last = prompt.last().cloned().unwrap();
+    assert_eq!(last["role"], json!("user"));
+    assert_eq!(last["kind"], json!("user"));
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .contains("STALE-CANDIDATE-7Q4M")
+    );
+    assert_eq!(
+        prompt
+            .iter()
+            .filter(|message| message["role"] == json!("tool"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        message_received_after(&collector, second_turn)["data"]["message"],
+        json!("Use STALE-CANDIDATE-7Q4M")
+    );
+}
