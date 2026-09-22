@@ -54,6 +54,7 @@ pub async fn emit_terminal_session_failure(
     }
     tracing::error!(
         session_id,
+        %error,
         "workflow loop threw — emitting terminal session.failed"
     );
     emit_terminal_session_event(
