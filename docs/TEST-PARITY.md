@@ -87,28 +87,22 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `eve-channel/audience.test.ts` | 1 | `adam-channel-eve/src/audience.rs` |
 | `execution/effective-agent-config.test.ts` | 1 | `adam-session/src/effective_agent_config.rs` |
 | `execution/sandbox/bash.test.ts` | 1 | `adam-tools/src/tools/bash.rs` |
-| `execution/tools/subagent/start.test.ts` | 1 | `adam-subagents/src/tools/start.rs` |
 | `harness/step-hooks.test.ts` | 1 | `adam-harness/src/step_hooks.rs` |
 | `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` |
 | `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
 | `runtime/resolve-dynamic-subagent.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
-| `subagents/start-remote.test.ts` | 1 | `adam-subagents/src/start_remote.rs` |
 | `tools/framework/ask-question.test.ts` | 1 | `adam-tools/src/tools/ask_question.rs` |
 | `tools/provided/web-search.test.ts` | 1 | `adam-tools/src/tools/web_search.rs` |
 | `cli/telemetry/command.test.ts` | 2 | `adam-cli/src/telemetry.rs` |
 | `execution/tools/workflow/start.test.ts` | 2 | `adam-session/src/tools/workflow/start.rs` |
 | `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` |
-| `subagents/start-local.test.ts` | 2 | `adam-subagents/src/start_local.rs` |
 | `tools/provided/sleep.test.ts` | 2 | `adam-tools/src/tools/sleep.rs` |
 | `approval/definition.test.ts` | 3 | `adam-definitions/src/approval.rs` |
 | `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
 | `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
-| `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` |
 | `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` |
 | `shared/history-view.test.ts` | 3 | `adam-harness/src/history_view.rs` |
 | `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations.rs` |
-| `execution/tools/subagent/metadata.test.ts` | 4 | `adam-session/src/tools/workflow/agent_metadata.rs`, `adam-subagents/src/tools/metadata.rs` |
-| `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
 | `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade.rs` |
 | `compiler/normalize-sandbox.test.ts` | 5 | `adam-compiler/src/normalize_sandbox.rs` |
@@ -539,14 +533,14 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `execution/tools/subagent/emit-event-step.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/subagent/invoke-agent.test.ts` | 11 | `adam-session/src/tools/workflow/agent_delegate.rs`, `adam-session/src/workflow_errors.rs`, `adam-subagents/src/tools/invoke_agent.rs` +1 | 0 | partial | no case maps by name; cited adam files hold 7 tests of their own. missing: "rejects %s before creating hooks or dispatching work"; "requires a non-empty positional agent name"; "rejects a non-object output schema (%j)"; "stops waiting when the workflow body is cancelled"; "sends the invocation through the task owner after admission"; +6 more |
 | `execution/tools/subagent/invoke-origin.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` | 0 | missing | source ported, tests not |
+| `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` | 3 | ported | this branch: fixed RECURSIVE_AGENT_ROOT_ONLY / SUBAGENT_UNAVAILABLE codes and messages |
 | `execution/tools/subagent/invoke-step.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/subagent/invoke-step.test.ts` | 10 | `adam-subagents/src/tools/invoke_step.rs`, `adam-subagents/tests/workflow_agent_invocation.rs` | 0 | partial | no case maps by name; cited adam files hold 8 tests of their own. missing: "resumes an addressed agent through its owning task"; "reuses a continuation claim admitted before the workflow body starts"; "reuses one handle across blocking invocations with the same agentId"; "resolves task activity for $dispatchKind ($taskKind, observed=$observed)"; "uses an anonymous task's captured auth despite an authenticated receiving turn"; +5 more |
-| `execution/tools/subagent/metadata.test.ts` | 4 | `adam-session/src/tools/workflow/agent_metadata.rs`, `adam-subagents/src/tools/metadata.rs` | 0 | missing | source ported, tests not |
-| `execution/tools/subagent/start.test.ts` | 1 | `adam-subagents/src/tools/start.rs` | 0 | missing | source ported, tests not |
+| `execution/tools/subagent/metadata.test.ts` | 4 | `adam-subagents/src/tools/metadata.rs` | 4 | ported | this branch |
+| `execution/tools/subagent/start.test.ts` | 1 | `adam-subagents/src/tools/start.rs` | 1 | ported | this branch: both `%s` rows (local, remote) ported |
 | `execution/tools/subagent/task-activity.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/subagent/task-agent-requests.test.ts` | 4 | `adam-session/src/child_session_runtime.rs`, `adam-subagents/src/tools/task_agent_requests.rs`, `adam-subagents/tests/workflow_agent_invocation.rs` | 0 | partial | no case maps by name; cited adam files hold 6 tests of their own. missing: "reuses the settlement step's flushed trace context during workflow replay"; "emits completion and acknowledges only after settlement"; "does not acknowledge a failed settlement"; "retains existing context when replaying a dispatch result without tracing state" |
-| `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` | 0 | missing | source ported, tests not |
+| `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` | 4 | ported | this branch: background/waiting owners share one adam entry point (`cancel_agent_invocation_owner`) |
 | `execution/tools/todo.test.ts` | 11 | `adam-tools/src/tools/todo.rs` | 0 | missing | source ported, tests not |
 | `execution/tools/workflow/background.test.ts` | 3 | `adam-harness/src/coordination.rs` | 1 | partial | missing: "preserves agent identity on workflow-backed tools"; "rejects an input that cannot cross the run boundary, naming the tool" |
 | `execution/tools/workflow/body.test.ts` | 2 | `adam-session/src/tools/workflow/agent_delegate.rs`, `adam-session/src/tools/workflow/body.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "defaults agent metadata to an empty registry for older workflow payloads"; "binds workflow-only methods to the run context" |
@@ -1186,8 +1180,8 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `subagents/parent-notification.test.ts` | 16 | `adam-session/src/session/turn_step_result.rs` | 1 | partial | missing: "attaches usage to a success result and folds it into the outcome delta"; "omits usage when none is provided"; "attaches usage to error results"; "is a no-op when the conversation has no turn caller"; "restores task ownership from a local adapter with an opaque reply hook"; +10 more |
 | `subagents/remote-dispatch.test.ts` | 32 | `adam-subagents/src/remote_dispatch.rs`, `adam-subagents/src/remote_route_url.rs` | 4 | partial | missing: "overlays a selected dynamic remote config on the compiled delegation node"; "resolves static and dynamic authored credentials without storing them in events"; "rejects a static resolver whose authored URL does not match the event"; "carries a replay-stable operation id so the receiver can create once"; "preserves configured headers unless context replaces them (%s)"; +23 more |
 | `subagents/remote-route-url.test.ts` | 1 | `adam-subagents/src/remote_route_url.rs` | 1 | ported |  |
-| `subagents/start-local.test.ts` | 2 | `adam-subagents/src/start_local.rs` | 0 | missing | source ported, tests not |
-| `subagents/start-remote.test.ts` | 1 | `adam-subagents/src/start_remote.rs` | 0 | missing | source ported, tests not |
+| `subagents/start-local.test.ts` | 2 | `adam-subagents/src/start_local.rs` | 2 | ported | this branch: fixed start_local addressing the candidate session instead of the continuation owner |
+| `subagents/start-remote.test.ts` | 1 | `adam-subagents/src/start_remote.rs` | 1 | ported | this branch |
 | `subagents/token-budget.test.ts` | 11 | `adam-subagents/src/token_budget.rs` | 11 | ported |  |
 | `subagents/tool.test.ts` | 23 | `adam-subagents/tests/local_subagent_hitl.rs` | 1 | partial | missing: "leaves capabilities undefined when the parent has none"; "sets the subagent adapter state with parent lineage metadata"; "routes parent notifications to an active turn inbox when supplied"; "retains a background task identity beside an opaque parent reply hook"; "forwards channelMetadata to the child run input"; +17 more |
 
