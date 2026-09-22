@@ -27,14 +27,16 @@ use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
 
 /// One state transition produced by a child-facing step.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionStateTransition {
     pub serialized_context: Option<JsonObject>,
     pub session_state: Option<DurableSessionState>,
 }
 
 /// What routing a delivery to descendants left for the parent.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RoutedDelivery {
     /// The delivery cancelled the parent's active turn.
     CancelTurn { transition: SessionStateTransition },

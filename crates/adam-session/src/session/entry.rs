@@ -16,6 +16,7 @@ use adam_protocol::{
 use adam_workflow::{JsonValue as WorkflowJson, WorkflowCtx, WorkflowError};
 
 use crate::child_session_runtime::{ChildSessionRuntime, child_session_runtime};
+use crate::child_session_steps::StepChildSessionRuntime;
 use crate::create_session_step::{CreateSessionStepInput, create_session_step};
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_id};
@@ -55,7 +56,10 @@ async fn run_session_entry(
         .copied()
         .unwrap_or(RunMode::Conversation);
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
-    let children: Arc<dyn ChildSessionRuntime> = child_session_runtime(&container);
+    // Every child-facing operation the body performs runs as a durable step, as in eve: the body
+    // itself never awaits store I/O (see `crate::child_session_steps`).
+    let children: Arc<dyn ChildSessionRuntime> =
+        StepChildSessionRuntime::new(ctx.clone(), child_session_runtime(&container));
     let continuation_token = container
         .get(&adam_context::keys::CONTINUATION_TOKEN_KEY)
         .cloned()

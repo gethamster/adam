@@ -470,12 +470,46 @@ async fn settle_cancelled_turn_and_apply(
     boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
 ) -> SessionResult<Option<adam_protocol::TokenUsage>> {
-    let settled = settle_cancelled_turn(
-        cursor.serialized_context(),
-        cursor.session_state(),
-        &boot.session_writable,
-    )
-    .await?;
-    cursor.apply(&settled.transition).await?;
-    Ok(settled.usage)
+    // `settleCancelledTurnStep`: the settlement writes the session stream, so it runs as a step
+    // rather than in the body (see `crate::child_session_steps` for why the body never awaits
+    // store I/O).
+    let writable = boot.session_writable.clone();
+    let recorded = cursor
+        .workflow_ctx()
+        .step(
+            "settleCancelledTurn",
+            serde_json::json!({
+                "serializedContext": cursor.serialized_context(),
+                "sessionState": cursor.session_state(),
+            }),
+            move |_step, input| {
+                let writable = writable.clone();
+                async move {
+                    let fatal = |error: String| adam_workflow::StepError::fatal(error);
+                    let serialized_context: adam_protocol::JsonObject =
+                        serde_json::from_value(input["serializedContext"].clone())
+                            .map_err(|error| fatal(error.to_string()))?;
+                    let session_state: DurableSessionState =
+                        serde_json::from_value(input["sessionState"].clone())
+                            .map_err(|error| fatal(error.to_string()))?;
+                    let settled =
+                        settle_cancelled_turn(&serialized_context, &session_state, &writable)
+                            .await
+                            .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    Ok(serde_json::json!({
+                        "transition": serde_json::to_value(&settled.transition)
+                            .map_err(|error| fatal(error.to_string()))?,
+                        "usage": serde_json::to_value(&settled.usage)
+                            .map_err(|error| fatal(error.to_string()))?,
+                    }))
+                }
+            },
+        )
+        .await?;
+    let transition: crate::child_session_runtime::SessionStateTransition =
+        serde_json::from_value(recorded["transition"].clone())?;
+    let usage: Option<adam_protocol::TokenUsage> =
+        serde_json::from_value(recorded["usage"].clone())?;
+    cursor.apply(&transition).await?;
+    Ok(usage)
 }

@@ -52,14 +52,19 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 
 ## Known gaps / next work (in priority order)
 
-1. **`agent-cancellation/generated-program-child-hitl`** is un-gated and now matches eve's eval 1:1 (send →
-   requireInputRequest → respond → assertions, no extra polling turns). The frequent "`workflow` never recorded"
-   failure went away with the content-addressed per-session mock selection (f4765bd) plus the context-only mock
-   filter (#12): 20/20 runs of the old eval and 12/12 of the eve-shaped one passed. The rare nested-hook-resume hang
-   (`Engine::resume_hook_with_id` → `get_hook_by_token`) did not reproduce in 32+ runs since the SQLite write
-   semaphore and the 20s pool `acquire_timeout` landed; if it recurs it now surfaces as a `Storage` error (retried
-   by the step) rather than a silent hang. Remaining: running the whole agent-cancellation binary in one process
-   (see item 4).
+1. **`agent-cancellation/generated-program-child-hitl`** is un-gated and matches eve's eval 1:1 (send →
+   requireInputRequest → respond → assertions). The frequent "`workflow` never recorded" failure went away with the
+   content-addressed per-session mock selection (f4765bd) and the context-only mock filter (#12). The rare
+   nested-hook-resume hang had the same root cause as #23's session-end deadlock: the session workflow body awaited
+   store I/O directly (every `ChildSessionRuntime` call — proxying the child's question onto the parent stream,
+   the `agent-settled` `resume_hook`, routing, cancellation — plus the workflow-tool-run report / subagent.completed
+   writes and the cancelled-turn settlement). The executor only polls the body between its own durable operations,
+   so a body future holding the SQLite writer permit or a pooled connection could be left unpolled while the
+   executor waited on the same resource. `adam_session::child_session_steps::StepChildSessionRuntime` (installed by
+   the session entry) now runs every child-runtime operation as a journaled step, as eve's `*Step` functions are;
+   `SessionStateCursor::emit_session_event_step` and a `settleCancelledTurn` step cover the rest. The eval also went
+   from ~5.5s to ~1s (the body-level I/O used to stall until the executor's next wake-up). Rule for new code: a
+   workflow body must never await `Engine`/store/`RunWritable` I/O outside `ctx.step`.
 2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
    tasks_parent_dispatch.rs,tasks_parent_hitl_proxy_steps.rs}` port delegate (5/5), the portable dispatch and
    record-task-input-request cases, on a real Engine+MemoryStore harness (WorkflowCtx has no public constructor).
