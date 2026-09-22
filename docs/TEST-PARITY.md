@@ -49,12 +49,12 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/cli | 101 | 26 | 34 | 40 | 1 | 1339 | 409 |
 | eve/client | 18 | 17 | 1 | 0 | 0 | 200 | 162 |
 | eve/compiler | 16 | 8 | 3 | 5 | 0 | 117 | 87 |
-| eve/connections | 1 | 0 | 1 | 0 | 0 | 13 | 2 |
-| eve/context | 19 | 3 | 13 | 3 | 0 | 193 | 101 |
+| eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
+| eve/context | 19 | 3 | 13 | 3 | 0 | 193 | 105 |
 | eve/discover | 10 | 9 | 1 | 0 | 0 | 102 | 97 |
 | eve/evals | 30 | 8 | 17 | 5 | 0 | 224 | 74 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 11 | 56 | 75 | 2 | 1086 | 101 |
+| eve/execution | 144 | 13 | 56 | 73 | 2 | 1086 | 106 |
 | eve/harness | 56 | 30 | 11 | 15 | 0 | 871 | 503 |
 | eve/instrumentation | 22 | 1 | 14 | 7 | 0 | 191 | 3 |
 | eve/internal | 142 | 1 | 24 | 54 | 63 | 1107 | 28 |
@@ -62,7 +62,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
 | eve/public | 105 | 49 | 24 | 20 | 12 | 1282 | 788 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 6 | 18 | 11 | 1 | 320 | 121 |
+| eve/runtime | 36 | 16 | 12 | 8 | 0 | 320 | 191 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
 | eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
 | eve/setup | 101 | 19 | 71 | 7 | 4 | 785 | 236 |
@@ -71,11 +71,11 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/subagents | 19 | 5 | 11 | 3 | 0 | 179 | 65 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
 | eve/tasks | 7 | 4 | 3 | 0 | 0 | 27 | 23 |
-| eve/test (package-level) | 81 | 0 | 1 | 68 | 12 | 443 | 1 |
-| eve/tools | 12 | 1 | 4 | 7 | 0 | 59 | 6 |
+| eve/test (package-level) | 81 | 1 | 1 | 67 | 12 | 443 | 13 |
+| eve/tools | 12 | 7 | 2 | 3 | 0 | 59 | 26 |
 | eve/tracing | 26 | 9 | 8 | 7 | 2 | 250 | 74 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 247 | 347 | 359 | 103 | 9523 | 3186 |
+| **all** | 1056 | 267 | 338 | 349 | 102 | 9523 | 3305 |
 
 
 ## Cheapest next ports
