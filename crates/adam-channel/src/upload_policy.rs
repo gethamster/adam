@@ -396,4 +396,402 @@ mod tests {
             Some(8)
         );
     }
+
+    // Ported 1:1 from eve `public/channels/upload-policy.test.ts`. Three eve cases are
+    // unrepresentable here: "rejects non-finite maxBytes" / "rejects negative maxBytes" (`max_bytes`
+    // is a `u64`), and "is frozen so consumers cannot mutate the shared default" (the default is a
+    // fresh value per call, so there is no shared state to mutate).
+
+    const KILOBYTE: u64 = 1024;
+
+    fn bytes(n: usize) -> FileData {
+        FileData::Bytes(vec![0x61; n])
+    }
+
+    fn part(data: FileData, filename: Option<&str>, media_type: &str) -> UserContentPart {
+        UserContentPart::File {
+            data,
+            filename: filename.map(str::to_string),
+            media_type: media_type.into(),
+            provider_options: None,
+        }
+    }
+
+    fn config(allowed: Option<&[&str]>, max_bytes: u64) -> UploadPolicy {
+        UploadPolicy::Config(UploadPolicyConfig {
+            max_bytes,
+            allowed_media_types: match allowed {
+                None => AllowedMediaTypes::Any,
+                Some(list) => AllowedMediaTypes::List(list.iter().map(|s| s.to_string()).collect()),
+            },
+        })
+    }
+
+    fn default_policy() -> UploadPolicy {
+        UploadPolicy::Config(default_upload_policy())
+    }
+
+    fn text(t: &str) -> UserContentPart {
+        UserContentPart::Text {
+            text: t.into(),
+            provider_options: None,
+        }
+    }
+
+    #[test]
+    fn caps_uploads_at_25_mb_with_no_media_type_restriction() {
+        let policy = default_upload_policy();
+        assert_eq!(policy.max_bytes, 25 * 1024 * 1024);
+        assert_eq!(policy.allowed_media_types, AllowedMediaTypes::Any);
+    }
+
+    #[test]
+    fn returns_the_base_policy_when_no_override_is_provided() {
+        assert_eq!(
+            merge_upload_policy(UploadPolicyInput::Default, None).unwrap(),
+            default_policy()
+        );
+    }
+
+    #[test]
+    fn merges_field_by_field_with_the_framework_default() {
+        let merged = merge_upload_policy(
+            UploadPolicyInput::Partial {
+                max_bytes: Some(4 * KILOBYTE),
+                allowed_media_types: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(merged, config(None, 4 * KILOBYTE));
+    }
+
+    #[test]
+    fn preserves_explicit_allowlist_arrays() {
+        let merged = merge_upload_policy(
+            UploadPolicyInput::Partial {
+                max_bytes: None,
+                allowed_media_types: Some(AllowedMediaTypes::List(vec![
+                    "image/png".into(),
+                    "text/*".into(),
+                ])),
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            merged,
+            config(
+                Some(&["image/png", "text/*"]),
+                default_upload_policy().max_bytes
+            )
+        );
+    }
+
+    #[test]
+    fn accepts_a_custom_base_policy() {
+        let base = UploadPolicyConfig {
+            allowed_media_types: AllowedMediaTypes::List(vec!["text/plain".into()]),
+            max_bytes: KILOBYTE,
+        };
+        let merged = merge_upload_policy(
+            UploadPolicyInput::Partial {
+                max_bytes: Some(2 * KILOBYTE),
+                allowed_media_types: None,
+            },
+            Some(base),
+        )
+        .unwrap();
+        assert_eq!(merged, config(Some(&["text/plain"]), 2 * KILOBYTE));
+    }
+
+    #[test]
+    fn passes_the_disabled_literal_through() {
+        assert_eq!(
+            merge_upload_policy(UploadPolicyInput::Disabled, None).unwrap(),
+            UploadPolicy::Disabled
+        );
+    }
+
+    #[test]
+    fn returns_true_for_s() {
+        assert!(is_uploads_disabled(&UploadPolicy::Disabled));
+        assert!(is_uploads_disabled(&config(None, 0)));
+        assert!(is_uploads_disabled(&config(Some(&[]), 1)));
+    }
+
+    #[test]
+    fn returns_false_for_the_framework_default() {
+        assert!(!is_uploads_disabled(&default_policy()));
+    }
+
+    #[test]
+    fn returns_false_for_a_non_empty_allowlist_with_a_positive_cap() {
+        assert!(!is_uploads_disabled(&config(Some(&["image/*"]), 1024)));
+    }
+
+    #[test]
+    fn accepts_anything_when_the_allowlist_is() {
+        let policy = config(None, 1);
+        assert!(is_media_type_allowed("image/png", &policy));
+        assert!(is_media_type_allowed("application/x-tar", &policy));
+    }
+
+    #[test]
+    fn matches_exact_entries_case_insensitively() {
+        let policy = config(Some(&["text/csv", "application/pdf"]), 1);
+        assert!(is_media_type_allowed("text/csv", &policy));
+        assert!(is_media_type_allowed("TEXT/CSV", &policy));
+        assert!(is_media_type_allowed("application/pdf", &policy));
+    }
+
+    #[test]
+    fn rejects_types_outside_the_exact_allowlist() {
+        let policy = config(Some(&["text/csv", "application/pdf"]), 1);
+        assert!(!is_media_type_allowed("image/png", &policy));
+    }
+
+    #[test]
+    fn matches_trailing_wildcard_patterns() {
+        let policy = config(Some(&["image/*"]), 1);
+        assert!(is_media_type_allowed("image/png", &policy));
+        assert!(is_media_type_allowed("image/jpeg", &policy));
+        assert!(!is_media_type_allowed("video/mp4", &policy));
+    }
+
+    #[test]
+    fn rejects_everything_when_the_policy_is_disabled() {
+        assert!(!is_media_type_allowed("image/png", &UploadPolicy::Disabled));
+        assert!(!is_media_type_allowed(
+            "text/plain",
+            &UploadPolicy::Disabled
+        ));
+    }
+
+    #[test]
+    fn returns_null_when_the_part_is_within_policy() {
+        assert_eq!(
+            evaluate_file_part(
+                &bytes(32),
+                "text/csv",
+                Some("report.csv"),
+                &default_policy()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn reports_disallowed_media_types_before_size() {
+        let result = evaluate_file_part(
+            &bytes(10),
+            "image/gif",
+            Some("report.csv"),
+            &config(Some(&["text/csv"]), 1),
+        );
+        let Some(UploadPolicyViolation::DisallowedMediaType {
+            media_type,
+            allowed_media_types,
+            ..
+        }) = result
+        else {
+            panic!("expected disallowed-media-type, got {result:?}");
+        };
+        assert_eq!(media_type, "image/gif");
+        assert_eq!(allowed_media_types, vec!["text/csv".to_string()]);
+    }
+
+    #[test]
+    fn reports_size_violations_with_byte_length_and_limit() {
+        let result =
+            evaluate_file_part(&bytes(16), "text/csv", Some("report.csv"), &config(None, 4));
+        assert_eq!(
+            result,
+            Some(UploadPolicyViolation::TooLarge {
+                media_type: "text/csv".into(),
+                filename: Some("report.csv".into()),
+                byte_length: 16,
+                limit: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn omits_filename_from_the_violation_when_the_part_has_none() {
+        let result = evaluate_file_part(
+            &bytes(16),
+            "application/octet-stream",
+            None,
+            &config(None, 4),
+        );
+        assert!(matches!(
+            result,
+            Some(UploadPolicyViolation::TooLarge { filename: None, .. })
+        ));
+    }
+
+    #[test]
+    fn defers_remote_url_parts_to_the_provider_no_size_check_possible() {
+        let data = FileData::Url(url::Url::parse("https://example.com/huge.bin").unwrap());
+        assert_eq!(
+            evaluate_file_part(
+                &data,
+                "application/octet-stream",
+                Some("report.csv"),
+                &config(None, 1)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn decodes_base64_payloads_to_compute_byte_length() {
+        // base64("hello world")
+        let data = FileData::Text("aGVsbG8gd29ybGQ=".into());
+        let result = evaluate_file_part(&data, "text/plain", Some("report.csv"), &config(None, 4));
+        assert!(matches!(
+            result,
+            Some(UploadPolicyViolation::TooLarge {
+                byte_length: 11,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn decodes_data_url_base64_payloads_to_compute_byte_length() {
+        let data = FileData::Text("data:text/plain;base64,aGVsbG8=".into());
+        let result = evaluate_file_part(&data, "text/plain", Some("report.csv"), &config(None, 1));
+        assert!(matches!(
+            result,
+            Some(UploadPolicyViolation::TooLarge { byte_length: 5, .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_every_part_as_disallowed_media_type_under_disabled() {
+        let data = FileData::Url(url::Url::parse("https://example.com/x").unwrap());
+        let result = evaluate_file_part(
+            &data,
+            "image/png",
+            Some("report.csv"),
+            &UploadPolicy::Disabled,
+        );
+        let Some(UploadPolicyViolation::DisallowedMediaType {
+            media_type,
+            allowed_media_types,
+            ..
+        }) = result
+        else {
+            panic!("expected disallowed-media-type, got {result:?}");
+        };
+        assert!(allowed_media_types.is_empty());
+        assert_eq!(media_type, "image/png");
+    }
+
+    #[test]
+    fn returns_an_empty_array_for_plain_text_messages() {
+        assert!(
+            collect_upload_policy_violations(&UserContent::Text("hi".into()), &default_policy())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn returns_every_violation_in_iteration_order() {
+        let content = UserContent::Parts(vec![
+            text("summarize"),
+            part(bytes(64), Some("too-big.csv"), "text/csv"),
+            part(bytes(32), Some("nope.png"), "image/png"),
+            part(bytes(1), Some("ok.csv"), "text/csv"),
+        ]);
+        let violations =
+            collect_upload_policy_violations(&content, &config(Some(&["text/csv"]), 4));
+        assert_eq!(violations.len(), 2);
+        assert!(matches!(
+            &violations[0],
+            UploadPolicyViolation::TooLarge { filename: Some(f), .. } if f == "too-big.csv"
+        ));
+        assert!(matches!(
+            &violations[1],
+            UploadPolicyViolation::DisallowedMediaType { filename: Some(f), .. } if f == "nope.png"
+        ));
+    }
+
+    #[test]
+    fn skips_non_file_parts() {
+        let content = UserContent::Parts(vec![
+            text("hello"),
+            UserContentPart::Image {
+                image: bytes(8),
+                media_type: Some("image/png".into()),
+                provider_options: None,
+            },
+        ]);
+        assert!(collect_upload_policy_violations(&content, &config(Some(&[]), 1)).is_empty());
+    }
+
+    #[test]
+    fn removes_violating_file_parts_and_keeps_text_image_parts() {
+        let content = UserContent::Parts(vec![
+            text("hi"),
+            part(bytes(1), Some("keep.csv"), "text/csv"),
+            part(bytes(64), Some("drop-size.csv"), "text/csv"),
+            part(bytes(32), Some("drop-type.png"), "image/png"),
+        ]);
+        let UserContent::Parts(parts) =
+            strip_disallowed_file_parts(content, &config(Some(&["text/csv"]), 4))
+        else {
+            panic!("expected parts");
+        };
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], text("hi"));
+        assert!(matches!(
+            &parts[1],
+            UserContentPart::File { filename: Some(f), .. } if f == "keep.csv"
+        ));
+    }
+
+    #[test]
+    fn returns_the_input_unchanged_for_plain_strings() {
+        assert_eq!(
+            strip_disallowed_file_parts(UserContent::Text("untouched".into()), &default_policy()),
+            UserContent::Text("untouched".into())
+        );
+    }
+
+    #[test]
+    fn renders_too_large_violations_with_byte_count_and_limit() {
+        let message = format_upload_policy_violation(&UploadPolicyViolation::TooLarge {
+            byte_length: 100,
+            filename: Some("big.csv".into()),
+            limit: 10,
+            media_type: "text/csv".into(),
+        });
+        assert!(message.contains("big.csv"));
+        assert!(message.contains("100"));
+        assert!(message.contains("10"));
+    }
+
+    #[test]
+    fn renders_disallowed_type_violations_with_the_allowed_list() {
+        let message = format_upload_policy_violation(&UploadPolicyViolation::DisallowedMediaType {
+            allowed_media_types: vec!["text/csv".into()],
+            filename: Some("photo.png".into()),
+            media_type: "image/png".into(),
+        });
+        assert!(message.contains("photo.png"));
+        assert!(message.contains("image/png"));
+        assert!(message.contains("text/csv"));
+    }
+
+    #[test]
+    fn falls_back_to_media_type_when_filename_is_absent() {
+        let message = format_upload_policy_violation(&UploadPolicyViolation::DisallowedMediaType {
+            allowed_media_types: vec![],
+            filename: None,
+            media_type: "application/x-blob".into(),
+        });
+        assert!(message.contains("application/x-blob"));
+    }
 }

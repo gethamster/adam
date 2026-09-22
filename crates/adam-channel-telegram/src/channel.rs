@@ -933,6 +933,10 @@ fn merge_events(base: TelegramChannelEvents, over: TelegramChannelEvents) -> Tel
 }
 
 #[cfg(test)]
+#[path = "channel_route_tests.rs"]
+mod channel_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use adam_context::keys::{
@@ -1235,6 +1239,54 @@ mod tests {
             }])
         );
         assert!(read_state(&shared_state).hitl.hitl_callbacks.is_empty());
+    }
+
+    /// eve `telegramChannel.test.ts` "maps compact callback and freeform reply responses through
+    /// durable state".
+    #[tokio::test]
+    async fn maps_compact_callback_and_freeform_reply_responses_through_durable_state() {
+        let server = MockServer::start().await;
+        let mut telegram_state = crate::state::initial_telegram_state(None);
+        telegram_state.hitl.hitl_callbacks.insert(
+            "eve:0".to_string(),
+            InputResponse {
+                option_id: Some("approve".to_string()),
+                request_id: "call_1".to_string(),
+                text: None,
+            },
+        );
+        telegram_state
+            .hitl
+            .pending_freeform_replies
+            .insert("55".to_string(), "call_2".to_string());
+        let shared_state = crate::state::to_shared_state(&telegram_state);
+        let handle = build_telegram_handle(runtime_for(&server), shared_state.clone(), None);
+        let ctx = channel_context(shared_state, handle);
+
+        let payload = DeliverPayload {
+            input_responses: Some(vec![
+                crate::hitl::telegram_callback_input_response("eve:0"),
+                crate::hitl::telegram_reply_input_response("55", "because"),
+            ]),
+            ..Default::default()
+        };
+        let result = deliver_telegram(payload, ctx).await.unwrap().unwrap();
+        assert_eq!(
+            result.input_responses,
+            Some(vec![
+                InputResponse {
+                    option_id: Some("approve".to_string()),
+                    request_id: "call_1".to_string(),
+                    text: None,
+                },
+                InputResponse {
+                    option_id: None,
+                    request_id: "call_2".to_string(),
+                    text: Some("because".to_string()),
+                },
+            ])
+        );
+        assert_eq!(result.context, None);
     }
 
     #[tokio::test]
