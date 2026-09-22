@@ -425,12 +425,25 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Builds a tool from a plain `execute` closure.
+    ///
+    /// This is eve's zero-free-variable fast path (`dynamic-tool-transform.ts`'s
+    /// `isReference`/no-captured-identifiers branch): a callback that reads nothing but its own
+    /// arguments is hoisted and stamped with an empty closure with no further authoring effort,
+    /// so `new` stamps `durable_callbacks.execute` the same way — an authored dynamic tool
+    /// built with this constructor is a valid resolver return, not just a static tool. A dynamic
+    /// tool whose `execute` needs to carry state across replay should use
+    /// [`ToolDefinition::new_durable`] instead and supply that state as `closure`.
     pub fn new(
         description: impl Into<String>,
         input_schema: JsonObject,
         execute: ToolExecuteFn,
     ) -> Self {
         let description = description.into();
+        let stamped_execute: DurableToolExecuteFn = {
+            let execute = execute.clone();
+            Arc::new(move |_closure: JsonObject, input, ctx| execute(input, ctx))
+        };
         Self {
             definition_key: DefinitionKey::tool(&description),
             description,
@@ -444,7 +457,19 @@ impl ToolDefinition {
             to_model_output: None,
             behavior: None,
             workflow_program: None,
-            durable_callbacks: None,
+            durable_callbacks: Some(LiveDurableDynamicToolCallbacks {
+                execute: Some(StampedDurableDynamicCallback::new(
+                    stamped_execute,
+                    JsonObject::new(),
+                )),
+                input_schema: None,
+                output_schema: None,
+                label: None,
+                approval_key: None,
+                approval_request: None,
+                approval_response: None,
+                to_model_output: None,
+            }),
         }
     }
 
@@ -560,18 +585,24 @@ pub enum WebSearchProvider {
 mod tests {
     use super::*;
 
-    /// `ToolDefinition::new` (the plain constructor authored dynamic tools reach for by
-    /// default) leaves `durable_callbacks` unset, which is why an authored dynamic tool built
-    /// that way is rejected by `validate_durable_dynamic_tool_callbacks` with "does not have a
-    /// durable descriptor" (`adam_runtime::lifecycles::dynamic_tool_lifecycle`).
+    /// `ToolDefinition::new` stamps `durable_callbacks.execute` with an empty closure by
+    /// default — eve's zero-free-variable fast path (`dynamic-tool-transform.ts`) hoists and
+    /// stamps a callback that references nothing captured with no authoring effort, so an
+    /// authored dynamic tool built with the plain constructor is a valid resolver return, not
+    /// just a static tool (`adam_runtime::lifecycles::dynamic_tool_lifecycle` accepts it).
     #[test]
-    fn new_leaves_durable_callbacks_unset() {
+    fn new_stamps_an_empty_closure_execute_descriptor_by_default() {
         let tool = ToolDefinition::new(
             "desc",
             JsonObject::new(),
             Arc::new(|_input, _ctx| Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })),
         );
-        assert!(tool.durable_callbacks.is_none());
+        let stamped = tool
+            .durable_callbacks
+            .as_ref()
+            .and_then(|callbacks| callbacks.execute.as_ref())
+            .expect("new stamps an execute descriptor");
+        assert_eq!(stamped.closure, JsonObject::new());
     }
 
     /// `ToolDefinition::new_durable` is the authoring surface a dynamic resolver should use

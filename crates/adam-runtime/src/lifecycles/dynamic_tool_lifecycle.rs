@@ -1031,8 +1031,14 @@ mod tests {
         assert_eq!(current.callbacks.execute.closure, closure);
     }
 
+    /// `ToolDefinition::new` now stamps `durable_callbacks.execute` with an empty closure by
+    /// default (eve's zero-free-variable fast path — `dynamic-tool-transform.ts` hoists and
+    /// stamps a callback that references nothing captured with no authoring effort), so a
+    /// resolver that returns a plain `ToolDefinition::new(..)` tool — like
+    /// `agent/tools/call_child.rs` used to before it adopted `new_durable` — is a valid dynamic
+    /// tool, not rejected.
     #[tokio::test]
-    async fn still_requires_durable_behavioral_callbacks() {
+    async fn accepts_a_plain_new_tool_with_its_default_empty_closure() {
         let owner = DynamicToolCallbackOwner {
             session_id: next_session_id(),
             scope: DynamicToolCallbackScope::Session,
@@ -1047,6 +1053,31 @@ mod tests {
                 Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
             }),
         );
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("new's default-stamped execute callback is accepted");
+        assert_eq!(callbacks.execute.closure, adam_protocol::JsonObject::new());
+    }
+
+    /// Validation still enforces the descriptor's presence (defense in depth): a `ToolDefinition`
+    /// that somehow reaches this check with `durable_callbacks` cleared — which neither `new`
+    /// nor `new_durable` produce any more — is still rejected.
+    #[tokio::test]
+    async fn still_rejects_a_tool_with_no_durable_execute_descriptor() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut definition = adam_definitions::tool::ToolDefinition::new(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            std::sync::Arc::new(|_input, _ctx| {
+                Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
+            }),
+        );
+        definition.durable_callbacks = None;
         let error = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
             .expect_err("an unstamped execute callback is rejected");
         assert!(
@@ -1057,10 +1088,8 @@ mod tests {
     }
 
     /// `ToolDefinition::new_durable` is the authoring surface for a dynamic tool whose
-    /// `execute` must survive replay (`agent/tools/call_child.rs` in the `agent-basic-runtime`
-    /// fixture is a real authored example): it stamps a durable descriptor at construction
-    /// time, so it passes the same validation `still_requires_durable_behavioral_callbacks`
-    /// shows rejects a plain `ToolDefinition::new`.
+    /// `execute` needs to carry state across replay: it stamps a durable descriptor with the
+    /// caller-supplied closure snapshot instead of `new`'s empty one.
     #[tokio::test]
     async fn accepts_a_tool_built_with_new_durable() {
         let owner = DynamicToolCallbackOwner {
