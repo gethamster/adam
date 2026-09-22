@@ -56,6 +56,7 @@ pub mod screen;
 pub mod setup_bridge;
 pub mod setup_commands;
 pub mod setup_flow;
+pub mod setup_flow_pump;
 pub mod setup_issues;
 pub mod setup_panel;
 pub mod setup_selection_input;

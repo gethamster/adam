@@ -62,6 +62,7 @@ pub async fn notify_task_parent(
 ) -> SessionResult<()> {
     let command = task_notification_command(&input);
     let delivery_id = command.task_delivery_id.clone();
+    tracing::debug!(%token, task_delivery_id = ?delivery_id, "DIAG notify_task_parent resuming session inbox");
     let command_value = serde_json::to_value(&command)?;
     match resume_session_inbox(
         engine,
@@ -70,7 +71,10 @@ pub async fn notify_task_parent(
     )
     .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            tracing::debug!(%token, task_delivery_id = ?delivery_id, "DIAG notify_task_parent resume_session_inbox ok");
+            Ok(())
+        }
         Err(error) if error.is_inactive_command_target() => {
             tracing::warn!(
                 task_delivery_id = ?delivery_id,

@@ -80,7 +80,10 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
    `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
    `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) Six agent-workflow-tools evals still have drafted-but-unverified bodies.
-4. **Mock model**: the scripted catalog now matches `whenUserMessageIncludes` markers against any user message in
+4. **Mock model**: framework-authored user messages (skills/agents reminders) no longer count toward the scripted
+   step index (adam-model mock.rs), which made authored skills work end to end: agent-skills 5/6 (`prompt-prefix`
+   still gets no `capture_prompt` call — check its queue against the injected prefix message), extensions 10/10,
+   agent-tools 22/22. The scripted catalog also matches `whenUserMessageIncludes` markers against any user message in
    the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
    open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
    tool results than others), `unified-http-session-operations` and `reset-channel-session` (pre-existing,
@@ -88,9 +91,11 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    channel metadata is projected onto new sessions, narrower dynamic-tool scopes shadow wider ones); and the evals eve runs against a programmatic `mockModel({respond})`
    (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
    programmatic-mock seam.
-5. **TUI**: `terminal_renderer.rs`'s paint loop has no setup-panel/picker rendering and no key dispatch to
-   `TuiPrompter::answer_*`, so `/login /add /deploy /model` park in a real terminal; `run_wizard` is not invoked on
-   `--onboard`. `crates/adam-cli/src/setup_tui_bridge.rs` uses a narrow `unsafe` lifetime extension for the prompter
+5. **TUI**: setup panels/pickers are now painted and key-driven (`setup_flow_pump.rs`, raced against the bridge
+   dispatch in `run_loop.rs`) and `run_wizard` runs on `--onboard`. Still missing vs eve: planner batch navigation
+   (back/skip), the model picker's fixed/pick + external-routing + custom-tier pages, the provider picker's async
+   key-validation phase and two-stage Esc, and buffering keys pressed between questions; no scenario snapshots
+   for the setup panels yet. `crates/adam-cli/src/setup_tui_bridge.rs` uses a narrow `unsafe` lifetime extension for the prompter
    adapter — replace with an owned renderer handle.
 6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
    coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's

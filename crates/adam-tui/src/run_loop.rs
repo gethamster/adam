@@ -79,6 +79,38 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
     let title = crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target)
         .unwrap_or_else(|| "adam".to_string());
 
+    // eve's `#run()` runs its fresh-agent onboarding (`#runInitialAgentOnboarding`) before the
+    // prompt loop starts, whenever the caller passed `--onboard`. adam's equivalent is a
+    // dedicated `SetupBridge::run_wizard` rather than a synthetic `/login` dispatch; nothing
+    // called it, so `adam dev --onboard` never showed the wizard. Race it against the setup-input
+    // pump for the same reason every other bridge call is raced: the wizard parks on the
+    // renderer's setup-flow questions, and only the pump reads the keys that answer them.
+    if options.onboard
+        && let Some(setup_flow) = renderer.setup_flow()
+    {
+        let wizard_future = options.setup.run_wizard(setup_flow);
+        let pump_future = renderer.pump_setup_input();
+        tokio::pin!(wizard_future);
+        tokio::pin!(pump_future);
+        let outcome = tokio::select! {
+            outcome = &mut wizard_future => outcome,
+            () = &mut pump_future => unreachable!(
+                "pump_setup_input resolves only if the renderer chooses to end it"
+            ),
+        };
+        let tone = match &outcome {
+            crate::setup_bridge::SetupOutcome::Completed { .. } => {
+                crate::runner::ResultTone::Success
+            }
+            crate::setup_bridge::SetupOutcome::Failed { .. } => crate::runner::ResultTone::Error,
+            crate::setup_bridge::SetupOutcome::NoChange { .. }
+            | crate::setup_bridge::SetupOutcome::Cancelled => crate::runner::ResultTone::Neutral,
+        };
+        if let Some(summary) = outcome.summary() {
+            renderer.render_command_result(summary, tone);
+        }
+    }
+
     let mut session = AgentTUISessionOptions {
         title: crate::target::resolve_tui_title(options.display.name.as_deref(), &options.target),
         initial_draft: options.initial_input.clone(),
@@ -105,16 +137,31 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
             if matches!(command, PromptCommand::Exit) {
                 break;
             }
-            match dispatch(
+            // A dispatched command may park on the renderer's setup flow (`/login`, `/add`,
+            // `/deploy`, `/model`) waiting for a `TuiPrompter::answer_*` that only arrives from a
+            // key press — but `read_prompt`'s own key loop already returned above. Race the
+            // dispatch against the renderer's setup-input pump so a real terminal's keys still
+            // reach the parked question; a renderer with nothing to pump (the default) never
+            // resolves its side, so this is a no-op for every other command.
+            let dispatch_future = dispatch(
                 &command,
                 handler.as_ref(),
                 renderer.as_ref(),
                 turns.as_ref(),
                 &title,
                 &options,
-            )
-            .await
-            {
+            );
+            let pump_future = renderer.pump_setup_input();
+            tokio::pin!(dispatch_future);
+            tokio::pin!(pump_future);
+            let dispatch_result = tokio::select! {
+                result = &mut dispatch_future => result,
+                () = &mut pump_future => unreachable!(
+                    "pump_setup_input resolves only if the renderer chooses to end it; the \
+                     default and TerminalRenderer's implementation never do"
+                ),
+            };
+            match dispatch_result {
                 Ok(()) => {}
                 Err(error) => {
                     renderer.render_command_result(

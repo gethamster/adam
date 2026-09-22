@@ -104,7 +104,9 @@ async fn run_invocation(
 
     loop {
         let raw = replies.next().await.map_err(|error| error.to_string())?;
+        tracing::debug!(invocation_id = %invocation_id, raw = %raw, "DIAG invoke_agent reply received");
         let Some(reply) = parse_agent_invocation_reply(&raw) else {
+            tracing::debug!(invocation_id = %invocation_id, "DIAG invoke_agent unparsed reply, skipping");
             continue;
         };
         match reply {
@@ -149,6 +151,7 @@ async fn run_invocation(
                         }
                     }
                 }
+                tracing::debug!(invocation_id = %invocation_id, is_error = result.is_error(), "DIAG invoke_agent settled");
                 if result.is_error() {
                     return Err(serde_json::to_string(result.output()).unwrap_or_default());
                 }

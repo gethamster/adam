@@ -1,6 +1,7 @@
 //! The task-control executor the owner runs for the framework `task_cancel` tool
 //! (`execution/tasks/parent/dispatch.ts`).
 
+use adam_protocol::inbox::session_command_hook_token;
 use adam_protocol::{TaskView, ToolCallActionRequest, ToolResultActionResult};
 use adam_tasks::workflow_tool_runs::{BackgroundWorkflowToolRun, read_workflow_task_view};
 use adam_tools::tools::task_cancel::{TASK_CANCEL_TOOL_NAME, TASK_TOOL_NAMES};
@@ -8,6 +9,8 @@ use adam_workflow::WorkflowCtx;
 
 use crate::error::{SessionError, SessionResult};
 use crate::session::state_cursor::SessionStateCursor;
+use crate::session_workflow_tool_run::record_task_view_on_cursor;
+use crate::tasks::child::notify::{TaskParentNotification, notify_task_parent};
 use crate::tasks::parent::control_shared::{
     TaskEntryLookup, create_task_control_error, create_task_views_result,
     create_unknown_tasks_error, lookup_task_entries, read_task_ids,
@@ -41,25 +44,46 @@ impl TaskExecutorCancel for ChildRuntimeTaskCancel<'_> {
 }
 
 /// Delivers one terminal task view onto the owning session's own inbox
-/// (`notifyTaskParent({ token: sessionCommandHookToken(sessionId), view })`).
+/// (`notifyTaskParent({ token: sessionCommandHookToken(sessionId), view })`), through the same
+/// shared, journaled delivery every other task-outcome notification uses
+/// (`execution/tasks/child/notify.ts`'s `notifyTaskParent`), rather than reimplementing the send
+/// by hand against a raw hook.
 async fn notify_task_parent_view(
     ctx: &WorkflowCtx,
     session_id: &str,
     view: &TaskView,
 ) -> SessionResult<()> {
-    let delivery = crate::session_workflow_tool_run::task_settled_delivery(view);
-    let payload = delivery.payloads.first().cloned().unwrap_or_default();
-    let inbox = adam_protocol::inbox::session_inbox_hook_token(
-        &adam_protocol::inbox::session_command_hook_token(session_id),
-    );
-    let message = serde_json::json!({
-        "kind": "send",
-        "payload": payload,
-        "taskDeliveryId": delivery.task_delivery_id,
-    });
-    crate::tools::workflow::workflow::send_owner_message(ctx, &inbox, message)
-        .await
-        .map_err(|error| SessionError::message(error.to_string()))
+    let token = session_command_hook_token(session_id);
+    let notification = TaskParentNotification::View {
+        view: view.clone(),
+        update: None,
+    };
+    let notification_value = serde_json::to_value(&notification)?;
+    let payload = serde_json::json!({ "token": token, "notification": notification_value });
+    ctx.step("notifyTaskParent", payload, |step, input| async move {
+        let token = input
+            .get("token")
+            .and_then(adam_protocol::JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let notification: TaskParentNotification = input
+            .get("notification")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error: serde_json::Error| adam_workflow::StepError::fatal(error.to_string()))?
+            .ok_or_else(|| {
+                adam_workflow::StepError::fatal(
+                    "notifyTaskParent step is missing its notification payload".to_string(),
+                )
+            })?;
+        notify_task_parent(step.engine(), &token, notification)
+            .await
+            .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+        Ok(adam_protocol::JsonValue::Null)
+    })
+    .await?;
+    Ok(())
 }
 
 /// Whether one model tool call is a framework task control (`isTaskControlAction`).
@@ -103,6 +127,12 @@ pub async fn execute_task_control_action(
     let mut views: Vec<TaskView> = Vec::new();
     for entry in &entries {
         let view = cancel_owned_task(ctx, cursor, cancel_owned_work, entry).await?;
+        // `session = { ...session, state: recordWorkflowTaskView(session.state, view) }`: every
+        // produced view (the previously recorded terminal view, or a freshly cancelled one) is
+        // written back before the next entry (or a later call) looks the task up again, so a
+        // repeat `task_cancel` sees it without waiting on a round trip through the parent's own
+        // session inbox.
+        record_task_view_on_cursor(cursor, &view).await?;
         views.push(view);
     }
     create_task_views_result(action, &views)

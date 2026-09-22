@@ -220,6 +220,30 @@ pub fn task_settled_delivery(view: &TaskView) -> DeliverHookPayload {
     }
 }
 
+/// Records one task view onto the cursor's own session state (the `session = { ...session,
+/// state: recordWorkflowTaskView(session.state, view) }` half of eve's `cancelOwnedTask` and
+/// `recordTerminalTaskViewsStep`), so a later lookup on the same or a later turn sees it without
+/// waiting on a round trip through the parent's own session inbox.
+pub async fn record_task_view_on_cursor(
+    cursor: &mut SessionStateCursor,
+    view: &TaskView,
+) -> SessionResult<()> {
+    let next_state = record_workflow_task_view(cursor.session_state().session_state(), view)
+        .map_err(task_error)?;
+    let session = cursor.session_state().session().clone();
+    let next_session = DurableSession {
+        state: next_state,
+        ..session
+    };
+    let next = replace_durable_session_snapshot(cursor.session_state(), &next_session);
+    cursor
+        .apply(&crate::child_session_runtime::SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(next),
+        })
+        .await
+}
+
 /// Records one terminal task view on the parent (`recordTerminalTaskViewsStep`): releases the
 /// child lease the run still owned, writes the view into the task registry, and emits
 /// `subagent.completed` for a completed subagent task. Returns `None` when the view does not bind
@@ -257,20 +281,7 @@ pub async fn record_terminal_task_view(
         .await?;
     cursor.apply(&released).await?;
 
-    let next_state = record_workflow_task_view(cursor.session_state().session_state(), &view)
-        .map_err(task_error)?;
-    let session = cursor.session_state().session().clone();
-    let next_session = DurableSession {
-        state: next_state,
-        ..session
-    };
-    let next = replace_durable_session_snapshot(cursor.session_state(), &next_session);
-    cursor
-        .apply(&crate::child_session_runtime::SessionStateTransition {
-            serialized_context: None,
-            session_state: Some(next),
-        })
-        .await?;
+    record_task_view_on_cursor(cursor, &view).await?;
 
     if entry.task.metadata.kind == "subagent"
         && let TaskViewState::Completed { last_output } = &view.state

@@ -73,6 +73,7 @@ pub async fn finalize_session(
     }
 
     let settled = settled_result(outcome);
+    tracing::debug!(mode = ?context.mode, is_error = settled.is_error, has_caller = context.caller.is_some(), "DIAG finalize_session settled");
     if context.mode == RunMode::Task {
         context
             .children

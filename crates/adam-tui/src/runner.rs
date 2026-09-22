@@ -518,6 +518,20 @@ pub trait AgentTUIRenderer: Send + Sync {
     fn exit_requested(&self) -> bool {
         false
     }
+
+    /// Reads keys for as long as this future is polled, answering whatever setup-flow question
+    /// (`setup_flow()`'s panel) is currently parked on the renderer.
+    ///
+    /// eve's `readline` listener is always live, so a setup flow's `read_select`/`read_text`/...
+    /// call is answered by the same key stream the idle prompt uses. adam's `read_prompt` instead
+    /// returns once a command is dispatched, so nothing reads keys while a dispatched command's
+    /// bridge call is parked waiting on a question — this is the loop the caller races
+    /// (`tokio::select!`) against that dispatch so the parked question still gets its keys.
+    /// Resolves only if the renderer has no such loop to run (the default): callers that never
+    /// override this never see it resolve, so racing it never mistakenly "completes" a command.
+    fn pump_setup_input<'a>(&'a self) -> RendererFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 /// Everything the runner needs (eve's `EveTUIRunnerOptions`).

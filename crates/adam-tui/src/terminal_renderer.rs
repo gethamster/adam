@@ -434,6 +434,9 @@ struct RendererState {
     setup_attention: Option<String>,
     /// The open HITL question panel's rows (eve's `#questionPanel`).
     question_panel: Option<Vec<Line<'static>>>,
+    /// The active setup-flow question's rows (`self.prompter`'s pending
+    /// select/text/acknowledge/picker/choice), painted by [`TerminalRenderer::pump_setup_input`].
+    setup_panel: Option<Vec<Line<'static>>>,
     /// How many connections are parked on an OAuth callback (eve's
     /// `#connectionAuthPendingCount`).
     connection_auth_pending: usize,
@@ -575,6 +578,7 @@ impl TerminalRenderer {
             message_queue: MessageQueue::new(),
             setup_attention: None,
             question_panel: None,
+            setup_panel: None,
             connection_auth_pending: 0,
             status: STATUS_PROCESSING.to_string(),
             streaming: false,
@@ -867,6 +871,115 @@ impl TerminalRenderer {
         state.paint();
         outcome
     }
+
+    /// Paints (or clears) the active setup-flow question in the footer.
+    fn set_setup_panel(&self, lines: Option<Vec<Line<'static>>>) {
+        let mut state = self.state.lock();
+        state.setup_panel = lines;
+        state.paint();
+    }
+
+    /// Reads keys for as long as this future is polled, answering whichever setup-flow question
+    /// `self.prompter` has parked — the paint/key-dispatch path `terminal_renderer.rs` was
+    /// missing for `/login`, `/add`, `/deploy`, `/model` and the onboarding wizard.
+    ///
+    /// One [`crate::setup_flow_pump::PendingSetup`] is live at a time, matching
+    /// `crate::tui_prompter::TuiPrompter`'s `Open` enum (only one question is ever parked at
+    /// once): each iteration snapshots the pending question if none is tracked yet, paints it,
+    /// waits for a key, and applies it — either updating the tracked state or resolving the
+    /// question through the matching `answer_*` call. Between questions (`set_status`'s working
+    /// gap) an armed [`crate::setup_flow::SetupFlowRenderer::wait_for_interrupt`] trap still
+    /// takes Ctrl+C/Esc; a key with nothing parked to receive it is dropped, same as eve's
+    /// readline would buffer it for a listener that never arrives while none is registered.
+    async fn run_setup_pump(&self) {
+        let mut current: Option<crate::setup_flow_pump::PendingSetup> = None;
+        loop {
+            if current.is_none() {
+                current = crate::setup_flow_pump::PendingSetup::from_prompter(&self.prompter);
+            }
+            let theme = self.theme();
+            let width = self.state.lock().width();
+            match &current {
+                Some(pending) => self.set_setup_panel(Some(pending.render(&theme, width))),
+                None => self.set_setup_panel(None),
+            }
+            let Some(key) = self.next_key().await else {
+                // The key source gave up (a scripted run drained its script, or the renderer shut
+                // down): nothing left will answer a parked question, but the racing bridge call
+                // may not touch the setup flow at all (most commands don't), so this must not
+                // look like a resolved question to the caller — just stop painting the panel and
+                // let the future stay pending until the dispatch it was raced against wins.
+                self.set_setup_panel(None);
+                std::future::pending::<()>().await;
+                unreachable!("pending future never resolves");
+            };
+            current = match current.take() {
+                Some(pending) => self.apply_setup_key(pending, &key),
+                None => {
+                    if let Some(interruptible) = self.prompter.pending_interrupt()
+                        && matches!(
+                            key,
+                            crate::stream_format::TerminalKey::CtrlC
+                                | crate::stream_format::TerminalKey::Escape
+                        )
+                    {
+                        let interrupt = match key {
+                            crate::stream_format::TerminalKey::CtrlC => {
+                                crate::setup_flow::SetupFlowInterrupt::CtrlC
+                            }
+                            _ => crate::setup_flow::SetupFlowInterrupt::Escape,
+                        };
+                        if interruptible || matches!(key, crate::stream_format::TerminalKey::CtrlC)
+                        {
+                            self.prompter.answer_interrupt(interrupt);
+                        }
+                    }
+                    None
+                }
+            };
+        }
+    }
+
+    /// Applies one key to a live setup question, answering `self.prompter` and returning the
+    /// next tracked state (`None` once the question resolved).
+    fn apply_setup_key(
+        &self,
+        pending: crate::setup_flow_pump::PendingSetup,
+        key: &crate::stream_format::TerminalKey,
+    ) -> Option<crate::setup_flow_pump::PendingSetup> {
+        use crate::setup_flow_pump::PumpKeyOutcome;
+        match pending.apply_key(key) {
+            PumpKeyOutcome::Update(pending) | PumpKeyOutcome::Ignored(pending) => Some(pending),
+            PumpKeyOutcome::AnswerSelect(result) => {
+                self.prompter.answer_select(result);
+                None
+            }
+            PumpKeyOutcome::AnswerEditableSelect(result) => {
+                self.prompter.answer_editable_select(result);
+                None
+            }
+            PumpKeyOutcome::AnswerProviderPicker(result) => {
+                self.prompter.answer_provider_picker(result);
+                None
+            }
+            PumpKeyOutcome::AnswerModelPicker(result) => {
+                self.prompter.answer_model_picker(result);
+                None
+            }
+            PumpKeyOutcome::AnswerText(result) => {
+                self.prompter.answer_text(result);
+                None
+            }
+            PumpKeyOutcome::AnswerAcknowledge => {
+                self.prompter.answer_acknowledge();
+                None
+            }
+            PumpKeyOutcome::AnswerChoice(result) => {
+                self.prompter.answer_choice(result);
+                None
+            }
+        }
+    }
 }
 
 /// What one key did to the prompt (eve's `#handleKey` return contract, made explicit).
@@ -1089,6 +1202,16 @@ impl RendererState {
     /// eve's `#footerRows`: everything pinned below the transcript.
     fn footer_rows(&self, width: usize) -> Vec<Line<'static>> {
         let mut rows: Vec<Line<'static>> = vec![Line::default()];
+
+        // A live setup flow (`/login`, `/add`, `/deploy`, `/model`, the onboarding wizard) owns
+        // the footer exactly like the HITL question overlay below — both suspend the idle prompt,
+        // and eve never shows them at once, so whichever is open takes the same slot.
+        if let Some(panel) = &self.setup_panel {
+            rows.extend(panel.iter().cloned());
+            rows.push(Line::default());
+            self.push_status_line(&mut rows, width);
+            return rows;
+        }
 
         // The HITL question overlay owns the footer down to the status bar — no indicator or
         // hint row beneath it (the panel carries its own).
@@ -1937,6 +2060,10 @@ impl SubagentView for RendererSubagents {
 }
 
 impl AgentTUIRenderer for TerminalRenderer {
+    fn pump_setup_input<'a>(&'a self) -> RendererFuture<'a, ()> {
+        Box::pin(self.run_setup_pump())
+    }
+
     fn render_agent_header(&self, header: AgentTUIAgentHeader) {
         let mut state = self.state.lock();
         let width = state.width();

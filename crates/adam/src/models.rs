@@ -563,6 +563,41 @@ pub mod mock {
             assert_eq!(alpha_second, "ALPHA-SECOND");
         }
 
+        /// Diagnostic for the agent-skills fixture regression: an unmarked, two-entry queue
+        /// (`[toolCall, text]`, exactly `mock.json`'s `agent-skills-echo-marker` shape) must
+        /// answer the session's very first model call — one user message, no tool results yet —
+        /// with entry 0 (the tool call), not entry 1 (the text). `index = user_message_count - 1
+        /// + tool_results.len()` should read `1 - 1 + 0 = 0` here.
+        #[tokio::test]
+        async fn first_call_of_a_two_entry_unmarked_queue_returns_the_tool_call_not_the_text() {
+            let model = scripted_model(
+                "agent-skills-echo-marker",
+                vec![
+                    ScriptedReply {
+                        tool_calls: vec![ScriptedToolCall {
+                            name: "load_skill".to_string(),
+                            input: Some(serde_json::json!({ "skill": "echo-marker" })),
+                            id: None,
+                        }],
+                        ..Default::default()
+                    },
+                    reply("skill-echo-marker-ok-V8Y2"),
+                ],
+            );
+            let request = ModelRequest::new(vec![ModelMessage::user_text(
+                "Please use the echo marker skill and follow its instructions exactly.",
+            )]);
+            let result = collect_stream(model.stream(request).await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                result.tool_calls().count(),
+                1,
+                "expected the first call to select entry 0 (the load_skill tool call); got text {:?}",
+                result.text()
+            );
+        }
+
         fn tool_result_message(
             tool_call_id: &str,
             tool_name: &str,

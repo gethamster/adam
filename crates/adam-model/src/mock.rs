@@ -269,10 +269,19 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
-    messages.extend(request.messages.iter().map(|message| MockModelMessage {
-        role: message.role().to_string(),
-        text: extract_message_text(message),
-    }));
+    // Framework-authored user-role messages (skills/agents reminders, pending-approval notices)
+    // are not authored turns: eve's scripted responders key off the human's messages, so they
+    // must not shift a scripted queue's step index.
+    messages.extend(
+        request
+            .messages
+            .iter()
+            .filter(|message| !message.is_framework_user_message())
+            .map(|message| MockModelMessage {
+                role: message.role().to_string(),
+                text: extract_message_text(message),
+            }),
+    );
     let user_messages: Vec<String> = messages
         .iter()
         .filter(|message| message.role == "user")
