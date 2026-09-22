@@ -273,6 +273,10 @@ pub fn as_otel_integration(export: &Export) -> Option<&OtelIntegration> {
 }
 
 #[cfg(test)]
+#[path = "otel_declaration_eve_ports.rs"]
+mod eve_ports;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
