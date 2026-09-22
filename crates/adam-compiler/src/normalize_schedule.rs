@@ -83,7 +83,7 @@ mod tests {
                 cron: "0 9 * * 1".to_string(),
                 markdown: "\nSend the weekly digest.\n".to_string(),
             },
-            source_kind: MarkdownSourceKind::default(),
+            source_kind: MarkdownSourceKind,
             logical_path: "schedules/reports/weekly.md".to_string(),
             source_id: "schedules/reports/weekly.md".to_string(),
         };

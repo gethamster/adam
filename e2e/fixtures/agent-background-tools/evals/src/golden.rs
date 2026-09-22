@@ -18,7 +18,10 @@ pub fn assert_conforms(fixture: &str, eval_id: &str, observed: &[StreamEvent]) {
     // The background-task notification embeds its fresh task id in message text
     // ("Background task task_<24 hex> (export) is completed."), which the key-based id renaming
     // cannot reach, so it is canonicalized here on the observed side (and hence in the recording).
-    let observed: Vec<StreamEvent> = observed.iter().map(canonicalize_embedded_task_ids).collect();
+    let observed: Vec<StreamEvent> = observed
+        .iter()
+        .map(canonicalize_embedded_task_ids)
+        .collect();
     match std::fs::read_to_string(&path) {
         Ok(golden) => {
             let report = compare_to_golden(&observed, &golden, &ConformanceOptions::default())
