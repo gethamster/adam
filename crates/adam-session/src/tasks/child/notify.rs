@@ -10,6 +10,7 @@
 //! already uses for the subagent tier reaching back down into this crate.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use adam_definitions::BoxFuture;
 use adam_protocol::ActivityObserverConfig;
@@ -24,7 +25,9 @@ use adam_protocol::{
     WorkflowToolRunRequestMessage, task_authorization_request_id,
 };
 use adam_tasks::notification::{format_task_notification, format_task_output};
-use adam_workflow::Engine;
+use adam_workflow::{Engine, StepError, WorkflowCtx, WorkflowError};
+use chrono::{DateTime, SecondsFormat, Utc};
+use parking_lot::RwLock;
 
 use crate::error::{SessionError, SessionResult};
 use crate::session_inbox::resume::SessionAddress;
@@ -280,7 +283,15 @@ fn task_status_wire(status: TaskStatus) -> &'static str {
 
 /// Posts one batch of best-effort activity events to their configured sink, injected by the
 /// caller since this crate has no outbound HTTP transport of its own (`submitActivity`).
+///
+/// The subagent tier installs the process implementation at boot
+/// ([`install_task_activity_submitter`]); it posts one versioned batch to the sink and swallows
+/// every failure, so submission never affects the observed session.
 pub trait TaskActivitySubmitter: Send + Sync {
+    /// The submitter's injected clock, which stamps `startedAt`/`settledAt` on task activity
+    /// (eve's `new Date()` inside the step).
+    fn now(&self) -> DateTime<Utc>;
+
     fn submit<'a>(
         &'a self,
         sink: &'a adam_protocol::ActivitySinkV1,
@@ -288,24 +299,103 @@ pub trait TaskActivitySubmitter: Send + Sync {
     ) -> BoxFuture<'a, ()>;
 }
 
-/// Emits task activity without storing a second task-state record (`emitTaskActivityStep`).
-///
-/// A `None` submitter is a no-op, matching eve's `submitActivity` when `sink` is `undefined`:
-/// most callers never observe task activity.
-pub async fn emit_task_activity_step(
-    view: &TaskView,
-    activity_observer: Option<&ActivityObserverConfig>,
-    settled_at: String,
+static TASK_ACTIVITY_SUBMITTER: RwLock<Option<Arc<dyn TaskActivitySubmitter>>> = RwLock::new(None);
+
+/// Installs the process activity submitter (the subagent tier's HTTP `submitActivity`).
+pub fn install_task_activity_submitter(submitter: Arc<dyn TaskActivitySubmitter>) {
+    *TASK_ACTIVITY_SUBMITTER.write() = Some(submitter);
+}
+
+/// Removes the installed activity submitter (tests).
+pub fn reset_task_activity_submitter() {
+    *TASK_ACTIVITY_SUBMITTER.write() = None;
+}
+
+/// The installed activity submitter, if any. Without one, task activity is never submitted:
+/// the deployment has no transport to reach a sink with.
+pub fn task_activity_submitter() -> Option<Arc<dyn TaskActivitySubmitter>> {
+    TASK_ACTIVITY_SUBMITTER.read().clone()
+}
+
+/// Formats an activity timestamp as eve's `Date.prototype.toISOString` does.
+pub fn activity_timestamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Submits activity to its sink without affecting the observed session (`submitActivity`): a
+/// missing sink, an empty batch, or a missing submitter is a no-op.
+pub async fn submit_activity(
+    sink: Option<&adam_protocol::ActivitySinkV1>,
+    events: Vec<ActivityEventV1>,
     submitter: Option<&dyn TaskActivitySubmitter>,
 ) {
-    let events = project_task_activity(activity_observer, &settled_at, view);
+    let (Some(sink), Some(submitter)) = (sink, submitter) else {
+        return;
+    };
     if events.is_empty() {
         return;
     }
-    let (Some(observer), Some(submitter)) = (activity_observer, submitter) else {
+    submitter.submit(sink, events).await;
+}
+
+/// Emits task activity without storing a second task-state record (`emitTaskActivityStep`).
+///
+/// A `None` submitter is a no-op, matching eve's `submitActivity` when `sink` is `undefined`:
+/// most callers never observe task activity. The step resolves only once the submission has.
+pub async fn emit_task_activity_step(
+    view: &TaskView,
+    activity_observer: Option<&ActivityObserverConfig>,
+    submitter: Option<&dyn TaskActivitySubmitter>,
+) {
+    let Some(submitter) = submitter else {
         return;
     };
-    submitter.submit(&observer.sink, events).await;
+    let settled_at = activity_timestamp(submitter.now());
+    let events = project_task_activity(activity_observer, &settled_at, view);
+    submit_activity(
+        activity_observer.map(|observer| &observer.sink),
+        events,
+        Some(submitter),
+    )
+    .await;
+}
+
+/// Journals [`emit_task_activity_step`] from a durable workflow body (eve's `"use step"` pragma),
+/// using the installed submitter.
+///
+/// An observer without a work identity projects no events, so no step is journaled for it: an
+/// unobserved background run's event log is unchanged.
+pub async fn emit_task_activity(
+    ctx: &WorkflowCtx,
+    view: &TaskView,
+    activity_observer: Option<&ActivityObserverConfig>,
+) -> Result<(), WorkflowError> {
+    let Some(observer) = activity_observer.filter(|observer| observer.work_identity.is_some())
+    else {
+        return Ok(());
+    };
+    let payload = serde_json::json!({ "activityObserver": observer, "view": view });
+    ctx.step("emitTaskActivityStep", payload, |_step, input| async move {
+        let observer: ActivityObserverConfig = input
+            .get("activityObserver")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| StepError::fatal(error.to_string()))?
+            .ok_or_else(|| StepError::fatal("emitTaskActivityStep is missing its observer"))?;
+        let view: TaskView = input
+            .get("view")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| StepError::fatal(error.to_string()))?
+            .ok_or_else(|| StepError::fatal("emitTaskActivityStep is missing its view"))?;
+        let submitter = task_activity_submitter();
+        emit_task_activity_step(&view, Some(&observer), submitter.as_deref()).await;
+        Ok(JsonValue::Null)
+    })
+    .await?;
+    Ok(())
 }
 
 /// Projects one task view into the best-effort activity events its observer should see

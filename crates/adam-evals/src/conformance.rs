@@ -21,6 +21,9 @@ pub struct ConformanceOptions {
     pub erased_keys: Vec<String>,
     /// Event types dropped from both sides before comparison.
     pub ignored_event_types: Vec<String>,
+    /// `(key, regex)` pairs for ids embedded inside free text (a background-task report names
+    /// its task, for example): every match in any string value is renamed like a `key` id.
+    pub embedded_id_patterns: Vec<(String, String)>,
 }
 
 impl Default for ConformanceOptions {
@@ -62,6 +65,13 @@ impl Default for ConformanceOptions {
             .map(String::from)
             .collect(),
             ignored_event_types: Vec::new(),
+            embedded_id_patterns: [
+                ("taskId", r"\btask_[0-9a-f]{8,}\b"),
+                ("runId", r"\bwrun_[0-9A-Z]{26}\b"),
+            ]
+            .into_iter()
+            .map(|(key, pattern)| (key.to_string(), pattern.to_string()))
+            .collect(),
         }
     }
 }
@@ -220,6 +230,21 @@ fn render(value: &JsonValue) -> String {
 pub fn canonicalize_stream(events: &[JsonValue], options: &ConformanceOptions) -> Vec<JsonValue> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut counters: BTreeMap<String, usize> = BTreeMap::new();
+    let patterns: Vec<(String, regex::Regex)> = options
+        .embedded_id_patterns
+        .iter()
+        .filter_map(|(key, pattern)| {
+            regex::Regex::new(pattern)
+                .ok()
+                .map(|regex| (key.clone(), regex))
+        })
+        .collect();
+    let mut state = Canonicalizer {
+        options,
+        patterns: &patterns,
+        names: &mut names,
+        counters: &mut counters,
+    };
     events
         .iter()
         .filter(|event| {
@@ -229,47 +254,66 @@ pub fn canonicalize_stream(events: &[JsonValue], options: &ConformanceOptions) -
                 .iter()
                 .any(|ignored| ignored == event_type)
         })
-        .map(|event| canonicalize_value(event, options, &mut names, &mut counters))
+        .map(|event| state.value(event))
         .collect()
 }
 
-fn canonicalize_value(
-    value: &JsonValue,
-    options: &ConformanceOptions,
-    names: &mut BTreeMap<String, String>,
-    counters: &mut BTreeMap<String, usize>,
-) -> JsonValue {
-    match value {
-        JsonValue::Array(items) => JsonValue::Array(
-            items
-                .iter()
-                .map(|item| canonicalize_value(item, options, names, counters))
-                .collect(),
-        ),
-        JsonValue::Object(map) => {
-            let mut output = adam_protocol::JsonObject::new();
-            for (key, entry) in map {
-                if options.erased_keys.iter().any(|erased| erased == key) {
-                    output.insert(key.clone(), JsonValue::String(format!("<{key}>")));
-                    continue;
-                }
-                if options.renamed_id_keys.iter().any(|renamed| renamed == key)
-                    && let JsonValue::String(text) = entry
-                {
-                    output.insert(
-                        key.clone(),
-                        JsonValue::String(rename(key, text, names, counters)),
-                    );
-                    continue;
-                }
-                output.insert(
-                    key.clone(),
-                    canonicalize_value(entry, options, names, counters),
-                );
+struct Canonicalizer<'a> {
+    options: &'a ConformanceOptions,
+    patterns: &'a [(String, regex::Regex)],
+    names: &'a mut BTreeMap<String, String>,
+    counters: &'a mut BTreeMap<String, usize>,
+}
+
+impl Canonicalizer<'_> {
+    fn value(&mut self, value: &JsonValue) -> JsonValue {
+        match value {
+            JsonValue::Array(items) => {
+                JsonValue::Array(items.iter().map(|item| self.value(item)).collect())
             }
-            JsonValue::Object(output)
+            JsonValue::Object(map) => {
+                let mut output = adam_protocol::JsonObject::new();
+                for (key, entry) in map {
+                    if self.options.erased_keys.iter().any(|erased| erased == key) {
+                        output.insert(key.clone(), JsonValue::String(format!("<{key}>")));
+                        continue;
+                    }
+                    if self
+                        .options
+                        .renamed_id_keys
+                        .iter()
+                        .any(|renamed| renamed == key)
+                        && let JsonValue::String(text) = entry
+                    {
+                        output.insert(
+                            key.clone(),
+                            JsonValue::String(rename(key, text, self.names, self.counters)),
+                        );
+                        continue;
+                    }
+                    output.insert(key.clone(), self.value(entry));
+                }
+                JsonValue::Object(output)
+            }
+            JsonValue::String(text) => JsonValue::String(self.embedded(text)),
+            other => other.clone(),
         }
-        other => other.clone(),
+    }
+
+    /// Renames every embedded id match inside free text, sharing identities with keyed ids.
+    fn embedded(&mut self, text: &str) -> String {
+        let mut output = text.to_string();
+        for (key, regex) in self.patterns {
+            let matches: Vec<String> = regex
+                .find_iter(&output)
+                .map(|found| found.as_str().to_string())
+                .collect();
+            for found in matches {
+                let renamed = rename(key, &found, self.names, self.counters);
+                output = output.replace(&found, &renamed);
+            }
+        }
+        output
     }
 }
 
@@ -645,6 +689,23 @@ mod tests {
             report.differences[0],
             ConformanceDifference::Mismatch { index: 4, .. }
         ));
+    }
+
+    #[test]
+    fn ids_embedded_in_free_text_are_renamed() {
+        let golden = to_ndjson(&[message_received(
+            "Background task task_d946cd3afc6b64ce67906bfd (stock-price) is completed.",
+        )]);
+        let observed = [message_received(
+            "Background task task_73ba7b06b31ff3f20b45fdd4 (stock-price) is completed.",
+        )];
+        let report = compare_to_golden(&observed, &golden, &ConformanceOptions::default()).unwrap();
+        assert!(report.conforms(), "{}", report.render());
+        let other = [message_received(
+            "Background task (stock-price) is completed.",
+        )];
+        let report = compare_to_golden(&other, &golden, &ConformanceOptions::default()).unwrap();
+        assert!(!report.conforms());
     }
 
     #[test]

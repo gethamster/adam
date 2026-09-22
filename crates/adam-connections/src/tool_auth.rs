@@ -54,6 +54,18 @@ impl ToolAuthorization for ConnectionsToolAuthorization {
         let execution = self.context.execution_arc();
         Box::pin(async move { execution.run(future).await })
     }
+
+    fn handle_error<'a>(&'a self, error: &BoxError) -> BoxFuture<'a, Option<AuthorizationSignal>> {
+        let error = error.downcast_ref::<ConnectionAuthError>().cloned();
+        Box::pin(async move {
+            let error = error?;
+            self.context
+                .execution()
+                .handle_error(error, None)
+                .await
+                .ok()
+        })
+    }
 }
 
 /// Creates authorization capabilities and starts interactive authorization for approval-response
@@ -177,6 +189,19 @@ mod tests {
         .expect("options");
         assert_eq!(options.auth_key.as_deref(), Some("my_tool:github"));
         assert!(namespace_approval_auth_options("my_tool", None).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_capability_maps_only_authorization_errors_it_recorded() {
+        let capability = ToolAuthorizationFactoryImpl.create("my_tool", None);
+        let unrelated: BoxError = "boom".into();
+        assert!(capability.handle_error(&unrelated).await.is_none());
+        // A `Required` error for a scope this capability never resolved has no recorded scope
+        // to start authorization for.
+        let foreign: BoxError = Box::new(
+            adam_definitions::connection::ConnectionAuthError::required("other_scope"),
+        );
+        assert!(capability.handle_error(&foreign).await.is_none());
     }
 
     #[tokio::test]

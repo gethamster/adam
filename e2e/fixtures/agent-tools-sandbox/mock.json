@@ -1,5 +1,9 @@
 {
-  "agent-tools-sandbox": [{ "text": "Mock reply." }],
+  "agent-tools-sandbox": [
+    {
+      "text": "Mock reply."
+    }
+  ],
   "agent-tools-sandbox-shared-sandbox": [
     {
       "toolCalls": [
@@ -11,31 +15,57 @@
         }
       ]
     },
-    { "text": "sandbox-parent-write-ok-N4K" }
+    {
+      "text": "sandbox-parent-write-ok-N4K"
+    }
   ],
   "sb-bootstrap": [
-    { "toolCalls": [{ "name": "bash", "input": { "command": "cat /workspace/smoke-marker.txt" } }] },
-    { "text": "sandbox-bootstrap-ok-J3Q" }
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/smoke-marker.txt"
+          }
+        }
+      ]
+    },
+    {
+      "text": "sandbox-bootstrap-ok-J3Q"
+    }
   ],
   "sb-session-setup": [
     {
       "toolCalls": [
         {
           "name": "bash",
-          "input": { "command": "cat /workspace/session-marker.txt /workspace/seed-data.txt" }
+          "input": {
+            "command": "cat /workspace/session-marker.txt /workspace/seed-data.txt"
+          }
         }
       ]
     },
-    { "text": "sandbox-onsession-ok-X5T sandbox-workspace-seed-ok-Z9W" }
+    {
+      "text": "sandbox-onsession-ok-X5T sandbox-workspace-seed-ok-Z9W"
+    }
   ],
   "sb-hook-stop": [
-    { "text": "sandbox-stop-hook-ready-R7V" },
+    {
+      "text": "sandbox-stop-hook-ready-R7V"
+    },
     {
       "toolCalls": [
-        { "name": "bash", "input": { "command": "cat /workspace/stopped-by-hook.txt" } }
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/stopped-by-hook.txt"
+          }
+        }
       ]
     },
-    { "text": "sandbox-stop-hook-ready-R7V" }
+    {
+      "text": "sandbox-stop-hook-ready-R7V"
+    }
   ],
   "sb-session-persistence": [
     {
@@ -48,13 +78,22 @@
         }
       ]
     },
-    { "text": "done" },
+    {
+      "text": "done"
+    },
     {
       "toolCalls": [
-        { "name": "bash", "input": { "command": "cat /workspace/persist-note.txt" } }
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/persist-note.txt"
+          }
+        }
       ]
     },
-    { "text": "sandbox-persist-ok-D6L" }
+    {
+      "text": "sandbox-persist-ok-D6L"
+    }
   ],
   "sb-subagent-sharing-write": [
     {
@@ -67,7 +106,9 @@
         }
       ]
     },
-    { "text": "done" }
+    {
+      "text": "done"
+    }
   ],
   "sb-subagent-sharing-ask": [
     {
@@ -80,16 +121,112 @@
         }
       ]
     },
-    { "text": "Got it, I'll let you know once shared-sandbox responds." },
-    { "text": "sandbox-parent-write-ok-N4K" }
+    {
+      "toolCalls": [
+        {
+          "name": "shared-sandbox",
+          "input": {
+            "message": "Run the bash command `cat /workspace/parent-write.txt && printf %s sandbox-child-write-ok-V8C > /workspace/child-write.txt` and reply with the command output verbatim."
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "shared-sandbox",
+          "input": {
+            "message": "Run the bash command `cat /workspace/parent-write.txt && printf %s sandbox-child-write-ok-V8C > /workspace/child-write.txt` and reply with the command output verbatim."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Got it, I'll let you know once shared-sandbox responds."
+    },
+    {
+      "text": "sandbox-parent-write-ok-N4K"
+    }
   ],
   "sb-subagent-sharing-read": [
-    { "toolCalls": [{ "name": "bash", "input": { "command": "cat /workspace/child-write.txt" } }] },
-    { "text": "sandbox-child-write-ok-V8C" }
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "cat /workspace/child-write.txt"
+          }
+        }
+      ]
+    },
+    {
+      "text": "sandbox-child-write-ok-V8C"
+    }
   ],
   "sb-cli-install": [
-    { "toolCalls": [{ "name": "bash", "input": { "command": "eve-greet sandbox" } }] },
-    { "text": "eve-greet-cli-ok-R7M:sandbox" }
+    {
+      "toolCalls": [
+        {
+          "name": "bash",
+          "input": {
+            "command": "eve-greet sandbox"
+          }
+        }
+      ]
+    },
+    {
+      "text": "eve-greet-cli-ok-R7M:sandbox"
+    }
   ],
   "sb-bash-curl-fanout": [
     {
@@ -156,6 +293,8 @@
         }
       ]
     },
-    { "text": "curl fanout complete" }
+    {
+      "text": "curl fanout complete"
+    }
   ]
 }

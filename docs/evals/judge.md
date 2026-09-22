@@ -165,6 +165,45 @@ t.judge.criteria_with(
 
 Missing credentials, invalid answers, unsupported question types, and provider errors become failed gates even for tracked-only judgments. They do not silently skip the eval or select another model.
 
+## Deterministic judges for fixtures
+
+eve fixtures can hand a judge an inline evaluation model whose `doEvaluate({ state, questions })` computes answers without a provider. adam's equivalent is `adam_evals::mock_evaluation_model(id, respond)`, which returns an `EvaluationModel` usable anywhere a judge model is accepted (`judge: { model }`, `JudgeOpts::model`, or `evaluate`). The responder receives a `MockEvaluationRequest` with the evaluated `state` (and `state_json()` for substring checks) and the ordered `questions` with their kinds, and returns one `EvaluationAnswer` per question id:
+
+```rust title="evals/support/judge.rs"
+use adam_evals::{MockEvaluationQuestionType, MockEvaluationRequest, MockEvaluationResponse};
+use adam_model::evaluate::{EvaluationAnswer, EvaluationModel};
+use indexmap::IndexMap;
+
+pub fn fixture_judge() -> EvaluationModel {
+    adam_evals::mock_evaluation_model("fixture-judge", |request: &MockEvaluationRequest| {
+        let cites_source = request.state_json().contains("Source:");
+        let answers = request
+            .questions
+            .iter()
+            .map(|(id, kind)| {
+                let answer = match kind {
+                    MockEvaluationQuestionType::Boolean => EvaluationAnswer::Boolean { value: cites_source, reasoning: None },
+                    MockEvaluationQuestionType::Score => EvaluationAnswer::Score { score: if cites_source { 1.0 } else { 0.0 }, reasoning: None },
+                    MockEvaluationQuestionType::Choice => EvaluationAnswer::Choice { choice: "yes".to_string(), reasoning: None },
+                    MockEvaluationQuestionType::Text => EvaluationAnswer::Text { text: String::new() },
+                };
+                (id.clone(), answer)
+            })
+            .collect::<IndexMap<_, _>>();
+        MockEvaluationResponse::from(answers)
+    })
+}
+
+#[adam::eval(judge: { model: fixture_judge() })]
+async fn cites_a_source(t: EvalContext) -> Result<(), EvalAbort> {
+    t.send_text("Summarize the report and cite it.").await?;
+    t.judge.criteria("The response cites a source.").gate(Some(0.8));
+    Ok(())
+}
+```
+
+Set `MockEvaluationResponse { answers, usage: Some(..) }` to report token usage. The responder is an `Fn`, so its answers depend only on the request. A prompt that is not an evaluation request fails the call. One difference from eve: adam scores a boolean answer as a decided `true`/`false` rather than a probability, so a fixture judge answers `true` where eve's might answer `0.9`; both clear the same gates. `e2e/fixtures/agent-evaluate/evals/evals/judge.eval.rs` exercises single, typed, batched, and transcript judges this way.
+
 ## Diagnostics and migration
 
 Assertion names are `judge.boolean`, `judge.score`, and `judge.choice`; batch assertion names also include their question key (`judge.boolean.accurate`). Diagnostics include the captured state, question, and raw answer. Assertion metadata retains the normalized score, judge model identity, token usage, and whether the usage is scoped to one assertion or shared across a batch. Evaluation models do not promise a prose rationale.

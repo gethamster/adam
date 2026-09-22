@@ -10,11 +10,11 @@ You need:
 
 - A recent stable Rust toolchain (`rustup show` to check; adam targets edition 2024)
 - Cargo, which the Rust toolchain includes
-- A credential for the model your agent uses (an `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or a gateway key, set as an environment variable)
+- A credential for the model your agent uses
+
+Connect a ChatGPT subscription, a Claude subscription, or a model API key in the terminal UI with `/login`, or set a provider key such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your environment. adam has no hosted account to sign in to.
 
 Choose a model, provider, and channel that meet your data-processing and compliance requirements.
-
-> eve's `npx eve@latest init` runs an interactive terminal UI that signs you into a model provider and opens a chat composer. adam's `adam init` is non-interactive today: it scaffolds the project and prints next steps, but there is no `/login`, no interactive model picker, and no `/add` integration browser yet (see [Add Integrations](./install-integrations.md)). Set your provider's API key as an environment variable before you run the agent.
 
 ## Create a project
 
@@ -27,15 +27,17 @@ cargo install adam-cli # once, or use a checkout's `cargo run -p adam-cli --`
 adam init my-agent
 ```
 
-This creates `my-agent/` with:
+The command creates the project, installs dependencies (`cargo fetch`), initializes Git, and opens the terminal UI (`adam dev --onboard`). adam reuses an available model connection or opens `/login`. Channel and integration setup is optional; use `/add` when you need it.
+
+The project looks like this:
 
 ```text
 my-agent/
-├── Cargo.toml
-├── build.rs
+├── Cargo.toml           # adam + build-dependency adam-build, [package.metadata.adam]
+├── build.rs             # adam_build::agent();
 ├── src/main.rs          # adam::main!();
 ├── agent/
-│   ├── agent.rs          # adam::agent! { model: "...", ... }
+│   ├── agent.rs         # adam::agent! { model: "...", ... }
 │   └── instructions.md
 ├── README.md
 ├── AGENTS.md
@@ -43,15 +45,19 @@ my-agent/
 └── .gitignore
 ```
 
-and initializes a Git repository if none exists yet. It does not install anything or open a chat session — there is no package manager step, since `adam` links against Cargo's registry (or a local `adam` checkout) like any other Rust dependency.
+If scaffolding or the dependency install fails, `adam init` cleans up after itself: a directory it created is removed, and a directory that already existed is restored to what it held before. The error names the failing step, shows the tail of cargo's output, and prints the command to retry. Inside a Cargo workspace, it also reminds you that the shared workspace files may need attention.
 
-To add adam to a project that already has a `Cargo.toml`, run this command from its root before you create any `agent/` files:
+When a coding agent runs `adam init` (detected from environment markers such as `CLAUDECODE`, `CURSOR_AGENT`, or `REPL_ID`), adam prints a ready summary and the next steps for the coding agent instead of opening the terminal UI. Non-interactive runs (`--yes`, or no terminal) print the same next steps and return.
+
+To add adam to a crate that already has a `Cargo.toml`, run this command from its root before you create any `agent/` files:
 
 ```bash
 adam init .
 ```
 
-adam writes `agent/agent.rs`, `agent/instructions.md`, and `build.rs` (if missing) without changing files the project already owns, and prints the dependencies to add to `Cargo.toml` yourself: `adam`, `adam-build` (as a `[build-dependencies]` entry), `schemars`, `serde`, and `serde_json`, plus the `[package.metadata.adam]` marker that tells `adam-discover` this crate is an application root.
+or pass the path: `adam init path/to/crate`. adam checks for conflicts before writing anything, then adds `agent/agent.rs` and `agent/instructions.md`, and `build.rs` when the crate has none. It adds the missing `adam`, `anyhow`, `schemars`, `serde`, and `serde_json` dependencies, puts `adam-build` under `[build-dependencies]`, and adds the `[package.metadata.adam]` marker. It never overwrites files the crate already owns: when `build.rs` or `src/main.rs` already exist, it prints the wiring they still need as `Next:` lines. It reports what changed (`Created …`, `Added dependencies: …`, `Updated …`), runs `cargo fetch`, and does not initialize Git. If the install fails, the agent files stay in place; fix the cargo error and run `cargo fetch` rather than rerunning `adam init`. Interactive runs then open `adam dev`.
+
+`adam init` refuses a target that is already an adam project — a directory that is itself an agent root, a crate with an `agent/` agent root, or a Cargo workspace with `agents/<name>/` agents — and tells you to run `adam dev` there instead. In a non-empty directory that is not a crate, an interactive run asks whether to use the directory anyway or create a subdirectory; a non-interactive run refuses rather than guessing.
 
 ### Customize initialization
 
@@ -61,37 +67,26 @@ To initialize the agent with a different model or reasoning effort, pass `--mode
 adam init my-agent --model openai/gpt-5.6 --reasoning high
 ```
 
-Omitting `--model` uses the framework default, `openai/gpt-5.6-luna-fast`. `--name` sets the crate/package name independently of the target directory, and `--adam-path DIR` points `Cargo.toml` at a local adam checkout with path dependencies instead of the published crates — useful when developing against adam itself.
+Omitting `--model` uses the framework default, `openai/gpt-5.6-luna-fast`. `--name` sets the package name independently of the target directory, and `--adam-path DIR` (or `ADAM_PATH`) points `Cargo.toml` at a local adam checkout with path dependencies instead of the published crates — useful when developing against adam itself. It works for both fresh and existing crates.
 
 ## Run the agent
 
-Enter the project, build it, and inspect what it serves:
+The terminal UI opens after interactive initialization. To return later, enter the project and run:
 
 ```bash
 cd my-agent
-adam build
-adam info
-```
-
-`adam build` compiles the agent binary. `adam info` prints the resolved configuration — model, tools, channels, schedules — without starting a server (add `--json` for machine-readable output).
-
-Start serving:
-
-```bash
-adam start
-```
-
-or, for the development profile:
-
-```bash
 adam dev
 ```
 
-Both build the agent, freeze its compiled manifest, and run the binary's own `serve` entry point in the foreground; `adam dev` passes `--dev` through. Talk to it over HTTP at the [wire protocol](./reference/protocol.md) routes (`/eve/v1/session`, kept verbatim from eve — see the [README](./README.md#adam-vs-eve-in-one-paragraph)), or through whatever channel you've configured.
+`adam dev` builds the agent, serves it on `http://localhost:2000` (or `$PORT`) behind a local proxy, and opens the terminal UI. (The UI does not yet send chat turns to the server — see the [known gap](./guides/dev-tui.md); meanwhile use `adam invoke --url http://localhost:2000 "hello"`.) It watches your files: edits under `agent/` are classified and, when they need a rebuild, a new worker is built, health-checked, and swapped in without dropping the session. Edit `agent/instructions.md` to change the agent's behavior and `agent/agent.rs` to configure its model. See [Terminal UI](./guides/dev-tui.md) for commands and keys, and `adam dev --no-ui` to serve without the UI.
 
-> **Where eve's file-watching dev server and TUI compare.** eve's `npm run dev` opens an interactive terminal UI and reloads on every source change. adam's `adam dev` today builds once and serves the result in the foreground — it does not watch files or reload on edit, and it does not yet mount a chat TUI. Restart `adam dev` after editing `agent/instructions.md` or `agent/agent.rs` to pick up the change. The supervising watch/reload/TUI layer is a known gap, not a permanent design choice.
+To check what adam discovered without starting a server:
 
-Edit `agent/instructions.md` to change the agent's behavior and `agent/agent.rs` to configure its model, then rebuild.
+```bash
+adam info
+```
+
+`adam info` prints the resolved configuration — model, tools, channels, schedules — and discovery diagnostics (add `--json` for machine-readable output). `adam build --release` and `adam start --release` build and serve the release binary; talk to it over HTTP at the [eve channel](./channels/eve.md) routes (`/eve/v1/session`, kept verbatim from eve — see the [README](./README.md#adam-vs-eve-in-one-paragraph)), or through whatever channel you've configured.
 
 ## Organize your project
 

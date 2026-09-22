@@ -18,21 +18,18 @@
 //! retry steering cases, the concurrent-steering case, and the two rollback-does-not-compensate
 //! cases.
 //!
-//! NOT ported: every case that (also) starts a *fresh* subagent task from scratch —
-//! `"persists the creating turn's auth..."`, `"persists schedule-shaped auth..."`,
-//! `"retains activity identity for parent-owned settlement (%s)"` (`it.each`, 2 cases),
-//! `"persists a tool-derived task label..."` (all four call `execute("new-call", "")`, an empty
-//! `agentId`, i.e. no continuation), and `"preserves a different child's claim made while
-//! steering was pending"` (its second, concurrent call targets an *available* handle — `agent-2`
-//! — which claims fresh rather than steering). Every one of these falls through to
-//! `BackgroundToolExecutionScope::start`'s reservation branch, which calls
-//! `workflow_ctx.step("startBackgroundWorkflowToolRun", ...)` and actually starts
-//! `workflow_tool_run_workflow_id()` on the engine — unlike eve's version (which mocks
-//! `startTaskRun`/`waitForTaskCommandOwner` and never runs a real workflow body), the adam port
-//! has no seam short of registering and driving the real background workflow-tool-run workflow to
-//! a `ready` handshake on its command inbox, which is a materially bigger harness (the full
-//! `workflow_tool_run_workflow` body, not just a one-off closure) than this pass's budget covers;
-//! left as a follow-up.
+//! Fresh dispatch (every case whose call starts a *new* task: `execute("new-call", "")`, an empty
+//! `agentId`, and the concurrent claim of an *available* `agent-2` in "preserves a different
+//! child's claim made while steering was pending") goes through
+//! `BackgroundToolExecutionScope::start`'s reservation/claim branch, which really starts
+//! `workflow_tool_run_workflow_id()` on the engine in its `startBackgroundWorkflowToolRun` step and
+//! then waits for the run that owns the task inbox to accept `ready`
+//! (`wait_for_task_command_owner`). eve mocks `startTaskRun`/`waitForTaskCommandOwner`; here
+//! [`support::register_workflow_tool_run_stub`] registers a stand-in body under the real workflow
+//! id that claims the inbox token and accepts commands, and [`support::World::drive`] runs parent
+//! and task run side by side in virtual time until the handshake lands. eve's
+//! `expect(startTaskRun).toHaveBeenCalledWith(workflow.input ...)` becomes a read of the started
+//! run's durable input ([`support::World::runs_of`]).
 
 #[path = "support/mod.rs"]
 mod support;
@@ -755,4 +752,429 @@ async fn rollback_does_not_compensate(
     );
     assert_eq!(value["retained"], serde_json::json!(false));
     clear_background_agent_steerer();
+}
+
+mod fresh_dispatch {
+    //! eve's fresh-dispatch cases: see the module docs above for how the task run is started and
+    //! its `ready` handshake completed.
+
+    use super::*;
+    use adam_context::keys::{ACTIVITY_OBSERVER_KEY, AUTH_KEY, INITIATOR_AUTH_KEY};
+    use adam_definitions::tool::ToolLabel;
+    use adam_protocol::{ActivityObserverConfig, SessionAuth, SessionAuthContext};
+    use adam_session::tools::workflow::start::workflow_tool_run_workflow_id;
+    use adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs;
+    use adam_workflow::RunStatus;
+    use adam_workflow::executor::ExecutionOutcome;
+
+    /// What one fresh-dispatch case runs: the call's id, `agentId`, tool definition, and the
+    /// step context's auth and activity observer (eve's `createScope(session, observer, auth)`).
+    #[derive(Clone)]
+    struct FreshCall {
+        call_id: &'static str,
+        agent_id: &'static str,
+        definition: BackgroundExecutableTool,
+        auth: SessionAuth,
+        observer: Option<ActivityObserverConfig>,
+    }
+
+    fn fresh_call(definition: BackgroundExecutableTool) -> FreshCall {
+        FreshCall {
+            call_id: "new-call",
+            agent_id: "",
+            definition,
+            auth: SessionAuth::default(),
+            observer: None,
+        }
+    }
+
+    /// eve's `definition` for `kind: "tool"`: an authored background tool with no node id.
+    fn tool_definition(name: &str) -> BackgroundExecutableTool {
+        BackgroundExecutableTool {
+            node_id: None,
+            ..subagent_definition(name)
+        }
+    }
+
+    fn auth_context(principal_id: &str) -> SessionAuthContext {
+        serde_json::from_value(serde_json::json!({
+            "attributes": {},
+            "authenticator": "test-idp",
+            "issuer": "test-idp",
+            "principalId": principal_id,
+            "principalType": "user",
+        }))
+        .expect("auth context")
+    }
+
+    fn activity_observer() -> ActivityObserverConfig {
+        serde_json::from_value(serde_json::json!({
+            "sink": { "url": "https://parent.example/activity", "version": 1 },
+            "workIdentity": {
+                "id": "work:root",
+                "kind": "root-turn",
+                "rootSessionId": "parent",
+                "rootTurnId": "turn-2",
+            },
+        }))
+        .expect("activity observer")
+    }
+
+    fn step_context(call: &FreshCall) -> adam_context::SharedContext {
+        let mut container = ContextContainer::new();
+        container.set(&AUTH_KEY, call.auth.current.clone());
+        container.set(&INITIATOR_AUTH_KEY, call.auth.initiator.clone());
+        if let Some(observer) = &call.observer {
+            container.set(&ACTIVITY_OBSERVER_KEY, observer.clone());
+        }
+        share(container)
+    }
+
+    async fn execute_definition(
+        scope: &BackgroundToolExecutionScope,
+        call_id: &str,
+        agent_id: &str,
+        definition: BackgroundExecutableTool,
+    ) -> Result<JsonValue, adam_definitions::tool::ToolError> {
+        let input = tool_input(agent_id);
+        let batch = create_background_tool_call_batch();
+        batch.set_tool(&definition.name, Some(definition.clone()));
+        batch
+            .register(call_id, &input, &definition.name)
+            .expect("admits the call");
+        scope
+            .execute(
+                batch,
+                definition,
+                ToolExecuteOptions {
+                    tool_call_id: call_id.to_string(),
+                    abort: CancelToken::new(),
+                    messages: Vec::new(),
+                },
+                input,
+            )
+            .await
+    }
+
+    /// The committed session's newly created task entry (eve's
+    /// `getBackgroundWorkflowToolRuns(committed.state).find(taskId !== entry.task.taskId)`).
+    fn created_task(session: &HarnessSession) -> Option<BackgroundWorkflowToolRun> {
+        get_background_workflow_tool_runs(session.state.as_ref())
+            .expect("reads the task index")
+            .into_iter()
+            .find(|candidate| candidate.task.task_id != "original-task")
+    }
+
+    /// Runs one fresh call through a scope over `create_session(true)` and commits it; returns
+    /// the receipt, the created task's payload, and the world (for the started run's input).
+    async fn dispatch_fresh(run_id: &'static str, call: FreshCall) -> (support::World, JsonValue) {
+        let world = support::World::new();
+        support::register_workflow_tool_run_stub(&world.engine);
+        let session = create_session(true);
+        let handle = support::start_ctx(&world.engine, run_id, move |ctx| {
+            let session = session.clone();
+            let call = call.clone();
+            async move {
+                let scope = BackgroundToolExecutionScope::new(session.clone(), ctx)
+                    .with_context(step_context(&call));
+                let receipt =
+                    execute_definition(&scope, call.call_id, call.agent_id, call.definition)
+                        .await
+                        .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                let committed = scope
+                    .commit(session)
+                    .await
+                    .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                let task = created_task(&committed);
+                Ok(serde_json::json!({
+                    "receipt": receipt,
+                    "task": task.as_ref().map(|task| serde_json::to_value(&task.task).expect("task")),
+                    "runId": task.as_ref().map(|task| task.address.run_id.clone()),
+                }))
+            }
+        })
+        .await;
+        let outcome = world.drive(handle.run_id(), 32).await;
+        assert_eq!(outcome, ExecutionOutcome::Terminal(RunStatus::Completed));
+        let value = handle.return_value().await.expect("the fresh dispatch");
+        (world, value)
+    }
+
+    #[tokio::test]
+    async fn persists_the_creating_turns_auth_on_the_background_task() {
+        let _guard = STEER_SEAM_LOCK.lock().await;
+        let creator = SessionAuth {
+            current: Some(auth_context("creator-current")),
+            initiator: Some(auth_context("creator-initiator")),
+        };
+        let (world, value) = dispatch_fresh(
+            "fresh-creator-auth",
+            FreshCall {
+                auth: creator.clone(),
+                ..fresh_call(subagent_definition("research"))
+            },
+        )
+        .await;
+        assert_eq!(
+            value["task"]["dispatchContext"],
+            serde_json::json!({ "auth": serde_json::to_value(&creator).unwrap() })
+        );
+
+        // The started run is the task's recorded owner, and it carries the same session auth.
+        let runs = world.runs_of(&workflow_tool_run_workflow_id()).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(value["runId"], serde_json::json!(runs[0].run_id));
+        assert_eq!(
+            runs[0].input["session"]["auth"],
+            serde_json::to_value(&creator).unwrap()
+        );
+
+        // Re-registering the same task under a later turn's auth keeps the creator's
+        // (`registerWorkflowToolRun(committed, { ...task, dispatchContext: later })`).
+        let task: WorkflowTaskPayload =
+            serde_json::from_value(value["task"].clone()).expect("task payload");
+        let created = BackgroundWorkflowToolRun {
+            call_id: "new-call".to_string(),
+            task,
+            ..original_task_entry()
+        };
+        let committed = register_workflow_tool_run(
+            create_session(true).state.as_ref(),
+            adam_tasks::WorkflowToolRun::Background(created.clone()),
+        )
+        .expect("registers the created task");
+        let mut later = created.clone();
+        later.task.dispatch_context.auth = SessionAuth {
+            current: Some(auth_context("later-current")),
+            initiator: Some(auth_context("later-initiator")),
+        };
+        let replayed = register_workflow_tool_run(
+            committed.as_ref(),
+            adam_tasks::WorkflowToolRun::Background(later),
+        )
+        .expect("re-registers");
+        let replayed = get_background_workflow_tool_runs(replayed.as_ref())
+            .expect("reads the task index")
+            .into_iter()
+            .find(|candidate| candidate.task.task_id == created.task.task_id)
+            .expect("replayed task");
+        assert_eq!(replayed.task.dispatch_context.auth, creator);
+    }
+
+    #[tokio::test]
+    async fn persists_schedule_shaped_auth_with_no_current_principal_and_one_session_initiator() {
+        let _guard = STEER_SEAM_LOCK.lock().await;
+        let schedule = SessionAuth {
+            current: None,
+            initiator: Some(auth_context("session-initiator")),
+        };
+        let (_world, value) = dispatch_fresh(
+            "fresh-schedule-auth",
+            FreshCall {
+                auth: schedule.clone(),
+                ..fresh_call(subagent_definition("research"))
+            },
+        )
+        .await;
+        assert_eq!(
+            value["task"]["dispatchContext"],
+            serde_json::json!({ "auth": serde_json::to_value(&schedule).unwrap() })
+        );
+    }
+
+    async fn retains_activity_identity(run_id: &'static str, definition: BackgroundExecutableTool) {
+        let _guard = STEER_SEAM_LOCK.lock().await;
+        let (world, value) = dispatch_fresh(
+            run_id,
+            FreshCall {
+                observer: Some(activity_observer()),
+                ..fresh_call(definition)
+            },
+        )
+        .await;
+        let identity = &value["task"]["activityWorkIdentity"];
+        // The started run carries the task's own observer (`startTaskRun({ activityObserver })`):
+        // the parent's sink, addressed at the task's work identity.
+        let runs = world.runs_of(&workflow_tool_run_workflow_id()).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].input["activityObserver"],
+            serde_json::json!({
+                "sink": { "url": "https://parent.example/activity", "version": 1 },
+                "workIdentity": identity,
+            })
+        );
+        assert_eq!(identity["callId"], serde_json::json!("new-call"), "{value}");
+        assert_eq!(identity["kind"], serde_json::json!("task"));
+        assert_eq!(identity["name"], serde_json::json!("research"));
+        assert_eq!(identity["parentId"], serde_json::json!("work:root"));
+        assert_eq!(identity["rootSessionId"], serde_json::json!("parent"));
+        assert_eq!(identity["rootTurnId"], serde_json::json!("turn-2"));
+    }
+
+    /// eve: `it.each(["subagent", "tool"])("retains activity identity for parent-owned
+    /// settlement (%s)")`.
+    #[tokio::test]
+    async fn retains_activity_identity_for_parent_owned_settlement_subagent() {
+        retains_activity_identity("fresh-activity-subagent", subagent_definition("research")).await;
+    }
+
+    #[tokio::test]
+    async fn retains_activity_identity_for_parent_owned_settlement_tool() {
+        retains_activity_identity("fresh-activity-tool", tool_definition("research")).await;
+    }
+
+    /// eve: "persists a tool-derived task label without changing its subagent identity". eve's
+    /// label callback also mutates its input to prove the run still starts with the original;
+    /// adam's `LabelStartFn` takes `&JsonValue`, so that mutation cannot be expressed — the
+    /// started run's input is still asserted unchanged.
+    #[tokio::test]
+    async fn persists_a_tool_derived_task_label_without_changing_its_subagent_identity() {
+        let _guard = STEER_SEAM_LOCK.lock().await;
+        let definition = BackgroundExecutableTool {
+            label: Some(ToolLabel {
+                start: Some(Arc::new(|_input: &JsonValue| "Investigator".to_string())),
+                ..Default::default()
+            }),
+            ..subagent_definition("research")
+        };
+        let (world, value) = dispatch_fresh(
+            "fresh-label",
+            FreshCall {
+                observer: Some(activity_observer()),
+                ..fresh_call(definition)
+            },
+        )
+        .await;
+
+        let runs = world.runs_of(&workflow_tool_run_workflow_id()).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].input["input"],
+            serde_json::json!({ "agentId": "", "message": "Use the updated instruction" })
+        );
+        assert_eq!(
+            value["task"]["activityWorkIdentity"]["label"],
+            serde_json::json!("Investigator"),
+            "{value}"
+        );
+        assert_eq!(
+            value["task"]["activityWorkIdentity"]["name"],
+            serde_json::json!("research")
+        );
+        assert_eq!(
+            value["task"]["metadata"]["name"],
+            serde_json::json!("research")
+        );
+    }
+
+    /// A steerer whose delivery stays pending until the test opens its gate (eve's
+    /// `mockReturnValueOnce(delivery.promise)` + `delivery.resolve()`).
+    struct GatedSteerer {
+        gate: tokio::sync::watch::Receiver<bool>,
+    }
+
+    impl BackgroundAgentSteerer for GatedSteerer {
+        fn steer<'a>(
+            &'a self,
+            _ctx: &'a adam_context::SharedContext,
+            _handle: &'a AgentHandle,
+            _call_id: &'a str,
+            _input: &'a JsonObject,
+            _session: &'a HarnessSession,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            let mut gate = self.gate.clone();
+            Box::pin(async move {
+                gate.wait_for(|open| *open)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+        }
+    }
+
+    /// eve: "preserves a different child's claim made while steering was pending". While the
+    /// first call's steering of `agent-1` is still in flight, a second call claims the
+    /// *available* `agent-2` and starts a fresh task for it; when the steering then settles,
+    /// the commit keeps both the original claim and the new one.
+    #[tokio::test]
+    async fn preserves_a_different_childs_claim_made_while_steering_was_pending() {
+        let _guard = STEER_SEAM_LOCK.lock().await;
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let open = Arc::new(open);
+        set_background_agent_steerer(Arc::new(GatedSteerer { gate }));
+
+        let second_identity = AgentIdentity {
+            id: "agent-2".to_string(),
+            ..identity()
+        };
+        let base = create_session(true);
+        let session = HarnessSession {
+            state: Some(
+                set_agent_handle_store(
+                    base.state.as_ref(),
+                    &AgentHandleStore {
+                        handles: vec![
+                            claimed_handle(),
+                            AgentHandle::Available {
+                                identity: second_identity.clone(),
+                                address: AgentAddress::Local {
+                                    session_id: "second-session".to_string(),
+                                    continuation_token: "child-token".to_string(),
+                                },
+                            },
+                        ],
+                        extra: JsonObject::new(),
+                    },
+                )
+                .expect("sets both handles"),
+            ),
+            ..base
+        };
+
+        let world = support::World::new();
+        support::register_workflow_tool_run_stub(&world.engine);
+        let handle = support::start_ctx(&world.engine, "fresh-pending-steer", move |ctx| {
+            let session = session.clone();
+            let open = Arc::clone(&open);
+            async move {
+                let scope = BackgroundToolExecutionScope::new(session.clone(), ctx)
+                    .with_context(share(ContextContainer::new()));
+                let first = execute_scope(&scope, "steering-call", "agent-1", "research");
+                let second = async {
+                    let result = execute_scope(&scope, "second-call", "agent-2", "research").await;
+                    // `delivery.resolve()` only after the second call's claim has landed.
+                    let _ = open.send(true);
+                    result
+                };
+                let (first, second) = tokio::join!(first, second);
+                first.map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                second.map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                let committed = scope
+                    .commit(session)
+                    .await
+                    .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                Ok(serde_json::json!({ "handles": handles_of(&committed) }))
+            }
+        })
+        .await;
+        let outcome = world.drive(handle.run_id(), 32).await;
+        clear_background_agent_steerer();
+        assert_eq!(outcome, ExecutionOutcome::Terminal(RunStatus::Completed));
+        let value = handle.return_value().await.expect("both calls settle");
+
+        let handles: Vec<AgentHandle> =
+            serde_json::from_value(value["handles"].clone()).expect("handles");
+        assert_eq!(handles.len(), 2, "{handles:?}");
+        assert_eq!(handles[0], claimed_handle());
+        match &handles[1] {
+            AgentHandle::Claimed {
+                identity, call_id, ..
+            } => {
+                assert_eq!(identity, &second_identity);
+                assert_eq!(call_id.as_deref(), Some("second-call"));
+            }
+            other => panic!("agent-2 must be claimed by the second call, got {other:?}"),
+        }
+    }
 }

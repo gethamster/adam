@@ -16,8 +16,8 @@
 //! source edits are adam-tui's own concern per the porting brief — so it *is* fully reimplemented
 //! here on top of `adam_source_change` (agent.rs edits) and the `model_picker`/`setup_flow` seams,
 //! with the same interrupt-preserves-effect semantics eve's `runTuiSetupCommand` has. See
-//! `default_model_flow` for the specific gaps this leaves (no catalog listing, no authored
-//! reasoning/fast-mode read-back, no provider sub-flow) and why each one is unavoidable without a
+//! `default_model_flow` for the specific gaps this leaves (no authored reasoning/fast-mode
+//! read-back, no provider sub-flow) and why each one is unavoidable without a
 //! crate this workspace does not give `adam-tui`.
 
 use std::future::Future;
@@ -31,7 +31,7 @@ use adam_source_change::{
 };
 
 use crate::model_picker::{
-    ModelChoice, ModelSettingsRequest, ModelSettingsResult, ReasoningEffort, ReasoningSetting,
+    ModelSettingsRequest, ModelSettingsResult, ReasoningEffort, ReasoningSetting,
 };
 use crate::prompt_commands::PromptCommandExtensionName;
 use crate::setup_bridge::{SetupBridge, SetupOutcome};
@@ -202,6 +202,8 @@ pub struct ModelFlowInput<'a> {
     pub chatgpt_account_label: Option<String>,
     /// Set once an enclosing interrupt starts unwinding the command.
     pub cancel: CancelFlag,
+    /// Where the picker's model listing comes from (eve's `deps.selectModel.fetchModels`).
+    pub fetch_models: crate::model_catalog::ModelCatalogFetch,
 }
 
 /// Test seam for `/model`'s bare-command flow (eve's injectable `deps.pickModelSettings`-style
@@ -278,6 +280,8 @@ pub struct TuiSetupCommandInput<'a> {
     pub with_exclusive_terminal: Option<WithExclusiveTerminal>,
     /// Test seam; defaults to `default_model_flow`.
     pub model_flow: Option<ModelFlowOverride>,
+    /// The `/model` catalog source; `None` reads the live AI Gateway listing.
+    pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
 }
 
 /// eve's `cancelledSetupResult()`.
@@ -434,6 +438,10 @@ async fn run_model_command(input: TuiSetupCommandInput<'_>) -> TuiSetupCommandRe
         on_onboarding_screen: input.on_onboarding_screen.clone(),
         chatgpt_account_label: input.chatgpt_account_label.clone(),
         cancel: cancel.clone(),
+        fetch_models: input
+            .model_catalog
+            .clone()
+            .unwrap_or_else(crate::model_catalog::live_model_catalog),
     };
 
     let run_future: SetupFuture<'_, ModelFlowResult> = match &input.model_flow {
@@ -527,27 +535,9 @@ fn read_current_model_id(app_root: &str) -> Option<String> {
     adam_source_change::read_model_selection_from_source(&source)
 }
 
-/// The model choices `/model`'s bare-command picker offers. eve builds this list from the AI
-/// Gateway catalog (`modelOptionsFromCatalog`) or, for a helper-backed model, the provider's own
-/// model listing API (`availableHelperModels`) — neither is reachable from `adam-tui`'s
-/// dependencies (`adam-model` only exposes point lookups: `get_by_gateway_id`,
-/// `get_by_provider_model_id`, no "list everything"; there is no listing crate at all for
-/// provider-native model ids). Rather than invent a model list, this port offers exactly the
-/// currently authored model — the picker still opens and still lets the user type a different
-/// `provider/model` id via the free-text path a richer picker would add — and leaves the full
-/// catalog as an explicit gap for a future `adam-model` addition.
-fn model_choices_for(current: Option<&str>) -> Vec<ModelChoice> {
-    match current {
-        Some(id) => vec![ModelChoice {
-            id: id.to_string(),
-            name: id.to_string(),
-            ..ModelChoice::default()
-        }],
-        None => Vec::new(),
-    }
-}
-
-/// eve's `runModelFlow`, narrowed as described in the module doc: no catalog listing, no authored
+/// eve's `runModelFlow`, narrowed as described in the module doc: the model page lists the AI
+/// Gateway catalog ([`crate::model_catalog::model_choices_from_catalog`], fetched through
+/// `fetch_models`, eve's static shortlist when the fetch fails), but there is no authored
 /// reasoning/fast-mode read-back (`adam_source_change` has no reader for those paths, only
 /// `model`), and no provider sub-flow (eve's own `model.ts` never shows where `ModelFlowResult`'s
 /// `providerSelection` is populated, so there is nothing concrete to reconstruct — this port
@@ -559,6 +549,7 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
         renderer,
         on_onboarding_screen,
         cancel,
+        fetch_models,
         ..
     } = input;
 
@@ -572,11 +563,14 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
     renderer.set_status(Some(SetupFlowStatus::Working(
         "Loading models…".to_string(),
     )));
+    // eve reads the authored model and fetches the catalog together (`Promise.all`); a failed
+    // fetch is `undefined`, which the option builder turns into the static shortlist.
     let current_model = read_current_model_id(&app_root);
+    let catalog = fetch_models().await;
     renderer.set_status(None);
 
     let request = ModelSettingsRequest {
-        models: model_choices_for(current_model.as_deref()),
+        models: crate::model_catalog::model_choices_from_catalog(catalog.as_deref()),
         current_model: current_model.clone(),
         current_reasoning: ReasoningSetting::ProviderDefault,
         current_fast: false,
@@ -884,6 +878,7 @@ mod tests {
             chatgpt_account_label: None,
             with_exclusive_terminal: None,
             model_flow: None,
+            model_catalog: None,
         }
     }
 
@@ -1206,13 +1201,5 @@ mod tests {
             provider_selection_message(ProviderSelection::AiGatewayKey),
             "AI Gateway via API key selected."
         );
-    }
-
-    #[test]
-    fn model_choices_for_offers_only_the_current_model() {
-        assert!(model_choices_for(None).is_empty());
-        let choices = model_choices_for(Some("anthropic/claude-sonnet-5"));
-        assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0].id, "anthropic/claude-sonnet-5");
     }
 }
