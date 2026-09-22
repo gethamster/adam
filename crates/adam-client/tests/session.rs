@@ -1316,10 +1316,7 @@ async fn honors_an_explicit_idle_reconnect_limit_for_an_active_turn() {
         )
         .await
         .unwrap();
-    let error = response
-        .result::<Value>()
-        .await
-        .expect_err("result fails");
+    let error = response.result::<Value>().await.expect_err("result fails");
     assert!(
         error.to_string().contains("before the accepted message"),
         "{error}"
