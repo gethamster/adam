@@ -159,6 +159,9 @@ struct PrompterState {
 /// driver — the real terminal loop, or a test — observe and resolve it without one.
 pub struct TuiPrompter {
     state: Arc<Mutex<PrompterState>>,
+    /// Signalled each time a `read_*` call parks a question, so a key pump idling between
+    /// questions wakes to paint it (eve's `#attachInput` installing a fresh `#consumeKey`).
+    opened: Arc<tokio::sync::Notify>,
 }
 
 impl Default for TuiPrompter {
@@ -173,6 +176,7 @@ impl TuiPrompter {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(PrompterState::default())),
+            opened: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -288,6 +292,23 @@ impl TuiPrompter {
 
     fn take_open(&self) -> Open {
         std::mem::take(&mut self.state.lock().open)
+    }
+
+    /// Parks `open` as the one live question and wakes whoever waits in
+    /// [`Self::question_opened`].
+    fn park(&self, open: Open) {
+        self.state.lock().open = open;
+        self.opened.notify_one();
+    }
+
+    /// Resolves once a `read_*` call has parked a question since the last time this resolved.
+    ///
+    /// A key pump idling between questions awaits this alongside its key source, so a question
+    /// that parks while no key is pending is still painted at once (eve attaches the question's
+    /// key consumer and paints in the same call). A park that happens before anyone waits is
+    /// remembered, so the pump never misses one that lands between its snapshot and its await.
+    pub async fn question_opened(&self) {
+        self.opened.notified().await;
     }
 
     /// Resolves the open select question. Returns `false`, leaving the question open, if none
@@ -432,7 +453,7 @@ impl SetupFlowRenderer for TuiPrompter {
     fn read_select<'a>(&'a self, request: SetupSelectRequest) -> FlowFuture<'a, SetupSelectResult> {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
-            self.state.lock().open = Open::Select { request, respond };
+            self.park(Open::Select { request, respond });
             answer.await.unwrap_or(SetupSelectResult::Cancelled)
         })
     }
@@ -452,7 +473,7 @@ impl SetupFlowRenderer for TuiPrompter {
                 initial_value,
                 editable,
             };
-            self.state.lock().open = Open::EditableSelect { pending, respond };
+            self.park(Open::EditableSelect { pending, respond });
             answer.await.unwrap_or(None)
         })
     }
@@ -463,7 +484,7 @@ impl SetupFlowRenderer for TuiPrompter {
     ) -> FlowFuture<'a, Option<ProviderPickerChoice>> {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
-            self.state.lock().open = Open::ProviderPicker { request, respond };
+            self.park(Open::ProviderPicker { request, respond });
             answer.await.unwrap_or(None)
         })
     }
@@ -474,7 +495,7 @@ impl SetupFlowRenderer for TuiPrompter {
     ) -> FlowFuture<'a, Option<ModelSettingsResult>> {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
-            self.state.lock().open = Open::ModelPicker { request, respond };
+            self.park(Open::ModelPicker { request, respond });
             answer.await.unwrap_or(None)
         })
     }
@@ -496,7 +517,7 @@ impl SetupFlowRenderer for TuiPrompter {
                 mask,
                 notices,
             };
-            self.state.lock().open = Open::Text { pending, respond };
+            self.park(Open::Text { pending, respond });
             answer.await.unwrap_or(None)
         })
     }
@@ -505,7 +526,7 @@ impl SetupFlowRenderer for TuiPrompter {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
             let pending = PendingAcknowledge { message, lines };
-            self.state.lock().open = Open::Acknowledge { pending, respond };
+            self.park(Open::Acknowledge { pending, respond });
             let _ = answer.await;
         })
     }
@@ -516,7 +537,7 @@ impl SetupFlowRenderer for TuiPrompter {
     ) -> FlowFuture<'a, Option<String>> {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
-            self.state.lock().open = Open::Choice { options, respond };
+            self.park(Open::Choice { options, respond });
             answer.await.unwrap_or(None)
         })
     }
