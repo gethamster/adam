@@ -75,7 +75,7 @@ async fn run_session_entry(
             None,
             &session_writable,
             mode,
-            children.as_ref(),
+            &children,
             "A message-free session must use conversation mode.".to_string(),
         )
         .await);
@@ -94,7 +94,7 @@ async fn run_session_entry(
             None,
             &session_writable,
             mode,
-            children.as_ref(),
+            &children,
             error.to_string(),
         )
         .await);
@@ -120,7 +120,7 @@ async fn run_session_entry(
             None,
             &session_writable,
             mode,
-            children.as_ref(),
+            &children,
             error.to_string(),
         )
         .await);
@@ -149,7 +149,7 @@ async fn run_session_entry(
                 None,
                 &session_writable,
                 mode,
-                children.as_ref(),
+                &children,
                 error.to_string(),
             )
             .await);
@@ -168,15 +168,18 @@ async fn run_session_entry(
             Some(&created),
             &session_writable,
             mode,
-            children.as_ref(),
+            &children,
             error.to_string(),
         )
         .await);
     }
 
-    let caller = children
-        .resolve_initial_turn_caller(&serialized_context)
-        .await?;
+    let caller = crate::session::child_steps::resolve_initial_turn_caller(
+        &ctx,
+        &children,
+        &serialized_context,
+    )
+    .await?;
     let timeout_ms = input
         .session_timeout_ms
         .or(Some(DEFAULT_SESSION_TIMEOUT_MS));

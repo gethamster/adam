@@ -110,6 +110,11 @@ impl SessionInbox {
         }
     }
 
+    /// The workflow context this inbox's hooks are registered on.
+    pub fn workflow_ctx(&self) -> &WorkflowCtx {
+        &self.ctx
+    }
+
     /// Logical tokens currently claimed, in claim order.
     pub fn claimed_tokens(&self) -> Vec<String> {
         self.sources

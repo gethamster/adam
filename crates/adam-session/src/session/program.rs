@@ -12,9 +12,11 @@ use adam_workflow::{RunWritable, WorkflowCtx};
 
 use crate::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, SessionStateTransition,
+    SharedChildSessionRuntime,
 };
 use crate::durable_session_store::DurableSessionState;
 use crate::error::{SessionError, SessionResult};
+use crate::session::child_steps;
 use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::finalization::{
     SessionFinalizationContext, SessionTerminalOutcome, finalize_session,
@@ -88,7 +90,7 @@ pub async fn run_prepared_session(
                     session_state: Some(cursor.session_state()),
                     mode: boot.mode,
                     session_writable: &boot.session_writable,
-                    children: children.as_ref(),
+                    children: &children,
                 },
             )
             .await?;
@@ -110,7 +112,7 @@ pub async fn run_prepared_session(
                         session_state: Some(cursor.session_state()),
                         mode: boot.mode,
                         session_writable: &boot.session_writable,
-                        children: children.as_ref(),
+                        children: &children,
                     },
                 )
                 .await?;
@@ -127,11 +129,10 @@ pub async fn fail_session(
     session_state: Option<&DurableSessionState>,
     session_writable: &RunWritable,
     mode: RunMode,
-    children: &dyn ChildSessionRuntime,
+    children: &SharedChildSessionRuntime,
     error: String,
 ) -> SessionError {
-    let caller = children
-        .resolve_initial_turn_caller(serialized_context)
+    let caller = child_steps::resolve_initial_turn_caller(ctx, children, serialized_context)
         .await
         .ok()
         .flatten();
@@ -233,25 +234,31 @@ async fn run_loop_body(
         if action.is_cancelled() {
             let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
             let caller = progress.caller.take();
-            execution
-                .children
-                .notify_cancelled_task_caller(caller, &boot.session_id, settled)
-                .await?;
+            child_steps::notify_cancelled_task_caller(
+                &execution.ctx,
+                &execution.children,
+                caller,
+                &boot.session_id,
+                settled,
+            )
+            .await?;
         } else if let TurnOutcome::Park {
             settled: Some(settled),
             ..
         } = &action
             && let Some(caller) = progress.caller.take()
         {
-            execution
-                .children
-                .notify_turn_caller(NotifyTurnCallerInput {
+            child_steps::notify_turn_caller(
+                &execution.ctx,
+                &execution.children,
+                NotifyTurnCallerInput {
                     caller,
                     lifecycle: CallerLifecycle::Parked,
                     session_id: boot.session_id.clone(),
                     settled: settled.clone(),
-                })
-                .await?;
+                },
+            )
+            .await?;
         }
 
         // An open authorization challenge must not wedge the session: ordinary deliveries keep
@@ -315,10 +322,13 @@ async fn run_loop_body(
                 .await?;
             }
             NextTurnInstruction::CancelTurn => {
-                execution
-                    .children
-                    .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
-                    .await?;
+                child_steps::cancel_descendant_turns(
+                    &execution.ctx,
+                    &execution.children,
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                )
+                .await?;
                 settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
                 // Re-enter with `settled` cleared: the parked answer was already delivered to its
                 // caller before this wait.
@@ -375,7 +385,7 @@ async fn next_parked_activity(
             inbox,
             cursor,
             queue,
-            execution.children.as_ref(),
+            &execution.children,
             &owner_run_id,
             &NextTurnOptions {
                 defer_deliveries: boot.mode == RunMode::Task && !expected_attempt_ids.is_empty(),
@@ -450,10 +460,13 @@ async fn run_turn(
         if let Some(task_id) = &caller.task_id {
             queue.remember_task(task_id);
         }
-        let serialized_context = execution
-            .children
-            .bind_turn_caller_context(&caller, cursor.serialized_context().clone())
-            .await?;
+        let serialized_context = child_steps::bind_turn_caller_context(
+            &execution.ctx,
+            &execution.children,
+            &caller,
+            cursor.serialized_context(),
+        )
+        .await?;
         cursor
             .apply(&SessionStateTransition {
                 serialized_context: Some(serialized_context),

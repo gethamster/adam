@@ -27,14 +27,16 @@ use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
 
 /// One state transition produced by a child-facing step.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionStateTransition {
     pub serialized_context: Option<JsonObject>,
     pub session_state: Option<DurableSessionState>,
 }
 
 /// What routing a delivery to descendants left for the parent.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RoutedDelivery {
     /// The delivery cancelled the parent's active turn.
     CancelTurn { transition: SessionStateTransition },
@@ -62,7 +64,8 @@ impl RoutedDelivery {
 }
 
 /// Where a settled answer is in the caller's lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CallerLifecycle {
     /// The turn settled and the session parked; more turns may follow.
     Parked,
@@ -71,7 +74,8 @@ pub enum CallerLifecycle {
 }
 
 /// Input to [`ChildSessionRuntime::notify_turn_caller`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotifyTurnCallerInput {
     pub caller: TurnCaller,
     pub lifecycle: CallerLifecycle,
@@ -160,9 +164,21 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Settles the session's own callback and delegating parent at the end of a task run
-    /// (`fireSessionCallbackStep` + `notifyDelegatedParentStep`).
-    fn finalize_delegated_session<'a>(
+    /// Fires the session's own configured callback at the end of a task run
+    /// (`subagents/callback-step.ts` `fireSessionCallbackStep`).
+    fn fire_session_callback<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _output: adam_protocol::JsonValue,
+        _is_error: bool,
+        _usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Settles the delegating parent of a locally delegated task-mode child
+    /// (`subagents/parent-notification.ts` `notifyDelegatedParentStep`).
+    fn notify_delegated_parent<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,
         _output: adam_protocol::JsonValue,
@@ -275,8 +291,21 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Cancels every child turn a completed or cancelled workflow tool run (or background task)
+    /// still claims (`execution/tools/subagent/task-cancel.ts` `cancelAgentInvocationOwnerStep`).
+    /// Failures are logged, never raised: the owner's outcome is accepted regardless.
+    fn cancel_workflow_agent_owner<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _owner_id: &'a str,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Releases any child lease a completed or cancelled workflow tool run still owns
-    /// (`cancelAgentInvocationOwnerStep` + `releaseAgentInvocationOwnerStep`).
+    /// (`execution/tools/subagent/invoke-step.ts` `releaseAgentInvocationOwnerStep`), after
+    /// [`ChildSessionRuntime::cancel_workflow_agent_owner`] cancelled its turns.
     fn release_workflow_agent_owner<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,
@@ -319,6 +348,10 @@ pub trait ChildSessionRuntime: Send + Sync {
         false
     }
 }
+
+/// The shared handle the session tier holds its child-session runtime by. Every call goes through
+/// a journaled step ([`crate::session::child_steps`]), whose body must own what it captures.
+pub type SharedChildSessionRuntime = Arc<dyn ChildSessionRuntime>;
 
 /// The root-only implementation: every child-facing step is a no-op.
 #[derive(Clone, Copy, Debug, Default)]

@@ -19,13 +19,16 @@ use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_
 use adam_workflow::WorkflowCtx;
 use parking_lot::Mutex;
 
-use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery, SessionStateTransition};
+use crate::child_session_runtime::{
+    RoutedDelivery, SessionStateTransition, SharedChildSessionRuntime,
+};
 use crate::coordination_dispatch_step::dispatch_coordination;
 use crate::error::{SessionError, SessionResult};
 use crate::session::admission::{
     AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
     cancels_turn,
 };
+use crate::session::child_steps;
 use crate::session::input_queue::{SessionInputQueue, is_steering_delivery};
 use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
 use crate::session::state_cursor::SessionStateCursor;
@@ -56,7 +59,7 @@ pub struct SessionExecution {
     pub inbox: SessionInbox,
     pub mode: adam_protocol::RunMode,
     pub session_id: String,
-    pub children: Arc<dyn ChildSessionRuntime>,
+    pub children: SharedChildSessionRuntime,
     pub deps: TurnStepDependencies,
 }
 
@@ -274,16 +277,20 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         message: &WorkflowToolRunMessage,
     ) -> SessionResult<crate::session_workflow_tool_run::WorkflowMessageOutcome> {
-        handle_workflow_tool_run_message(&self.ctx, cursor, self.children.as_ref(), message).await
+        handle_workflow_tool_run_message(&self.ctx, cursor, &self.children, message).await
     }
 
     async fn finish_cancelled_turn(
         &self,
         cursor: &mut SessionStateCursor,
     ) -> SessionResult<TurnOutcome> {
-        self.children
-            .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
-            .await?;
+        child_steps::cancel_descendant_turns(
+            &self.ctx,
+            &self.children,
+            cursor.serialized_context(),
+            cursor.session_state(),
+        )
+        .await?;
         Ok(TurnOutcome::Park {
             authorization_attempt_ids: None,
             cancelled: Some(true),
@@ -309,7 +316,7 @@ impl SessionExecution {
         let dispatched = dispatch_coordination(
             &self.ctx,
             cursor,
-            self.children.as_ref(),
+            &self.children,
             &owner,
             &self.deps,
             workflow_agents,
@@ -444,7 +451,7 @@ impl SessionExecution {
         let mut input = AdmissionInput {
             cursor,
             queue,
-            children: self.children.as_ref(),
+            children: &self.children,
             owner_run_id: &owner_run_id,
         };
         let admitted = admit_session_inbox_payload(payload, &mut input).await?;
@@ -493,7 +500,7 @@ impl SessionExecution {
                     guard.remove(sequence);
                 }
             }
-            match route_selected_delivery(selection, cursor, self.children.as_ref()).await? {
+            match route_selected_delivery(selection, cursor, &self.children).await? {
                 RoutedTurnSelection::CancelTurn => {
                     turn.abort.cancel();
                     break;
@@ -526,14 +533,14 @@ impl SessionExecution {
                 continue;
             };
             turn.routed_to_children.lock().insert(sequence);
-            let routed = self
-                .children
-                .route_deliver_to_children(
-                    cursor.serialized_context(),
-                    cursor.session_state(),
-                    delivery,
-                )
-                .await?;
+            let routed = child_steps::route_deliver_to_children(
+                &self.ctx,
+                &self.children,
+                cursor.serialized_context(),
+                cursor.session_state(),
+                delivery,
+            )
+            .await?;
             cursor.apply(routed.transition()).await?;
             match routed {
                 RoutedDelivery::CancelTurn { .. } => {

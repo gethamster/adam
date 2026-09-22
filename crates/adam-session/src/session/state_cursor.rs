@@ -48,6 +48,11 @@ impl SessionStateCursor {
         &self.session_writable
     }
 
+    /// The owning session's workflow context, which every child-facing step is journaled on.
+    pub fn workflow_ctx(&self) -> &adam_workflow::WorkflowCtx {
+        self.inbox.workflow_ctx()
+    }
+
     /// Applies a transition after claiming every continuation address it introduced.
     pub async fn apply(&mut self, transition: &SessionStateTransition) -> SessionResult<()> {
         let serialized_context = transition

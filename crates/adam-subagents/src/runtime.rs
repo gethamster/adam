@@ -530,7 +530,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
-    fn finalize_delegated_session<'a>(
+    fn fire_session_callback<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
         output: JsonValue,
@@ -538,7 +538,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         usage: Option<TokenUsage>,
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
-            // `fireSessionCallbackStep`: the session's own configured callback.
             let (callback_output, callback_error) = if is_error {
                 (None, Some(&output))
             } else {
@@ -552,9 +551,19 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 usage.as_ref(),
             )
             .await
-            .map_err(SessionError::message)?;
+            .map_err(SessionError::message)
+        })
+    }
 
-            // `notifyDelegatedParentStep`: the parent hook of a locally delegated child.
+    fn notify_delegated_parent<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        output: JsonValue,
+        is_error: bool,
+        usage: Option<TokenUsage>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            // The parent hook of a locally delegated child.
             let Some(parent_token) = read_parent_continuation_token(serialized_context) else {
                 return Ok(());
             };
@@ -823,19 +832,18 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
-    fn release_workflow_agent_owner<'a>(
+    fn cancel_workflow_agent_owner<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         owner_id: &'a str,
-        cancelled: bool,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+    ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
             let session = session_from_durable(session_state)?;
             let container = deserialize_context(serialized_context.clone())
                 .await
                 .map_err(SessionError::from)?;
-            if let Err(error) = cancel_agent_invocation_owner(
+            cancel_agent_invocation_owner(
                 &container,
                 owner_id,
                 session.state.as_ref(),
@@ -843,13 +851,19 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 self.http(),
             )
             .await
-            {
-                tracing::warn!(
-                    owner_id = %owner_id,
-                    %error,
-                    "failed to cancel every child turn owned by a completed workflow tool run"
-                );
-            }
+            .map_err(SessionError::message)
+        })
+    }
+
+    fn release_workflow_agent_owner<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        owner_id: &'a str,
+        cancelled: bool,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let session = session_from_durable(session_state)?;
             let released = release_agent_invocation_owner(owner_id, &session, cancelled);
             let updated_state = persist_session_state(session_state, &released)?;
             Ok(SessionStateTransition {
@@ -1058,6 +1072,9 @@ impl SubagentChildRuntime {
             None,
         );
         let bundle_for_start = bundle.clone();
+        // `dispatchAgentInvocation` → `startSubagent({ taskId })`: a child started for a
+        // background task carries the owning task on its run input and adapter state.
+        let task_id_for_start = task_id.map(str::to_string);
         let local_runtime = self.runtime_for(Some(&node_id));
         // Owned rather than `&self`: the `start` closure's future must satisfy `for<'s>` (any
         // caller-chosen `'s`, including `'static`), which a borrow scoped to this call cannot.
@@ -1134,7 +1151,7 @@ impl SubagentChildRuntime {
                                     activity_observer: task_activity_observer.or(activity_observer),
                                     session: &current_session,
                                     source,
-                                    task_id: None,
+                                    task_id: task_id_for_start,
                                     adapter,
                                 },
                                 current_session: current_session.clone(),
@@ -1162,7 +1179,7 @@ impl SubagentChildRuntime {
                                 activity_observer: activity_observer.as_ref(),
                                 task_activity_observer: task_activity_observer.as_ref(),
                                 session: &current_session,
-                                task_id: None,
+                                task_id: task_id_for_start,
                                 http: config_for_start.http.as_ref(),
                             })
                             .await
