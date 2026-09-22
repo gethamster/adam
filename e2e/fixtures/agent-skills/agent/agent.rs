@@ -22,6 +22,15 @@
 // Every mock model still shares the one context-window value eve's `e2eSubagentConfig` resolves
 // in mock mode (`MOCK_MODEL_CONTEXT_WINDOW_TOKENS = 1_000_000`), including the explicit
 // `modelContextWindowTokens: 1_000_000` eve's `prefixModel` branch passes.
+//
+// `mock.json`'s `agent-skills-prefix` catalog carries a leading, never-observed padding entry.
+// `scripted_model`'s reply index is a pure function of the whole session's authored user-message
+// count (`crates/adam/src/models.rs`), not of how many times this particular named queue has
+// been called — by the time this queue answers its first call (the `PREFIX_REQUEST` turn), the
+// session has already authored one earlier user turn ("Say ready.") that a *different* queue
+// (`agent-skills`) answered, so the index this queue sees is already 1, not 0. The padding entry
+// absorbs that offset; only entries 1 (the `capture_prompt` tool call) and 2
+// (`"prompt-prefix-ok"`) are ever actually selected.
 
 const PREFIX_REQUEST: &str = "Verify the durable prompt prefix.";
 const MOCK_MODEL_CONTEXT_WINDOW_TOKENS: u64 = 1_000_000;

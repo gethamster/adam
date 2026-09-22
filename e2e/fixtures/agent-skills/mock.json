@@ -3,6 +3,7 @@
     { "text": "dynamic-instructions-ok-M3K8" }
   ],
   "agent-skills-prefix": [
+    { "text": "unused-agent-skills-prefix-padding" },
     { "toolCalls": [{ "name": "capture_prompt", "input": { "prefix": [] } }] },
     { "text": "prompt-prefix-ok" }
   ],
