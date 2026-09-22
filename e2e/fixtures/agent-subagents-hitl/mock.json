@@ -8,30 +8,63 @@
             "message": "Call the get_stock_price tool exactly once with ticker \"GOOG\". After it returns, do not call any tool again; return the result."
           }
         }
-      ]
+      ],
+      "whenUserMessageIncludes": "stock-price subagent"
     },
-    { "text": "The stock price is 178.92." },
+    {
+      "text": "The stock price is 178.92.",
+      "whenUserMessageIncludes": "stock-price subagent"
+    },
     {
       "toolCalls": [
         {
           "id": "collision-gate-call",
           "name": "collision-gate",
-          "input": { "marker": "MIXED-PARK-COMPLETE-7K2M" }
+          "input": {
+            "marker": "MIXED-PARK-COMPLETE-7K2M"
+          }
         },
         {
           "id": "collision-child-call",
           "name": "collision-child",
-          "input": { "message": "Return MIXED-PARK-COMPLETE-7K2M." }
+          "input": {
+            "message": "Return MIXED-PARK-COMPLETE-7K2M."
+          }
+        }
+      ],
+      "whenUserMessageIncludes": "collision-gate"
+    },
+    {
+      "text": "The gate was approved; the child is still working.",
+      "whenUserMessageIncludes": "collision-gate"
+    },
+    {
+      "text": "The gate was approved; the child is still working.",
+      "whenUserMessageIncludes": "collision-gate"
+    },
+    {
+      "text": "MIXED-PARK-COMPLETE-7K2M",
+      "whenUserMessageIncludes": "collision-gate"
+    }
+  ],
+  "hitl-stock-price": [
+    {
+      "toolCalls": [
+        {
+          "name": "get_stock_price",
+          "input": {
+            "ticker": "GOOG"
+          }
         }
       ]
     },
-    { "text": "MIXED-PARK-COMPLETE-7K2M" }
-  ],
-  "hitl-stock-price": [
-    { "toolCalls": [{ "name": "get_stock_price", "input": { "ticker": "GOOG" } }] },
-    { "text": "GOOG is trading at 178.92." }
+    {
+      "text": "GOOG is trading at 178.92."
+    }
   ],
   "hitl-collision-child": [
-    { "text": "Mock reply: Return MIXED-PARK-COMPLETE-7K2M." }
+    {
+      "text": "Mock reply: Return MIXED-PARK-COMPLETE-7K2M."
+    }
   ]
 }
