@@ -35,4 +35,5 @@ uuid = { version = "1", features = ["v4"] }
 jsonschema = { version = "0.57.0", default-features = false }
 
 [dev-dependencies]
+tempfile.workspace = true
 pretty_assertions.workspace = true

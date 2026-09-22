@@ -101,7 +101,10 @@ async fn maps_choice(choice: &str, expected: ApprovalStatus) {
     assert_eq!(calls.len(), 1, "one evaluation, no retries (maxRetries: 0)");
     let prompt = calls[0].last_user_message.clone().unwrap();
     assert!(prompt.contains(r#""tool": "deploy""#), "{prompt}");
-    assert!(prompt.contains(r#""environment": "production""#), "{prompt}");
+    assert!(
+        prompt.contains(r#""environment": "production""#),
+        "{prompt}"
+    );
     assert!(prompt.contains(DEFAULT_AUTO_INSTRUCTIONS), "{prompt}");
 }
 
