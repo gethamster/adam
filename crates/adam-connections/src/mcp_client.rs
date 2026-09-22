@@ -13,8 +13,8 @@ use adam_definitions::connection::{
     Authorization, ConnectionAuthError, ConnectionToolMetadata, HeadersDefinition, ToolFilter,
 };
 use adam_protocol::{JsonObject, JsonValue};
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
+use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt, ServiceError};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::{
@@ -115,7 +115,8 @@ impl McpConnectionClient {
 
         let transport =
             StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config);
-        match ().serve(transport).await {
+        let lifecycle = self.lifecycle();
+        match ().serve_with_lifecycle(transport, lifecycle.clone()).await {
             Ok(service) => Ok(McpSession::Http(service)),
             Err(error) => {
                 if !is_mcp_http_fallback_retryable_error(&error) {
@@ -127,11 +128,25 @@ impl McpConnectionClient {
                     SseClientTransport::connect(self.client.clone(), &url, headers.clone())
                         .await
                         .map_err(|error| ConnectionToolError::Other(Box::new(error)))?;
-                match ().serve(transport).await {
+                match ().serve_with_lifecycle(transport, lifecycle).await {
                     Ok(service) => Ok(McpSession::Http(service)),
                     Err(error) => Err(self.classify_without_teardown(Box::new(error)).await),
                 }
             }
+        }
+    }
+
+    /// The startup handshake for this connection. With `protocol_version_discovery` unset or
+    /// `true` the client probes `server/discover` at the modern protocol version and falls back
+    /// to the `initialize` handshake only when the server identifies as legacy (a version
+    /// rejection is surfaced, not retried); `false` starts at `initialize` directly.
+    fn lifecycle(&self) -> ClientLifecycleMode {
+        if self.connection.protocol_version_discovery() == Some(false) {
+            return ClientLifecycleMode::Initialize;
+        }
+        ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            legacy_version: None,
         }
     }
 
@@ -318,7 +333,13 @@ pub fn project_call_tool_result(result: CallToolResult) -> JsonValue {
     {
         return structured;
     }
-    serde_json::to_value(result).unwrap_or(JsonValue::Null)
+    // The MCP result schema defaults `isError` to `false`; rmcp omits an absent flag.
+    let is_error = result.is_error.unwrap_or(false);
+    let mut projected = serde_json::to_value(result).unwrap_or(JsonValue::Null);
+    if let Some(object) = projected.as_object_mut() {
+        object.entry("isError").or_insert(JsonValue::Bool(is_error));
+    }
+    projected
 }
 
 /// Returns `true` when an error from the MCP transport indicates the bearer was rejected by the
@@ -362,6 +383,25 @@ pub fn read_http_status(error: &(dyn std::error::Error + 'static)) -> Option<u16
             && let Some(status) = streamable_http_status(error)
         {
             return Some(status);
+        }
+        // rmcp's service and handshake errors hold the transport failure in a field that is not
+        // exposed through `source()`, so step into it explicitly.
+        if let Some(ServiceError::TransportSend(inner)) = candidate.downcast_ref::<ServiceError>()
+            && let Some(status) = read_http_status(inner)
+        {
+            return Some(status);
+        }
+        if let Some(error) = candidate.downcast_ref::<ClientInitializeError>() {
+            let inner: Option<&(dyn std::error::Error + 'static)> = match error {
+                ClientInitializeError::TransportError { error, .. } => Some(error),
+                ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+                    Some(fallback.as_ref())
+                }
+                _ => None,
+            };
+            if let Some(status) = inner.and_then(read_http_status) {
+                return Some(status);
+            }
         }
         if let Some(status) = read_status_fragment(&candidate.to_string()) {
             return Some(status);
@@ -483,6 +523,10 @@ async fn resolve_headers_definition(
 pub fn tool_input_schema(schema: &JsonObject) -> JsonObject {
     schema.clone()
 }
+
+#[cfg(test)]
+#[path = "mcp_client_live_tests.rs"]
+mod live_tests;
 
 #[cfg(test)]
 mod tests {

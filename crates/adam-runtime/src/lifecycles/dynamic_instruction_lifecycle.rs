@@ -247,6 +247,37 @@ mod tests {
         );
     }
 
+    /// "session instructions survive step boundary (durable)"
+    #[tokio::test]
+    async fn session_instructions_survive_step_boundary_durable() {
+        let ctx = test_context();
+        let resolver = instructions_resolver("context", &[DynamicEvent::SessionStarted], |_, _| {
+            Ok(instructions("Session context."))
+        });
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+        // A step boundary drops every virtual value; the durable slot remains.
+        ctx.lock().clear_virtual_context();
+        assert_eq!(
+            build_dynamic_instruction_messages(&*ctx.lock()),
+            vec![ModelMessage::system("Session context.")]
+        );
+    }
+
+    /// "stores durable messages that survive serialization"
+    #[tokio::test]
+    async fn stores_durable_messages_that_survive_serialization() {
+        let ctx = test_context();
+        let resolver = instructions_resolver("ctx", &[DynamicEvent::SessionStarted], |_, _| {
+            Ok(instructions("Durable."))
+        });
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+        assert!(ctx.lock().has_durable("eve.sessionDynamicInstructions"));
+    }
+
     #[tokio::test]
     async fn stores_turn_scoped_instructions_on_turn_durable_key() {
         let ctx = test_context();

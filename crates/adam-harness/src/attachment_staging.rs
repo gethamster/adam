@@ -546,7 +546,7 @@ pub fn json_file_data(value: &JsonValue) -> Option<FileData> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use adam_definitions::sandbox::{
         SandboxCommandResult, SandboxNetworkPolicy, SandboxProcess, SandboxReadTextFileOptions,
@@ -557,18 +557,18 @@ mod tests {
     use regex::Regex;
 
     #[derive(Clone, Debug, PartialEq)]
-    struct SandboxWrite {
-        path: String,
-        content: Vec<u8>,
+    pub(crate) struct SandboxWrite {
+        pub(crate) path: String,
+        pub(crate) content: Vec<u8>,
     }
 
     #[derive(Default)]
-    struct MockSandbox {
+    pub(crate) struct MockSandbox {
         writes: Mutex<Vec<SandboxWrite>>,
     }
 
     impl MockSandbox {
-        fn writes(&self) -> Vec<SandboxWrite> {
+        pub(crate) fn writes(&self) -> Vec<SandboxWrite> {
             self.writes.lock().clone()
         }
         fn find_write(&self, suffix: &str) -> Option<SandboxWrite> {
@@ -661,7 +661,7 @@ mod tests {
         }
     }
 
-    fn mock_sandbox() -> (Arc<dyn SandboxSession>, Arc<MockSandbox>) {
+    pub(crate) fn mock_sandbox() -> (Arc<dyn SandboxSession>, Arc<MockSandbox>) {
         let sandbox = Arc::new(MockSandbox::default());
         (sandbox.clone() as Arc<dyn SandboxSession>, sandbox)
     }

@@ -509,6 +509,19 @@ pub struct ToolLoopHarnessConfig {
     pub clock: Arc<dyn HarnessClock>,
     /// Environment label recorded on instrumentation (`NODE_ENV`).
     pub environment: String,
+    /// Deployment host sent as the gateway `http-referer` attribution header
+    /// (`VERCEL_PROJECT_PRODUCTION_URL || VERCEL_URL`); read from the process environment by
+    /// [`ToolLoopHarnessConfig::new`].
+    pub deployment_host: Option<String>,
+}
+
+/// The deployment host eve attributes gateway requests to: the production URL, else the
+/// deployment URL; empty values count as unset.
+pub fn deployment_host_from_env() -> Option<String> {
+    ["VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
 }
 
 impl ToolLoopHarnessConfig {
@@ -535,6 +548,7 @@ impl ToolLoopHarnessConfig {
             dynamic_subagent_tools: None,
             clock: Arc::new(SystemClock),
             environment: "unknown".into(),
+            deployment_host: deployment_host_from_env(),
         }
     }
     /// Wraps a model resolver that returns boxed errors.

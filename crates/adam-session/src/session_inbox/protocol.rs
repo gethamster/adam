@@ -53,4 +53,16 @@ mod tests {
             .is_ok()
         );
     }
+
+    /// eve: `accepts only current delivery and control kinds`.
+    #[test]
+    fn accepts_only_current_delivery_and_control_kinds() {
+        let decoded =
+            decode_session_inbox_payload(&json!({ "kind": "deliver", "payloads": [] })).unwrap();
+        let DecodedSessionInbox::Deliver(delivery) = decoded else {
+            panic!("expected a delivery");
+        };
+        assert!(delivery.payloads.is_empty());
+        assert!(decode_session_inbox_payload(&json!({ "kind": "legacy-send" })).is_err());
+    }
 }
