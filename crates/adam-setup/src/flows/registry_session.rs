@@ -3,9 +3,9 @@
 //!
 //! Ported as-is: nothing here is Vercel-specific. `detectDeployment` is
 //! already the adam self-host version (`crate::project_resolution::detect_deployment`);
-//! `runDeployFlow` is `crate::flows::deploy`, owned by another agent in this
-//! port and still a placeholder at the time of this port, so it is taken as
-//! an injected seam (see [`RunDeployFlow`]) rather than called directly.
+//! `runDeployFlow` is `crate::flows::deploy::run_deploy_flow`, taken as an
+//! injected seam (see [`RunDeployFlow`]) rather than called directly so this
+//! module stays free of a dependency edge onto `crate::flows::deploy`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ pub struct RunDeployFlowInput<'a> {
 }
 
 /// Runs the deploy flow (eve `runDeployFlow`, `#setup/flows/deploy.ts`;
-/// `crate::flows::deploy` was still a placeholder at the time of this port).
+/// the real implementation is `crate::flows::deploy::run_deploy_flow`).
 pub type RunDeployFlow = Arc<
     dyn for<'a> Fn(RunDeployFlowInput<'a>) -> BoxFuture<'a, SetupResult<DeployFlowOutcome>>
         + Send
