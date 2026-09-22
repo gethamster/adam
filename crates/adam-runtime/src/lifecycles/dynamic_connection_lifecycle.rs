@@ -485,6 +485,60 @@ mod tests {
         assert_eq!(registry.last().0, DynamicConnectionScope::Turn);
     }
 
+    /// "does not reveal a shadowed static connection when its resolver fails": a failing
+    /// turn-scope resolution never reaches the registry, so the session-scoped dynamic result
+    /// that shadows the static connection stays in place.
+    #[tokio::test]
+    async fn does_not_reveal_a_shadowed_static_connection_when_its_resolver_fails() {
+        let ctx = test_context();
+        let registry = RecordingRegistry::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resolver = connection_resolver(
+            "accounts",
+            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
+            move |_, _| {
+                // `session.started` succeeds; the later `turn.started` lookup fails.
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                    return Err("account lookup failed".into());
+                }
+                Ok(DynamicConnectionResult::Map(
+                    std::collections::BTreeMap::from([(
+                        "production".to_string(),
+                        mcp(
+                            "https://dynamic.example.com/mcp",
+                            "Caller production account.",
+                            None,
+                        ),
+                    )]),
+                ))
+            },
+        );
+        dispatch(
+            &ctx,
+            std::slice::from_ref(&resolver),
+            &session_started(),
+            &registry,
+        )
+        .await
+        .unwrap();
+        let error = dispatch(&ctx, &[resolver], &turn_started(0), &registry)
+            .await
+            .expect_err("the turn resolver fails");
+        assert_eq!(
+            error.to_string(),
+            "Dynamic connection resolver \"connections/accounts.rs\" failed during \"turn.started\"."
+        );
+        let calls = registry.calls.lock();
+        assert_eq!(calls.len(), 1, "the failed turn never replaces a scope");
+        assert_eq!(
+            calls[0],
+            (
+                DynamicConnectionScope::Session,
+                vec![("accounts".to_string(), vec!["production".to_string()])]
+            )
+        );
+    }
+
     #[tokio::test]
     async fn prefixes_map_keys_produced_by_an_extension_resolver() {
         let ctx = test_context();
