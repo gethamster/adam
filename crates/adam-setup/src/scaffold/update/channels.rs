@@ -15,9 +15,9 @@
 //! Vercel Connect for a connector (`crate::slack`), so the generated
 //! `agent/channels/slack.rs` is rendered through an injected
 //! [`RenderSlackChannelModule`] seam rather than eve's inline string
-//! templates — the real implementation is `crate::codegen::render_channel`
-//! (owned by another agent in this port and still a placeholder at the time
-//! of this port; wire it in once it lands). `crate::slack::slackbot`'s own
+//! templates — the real implementation is `crate::codegen::render_channel`,
+//! taken as a seam here so this module stays free of a dependency edge onto
+//! `crate::codegen`. `crate::slack::slackbot`'s own
 //! [`crate::scaffold::update::update_slack_channel::update_slack_channel_app_id`]
 //! patches the app id in afterward, once the app is actually created.
 //!

@@ -119,3 +119,21 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
   count to 30+ and starved the shared target-dir lock), foreground builds, commit each slice as soon as it is green.
 - Fixture evals by hand: pass `ADAM_DB=<fresh file>` like `xtask` does.
 - `gh`/other Homebrew tools may not be on a fresh shell's `PATH`; check `/opt/homebrew/bin` explicitly.
+
+### Build economy
+
+`target/` grows fast with ~40 fixture crates in the workspace (incremental caches alone hit 41 GB in one week).
+`[profile.dev]`/`[profile.test]` in the root `Cargo.toml` now set `debug = "line-tables-only"` so backtraces still
+resolve without paying for full DWARF. On top of that:
+
+- Export `CARGO_INCREMENTAL=0` for agent sessions — incremental caches are the single largest contributor to
+  `target/` size and buy little for one-shot `-p <crate>` builds.
+- `rm -rf target/debug/incremental` is always safe to run; it only deletes incremental caches, never build output.
+- Run `cargo clean -p <fixture>-agent` between sweeps of the fixture crates instead of a workspace-wide
+  `cargo clean` (which forces every crate, including deps, to rebuild for the next session).
+- Watch for stalled, zero-CPU `rustc` processes holding the build lock (a crashed/killed agent shell leaves these
+  behind) — `ps aux | grep rustc` and `kill` any that are idle; they block every other session's build until
+  cleared.
+- `.cargo/config.toml` already exists and does not set `incremental = false` — several sessions' fixture-eval
+  loops (`cargo run -q -p <f>-evals`) rely on incremental rebuilds staying fast, so don't add it there. Prefer
+  `CARGO_INCREMENTAL=0` per-session (above) when disk is tight instead of disabling incremental workspace-wide.
