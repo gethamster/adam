@@ -24,11 +24,9 @@ pub fn define_eval(input: EvalInput) -> Result<EvalDefinition, String> {
     Ok(EvalDefinition { input })
 }
 
-fn validate_eval_input(input: &EvalInput) -> Result<(), String> {
-    // eve also rejects a negative `timeoutMs`; `u64` makes that a type error.
-    if input.timeout_ms == Some(0) {
-        return Err("Eval `timeout_ms` must be greater than zero.".to_string());
-    }
+fn validate_eval_input(_input: &EvalInput) -> Result<(), String> {
+    // eve rejects only a negative or non-finite `timeoutMs` (zero is an immediate deadline);
+    // `u64` makes both a type error, so nothing remains to check at runtime.
     Ok(())
 }
 
@@ -103,13 +101,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_zero_timeout() {
+    fn accepts_a_zero_timeout_like_eve() {
+        // eve only rejects a negative or non-finite `timeoutMs`; zero is an immediate deadline.
         let mut input = input();
         input.timeout_ms = Some(0);
-        assert_eq!(
-            define_eval(input).unwrap_err(),
-            "Eval `timeout_ms` must be greater than zero."
-        );
+        assert!(define_eval(input).is_ok());
     }
 
     #[test]

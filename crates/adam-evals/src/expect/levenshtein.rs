@@ -2,15 +2,14 @@
 
 /// Normalized edit similarity (1 = identical, 0 = entirely different).
 ///
-/// eve counts UTF-16 code units to match JavaScript's `string.length`; adam counts Unicode
-/// scalar values, which is the same number for every character in the Basic Multilingual Plane
-/// and differs only for astral characters (an emoji is one unit here, two in eve).
+/// Counts UTF-16 code units, matching eve (JavaScript's `string.length`), so an astral
+/// character such as an emoji is two units and two emoji sharing a high surrogate score 0.5.
 pub fn levenshtein_similarity(left: &str, right: &str) -> f64 {
     if left == right {
         return 1.0;
     }
-    let mut left: Vec<char> = left.chars().collect();
-    let mut right: Vec<char> = right.chars().collect();
+    let mut left: Vec<u16> = left.encode_utf16().collect();
+    let mut right: Vec<u16> = right.encode_utf16().collect();
     if left.len() < right.len() {
         std::mem::swap(&mut left, &mut right);
     }
