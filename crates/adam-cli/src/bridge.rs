@@ -115,6 +115,31 @@ pub struct TuiAttachOptions {
     pub display: adam_tui::TuiDisplayOptions,
     /// Internal fresh-agent handoff from `adam init` (`--onboard`).
     pub onboard: bool,
+    /// Whether `server_url` is a remote deployment (`adam dev <url>` naming a non-loopback
+    /// host) rather than this project's own local server — eve's `target.kind`, which decides
+    /// the prompt-command set (no `/login`, `/add`, `/deploy` remotely) and the local trace
+    /// store.
+    pub remote: bool,
+}
+
+/// Whether `url` names a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
+///
+/// eve asks whether the URL is this app's active local dev server
+/// (`isActiveDevelopmentServerForApp`); adam's supervisor keeps no such registry, so a loopback
+/// URL is treated as local and anything else as a remote deployment.
+#[must_use]
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost") || domain.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
 }
 
 /// The seam `adam dev`'s interactive terminal is implemented against.
@@ -504,32 +529,113 @@ impl Default for AdamTuiBridge {
     }
 }
 
-#[async_trait::async_trait(?Send)]
-impl TuiBridge for AdamTuiBridge {
-    async fn attach(&self, options: &TuiAttachOptions) -> anyhow::Result<()> {
+impl AdamTuiBridge {
+    /// The [`adam_tui::tui::TuiOptions`] `attach` runs with (eve's `runDevelopmentTui` input):
+    /// a local or remote target, the live [`adam_tui::client_turns::ClientTurnSource`] against
+    /// `server_url` (the dev supervisor's proxy, which stays fixed across rebuild/swap), and —
+    /// for a local target — the `adam-setup` bridge and the `.adam/traces` store.
+    #[must_use]
+    pub fn tui_options(options: &TuiAttachOptions) -> adam_tui::tui::TuiOptions {
+        use std::sync::Arc;
         let base = adam_tui::target::DevelopmentTargetBase {
             server_url: options.server_url.clone(),
             workspace_root: options.app_root.display().to_string(),
             agent_root: None,
         };
-        let target = adam_tui::target::DevelopmentTuiTarget::Local(base);
+        let target = if options.remote {
+            adam_tui::target::DevelopmentTuiTarget::Remote(base)
+        } else {
+            adam_tui::target::DevelopmentTuiTarget::Local(base)
+        };
         let mut display = options.display.clone();
         display.name = options.name.clone();
-        let tui_options = adam_tui::tui::TuiOptions {
-            target,
-            display,
-            headers: options.headers.clone(),
-            initial_input: options.initial_input.clone(),
-            onboard: options.onboard,
-            theme: adam_tui::Theme::new(),
-            ambient: adam_tui::env::Ambient::system(),
-            setup: std::sync::Arc::new(crate::setup_tui_bridge::AdamSetupTuiBridge::new(
+        let ambient = adam_tui::env::Ambient::system();
+        let turns = Arc::new(adam_tui::client_turns::ClientTurnSource::for_server(
+            &options.server_url,
+            options.headers.clone(),
+            ambient.sleeper.clone(),
+            !options.remote,
+        ));
+        let mut tui_options = adam_tui::tui::TuiOptions::new(target);
+        tui_options.display = display;
+        tui_options.headers = options.headers.clone();
+        tui_options.initial_input = options.initial_input.clone();
+        tui_options.onboard = options.onboard;
+        tui_options.ambient = ambient;
+        tui_options.turns = Some(turns);
+        if !options.remote {
+            tui_options.setup = Arc::new(crate::setup_tui_bridge::AdamSetupTuiBridge::new(
                 options.app_root.clone(),
-            )),
-            traces: adam_tui::trace_store::unavailable_trace_store(),
-        };
-        adam_tui::run_tui(tui_options)
+            ));
+            tui_options.traces = Arc::new(crate::tui_trace_store::LocalSpoolTraceStore::new(
+                options.app_root.clone(),
+            ));
+        }
+        tui_options
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl TuiBridge for AdamTuiBridge {
+    async fn attach(&self, options: &TuiAttachOptions) -> anyhow::Result<()> {
+        adam_tui::run_tui(Self::tui_options(options))
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attach_options(server_url: &str, remote: bool) -> TuiAttachOptions {
+        TuiAttachOptions {
+            app_root: PathBuf::from("/tmp/app"),
+            server_url: server_url.to_string(),
+            initial_input: None,
+            name: None,
+            headers: Vec::new(),
+            display: adam_tui::TuiDisplayOptions::default(),
+            onboard: false,
+            remote,
+        }
+    }
+
+    #[test]
+    fn loopback_urls_are_local_and_everything_else_remote() {
+        for url in [
+            "http://localhost:2000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:2000",
+            "http://app.localhost",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://agent.example.com",
+            "http://10.0.0.2:2000",
+            "nonsense",
+        ] {
+            assert!(!is_loopback_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn remote_targets_get_the_remote_command_set_and_a_live_turn_source() {
+        let remote = AdamTuiBridge::tui_options(&attach_options("https://agent.example.com", true));
+        assert!(remote.target.is_remote());
+        assert_eq!(
+            remote.command_target(),
+            adam_tui::prompt_commands::PromptCommandTarget::Remote
+        );
+        assert!(remote.turns.is_some());
+
+        let local = AdamTuiBridge::tui_options(&attach_options("http://127.0.0.1:2000", false));
+        assert!(!local.target.is_remote());
+        assert_eq!(
+            local.command_target(),
+            adam_tui::prompt_commands::PromptCommandTarget::Local
+        );
+        assert!(local.turns.is_some());
     }
 }

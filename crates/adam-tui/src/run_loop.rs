@@ -281,9 +281,11 @@ enum TurnRequest {
 /// source's [`TurnSource::cancel`] as the cooperative cancel. A failed dispatch surfaces as the
 /// stream's error event (eve's `renderStream` catch → error block).
 fn open_turn(turns: &Arc<dyn TurnSource>, request: TurnRequest) -> AgentTUIStreamResult {
-    if let TurnRequest::Prompt(prompt) = &request
-        && let Some(mut result) = turns.stream_turn(prompt)
-    {
+    let streamed = match &request {
+        TurnRequest::Prompt(prompt) => turns.stream_turn(prompt),
+        TurnRequest::Responses(responses) => turns.stream_respond(responses.clone()),
+    };
+    if let Some(mut result) = streamed {
         if result.cancel.is_none() {
             let source = turns.clone();
             result.cancel = Some(Arc::new(move || source.cancel()));

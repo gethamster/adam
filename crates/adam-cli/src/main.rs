@@ -531,6 +531,7 @@ fn main() {
                 assistant_response_stats,
                 context_size,
                 logs,
+                worker_env: Vec::new(),
             },
             setup_bridge.as_ref(),
             tui_bridge.as_ref(),

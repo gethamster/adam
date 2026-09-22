@@ -1,0 +1,1044 @@
+//! The live [`TurnSource`]: eve's runner session plumbing (`cli/dev/tui/runner.ts`
+//! `#streamTurn`, `#createTUIStreamResult`, `#requestTurnCancellation`, `#recoverFailedSession`,
+//! `#resetCurrentSession`) and its wire translator (`eveEventsToTUIStream`,
+//! `toAgentTUIInputQuestion`, `toAgentTUIToolApprovalRequest`).
+//!
+//! [`ClientTurnSource`] owns one `adam-client` [`ClientSession`] at a time. The first prompt
+//! creates the session (`client.sessions.create`), later prompts `send` with
+//! `turnPolicy: "queue"`, and answers to parked approvals/questions go through `respond`. Every
+//! turn's accepted response stream is wrapped in a [`SteeringStream`] (so mid-turn messages are
+//! admitted with `turnPolicy: "steer"`) and folded by [`EveStreamTranslator`] into the
+//! renderer's [`AgentTUIStreamEvent`] vocabulary, recording what the turn parked on for
+//! [`TurnSource::pending_input`]. A session that fails terminally (`session.failed`, a dispatch
+//! failure, or a user abort) is replaced by a fresh one on the next prompt.
+//!
+//! Against `adam dev`, the client talks to the dev supervisor's public proxy URL, which stays
+//! fixed across rebuild/swap: the durable session lives in the shared store, so a structural
+//! rebuild swaps the worker behind the proxy and the next send or stream reconnect lands on the
+//! new generation without the TUI noticing (eve's runtime-artifact refresh has no counterpart —
+//! the supervisor owns rebuilds).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use adam_client::cancel::CancelSignal;
+use adam_client::session::ClientSession;
+use adam_client::types::{ClientOptions, HeadersValue, SendTurnOptions, TurnPolicy};
+use adam_client::{Client, ClientSessions};
+use adam_protocol::action_types::{RuntimeActionRequest, RuntimeActionResult};
+use adam_protocol::command_results::CancelTurnResult;
+use adam_protocol::event_dedupe::EventDeduper;
+use adam_protocol::input::{
+    InputDisplay, InputOptionStyle, InputRequest, InputRequestKind, InputResponse,
+};
+use adam_protocol::message::{
+    ActionResultData, ActionResultStatus, StepUsage, StreamEvent, StreamEventBody,
+};
+use adam_protocol::user_content::UserContent;
+use futures::StreamExt;
+use parking_lot::Mutex;
+
+use crate::env::Sleeper;
+use crate::errors::{
+    FailureStreamEvent, TuiError, TuiResult, failure_key, format_failure_detail,
+    format_failure_hint, format_failure_message, local_failure_hint,
+};
+use crate::runner::{
+    AgentTUIEventStream, AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle,
+    AgentTUIInputQuestion, AgentTUIInputResponse, AgentTUIStreamEvent, AgentTUIStreamResult,
+    AgentTUIStreamUsage, AgentTUIToolApprovalRequest, PendingTurnInput, RendererFuture,
+    TurnBoundaryEvent, TurnSource,
+};
+use crate::steering_stream::{EventStream as SteeringEventStream, SteeringSession, SteeringStream};
+
+/// eve's `turnCancelRetryDelayMs`.
+const TURN_CANCEL_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// eve's `turnCancelAttempts`.
+const TURN_CANCEL_ATTEMPTS: usize = 8;
+
+/// eve's `AgentTUITurnState`: what one streamed turn observed, read by the runner once the
+/// stream ends.
+#[derive(Clone, Debug, Default)]
+pub struct TurnState {
+    /// The turn the stream is watching, once `turn.started` named it.
+    pub turn_id: Option<String>,
+    /// The boundary event that closed the stream, if one did.
+    pub boundary_event: Option<TurnBoundaryEvent>,
+    /// Whether the user abandoned the stream.
+    pub aborted: bool,
+    /// Whether a `session.failed` arrived.
+    pub saw_session_failure: bool,
+    /// Whether a cooperative cancel loop is running for this turn.
+    pub cancel_in_flight: bool,
+    /// Tool approvals and questions the turn parked on.
+    pub pending: PendingTurnInput,
+}
+
+/// Shared per-turn state (eve mutates one `turnState` object from the translator, the cancel
+/// loop and the runner).
+pub type SharedTurnState = Arc<Mutex<TurnState>>;
+
+/// eve's `toAgentTUIToolApprovalRequest`.
+#[must_use]
+pub fn to_tool_approval_request(request: &InputRequest) -> AgentTUIToolApprovalRequest {
+    AgentTUIToolApprovalRequest {
+        approval_id: request.request_id.clone(),
+        tool_call_id: request.action.call_id.clone(),
+        tool_name: request.action.tool_name.clone(),
+        title: None,
+        input: serde_json::Value::Object(request.action.input.clone()),
+    }
+}
+
+/// eve's `toAgentTUIInputQuestion`.
+#[must_use]
+pub fn to_input_question(request: &InputRequest) -> AgentTUIInputQuestion {
+    let has_options = request
+        .options
+        .as_ref()
+        .is_some_and(|options| !options.is_empty());
+    let display = match request.display {
+        Some(InputDisplay::Text) => AgentTUIInputDisplay::Text,
+        Some(InputDisplay::Select) => AgentTUIInputDisplay::Select,
+        _ if has_options => AgentTUIInputDisplay::Select,
+        _ => AgentTUIInputDisplay::Text,
+    };
+    AgentTUIInputQuestion {
+        request_id: request.request_id.clone(),
+        prompt: request.prompt.clone(),
+        display,
+        options: request
+            .options
+            .iter()
+            .flatten()
+            .map(|option| AgentTUIInputOption {
+                id: option.id.clone(),
+                label: option.label.clone(),
+                description: option.description.clone(),
+                style: match option.style {
+                    Some(InputOptionStyle::Primary) => AgentTUIInputOptionStyle::Primary,
+                    Some(InputOptionStyle::Danger) => AgentTUIInputOptionStyle::Danger,
+                    Some(InputOptionStyle::Default) | None => AgentTUIInputOptionStyle::Default,
+                },
+            })
+            .collect(),
+        allow_freeform: request.allow_freeform.unwrap_or(false),
+    }
+}
+
+fn usage_of(usage: &StepUsage) -> AgentTUIStreamUsage {
+    AgentTUIStreamUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+    }
+}
+
+/// eve's `StreamPartState`: per-part-key accumulation for one assistant text or reasoning trace.
+#[derive(Default)]
+struct PartState {
+    generation: u64,
+    text: String,
+    completed: bool,
+    completed_epoch: u64,
+}
+
+/// Parts keyed by `text:<turn>:<step>` in first-seen order (eve iterates a `Map`).
+#[derive(Default)]
+struct Parts(Vec<(String, PartState)>);
+
+impl Parts {
+    fn state_for(&mut self, base: &str) -> &mut PartState {
+        if let Some(index) = self.0.iter().position(|(key, _)| key == base) {
+            return &mut self.0[index].1;
+        }
+        self.0.push((base.to_string(), PartState::default()));
+        &mut self.0.last_mut().expect("just pushed").1
+    }
+
+    /// eve's `closeOpenParts`.
+    fn close_open(&mut self, reasoning: bool, epoch: u64, out: &mut Vec<AgentTUIStreamEvent>) {
+        for (base, state) in &mut self.0 {
+            if state.completed || state.text.is_empty() {
+                continue;
+            }
+            state.completed = true;
+            state.completed_epoch = epoch;
+            let id = part_generation_id(base, state.generation);
+            out.push(if reasoning {
+                AgentTUIStreamEvent::ReasoningComplete { id }
+            } else {
+                AgentTUIStreamEvent::AssistantComplete { id, text: None }
+            });
+        }
+    }
+}
+
+/// eve's `partGenerationId`: generation 0 keeps the bare key.
+fn part_generation_id(base: &str, generation: u64) -> String {
+    if generation == 0 {
+        base.to_string()
+    } else {
+        format!("{base}#{generation}")
+    }
+}
+
+/// eve's `isPostTurnVisibleEvent`.
+fn is_post_turn_visible_event(body: &StreamEventBody) -> bool {
+    matches!(
+        body,
+        StreamEventBody::ActionsRequested(_)
+            | StreamEventBody::AuthorizationCompleted(_)
+            | StreamEventBody::AuthorizationRequired(_)
+            | StreamEventBody::InputRequested(_)
+            | StreamEventBody::MessageAppended(_)
+            | StreamEventBody::MessageCompleted(_)
+            | StreamEventBody::ReasoningAppended(_)
+            | StreamEventBody::ReasoningCompleted(_)
+            | StreamEventBody::ResultCompleted(_)
+            | StreamEventBody::StepCompleted(_)
+            | StreamEventBody::StepFailed(_)
+            | StreamEventBody::StepStarted(_)
+            | StreamEventBody::SubagentCalled(_)
+            | StreamEventBody::SubagentCompleted(_)
+            | StreamEventBody::SubagentEvent(_)
+            | StreamEventBody::SubagentStarted(_)
+            | StreamEventBody::TurnCompleted(_)
+            | StreamEventBody::TurnFailed(_)
+    )
+}
+
+/// eve's `formatActionResultError`.
+fn format_action_result_error(data: &ActionResultData) -> String {
+    if let Some(error) = &data.error
+        && !error.message.is_empty()
+    {
+        return error.message.clone();
+    }
+    match data.result.output() {
+        serde_json::Value::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_else(|_| "Tool execution failed.".into()),
+    }
+}
+
+/// eve's `eveEventsToTUIStream`, as a push-style state machine: feed each wire event to
+/// [`EveStreamTranslator::push`], then call [`EveStreamTranslator::finish`] when the source
+/// ends without a boundary.
+pub struct EveStreamTranslator {
+    turn_state: SharedTurnState,
+    local_hints: bool,
+    text_parts: Parts,
+    reasoning_parts: Parts,
+    seen_events: EventDeduper,
+    step_epoch: u64,
+    known_tool_calls: HashSet<String>,
+    seen_input_request_ids: HashSet<String>,
+    emitted_failures: HashSet<String>,
+    sent_finish: bool,
+    visible_turn_completed: bool,
+    latest_step_usage: Option<AgentTUIStreamUsage>,
+}
+
+impl EveStreamTranslator {
+    /// A translator recording into `turn_state`. `local_hints` applies eve's
+    /// `localFailureHint` override (local targets only).
+    #[must_use]
+    pub fn new(turn_state: SharedTurnState, local_hints: bool) -> Self {
+        Self {
+            turn_state,
+            local_hints,
+            text_parts: Parts::default(),
+            reasoning_parts: Parts::default(),
+            seen_events: EventDeduper::new(),
+            step_epoch: 0,
+            known_tool_calls: HashSet::new(),
+            seen_input_request_ids: HashSet::new(),
+            emitted_failures: HashSet::new(),
+            sent_finish: false,
+            visible_turn_completed: false,
+            latest_step_usage: None,
+        }
+    }
+
+    /// Whether the translator has closed the turn (a boundary arrived).
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.sent_finish
+    }
+
+    fn close_parts(&mut self, out: &mut Vec<AgentTUIStreamEvent>) {
+        self.text_parts.close_open(false, self.step_epoch, out);
+        self.reasoning_parts.close_open(true, self.step_epoch, out);
+    }
+
+    fn failure(&mut self, event: FailureStreamEvent) -> Option<AgentTUIStreamEvent> {
+        if !self.emitted_failures.insert(failure_key(&event)) {
+            return None;
+        }
+        let hint = if self.local_hints {
+            local_failure_hint(&event)
+        } else {
+            None
+        }
+        .or_else(|| format_failure_hint(&event));
+        Some(AgentTUIStreamEvent::Error {
+            error_text: format_failure_message(&event),
+            hint,
+            detail: format_failure_detail(&event),
+        })
+    }
+
+    fn finish_at(&mut self, boundary: TurnBoundaryEvent, out: &mut Vec<AgentTUIStreamEvent>) {
+        self.turn_state.lock().boundary_event = Some(boundary);
+        self.close_parts(out);
+        out.push(AgentTUIStreamEvent::Finish {
+            usage: self.latest_step_usage,
+        });
+        self.sent_finish = true;
+    }
+
+    /// Translates one wire event. Events after the boundary are ignored.
+    pub fn push(&mut self, event: &StreamEvent) -> Vec<AgentTUIStreamEvent> {
+        let mut out = Vec::new();
+        if self.sent_finish || !self.seen_events.admit(event) {
+            return out;
+        }
+        if self.visible_turn_completed && is_post_turn_visible_event(&event.body) {
+            return out;
+        }
+        match &event.body {
+            StreamEventBody::TurnStarted(data) => {
+                let mut state = self.turn_state.lock();
+                if state.turn_id.as_deref() != Some(data.turn_id.as_str()) {
+                    self.visible_turn_completed = false;
+                }
+                state.turn_id = Some(data.turn_id.clone());
+                out.push(AgentTUIStreamEvent::TurnStart {
+                    turn_id: data.turn_id.clone(),
+                });
+            }
+            StreamEventBody::StepStarted(data) => {
+                self.step_epoch += 1;
+                out.push(AgentTUIStreamEvent::StepStart {
+                    model_id: Some(data.model_id.clone()),
+                });
+            }
+            StreamEventBody::StepCompleted(data) => {
+                let usage = data.usage.as_ref().map(usage_of);
+                self.latest_step_usage = usage;
+                self.close_parts(&mut out);
+                out.push(AgentTUIStreamEvent::StepFinish { usage });
+            }
+            StreamEventBody::MessageAppended(data) => {
+                let base = format!("text:{}:{}", data.turn_id, data.step_index);
+                let epoch = self.step_epoch;
+                let state = self.text_parts.state_for(&base);
+                if state.completed {
+                    if epoch <= state.completed_epoch {
+                        return out;
+                    }
+                    state.generation += 1;
+                    state.text.clear();
+                    state.completed = false;
+                }
+                if data.message_delta.is_empty() {
+                    return out;
+                }
+                state.text.push_str(&data.message_delta);
+                out.push(AgentTUIStreamEvent::AssistantDelta {
+                    id: part_generation_id(&base, state.generation),
+                    delta: data.message_delta.clone(),
+                });
+            }
+            StreamEventBody::MessageCompleted(data) => {
+                let base = format!("text:{}:{}", data.turn_id, data.step_index);
+                let epoch = self.step_epoch;
+                let state = self.text_parts.state_for(&base);
+                if state.completed {
+                    let Some(message) = &data.message else {
+                        return out;
+                    };
+                    if epoch <= state.completed_epoch {
+                        return out;
+                    }
+                    state.generation += 1;
+                    state.text = message.clone();
+                    state.completed_epoch = epoch;
+                    out.push(AgentTUIStreamEvent::AssistantComplete {
+                        id: part_generation_id(&base, state.generation),
+                        text: Some(message.clone()),
+                    });
+                    return out;
+                }
+                let id = part_generation_id(&base, state.generation);
+                if let Some(message) = &data.message {
+                    if state.text.is_empty() {
+                        out.push(AgentTUIStreamEvent::AssistantComplete {
+                            id,
+                            text: Some(message.clone()),
+                        });
+                    } else if let Some(suffix) = message.strip_prefix(state.text.as_str()) {
+                        if !suffix.is_empty() {
+                            out.push(AgentTUIStreamEvent::AssistantDelta {
+                                id: id.clone(),
+                                delta: suffix.to_string(),
+                            });
+                        }
+                        out.push(AgentTUIStreamEvent::AssistantComplete { id, text: None });
+                    } else {
+                        out.push(AgentTUIStreamEvent::AssistantComplete {
+                            id,
+                            text: Some(message.clone()),
+                        });
+                    }
+                    state.text = message.clone();
+                    state.completed = true;
+                    state.completed_epoch = epoch;
+                } else if !state.text.is_empty() {
+                    state.completed = true;
+                    state.completed_epoch = epoch;
+                    out.push(AgentTUIStreamEvent::AssistantComplete { id, text: None });
+                }
+            }
+            StreamEventBody::ReasoningAppended(data) => {
+                let base = format!("reasoning:{}:{}", data.turn_id, data.step_index);
+                let epoch = self.step_epoch;
+                let state = self.reasoning_parts.state_for(&base);
+                if state.completed {
+                    if epoch <= state.completed_epoch {
+                        return out;
+                    }
+                    state.generation += 1;
+                    state.text.clear();
+                    state.completed = false;
+                }
+                if data.reasoning_delta.is_empty() {
+                    return out;
+                }
+                state.text.push_str(&data.reasoning_delta);
+                out.push(AgentTUIStreamEvent::ReasoningDelta {
+                    id: part_generation_id(&base, state.generation),
+                    delta: data.reasoning_delta.clone(),
+                });
+            }
+            StreamEventBody::ReasoningCompleted(data) => {
+                let base = format!("reasoning:{}:{}", data.turn_id, data.step_index);
+                let epoch = self.step_epoch;
+                let state = self.reasoning_parts.state_for(&base);
+                let next = &data.reasoning;
+                if state.completed {
+                    if next.is_empty() || epoch <= state.completed_epoch {
+                        return out;
+                    }
+                    state.generation += 1;
+                    state.text = next.clone();
+                    state.completed_epoch = epoch;
+                    let id = part_generation_id(&base, state.generation);
+                    out.push(AgentTUIStreamEvent::ReasoningDelta {
+                        id: id.clone(),
+                        delta: next.clone(),
+                    });
+                    out.push(AgentTUIStreamEvent::ReasoningComplete { id });
+                    return out;
+                }
+                let id = part_generation_id(&base, state.generation);
+                if state.text.is_empty() && !next.is_empty() {
+                    state.text = next.clone();
+                    out.push(AgentTUIStreamEvent::ReasoningDelta {
+                        id: id.clone(),
+                        delta: next.clone(),
+                    });
+                } else if !next.is_empty() && !next.starts_with(state.text.as_str()) {
+                    out.push(AgentTUIStreamEvent::ReasoningComplete { id });
+                    state.generation += 1;
+                    state.text = next.clone();
+                    state.completed = true;
+                    state.completed_epoch = epoch;
+                    let replacement = part_generation_id(&base, state.generation);
+                    out.push(AgentTUIStreamEvent::ReasoningDelta {
+                        id: replacement.clone(),
+                        delta: next.clone(),
+                    });
+                    out.push(AgentTUIStreamEvent::ReasoningComplete { id: replacement });
+                    return out;
+                }
+                state.completed = true;
+                state.completed_epoch = epoch;
+                out.push(AgentTUIStreamEvent::ReasoningComplete { id });
+            }
+            StreamEventBody::ActionsRequested(data) => {
+                for action in &data.actions {
+                    let RuntimeActionRequest::ToolCall {
+                        call_id,
+                        input,
+                        tool_name,
+                    } = action
+                    else {
+                        continue;
+                    };
+                    if !self.known_tool_calls.insert(call_id.clone()) {
+                        continue;
+                    }
+                    out.push(AgentTUIStreamEvent::ToolCall {
+                        tool_call_id: call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        input: serde_json::Value::Object(input.clone()),
+                    });
+                }
+            }
+            StreamEventBody::InputRequested(data) => {
+                for request in &data.requests {
+                    let tool_call_id = request.action.call_id.clone();
+                    // The session-limit continuation is harness-authored: no model tool call
+                    // exists behind it, so no transcript entry is fabricated for it.
+                    if request.kind != InputRequestKind::SessionLimit
+                        && self.known_tool_calls.insert(tool_call_id.clone())
+                    {
+                        out.push(AgentTUIStreamEvent::ToolCall {
+                            tool_call_id: tool_call_id.clone(),
+                            tool_name: request.action.tool_name.clone(),
+                            input: serde_json::Value::Object(request.action.input.clone()),
+                        });
+                    }
+                    if !self
+                        .seen_input_request_ids
+                        .insert(request.request_id.clone())
+                    {
+                        continue;
+                    }
+                    let mut state = self.turn_state.lock();
+                    if request.kind != InputRequestKind::ToolApproval {
+                        let question = to_input_question(request);
+                        let questions = &mut state.pending.questions;
+                        match questions
+                            .iter()
+                            .position(|candidate| candidate.request_id == question.request_id)
+                        {
+                            Some(index) => questions[index] = question,
+                            None => questions.push(question),
+                        }
+                        continue;
+                    }
+                    let approval = to_tool_approval_request(request);
+                    let approvals = &mut state.pending.approvals;
+                    match approvals
+                        .iter()
+                        .position(|candidate| candidate.approval_id == approval.approval_id)
+                    {
+                        Some(index) => approvals[index] = approval,
+                        None => approvals.push(approval),
+                    }
+                    out.push(AgentTUIStreamEvent::ToolApprovalRequest {
+                        approval_id: request.request_id.clone(),
+                        tool_call_id,
+                    });
+                }
+            }
+            StreamEventBody::ActionResult(data) => {
+                let RuntimeActionResult::ToolResult(result) = &data.result else {
+                    return out;
+                };
+                // Results for calls this turn never announced (e.g. subagent dispatches) have
+                // no tool block to attach to.
+                if !self.known_tool_calls.contains(&result.call_id) {
+                    return out;
+                }
+                out.push(match data.status {
+                    ActionResultStatus::Completed => AgentTUIStreamEvent::ToolResult {
+                        tool_call_id: result.call_id.clone(),
+                        output: result.output.clone(),
+                    },
+                    ActionResultStatus::Failed => AgentTUIStreamEvent::ToolError {
+                        tool_call_id: result.call_id.clone(),
+                        error_text: format_action_result_error(data),
+                    },
+                    ActionResultStatus::Rejected => AgentTUIStreamEvent::ToolRejected {
+                        tool_call_id: result.call_id.clone(),
+                        reason: format_action_result_error(data),
+                    },
+                });
+            }
+            StreamEventBody::StepFailed(data) => {
+                out.extend(self.failure(FailureStreamEvent::Step(data.clone())));
+            }
+            StreamEventBody::TurnFailed(data) => {
+                out.extend(self.failure(FailureStreamEvent::Turn(data.clone())));
+            }
+            StreamEventBody::SessionFailed(data) => {
+                // Terminal: the server session is dead; the source recovers onto a fresh one
+                // before the next prompt.
+                self.turn_state.lock().saw_session_failure = true;
+                out.extend(self.failure(FailureStreamEvent::Session(data.clone())));
+                self.finish_at(TurnBoundaryEvent::SessionFailed, &mut out);
+            }
+            StreamEventBody::SessionWaiting(_) => {
+                self.finish_at(TurnBoundaryEvent::SessionWaiting, &mut out);
+            }
+            StreamEventBody::SessionCompleted => {
+                self.finish_at(TurnBoundaryEvent::SessionCompleted, &mut out);
+            }
+            StreamEventBody::TurnCompleted(_) => {
+                self.visible_turn_completed = true;
+                self.close_parts(&mut out);
+            }
+            StreamEventBody::TurnCancelled(_) => {
+                // Cooperative cancellation preserves the session; `session.waiting` follows.
+                self.close_parts(&mut out);
+                out.push(AgentTUIStreamEvent::TurnCancelled);
+            }
+            // Subagent child streams, connection authorization, compaction, and the
+            // metadata-only events have no direct surface in the turn stream.
+            _ => {}
+        }
+        out
+    }
+
+    /// Closes a stream that ended without a boundary event.
+    pub fn finish(&mut self) -> Vec<AgentTUIStreamEvent> {
+        let mut out = Vec::new();
+        if !self.sent_finish {
+            self.close_parts(&mut out);
+            out.push(AgentTUIStreamEvent::Finish {
+                usage: self.latest_step_usage,
+            });
+            self.sent_finish = true;
+        }
+        out
+    }
+}
+
+/// [`SteeringSession`] over a live [`ClientSession`]: `send(message, { turnPolicy: "steer" })`.
+struct ClientSteeringSession(ClientSession);
+
+#[async_trait::async_trait]
+impl SteeringSession for ClientSteeringSession {
+    async fn send(&self, message: &str, signal: CancelSignal) -> TuiResult<SteeringEventStream> {
+        let response = self
+            .0
+            .send(
+                UserContent::text(message),
+                SendTurnOptions {
+                    turn_policy: Some(TurnPolicy::Steer),
+                    signal: Some(signal),
+                    ..SendTurnOptions::default()
+                },
+            )
+            .await
+            .map_err(|error| TuiError::Connection(error.to_string()))?;
+        Ok(ok_events(response.events()))
+    }
+}
+
+/// Drops the transport errors out of an `adam-client` stream: a read failure ends the stream,
+/// which the runner then reports as a lost stream (no boundary).
+fn ok_events(events: adam_client::message_response::EventStream) -> SteeringEventStream {
+    Box::pin(
+        events
+            .take_while(|item| std::future::ready(item.is_ok()))
+            .filter_map(|item| async move { item.ok() }),
+    )
+}
+
+#[derive(Default)]
+struct SourceState {
+    session: Option<ClientSession>,
+    /// The session id that failed terminally; replaced before the next dispatch.
+    failed_session: Option<String>,
+    turn: SharedTurnState,
+}
+
+/// What a dispatch sends.
+enum TurnInput {
+    Prompt(String),
+    Responses(Vec<AgentTUIInputResponse>),
+}
+
+/// The live [`TurnSource`], backed by an `adam-client` [`Client`] (eve's runner `#session` +
+/// `#streamTurn`).
+pub struct ClientTurnSource {
+    sessions: Arc<ClientSessionsHandle>,
+    sleeper: Arc<dyn Sleeper>,
+    local_hints: bool,
+    state: Arc<Mutex<SourceState>>,
+}
+
+/// Keeps the [`Client`] alive alongside its session collection.
+struct ClientSessionsHandle {
+    client: Client,
+}
+
+impl ClientSessionsHandle {
+    fn sessions(&self) -> &ClientSessions {
+        &self.client.sessions
+    }
+}
+
+impl std::fmt::Debug for ClientTurnSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientTurnSource")
+            .field("host", &self.sessions.client.host())
+            .field("session_id", &self.session_id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientTurnSource {
+    /// A source over `client`. `local_hints` enables eve's local-target failure hints.
+    #[must_use]
+    pub fn new(client: Client, sleeper: Arc<dyn Sleeper>, local_hints: bool) -> Self {
+        Self {
+            sessions: Arc::new(ClientSessionsHandle { client }),
+            sleeper,
+            local_hints,
+            state: Arc::new(Mutex::new(SourceState::default())),
+        }
+    }
+
+    /// A source talking to `server_url` with `headers` on every request, as `adam dev` builds
+    /// it (eve's `runDevelopmentTui` client).
+    #[must_use]
+    pub fn for_server(
+        server_url: &str,
+        headers: Vec<(String, String)>,
+        sleeper: Arc<dyn Sleeper>,
+        local_hints: bool,
+    ) -> Self {
+        let mut options = ClientOptions::new(server_url.to_string());
+        let mut headers = headers;
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+        {
+            headers.push((
+                "user-agent".to_string(),
+                format!("adam-tui/{}", env!("CARGO_PKG_VERSION")),
+            ));
+        }
+        options.headers = Some(HeadersValue::Static(headers));
+        Self::new(Client::new(options), sleeper, local_hints)
+    }
+
+    /// Attaches to an existing session (eve's `sessions.attach`), so the next prompt continues
+    /// it instead of creating a new one.
+    ///
+    /// # Errors
+    /// Returns an error when `session_id` is empty.
+    pub fn resume(&self, session_id: &str) -> TuiResult<()> {
+        let session = self
+            .sessions
+            .sessions()
+            .attach(session_id, None)
+            .map_err(|error| TuiError::Other(error.to_string()))?;
+        let mut state = self.state.lock();
+        state.session = Some(session);
+        state.failed_session = None;
+        Ok(())
+    }
+
+    /// The state of the most recently streamed turn.
+    #[must_use]
+    pub fn turn_state(&self) -> TurnState {
+        self.state.lock().turn.lock().clone()
+    }
+
+    /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
+    fn recover_failed_session(&self) {
+        let mut state = self.state.lock();
+        let Some(failed) = state.failed_session.take() else {
+            return;
+        };
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.session_id() == failed)
+        {
+            state.session = None;
+        }
+    }
+
+    /// eve's `#streamTurn` + `#createTUIStreamResult`.
+    fn open(&self, input: TurnInput) -> AgentTUIStreamResult {
+        self.recover_failed_session();
+        let turn_state: SharedTurnState = Arc::default();
+        self.state.lock().turn = turn_state.clone();
+        let abort_signal = CancelSignal::new();
+        let steering: Arc<Mutex<Option<SteeringStream>>> = Arc::default();
+        let dispatched: Arc<Mutex<Option<ClientSession>>> = Arc::default();
+
+        let events: AgentTUIEventStream = {
+            let sessions = self.sessions.clone();
+            let state = self.state.clone();
+            let turn_state = turn_state.clone();
+            let steering = steering.clone();
+            let dispatched = dispatched.clone();
+            let signal = abort_signal.clone();
+            let local_hints = self.local_hints;
+            Box::pin(async_stream::stream! {
+                let source_session = state.lock().session.clone();
+                let options = SendTurnOptions {
+                    signal: Some(signal.clone()),
+                    ..SendTurnOptions::default()
+                };
+                let outcome = match (&source_session, input) {
+                    (None, TurnInput::Prompt(prompt)) => sessions
+                        .sessions()
+                        .create(UserContent::text(prompt), options)
+                        .await
+                        .map(|created| {
+                            state.lock().session = Some(created.session.clone());
+                            (created.response, created.session)
+                        })
+                        .map_err(|error| error.to_string()),
+                    (None, TurnInput::Responses(_)) => {
+                        Err("Cannot answer an input request before the session starts.".to_string())
+                    }
+                    (Some(session), TurnInput::Prompt(prompt)) => session
+                        .send(
+                            UserContent::text(prompt),
+                            SendTurnOptions {
+                                turn_policy: Some(TurnPolicy::Queue),
+                                ..options
+                            },
+                        )
+                        .await
+                        .map(|response| (response, session.clone()))
+                        .map_err(|error| error.to_string()),
+                    (Some(session), TurnInput::Responses(responses)) => session
+                        .respond(
+                            responses
+                                .into_iter()
+                                .map(|response| InputResponse {
+                                    request_id: response.request_id,
+                                    option_id: response.option_id,
+                                    text: response.text,
+                                })
+                                .collect(),
+                            options,
+                        )
+                        .await
+                        .map(|response| (response, session.clone()))
+                        .map_err(|error| error.to_string()),
+                };
+                let (response, session) = match outcome {
+                    Ok(accepted) => accepted,
+                    Err(error_text) => {
+                        // Dispatch failed before any stream opened: surface it inline, then
+                        // recover onto a fresh session before the next prompt.
+                        state.lock().failed_session =
+                            source_session.map(|session| session.session_id().to_string());
+                        yield AgentTUIStreamEvent::Error { error_text, hint: None, detail: None };
+                        yield AgentTUIStreamEvent::Finish { usage: None };
+                        return;
+                    }
+                };
+                *dispatched.lock() = Some(session.clone());
+                let merged = SteeringStream::new(
+                    ok_events(response.events()),
+                    Arc::new(ClientSteeringSession(session.clone())),
+                );
+                *steering.lock() = Some(merged.clone());
+                let mut wire = merged.events();
+                let mut translator = EveStreamTranslator::new(turn_state.clone(), local_hints);
+                while let Some(event) = wire.next().await {
+                    for out in translator.push(&event) {
+                        yield out;
+                    }
+                    if translator.finished() {
+                        break;
+                    }
+                }
+                if turn_state.lock().saw_session_failure {
+                    state.lock().failed_session = Some(session.session_id().to_string());
+                }
+                for out in translator.finish() {
+                    yield out;
+                }
+            })
+        };
+
+        let mut result = AgentTUIStreamResult::from_stream(events);
+        {
+            let turn_state = turn_state.clone();
+            let dispatched = dispatched.clone();
+            let sleeper = self.sleeper.clone();
+            result.cancel = Some(Arc::new(move || {
+                spawn_cancellation(turn_state.clone(), dispatched.clone(), sleeper.clone());
+            }));
+        }
+        {
+            let state = self.state.clone();
+            let steering = steering.clone();
+            let dispatched = dispatched.clone();
+            result.abort = Some(Arc::new(move || {
+                turn_state.lock().aborted = true;
+                let session = dispatched
+                    .lock()
+                    .clone()
+                    .or_else(|| state.lock().session.clone());
+                state.lock().failed_session = session.map(|s| s.session_id().to_string());
+                if let Some(steering) = steering.lock().as_ref() {
+                    steering.abort();
+                }
+                abort_signal.cancel();
+            }));
+        }
+        result.steer = Some(Arc::new(move |message: String| {
+            let steering = steering.lock().clone();
+            Box::pin(async move {
+                match steering {
+                    Some(steering) => steering.send(&message).await.map_err(|e| e.to_string()),
+                    None => Err("The turn has not been accepted yet.".to_string()),
+                }
+            })
+        }));
+        result
+    }
+}
+
+/// eve's `#requestTurnCancellation`, spawned: retries while the turn stays live, scoped to the
+/// turn id once `turn.started` named it. Single-flight per turn.
+fn spawn_cancellation(
+    turn_state: SharedTurnState,
+    session: Arc<Mutex<Option<ClientSession>>>,
+    sleeper: Arc<dyn Sleeper>,
+) {
+    {
+        let mut state = turn_state.lock();
+        if state.cancel_in_flight {
+            return;
+        }
+        state.cancel_in_flight = true;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        turn_state.lock().cancel_in_flight = false;
+        return;
+    };
+    runtime.spawn(async move {
+        for _ in 0..TURN_CANCEL_ATTEMPTS {
+            let (turn_id, settled) = {
+                let state = turn_state.lock();
+                (
+                    state.turn_id.clone(),
+                    state.boundary_event.is_some() || state.aborted,
+                )
+            };
+            if settled {
+                break;
+            }
+            let current = session.lock().clone();
+            if let Some(current) = current {
+                let options = adam_client::session_controls::CancelOptions {
+                    turn_id,
+                    signal: None,
+                    tasks: None,
+                };
+                if let Ok(CancelTurnResult::Accepted { .. }) = current.cancel(Some(options)).await {
+                    break;
+                }
+            }
+            sleeper.sleep(TURN_CANCEL_RETRY_DELAY).await;
+        }
+        turn_state.lock().cancel_in_flight = false;
+    });
+}
+
+async fn collect(result: AgentTUIStreamResult) -> Vec<AgentTUIStreamEvent> {
+    result.events.collect().await
+}
+
+impl TurnSource for ClientTurnSource {
+    fn send<'a>(
+        &'a self,
+        prompt: &'a str,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
+        let result = self.open(TurnInput::Prompt(prompt.to_string()));
+        Box::pin(async move { Ok(collect(result).await) })
+    }
+
+    fn cancel(&self) {
+        let (turn, session) = {
+            let state = self.state.lock();
+            (state.turn.clone(), state.session.clone())
+        };
+        spawn_cancellation(turn, Arc::new(Mutex::new(session)), self.sleeper.clone());
+    }
+
+    fn stream_turn(&self, prompt: &str) -> Option<AgentTUIStreamResult> {
+        Some(self.open(TurnInput::Prompt(prompt.to_string())))
+    }
+
+    fn stream_respond(
+        &self,
+        responses: Vec<AgentTUIInputResponse>,
+    ) -> Option<AgentTUIStreamResult> {
+        Some(self.open(TurnInput::Responses(responses)))
+    }
+
+    fn pending_input(&self) -> PendingTurnInput {
+        self.state.lock().turn.lock().pending.clone()
+    }
+
+    fn respond<'a>(
+        &'a self,
+        responses: Vec<AgentTUIInputResponse>,
+    ) -> RendererFuture<'a, TuiResult<Vec<AgentTUIStreamEvent>>> {
+        let result = self.open(TurnInput::Responses(responses));
+        Box::pin(async move { Ok(collect(result).await) })
+    }
+
+    fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
+        let session = self.state.lock().session.clone();
+        Box::pin(async move {
+            if let Some(session) = session {
+                session
+                    .clear()
+                    .await
+                    .map_err(|error| TuiError::Connection(error.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn compact(&self) -> RendererFuture<'_, TuiResult<()>> {
+        let session = self.state.lock().session.clone();
+        Box::pin(async move {
+            if let Some(session) = session {
+                session
+                    .compact()
+                    .await
+                    .map_err(|error| TuiError::Connection(error.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// eve's `#resetCurrentSession`: retires the durable session, then starts fresh; the next
+    /// prompt creates the new session.
+    fn reset(&self) -> RendererFuture<'_, TuiResult<Option<String>>> {
+        let session = self.state.lock().session.clone();
+        Box::pin(async move {
+            if let Some(session) = session {
+                session.reset(None).await.map_err(|error| {
+                    TuiError::Connection(format!("Couldn't reset the session: {error}"))
+                })?;
+            }
+            let mut state = self.state.lock();
+            state.session = None;
+            state.failed_session = None;
+            state.turn = Arc::default();
+            Ok(None)
+        })
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.state
+            .lock()
+            .session
+            .as_ref()
+            .map(|session| session.session_id().to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "client_turns_tests.rs"]
+mod tests;
