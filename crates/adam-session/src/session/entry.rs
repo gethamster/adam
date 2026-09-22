@@ -65,6 +65,7 @@ async fn run_session_entry(
     if input.input.message.is_none() && mode != RunMode::Conversation {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -83,6 +84,7 @@ async fn run_session_entry(
     {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -108,6 +110,7 @@ async fn run_session_entry(
             return Ok(WorkflowEntryResult::default());
         }
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             None,
             &session_writable,
@@ -136,6 +139,7 @@ async fn run_session_entry(
         Err(error) => {
             inbox.dispose();
             return Err(fail_session(
+                &ctx,
                 &serialized_context,
                 None,
                 &session_writable,
@@ -154,6 +158,7 @@ async fn run_session_entry(
     {
         inbox.dispose();
         return Err(fail_session(
+            &ctx,
             &serialized_context,
             Some(&created),
             &session_writable,
