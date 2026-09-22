@@ -1476,6 +1476,24 @@ mod tests {
         ChannelContext<DiscordChannelContext>,
         Arc<dyn adam_definitions::context::SessionContext>,
     ) {
+        test_channel_context_with(
+            state,
+            api,
+            Some(DiscordChannelCredentials {
+                bot_token: Some(DiscordBotToken::from("bot-token")),
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn test_channel_context_with(
+        state: DiscordChannelState,
+        api: DiscordApiConfig,
+        credentials: Option<DiscordChannelCredentials>,
+    ) -> (
+        ChannelContext<DiscordChannelContext>,
+        Arc<dyn adam_definitions::context::SessionContext>,
+    ) {
         let mut container = ContextContainer::new();
         container.set(&SESSION_ID_KEY, "sess_1".to_string());
         container.set(&AUTH_KEY, None);
@@ -1497,10 +1515,7 @@ mod tests {
         let shared_state = new_state_handle(state);
         let config = DiscordChannelConfig {
             api: Some(api),
-            credentials: Some(DiscordChannelCredentials {
-                bot_token: Some(DiscordBotToken::from("bot-token")),
-                ..Default::default()
-            }),
+            credentials,
             ..Default::default()
         };
         let discord = build_discord_handle(&config, Some(session.clone()), shared_state.clone());
@@ -1622,6 +1637,61 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn uses_the_environment_bot_token_for_proactive_messages() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/C01/messages"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bot environment-token",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "channel_id": "C01", "id": "M01" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let (channel_context, session_context) = test_channel_context_with(
+            DiscordChannelState {
+                channel_id: Some("C01".to_string()),
+                initial_response_sent: true,
+                ..DiscordChannelState::default()
+            },
+            DiscordApiConfig {
+                api_base_url: Some(server.uri()),
+                fetch: None,
+            },
+            None,
+        );
+        let previous = crate::secret::env_var("DISCORD_BOT_TOKEN");
+        // SAFETY: no other test in this crate reads or writes `DISCORD_BOT_TOKEN`; every other
+        // case configures an explicit bot token. Restored below.
+        unsafe { std::env::set_var("DISCORD_BOT_TOKEN", "environment-token") };
+        let result = (default_events().message_completed.unwrap())(
+            MessageCompletedData {
+                finish_reason: adam_protocol::AssistantStepFinishReason::Stop,
+                message: Some("Hello from the agent".to_string()),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "t1".to_string(),
+            },
+            channel_context,
+            session_context,
+        )
+        .await;
+        // SAFETY: as above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("DISCORD_BOT_TOKEN", value),
+                None => std::env::remove_var("DISCORD_BOT_TOKEN"),
+            }
+        }
+        result.unwrap();
     }
 
     /// eve `discordChannel.test.ts` "classifies the %s audience".
