@@ -165,6 +165,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # agent-tools-sandbox's evals start docker sandbox sessions from this image
+      # (crates/adam-sandbox-docker refuses to serve without it).
+      - name: docker build adam-sandbox-base
+        run: docker build -t adam-sandbox-base:latest sandbox/
+
       - name: xtask ci e2e --shard ${{ matrix.shard }}/6
         run: cargo run -p xtask -- ci e2e --shard ${{ matrix.shard }}/6
 
