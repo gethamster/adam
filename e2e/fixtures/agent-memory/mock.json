@@ -1,9 +1,1 @@
-{
-  "agent-memory": [
-    { "text": "MEMORY_FIXTURE_UNEXPECTED_REQUEST" },
-    { "toolCalls": [{ "name": "profile__save", "input": { "value": "NEW_PROFILE_VALUE" } }] },
-    { "text": "MEMORY_TOOL_UPDATED" },
-    { "text": "MEMORY_RECALL:NEW_PROFILE_VALUE" },
-    { "text": "MEMORY_RECALL:NEW_PROFILE_VALUE" }
-  ]
-}
+{}
