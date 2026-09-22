@@ -1,12 +1,16 @@
 //! Recording task-owned HITL requests and terminal task views on the parent
 //! (`execution/tasks/parent/hitl-proxy-steps.ts`).
 
+use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
 use adam_harness::handles::store::{AgentAddress, AgentHandle, get_agent_handle_store};
 use adam_harness::proxy_input_requests::{
     ProxyInputRequest, clear_proxy_input_requests_for_task, create_task_input_request_id,
     upsert_proxy_input_request_state,
 };
-use adam_protocol::{InputRequest, TaskInputRequestDelivery, TaskView};
+use adam_protocol::{
+    ActivityObserverConfig, InputRequest, JsonObject, TaskInputRequestDelivery, TaskView,
+};
+use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_tasks::workflow_tool_runs::{find_background_workflow_tool_run, read_workflow_task_view};
 
 use crate::child_session_runtime::{ChildSessionRuntime, SessionStateTransition};
@@ -14,6 +18,7 @@ use crate::durable_session_store::{
     DurableSessionState, read_durable_session, replace_durable_session_snapshot,
 };
 use crate::error::{SessionError, SessionResult};
+use crate::session::instrumentation::PublishBackgroundTaskSettlementsInput;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::task_input_capability::create_task_input_capability_token;
 use crate::workflow_callback_url::create_remote_task_input_callback_url;
@@ -143,7 +148,9 @@ pub fn record_task_input_request(
 /// (`recordTerminalTaskViewsStep`).
 ///
 /// Every accepted view releases the task's child lease and its proxy input routes, records the
-/// view on the task registry, and emits `subagent.completed` for a completed subagent task.
+/// view on the task registry, and emits `subagent.completed` for a completed subagent task. The
+/// accepted views then settle their tasks' activity on the parent's observer and the
+/// instrumentation of the actions that admitted them.
 pub async fn record_terminal_task_views(
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
@@ -162,7 +169,137 @@ pub async fn record_terminal_task_views(
             accepted.push(view);
         }
     }
+    settle_background_task_actions(cursor, &accepted).await?;
     Ok(accepted)
+}
+
+/// Settles the instrumentation of the actions whose model-facing result was one of these tasks'
+/// receipts (`settleBackgroundTaskActions`).
+///
+/// Instrumentation is best-effort: a failure is logged and the step carries on with its context
+/// unchanged. When the runtime bound to the session, the context it may have written to is
+/// re-serialized onto the cursor.
+async fn settle_background_task_actions(
+    cursor: &mut SessionStateCursor,
+    views: &[TaskView],
+) -> SessionResult<()> {
+    if views.is_empty() {
+        return Ok(());
+    }
+    submit_background_task_activity(cursor, views).await;
+    // A deployment with no instrumentation installed pays one `Option` read.
+    let Some(installer) = crate::session::instrumentation::session_instrumentation_installer()
+    else {
+        return Ok(());
+    };
+    let session = cursor.session_state().session().clone();
+    let settled = publish_background_task_settlements(
+        installer.as_ref(),
+        cursor.serialized_context(),
+        &session,
+        views,
+    )
+    .await;
+    match settled {
+        Ok(None) => Ok(()),
+        Ok(Some(serialized_context)) => {
+            cursor
+                .apply(&SessionStateTransition {
+                    serialized_context: Some(serialized_context),
+                    session_state: None,
+                })
+                .await
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                session_id = %session.session_id,
+                task_ids = ?views.iter().map(|view| view.task_id.as_str()).collect::<Vec<_>>(),
+                "failed to settle background task instrumentation"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Reports each accepted terminal view as its task's `work.settled` to the parent's activity
+/// observer, addressed by the work identity the task recorded at dispatch (the activity half of
+/// `settleBackgroundTaskActions`). Best-effort: without an installed submitter, an observer, or a
+/// recorded identity, nothing is submitted.
+async fn submit_background_task_activity(cursor: &SessionStateCursor, views: &[TaskView]) {
+    let Some(submitter) = crate::tasks::child::notify::task_activity_submitter() else {
+        return;
+    };
+    let Some(observer) = cursor
+        .serialized_context()
+        .get(adam_context::keys::ACTIVITY_OBSERVER_KEY.name())
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ActivityObserverConfig>(value).ok())
+    else {
+        return;
+    };
+    let state = read_durable_session(cursor.session_state())
+        .ok()
+        .and_then(|durable| durable.state);
+    let settled_at = crate::tasks::child::notify::activity_timestamp(submitter.now());
+    let events = views
+        .iter()
+        .flat_map(|view| {
+            let work_identity = find_background_workflow_tool_run(state.as_ref(), &view.task_id)
+                .ok()
+                .flatten()
+                .and_then(|entry| entry.task.activity_work_identity);
+            let task_observer = ActivityObserverConfig {
+                sink: observer.sink.clone(),
+                work_identity,
+            };
+            crate::tasks::child::notify::project_task_activity(
+                Some(&task_observer),
+                &settled_at,
+                view,
+            )
+        })
+        .collect();
+    crate::tasks::child::notify::submit_activity(
+        Some(&observer.sink),
+        events,
+        Some(submitter.as_ref()),
+    )
+    .await;
+}
+
+/// Binds the installed runtime to the parent session and publishes the settlements. Resolves the
+/// re-serialized context when the runtime bound, `None` when there was nothing to bind to.
+async fn publish_background_task_settlements(
+    installer: &dyn crate::session::instrumentation::SessionInstrumentationInstaller,
+    serialized_context: &JsonObject,
+    session: &crate::durable_session_store::DurableSession,
+    views: &[TaskView],
+) -> Result<Option<JsonObject>, adam_context::ContextError> {
+    let container = deserialize_context(serialized_context.clone()).await?;
+    let Some(bundle) = container.get(&BUNDLE_KEY).cloned() else {
+        return Ok(None);
+    };
+    let ctx = share(container);
+    let agent_name = bundle.turn_agent().id;
+    let bound = installer
+        .publish_background_task_settlements(PublishBackgroundTaskSettlementsInput {
+            ctx: &ctx,
+            agent_name: &agent_name,
+            root_session_id: session
+                .root_session_id
+                .as_deref()
+                .unwrap_or(&session.session_id),
+            session_id: &session.session_id,
+            accepted_at_ms: None,
+            views,
+        })
+        .await;
+    if !bound {
+        return Ok(None);
+    }
+    let serialized = serialize_context(&ctx.lock())?;
+    Ok(Some(serialized))
 }
 
 /// Drops every proxy input route a settled task owned (`clearProxyInputRequestsForTask`).

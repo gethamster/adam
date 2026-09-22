@@ -744,6 +744,7 @@ mod tests {
         let completed = InstrumentationActionCompletedEvent {
             accepted_at_ms: None,
             idempotency_key: "action:s1:t1:c1".to_string(),
+            outcome: adam_instrumentation::InstrumentationActionCompletedOutcome::Completed,
             output: InstrumentationActionOutput::Result {
                 output: Some(serde_json::json!({"tempF": 72})),
             },

@@ -209,6 +209,63 @@ See [Execution model and durability](../concepts/execution-model-and-durability#
 for step replay semantics. For one-way provider notifications, see
 [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
 
+## When the model sends invalid input
+
+Before a call reaches `execute`, adam checks it the way the AI SDK's tool-call parsing does for
+eve, in this order:
+
+1. **Unknown tool.** The name is not in the step's tool set.
+2. **Unparsable input.** The argument text is not JSON.
+3. **Schema violation.** The parsed input fails the tool's input JSON Schema (the one `schemars`
+   derives from `Input`): a missing required field, a wrong type, a failed `pattern` or
+   `minLength`, and so on. adam validates with the `jsonschema` crate, since adam tools carry JSON
+   Schema rather than zod.
+4. **Not an object.** The input is valid JSON but not an object. `null` and an empty string are
+   treated as `{}`.
+
+A call that fails any check is marked invalid. It never runs, and it produces no
+`action.requested` or `action.result` event. Instead the model receives a tool error on its next
+step and can correct the call. The error text matches what eve's model sees:
+
+```text
+AI_NoSuchToolError: Model tried to call unavailable tool 'search_docs'. Available tools: get_weather, deploy.
+
+AI_InvalidToolInputError: Invalid input for tool get_weather: AI_JSONParseError: JSON parsing failed: Text: {"city": oops}.
+Error message: SyntaxError: Unexpected token 'o', "{"city": oops}" is not valid JSON
+
+AI_InvalidToolInputError: Invalid input for tool get_weather: AI_TypeValidationError: Type validation failed: Value: {}.
+Error message: [
+  {
+    "path": [],
+    "message": "\"city\" is a required property"
+  }
+]
+
+Failed to parse tool-call arguments for "get_weather" (call_1): Expected a JSON-serializable object.
+```
+
+JSON parse errors reproduce V8's `JSON.parse` wording, including positions. Schema-violation
+issues use the same `[{ path, message }]` layout as zod's issue list, but each `message` is
+`jsonschema`'s wording, so it will not match zod's text exactly. The assistant message replayed
+to the model keeps the parsed input (or `{}` for a non-object value), and keeps the raw text when
+the input could not be parsed. An empty schema, or one that does not compile, never rejects a
+call.
+
+To tighten what the model may send, constrain `Input` through `schemars` attributes. The model
+sees those constraints in the advertised schema, and adam enforces them before `execute` runs:
+
+```rust title="agent/tools/search_docs.rs"
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Input {
+    /// The search query; must contain a non-space character.
+    #[schemars(length(min = 1), regex(pattern = r"\S"))]
+    pub query: String,
+}
+```
+
+`pattern: "\\S"` is the JSON Schema counterpart of a zod `.trim().min(1)` check: it rejects an
+empty or whitespace-only query.
+
 ## Gate a tool on human approval
 
 A tool can require a person to sign off before it runs. Set `approval` with the string literals

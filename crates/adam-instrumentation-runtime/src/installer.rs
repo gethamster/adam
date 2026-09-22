@@ -11,7 +11,8 @@ use std::sync::Arc;
 use adam_definitions::{BoxFuture, Export};
 use adam_instrumentation::provider::{as_instrumentation_provider, is_instrumentation_disabled};
 use adam_session::session::instrumentation::{
-    BindSessionInstrumentationInput, BoundSessionInstrumentation, SessionInstrumentationInstaller,
+    BindSessionInstrumentationInput, BoundSessionInstrumentation,
+    PublishBackgroundTaskSettlementsInput, SessionInstrumentationInstaller,
     install_session_instrumentation,
 };
 use adam_tracing::otel_declaration::collect_otel_pipeline;
@@ -135,6 +136,32 @@ impl SessionInstrumentationInstaller for RuntimeSessionInstrumentationInstaller 
                     finish_scope.finish();
                 })),
             }
+        })
+    }
+
+    /// `settleBackgroundTaskActions`: bind, publish the settlements, flush.
+    fn publish_background_task_settlements<'a>(
+        &'a self,
+        input: PublishBackgroundTaskSettlementsInput<'a>,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(execution) = bind_session_instrumentation(
+                input.ctx,
+                input.agent_name,
+                input.root_session_id,
+                input.session_id,
+            ) else {
+                return false;
+            };
+            // The action correlation lives in the session's ambient context
+            // (`contextStorage.run(ctx, ...)`).
+            adam_context::container::scoped(
+                input.ctx.clone(),
+                execution.publish_background_task_settlements(input.accepted_at_ms, input.views),
+            )
+            .await;
+            execution.flush().await;
+            true
         })
     }
 }

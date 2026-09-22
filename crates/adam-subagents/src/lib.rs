@@ -30,6 +30,7 @@ pub mod runtime;
 pub mod start_local;
 pub mod start_remote;
 pub mod stream_proxy;
+pub mod submit_activity;
 pub mod task_input_route;
 pub mod token_budget;
 pub mod tool;

@@ -86,7 +86,43 @@ pub fn crm_config_schema() -> schemars::Schema {
 }
 ```
 
-When the runtime loads the consuming agent it validates each mount's configuration against `adam-extension.schema.json` (applying schema `default`s; an invalid config fails boot with `Invalid extension config: <path>: <message>`) and binds it under the extension's package namespace. Contributions read it back with `crate::PACKAGE.config::<Config>()` (eve's `extension.config`), which returns the mount's typed value, or the type's serde defaults when nothing is mounted. If no configuration is needed, omit `adam-extension.schema.json` and let `mount!(crm_extension)` take no config argument.
+When the runtime loads the consuming agent, it validates each mount's configuration against `adam-extension.schema.json`, fills in schema `default`s (nested ones too), and binds the result under the extension's package namespace. This happens for the root agent and for every subagent that mounts the extension. An invalid config fails boot with eve's message, listing every issue: `Invalid extension config: <path>: <message>; ...`. A schema that does not compile is also rejected. JSON Schema validation is always synchronous, so eve's rule that config schemas must validate synchronously holds automatically.
+
+Contributions, including schedule handlers, read the validated configuration through the crate's generated `PACKAGE` static — adam's form of eve's `import extension from "../extension"; extension.config`. Defaults have already been applied:
+
+```rust title="extension/extension.rs"
+/// The configuration the consuming agent bound at its mount site.
+pub fn config() -> Result<std::sync::Arc<CrmConfig>, adam::ExtensionConfigError> {
+    crate::PACKAGE.config::<CrmConfig>()
+}
+```
+
+```rust title="extension/tools/search.rs"
+use adam::prelude::*;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Input {
+    pub query: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Output {
+    pub query: String,
+    pub base_url: String,
+    pub authenticated: bool,
+}
+
+/// Search the CRM.
+#[adam::tool]
+pub async fn search(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
+    let config = crate::extension::config()?;
+    Ok(Output { query: input.query, base_url: config.base_url.clone(), authenticated: !config.api_key.is_empty() })
+}
+```
+
+`PACKAGE.config::<C>()` returns the mount's typed value, deserializes the bound JSON when `C` is a different compatible type, and — when no mount has bound a config — falls back to `C`'s serde defaults, returning an `Invalid extension config: ...` error if a field is required (eve's `validateConfig(schema, {})`). `PACKAGE` and `mount!` only exist in a crate whose `build.rs` runs `adam_build::extension()`, so these two blocks are compile-checked by the `e2e/fixtures/toolkit-extension` crate (`extension/extension.rs`, `extension/tools/toolkit_lookup.rs`) rather than `docs/snippets`. Code that only has a tool context can use `adam_extension::ExtensionConfigAccess::extension_config::<C>(namespace)`, which reads the same binding.
+
+If no configuration is needed, omit `adam-extension.schema.json` and let `mount!(crm_extension)` take no config argument.
 
 `defineState`'s automatic per-extension scoping has no adam equivalent yet; namespace any durable state key yourself (for example, prefix it with your crate name) until that lands.
 
@@ -96,7 +132,7 @@ Author a subagent under `extension/subagents/<id>/` using the same files as a su
 
 ### Build
 
-An extension crate compiles like any other Rust crate — `cargo build`. `adam_extension::build_extension` is the library function a future `adam extension build` CLI subcommand will call (it writes `dist/extension/_manifest.json`, a compatibility manifest read by `adam-discover` at consume time); there is no `adam extension init`/`adam extension build` CLI subcommand yet, matching the CLI gap described in [Add Integrations](./install-integrations.md). Unlike eve, there is no separate source-transformation/transpilation step: Rust compiles directly through the normal Cargo dependency graph, so the "build" story is mostly Cargo's own — the missing piece is only the compatibility-manifest step, not compilation itself.
+`adam extension init [target]` scaffolds a new extension crate, and `adam extension build`, run from the crate, mirrors the discoverable source tree under `source` into the `dist` root declared in `[package.metadata.adam.extension]` and writes `dist/extension/_manifest.json`, the compatibility manifest `adam-discover` reads when a consumer builds. Compilation itself is ordinary Cargo — there is no transpilation step — but a consuming agent's build reads the extension's `dist/`, so run `adam extension build` before building a consumer from a fresh checkout. (In this repository, `cargo run -p xtask -- prepare-extensions` does that for every extension fixture under `e2e/fixtures/`, in dependency order; `xtask e2e`, `conformance`, and `ci` run it automatically.)
 
 Consumers add the crate as a normal Cargo dependency; there is nothing analogous to publishing a separate `dist/` tree of runnable source, since Cargo already ships and compiles the crate's actual source.
 

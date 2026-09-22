@@ -24,6 +24,8 @@ adam-compiler = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true }
 indexmap = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
@@ -46,3 +48,4 @@ futures = { workspace = true }
 tokio = { workspace = true }
 pretty_assertions = { workspace = true }
 serde_json = { workspace = true }
+chrono = { workspace = true }

@@ -3,26 +3,29 @@ title: "Terminal UI"
 description: "Use adam locally or connect to a deployed agent from an interactive terminal UI."
 ---
 
-`adam-tui` (`crates/adam-tui`) is a real, substantial port of eve's terminal UI — 68 modules
-covering the transcript renderer, line editor, model/provider pickers, a question/approval panel,
-a setup flow and setup bridge, remote-connection probing and auth, prompt command parsing, and a
-status line. Its slash-command vocabulary (`PromptCommand`, `crates/adam-tui/src/prompt_commands.rs`)
-matches eve's one-for-one.
+`adam dev` starts a local development server and opens an interactive terminal UI (`adam-tui`).
+Use it to talk to your agent, approve tool calls, answer its questions, and configure local
+development.
 
-> **Not yet wired into `adam-cli`.** `adam dev`/`adam start` (`crates/adam-cli/src/start.rs`) build
-> your agent and exec its `serve` subcommand in the foreground; neither launches `adam-tui` today.
-> There is currently no `adam dev` command that opens the interactive terminal experience this
-> page describes — the crate exists and is this mature, but the CLI integration that eve's page
-> assumes (`eve dev` opening the TUI directly) hasn't landed. Check `crates/adam-cli/src/start.rs`
-> yourself; this is one of the more likely near-term gaps to close.
+```bash
+adam dev
+```
 
-The rest of this page describes the TUI's real, verified command surface and interaction model —
-useful for understanding what `adam-tui` implements today, even before it's reachable from
-`adam dev`.
+The UI takes over the terminal in raw mode with bracketed paste, reads keys directly from it, and
+restores the terminal when it exits. The transcript remains in your terminal scrollback after you
+exit. Run `/help` in the UI to see the commands available in the current session. In a
+non-interactive terminal, use `adam dev --no-ui` to serve without the UI.
+
+> **Known gap: chat turns are not connected yet.** The terminal UI's input, setup panels,
+> pickers, approval and question handling, and slash commands are implemented and tested, but
+> `adam dev` does not yet hand the UI a live session: `adam_tui::run_tui` runs with no turn
+> source, so a message typed at the prompt does not reach the agent server. Until that wiring
+> lands, talk to a running `adam dev` with [`adam invoke --url`](../reference/cli#adam-invoke),
+> over the [eve channel](../channels/eve) HTTP routes, or through a configured channel. The
+> `/traces` viewer is also not yet backed by the local trace store inside the UI; use
+> [`adam traces`](../reference/cli#adam-traces) instead.
 
 ## Commands
-
-`PromptCommand` (`crates/adam-tui/src/prompt_commands.rs`) parses this slash-command vocabulary:
 
 | Command | Description |
 | --- | --- |
@@ -31,69 +34,127 @@ useful for understanding what `adam-tui` implements today, even before it's reac
 | `/clear` | Clear the session's model-message history. `/new` is an alias. |
 | `/compact` | Compact the current session's context. |
 | `/cancel` | Cancel the current turn without discarding settled context. |
-| `/login` | Connect a ChatGPT subscription or provider API key. |
+| `/login` | Connect a ChatGPT subscription, Claude subscription, or model API key. |
 | `/add` | Select and install channels, MCP connections, extensions, and observability integrations. Pass an item address to install it directly: `/add channel/slack`. |
-| `/deploy` | Deploy the agent. adam has no deploy tooling yet (see [Deployment](./deployment/overview)) — this command's target behavior is unverified against a real implementation. |
+| `/deploy` | Deploy the agent to its linked Docker or systemd target, linking first if needed. |
 | `/traces` | Open the local trace viewer. Pass a trace ID prefix to open a specific trace. |
-| `/loglevel` | Choose which server and agent logs appear in the transcript (`all`/`stderr`/`sandbox`/`none`). |
+| `/loglevel` | Choose which server and agent logs appear in the transcript. |
 | `/info` | Show the resolved application, compiled artifacts, discovery diagnostics, and messaging routes. |
 | `/help` | List available commands. |
-| `/exit` (`/quit`) | Quit the UI. |
+| `/exit` | Quit the UI. `/quit` is an alias. |
 
-`/login`, `/model`, `/add`, `/deploy`, `/info`, and `/traces` are `PromptCommandExtensionName`
-variants — commands dispatched outside the core runner, matching eve's distinction between
-commands local development supports and ones unavailable when the UI connects to a remote server
-with `--url`.
+`/login`, `/model`, `/add`, `/deploy`, `/info`, and `/traces` are available when `adam dev` runs
+locally. They are unavailable when the UI connects to a server with `--url`.
 
-## Credentials
+## Set up a new agent
 
-eve saves API keys and OAuth refresh credentials in the OS secret store and records the project's
-connection as nonsecret metadata in `.eve/provider.json`. adam's setup/credential story
-(`adam-setup`, `crates/adam-setup/src/`) has the `SetupBox`/`Asker`/`Prompter` architecture built
-— `step.rs`'s three-phase gather/perform/apply shape — but the concrete login flows (provider
-API-key entry, ChatGPT subscription OAuth, OS keychain storage) are not yet implemented; check the
-crate's module list yourself, since this is actively developing. adam has no Vercel account login
-flow at all, by design (no Vercel dependency).
+After interactive `adam init`, the TUI opens directly in onboarding mode. adam keeps the
+project's selected connection; for a new project it tries an available connection silently and
+opens `/login` only when none works.
 
-## Models and settings
+If no connection is ready, `/login` offers:
 
-`/model` walks through model, speed, and reasoning in order — `crates/adam-tui/src/model_picker.rs`
-and `provider_picker.rs` implement the picker UI: choose a model (type to filter), choose Standard
-or Fast speed when supported, then a reasoning level when the model supports it (`Provider
-default` leaves the reasoning level to the provider). The picker highlights your current settings
-when they're compatible with the selected model. Dynamic or custom model expressions
-(`adam::dynamic!(model { .. })`) must be edited in `agent.rs`.
+1. ChatGPT Subscription
+2. Claude Subscription
+3. Model API Key
+
+Setup questions appear as panels that take over input while a choice or API key is needed. Type
+to filter a menu, use `↑`/`↓` to move, press `Enter` to select, or `Esc` to return to chat. Keys
+you type while one question closes and the next opens are buffered for the next question.
+Multi-step setup supports going back to the previous question and skipping optional ones. If a
+connection fails, retry `/login`; adam does not silently switch providers.
+
+When you enter an API key, the field stays masked. Pressing `Enter` validates the key before it is
+saved: the panel shows a **validating** badge while the check runs and keeps repainting, and `Esc`
+or `Ctrl+C` cancels the check and returns you to editing. An invalid key shows the provider's
+message and leaves the key in the field so you can correct it. On a key field, the first `Esc`
+clears the key and a second `Esc` cancels the picker.
+
+### Credentials and deployment
+
+adam saves a pasted API key in the OS credential store (Keychain, Credential Manager, or Secret
+Service) by default, or in `.env.local` when you choose to keep it in the project or the machine
+has no keychain. It records the project's selected connection as nonsecret metadata in
+`.adam/provider.json`. Subscription logins keep their OAuth tokens in adam's encrypted token
+vault. Newly entered keys are never written into tracked project files.
+
+Local discovery runs only in development. A deployment needs explicitly provisioned credentials,
+such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or a gateway key; subscription connections are
+local-only. `/login` does not configure a deployment; `/deploy` handles linking a target.
+
+### Models and settings
+
+`/model` walks through model, speed, and reasoning in order:
+
+1. Choose a model. Type to filter the list.
+2. Choose **Standard** or **Fast** speed, when supported.
+3. Choose a reasoning level, when the model supports reasoning settings. **Provider default**,
+   listed first, leaves the reasoning level to the provider; choosing it removes the authored
+   `reasoning` field, while choosing **None** writes an explicit `none`.
+
+When adam knows a model's capabilities, it offers only the reasoning levels and speed that model
+supports, and switching to such a model drops a Fast tier or reasoning level it does not support.
+When capabilities are unknown, it offers only the settings already authored for the current
+model. The picker highlights your current settings when they are compatible with the selected
+model and skips settings that cannot be changed. `Esc` or `←` returns to the previous step; at the
+model list, either key cancels. `Ctrl+C` cancels from any step.
+
+Changes apply together after the final choice, then the picker returns to chat. Cancelling leaves
+your model and settings unchanged. A successful login or model change takes effect on the next
+prompt. Dynamic or custom model expressions (`adam::dynamic!(model { .. })`) must be edited in
+`agent.rs`.
+
+Bare `/model` lists the gateway model catalog (featured models first, then newest first) and falls
+back to a short static list when the catalog cannot be fetched.
 
 ## Add an integration
 
-`/add` is designed to open one searchable catalog of channels, connections, extensions, and
-integrations — backed by `adam-catalog`'s 93-entry registry (see
-[the catalog crate](../reference/rust-api)) and `adam-registry`'s install machinery
-(`crates/adam-registry/src/add.rs`). `adam-registry` has no CLI wiring yet either (see
-[CLI reference](../reference/cli)), so treat this command's exact runtime behavior as
-aspirational until both pieces are connected.
+`/add` opens one searchable catalog of channels, connections, extensions, and integrations. Type to
+filter and press `Enter` to install one item and run its required setup. The flow returns to chat
+afterward.
+
+Pass an item address to install it directly:
+
+```text
+/add channel/slack
+/add extension/agent-browser
+/add channel/linear
+/add @acme/analytics
+```
+
+Required authorization or deployment setup still runs for the selected item. Press `Esc` to cancel
+setup; files already installed remain in the project.
 
 ## Work with the agent
 
 Type a message and press `Enter` to send it. When the agent asks a question or requests tool
-approval, respond in the prompt shown by the UI (`crates/adam-tui/src/question_panel.rs`).
+approval, respond in the prompt shown by the UI:
+
+- **Tool approval.** The prompt row reads `· Approve <tool>?  (y/n)`. Type `y` to approve or `n`
+  to deny ("Denied by user."). Pasted text never approves or denies.
+- **Question.** Move through the options with the arrow keys, `j`/`k`, or `Ctrl+P`/`Ctrl+N`, or
+  press an option's number; `Enter` answers. The freeform row opens an inline editor. `Esc` clears
+  freeform text first, then dismisses the question without answering. A question with no options
+  is answered in the prompt editor. Answers are recorded under the question as `⎿ <label>`.
 
 The activity line shows **Thinking** while the model reasons or waits to respond, **Generating**
 while it writes a response or tool input, and **Running** while tools execute. A blinking dot and
 elapsed time indicate progress, with token counts shown when available. The activity line
 disappears when the turn finishes or needs your input.
 
-While a turn is running, `Enter` sends your message immediately as steering (`TurnPolicy::Steer` —
-see [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming)). Before assistant output
-begins, the runtime interrupts pending model generation and continues the same turn with your
-correction. Executing tools finish safely. After output begins, steering applies at the next
+While a turn is running, `Enter` sends your message immediately as steering. Before assistant
+output begins, the runtime interrupts pending model generation and continues the same turn with
+your correction. Executing tools finish safely. After output begins, steering applies at the next
 workflow boundary and preserves streamed text.
 
-Slash commands wait until the turn ends, except `/cancel`, which cancels directly. If the session
-does not support steering, messages queue for the next turn. Press `Esc` or `Ctrl+C` to cancel a
-turn with no queued messages. With queued messages, these keys select the oldest message for
-steering, or for the next turn if steering is unavailable. At an idle prompt, press `Ctrl+C` twice
-to exit.
+Text you type during a turn appears as a dim draft under the activity line. Slash commands wait
+until the turn ends, except `/cancel`, which cancels directly. If the session does not support
+steering, messages queue for the next turn (up to five, shown in a `Queue n/5` panel). Press `Esc`
+or `Ctrl+C` to cancel a turn with no queued messages; with queued messages, these keys select the
+oldest message for steering. If a cancellation does not settle, press `Ctrl+C` again to stop
+waiting; the UI returns to the prompt and asks you to press `Ctrl+C` once more to exit, and any
+undelivered queued messages come back as the draft. At an idle prompt, the first `Ctrl+C` clears
+the input and the second exits.
 
 | Key | Action |
 | --- | --- |
@@ -101,31 +162,62 @@ to exit.
 | `Shift+Enter` | Insert a newline. Requires a terminal that reports modified keys. |
 | `Esc` | Cancel a running turn, or steer with the oldest queued message. |
 | `Ctrl+C` | Cancel or steer during a turn; stop a pending cancellation, then exit on the next press; press twice to exit when idle. |
+| `Ctrl+D` | Exit at an empty prompt. |
 | `↑` / `↓` | Move through input lines or sent-message history. |
 | `Ctrl+L` | Cycle log display modes. |
 | `Ctrl+R` | Redraw the screen. |
 
+Resizing the terminal re-wraps the committed transcript at the new width; a height-only resize
+just repaints.
+
 ## Logs and traces
 
-Use `/loglevel <all|stderr|sandbox|none>` to change which server and agent logs appear in the
-transcript; bare `/loglevel` reports the current setting. `Ctrl+L` cycles the same modes.
+By default, the UI shows `stderr` logs. Use `/loglevel <all|stderr|sandbox|none>` to change the
+display; bare `/loglevel` reports the current setting. `Ctrl+L` cycles the same modes.
 
-Use `/traces` to inspect traces recorded during local development. See
-[OpenTelemetry](./instrumentation/otel) and [Instrumentation](./instrumentation/instrumentation)
-for trace capture and retention settings, and note the local trace store lives under
-`.adam/traces/` rather than eve's `.eve/traces/`.
+Every `adam dev` process writes diagnostic logs to `.adam/logs/`, regardless of the display mode.
+Read them with [`adam logs`](../reference/cli#adam-logs).
+
+Use `/traces` to inspect traces recorded during local development under `.adam/traces/`. See
+[OpenTelemetry](./instrumentation/otel) for trace capture and retention settings.
+
+## Display options
+
+Use `adam dev` flags to control tool calls, reasoning, subagents, connection authorization,
+response statistics, context usage, and logs:
+
+```bash
+adam dev --tools full --reasoning collapsed --logs all
+```
+
+Use `--host` and `--port` to bind the local server, or `--no-ui` to run without the terminal UI.
+Set `ADAM_TUI_RENDER_MARKDOWN=0` (or eve's `EVE_TUI_RENDER_MARKDOWN=0`) to show assistant and
+subagent responses without Markdown parsing or styling; `1` (the default) enables Markdown
+rendering. See the [`adam dev` CLI reference](../reference/cli#adam-dev) for the complete option
+list, accepted values, and defaults.
 
 ## Connect to a deployment
 
-`crates/adam-tui/src/remote_connection.rs`/`remote_auth.rs`/`remote_startup.rs` implement
-connecting the TUI to an existing running server instead of starting one locally — the
-`PromptCommandTarget::Remote` case throughout `prompt_commands.rs`. Once `adam dev` gains a URL
-form (mirroring eve's `eve dev <url>`), passing HTTP Basic credentials in the URL or a repeated
-`-H, --header` flag should work the same way eve's does; this hasn't been exercised end-to-end
-against a wired-up CLI yet, so treat it as designed-but-unverified.
+Pass a URL to use the terminal UI with an existing adam (or eve) server instead of starting one
+locally:
+
+```bash
+adam dev https://your-agent.example.com
+```
+
+The URL form is shorthand for `--url`. To send credentials or custom request headers, use a URL
+with HTTP Basic credentials or repeat `-H, --header`:
+
+```bash
+adam dev https://user:pass@your-agent.example.com
+adam dev https://your-agent.example.com -H 'Authorization: Bearer your_token_here'
+```
+
+eve's Vercel-specific remote flows (reusing a Vercel CLI session, adding a Deployment Protection
+Trusted Sources rule) have no adam counterpart, since adam deploys to self-hosted targets.
 
 ## What to read next
 
 - [Instrumentation](./instrumentation/instrumentation): traces, OpenTelemetry, and diagnostics.
-- [CLI reference](../reference/cli): the commands and flags that exist today.
+- [CLI](../reference/cli): commands and flags.
 - [Agent Client Protocol (ACP)](../protocols/acp): drive the same agent from ACP clients such as Zed instead of the TUI.

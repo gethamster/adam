@@ -1,11 +1,11 @@
 {
   "agent-session-limits": [
-    { "toolCalls": [{ "name": "hold-open", "input": { "marker": "limit-race" } }] },
-    { "text": "approved" },
-    { "text": "approved" },
+    { "whenUserMessageIncludes": "limit-race", "toolCalls": [{ "name": "hold-open", "input": { "marker": "limit-race" } }] },
+    { "whenUserMessageIncludes": "limit-race", "text": "approved" },
+    { "whenUserMessageIncludes": "limit-race", "text": "approved" },
 
-    { "text": "first ping" },
-    { "text": "limit pong" },
-    { "text": "stop ping" }
+    { "whenUserMessageIncludes": "\"first ping\"", "text": "first ping" },
+    { "whenUserMessageIncludes": "\"limit pong\"", "text": "limit pong" },
+    { "whenUserMessageIncludes": "\"stop ping\"", "text": "stop ping" }
   ]
 }
