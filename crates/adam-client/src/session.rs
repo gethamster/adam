@@ -438,9 +438,6 @@ impl ClientSession {
                 crate::session_utils::update_pending_authorizations(&mut pending_authorizations, &event);
                 reached_boundary = event.is_current_turn_boundary_event()
                     && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || pending_authorizations.is_empty());
-                // Advance the cursor before yielding: a consumer stops polling at the turn
-                // boundary, so code after the final `yield` never runs for a settled turn.
-                stream_index.fetch_max(initial_stream_index + event_count, Ordering::SeqCst);
                 yield event;
                 if reached_boundary {
                     break;
