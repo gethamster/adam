@@ -26,6 +26,15 @@ use crate::{SetupError, SetupResult};
 pub struct ManifestPatch {
     pub dependencies: Option<BTreeMap<String, String>>,
     pub dev_dependencies: Option<BTreeMap<String, String>>,
+    /// `[dependencies]` entries whose values are TOML value source rather
+    /// than a bare version (e.g. `{ version = "1", features = ["derive"] }`
+    /// or `{ path = "..." }`), for dependencies a plain version string cannot
+    /// express.
+    pub dependency_values: Option<BTreeMap<String, String>>,
+    /// `[build-dependencies]` entries, as TOML value source like
+    /// [`Self::dependency_values`] (`build.rs` cannot see dev-dependencies,
+    /// so `adam-build` must land here).
+    pub build_dependency_values: Option<BTreeMap<String, String>>,
     /// adam's required Rust version (e.g. `"1.98"`). When the target's
     /// `rust-version` is absent or not confined to the scaffolded release, it
     /// is set to the pinned value. Existing values within range are left
@@ -53,6 +62,31 @@ fn set_table_entries(
         .ok_or_else(|| SetupError::message(format!("[{table_name}] is not a table")))?;
     for (name, version) in entries {
         table[name.as_str()] = toml_edit::value(version.as_str());
+    }
+    Ok(())
+}
+
+/// Like [`set_table_entries`], but each value is TOML value source (a quoted
+/// version, or an inline table).
+fn set_table_value_entries(
+    document: &mut DocumentMut,
+    table_name: &str,
+    entries: &BTreeMap<String, String>,
+) -> SetupResult<()> {
+    let item = document
+        .as_table_mut()
+        .entry(table_name)
+        .or_insert(Item::Table(Table::new()));
+    let table = item
+        .as_table_mut()
+        .ok_or_else(|| SetupError::message(format!("[{table_name}] is not a table")))?;
+    for (name, source) in entries {
+        let value: toml_edit::Value = source.parse().map_err(|error| {
+            SetupError::message(format!(
+                "invalid TOML value for {table_name}.{name}: {error}"
+            ))
+        })?;
+        table[name.as_str()] = Item::Value(value);
     }
     Ok(())
 }
@@ -133,6 +167,14 @@ pub async fn patch_cargo_manifest(
         set_table_entries(&mut document, "dev-dependencies", dev_dependencies)?;
         changed = true;
     }
+    if let Some(dependencies) = &patch.dependency_values {
+        set_table_value_entries(&mut document, "dependencies", dependencies)?;
+        changed = true;
+    }
+    if let Some(build_dependencies) = &patch.build_dependency_values {
+        set_table_value_entries(&mut document, "build-dependencies", build_dependencies)?;
+        changed = true;
+    }
     if let Some(required) = &patch.rust_version_requirement
         && let Some((table_name, existing)) = existing_rust_version(&document)
     {
@@ -193,6 +235,38 @@ mod tests {
         let text = tokio::fs::read_to_string(&path).await.expect("read");
         assert!(text.contains("# keep me"));
         assert!(text.contains("tokio = \"1\""));
+    }
+
+    #[tokio::test]
+    async fn adds_toml_valued_dependencies_and_build_dependencies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(&dir, "[package]\nname = \"x\"\n").await;
+        patch_cargo_manifest(
+            &path,
+            &ManifestPatch {
+                dependency_values: Some(BTreeMap::from([(
+                    "serde".to_string(),
+                    "{ version = \"1\", features = [\"derive\"] }".to_string(),
+                )])),
+                build_dependency_values: Some(BTreeMap::from([(
+                    "adam-build".to_string(),
+                    "{ path = \"/adam/crates/adam-build\" }".to_string(),
+                )])),
+                ..ManifestPatch::default()
+            },
+        )
+        .await
+        .expect("patch");
+        let text = tokio::fs::read_to_string(&path).await.expect("read");
+        let parsed: toml::Value = toml::from_str(&text).expect("valid toml");
+        assert_eq!(
+            parsed["dependencies"]["serde"]["features"][0].as_str(),
+            Some("derive")
+        );
+        assert_eq!(
+            parsed["build-dependencies"]["adam-build"]["path"].as_str(),
+            Some("/adam/crates/adam-build")
+        );
     }
 
     #[tokio::test]

@@ -88,7 +88,10 @@ pub fn resolve_adam_rust_version() -> SetupResult<String> {
 /// }` table when `--adam-path` points scaffolded crates at a local adam
 /// checkout instead of a published release (used by xtask's e2e fixtures and
 /// local development).
-fn adam_dependency_values(adam_version: &str, adam_path: Option<&str>) -> (String, String) {
+pub(super) fn adam_dependency_values(
+    adam_version: &str,
+    adam_path: Option<&str>,
+) -> (String, String) {
     match adam_path {
         Some(path) => {
             let root = Path::new(path);
@@ -103,6 +106,30 @@ fn adam_dependency_values(adam_version: &str, adam_path: Option<&str>) -> (Strin
         None => (format!("{adam_version:?}"), format!("{adam_version:?}")),
     }
 }
+
+/// The scaffold's `[dependencies]` besides `adam` itself, as `(name, TOML
+/// value)` pairs mirroring `templates/scaffold/create/Cargo.toml.jinja`
+/// (eve's `ai`/`zod`/`@vercel/connect` runtime dependencies: crates the
+/// `adam::agent!`/tool macros expand against). Adding an agent to an existing
+/// crate adds whichever of these it does not already declare.
+pub(super) const SCAFFOLD_RUNTIME_DEPENDENCIES: &[(&str, &str)] = &[
+    ("anyhow", "\"1\""),
+    (
+        "schemars",
+        "{ version = \"1\", features = [\"preserve_order\"] }",
+    ),
+    ("serde", "{ version = \"1\", features = [\"derive\"] }"),
+    (
+        "serde_json",
+        "{ version = \"1\", features = [\"preserve_order\", \"raw_value\"] }",
+    ),
+];
+
+/// The scaffold's `build.rs`: links the authored `agent/` tree into the crate.
+pub(super) const BUILD_RS: &str = "fn main() {\n    adam_build::agent();\n}\n";
+
+/// The scaffold's `src/main.rs`: the adam binary entry point.
+pub(super) const MAIN_RS: &str = "adam::main!();\n";
 
 /// Template inputs shared by every rendered file.
 struct TemplateContext {
@@ -229,11 +256,8 @@ fn template_files(
         (".gitignore".to_string(), GITIGNORE_TEMPLATE.to_string()),
         // The crate's entry points: eve's scaffold ships a runnable package; adam's is a cargo
         // binary whose build script links the authored agent tree.
-        (
-            "build.rs".to_string(),
-            "fn main() {\n    adam_build::agent();\n}\n".to_string(),
-        ),
-        ("src/main.rs".to_string(), "adam::main!();\n".to_string()),
+        ("build.rs".to_string(), BUILD_RS.to_string()),
+        ("src/main.rs".to_string(), MAIN_RS.to_string()),
         (
             "Cargo.toml".to_string(),
             render(env, "Cargo.toml", &{
@@ -447,6 +471,16 @@ pub async fn is_adam_project(project_root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_dependencies_mirror_the_cargo_template() {
+        for (name, value) in SCAFFOLD_RUNTIME_DEPENDENCIES {
+            assert!(
+                CARGO_TOML_TEMPLATE.contains(&format!("{name} = {value}\n")),
+                "{name} drifted from Cargo.toml.jinja"
+            );
+        }
+    }
 
     #[test]
     fn model_provider_slug_takes_the_prefix() {

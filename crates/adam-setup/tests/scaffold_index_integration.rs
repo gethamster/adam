@@ -323,6 +323,7 @@ async fn adds_an_agent_to_an_existing_crate() {
         model: "anthropic/claude-sonnet-5",
         reasoning: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         byok_provider: false,
         workspace_root_mutations: None,
     })
@@ -330,7 +331,14 @@ async fn adds_an_agent_to_an_existing_crate() {
     .expect("add agent");
     assert_eq!(
         result.dependencies_added,
-        vec!["adam".to_string(), "adam-build".to_string()]
+        [
+            "adam",
+            "adam-build",
+            "anyhow",
+            "schemars",
+            "serde",
+            "serde_json"
+        ]
     );
     assert!(dir.path().join("agent/agent.rs").exists());
     assert!(scaffold::is_adam_project(dir.path()).await);
@@ -341,6 +349,7 @@ async fn adds_an_agent_to_an_existing_crate() {
         model: "anthropic/claude-sonnet-5",
         reasoning: None,
         adam_version: Some("1.0.0"),
+        adam_path: None,
         byok_provider: false,
         workspace_root_mutations: None,
     })
