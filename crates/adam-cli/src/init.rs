@@ -1,13 +1,24 @@
 //! `adam init` (`cli/commands/init.ts`, `setup/scaffold/create/project.ts`).
 //!
-//! The full eve onboarding wizard (provider login, channel setup, `npm install`, git init,
-//! telemetry consent) lands with the setup tier; this scaffold writes the base project eve's
-//! wizard would produce for its defaults, but it does port one real interactive decision point:
-//! `confirm_init_in_non_empty_directory` is eve's `confirmInitInNonEmptyDirectory`
-//! (`cli/commands/init-confirm.ts`) — when `adam init` (no explicit target name) would scaffold
-//! into a non-empty current directory, it asks whether to use the directory anyway or create a
-//! named subdirectory instead, exactly like eve's `select`+`text` prompt pair. Non-interactive
-//! runs (`--yes`, or no tty) refuse with eve's own message instead of guessing.
+//! The full eve onboarding wizard (provider login, channel setup, telemetry consent) lands with
+//! the setup tier, but the rest of eve's `runInitCommand` pipeline is ported here:
+//!
+//! - `confirm_init_in_non_empty_directory` is eve's `confirmInitInNonEmptyDirectory`
+//!   (`cli/commands/init-confirm.ts`) — when `adam init` (no explicit target name) would scaffold
+//!   into a non-empty current directory, it asks whether to use the directory anyway or create a
+//!   named subdirectory instead, exactly like eve's `select`+`text` prompt pair. Non-interactive
+//!   runs (`--yes`, or no tty) refuse with eve's own message instead of guessing.
+//! - the fresh-scaffold path calls [`adam_setup::scaffold::scaffold_base_project`] (eve's
+//!   `scaffoldBaseProject`) instead of writing files by hand, so scaffolded output stays in one
+//!   place with `adam-setup`'s own wizard-driven scaffold.
+//! - dependency install runs `cargo fetch` through `adam_setup::primitives::run_cargo_install`,
+//!   with a bounded diagnostics tail (`init-install.ts`'s `createInstallDiagnostics`, ported at
+//!   [`adam_setup::primitives::InstallDiagnostics`]).
+//! - a scaffold or install failure is cleaned up with eve's `clear`/`remove`/`preserve` policy
+//!   (`init-recovery.ts`, ported at [`adam_setup::InitFailurePolicy`] /
+//!   [`adam_setup::cleanup_fresh_init_target`]).
+//! - the coding-agent handoff text is eve's `agent-instructions.ts`, ported at
+//!   `adam_setup::agent_instructions` (`init_agent_ready_summary`/`init_agent_dev_handoff`).
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -15,7 +26,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use adam_definitions::agent::{DEFAULT_AGENT_MODEL_ID, Reasoning, parse_model_helper};
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 
 use crate::ui::{Theme, Tone, render_tagged_line};
 
@@ -126,22 +137,6 @@ fn confirm_init_in_non_empty_directory(
     Ok(Some(name))
 }
 
-const AGENT_INSTRUCTIONS_TEMPLATE: &str = "You are a general-purpose AI agent powered by adam, a Rust agent framework compatible with eve.\n\n# Customization\n\nYour behavior and capabilities are defined by this project's code. You can be customized into whatever kind of agent the user wants by updating the project's instructions, tools, skills, connections, channels, subagents, and schedules.\n";
-
-const GITIGNORE_TEMPLATE: &str = "target\n.env*\n.adam\n.DS_Store\n";
-
-fn agents_md(app_name: &str) -> String {
-    format!(
-        "# {app_name}\n\nThis project is an adam agent application (the Rust port of eve). Everything the agent is lives under `agent/`.\n\n## Instructions\n\nFor a content-only change to the root agent's identity, purpose, tone, or response guidelines, edit `agent/instructions.md`. A project may instead use `agent/instructions.rs` or files under `agent/instructions/`. The selected model lives in `agent/agent.rs`; preserve that file unless the user asks to change the model.\n\n## Capabilities\n\nAdd tools under `agent/tools/<name>.rs` with `#[adam::tool]`, skills under `agent/skills/<name>/SKILL.md`, schedules under `agent/schedules/<name>.md`, subagents under `agent/subagents/<id>/`, hooks under `agent/hooks/`, and connections under `agent/connections/`. Run `adam build` to compile the agent and `adam info` to inspect what it serves.\n"
-    )
-}
-
-fn readme(app_name: &str) -> String {
-    format!(
-        "# {app_name}\n\nThis is an [adam](https://github.com/andrewsomervell/adam) agent bootstrapped with `adam init`.\n\n## Getting started\n\nBuild the agent and inspect what it serves:\n\n```bash\nadam build\nadam info\n```\n\nStart by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.rs`.\n\nAdd capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules.\n"
-    )
-}
-
 fn model_expression(model: &str) -> String {
     match parse_model_helper(model) {
         Some((helper, id)) => format!("adam::models::{}({id:?})", helper.name()),
@@ -158,28 +153,6 @@ pub fn render_agent_template(model: &str, reasoning: Option<Reasoning>) -> Strin
     format!(
         "adam::agent! {{\n    model: {},\n{reasoning_line}}}\n",
         model_expression(model)
-    )
-}
-
-fn cargo_toml(name: &str, adam_path: Option<&str>) -> String {
-    let (adam_dep, build_dep) = match adam_path {
-        Some(path) => {
-            let path = Path::new(path);
-            (
-                format!(
-                    "{{ path = {:?} }}",
-                    path.join("crates/adam").display().to_string()
-                ),
-                format!(
-                    "{{ path = {:?} }}",
-                    path.join("crates/adam-build").display().to_string()
-                ),
-            )
-        }
-        None => ("\"0.1\"".to_string(), "\"0.1\"".to_string()),
-    };
-    format!(
-        "[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[package.metadata.adam]\n\n[dependencies]\nadam = {adam_dep}\nanyhow = \"1\"\nschemars = {{ version = \"1\", features = [\"preserve_order\"] }}\nserde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = \"1\"\n\n[build-dependencies]\nadam-build = {build_dep}\n"
     )
 }
 
@@ -207,21 +180,15 @@ fn sanitize_package_name(raw: &str) -> String {
     }
 }
 
-fn write(path: &Path, content: &str, written: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content).with_context(|| format!("cannot write {}", path.display()))?;
-    written.push(path.to_path_buf());
-    Ok(())
-}
-
 pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     let theme = Theme::detect();
     let mut target = match &options.target {
         Some(target) => Path::new(&options.root).join(target),
         None => PathBuf::from(&options.root),
     };
+    // eve's `InitTarget.createInPlace`: true until a `create-a-subdirectory` answer (or an
+    // explicit `target` argument) points the scaffold somewhere other than `options.root`.
+    let mut create_in_place = options.target.is_none();
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
@@ -231,6 +198,7 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
                 confirm_init_in_non_empty_directory(&entries, interactive, asker.as_ref())?
             {
                 target = target.join(name);
+                create_in_place = false;
             }
         }
     }
@@ -250,13 +218,6 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             )
         })?),
     };
-    let app_name = options.name.clone().unwrap_or_else(|| {
-        target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "agent".to_string())
-    });
-    let package = sanitize_package_name(&app_name);
     let existing_project = target.join("Cargo.toml").exists();
     if target.join("agent").exists() {
         return Err(anyhow!(
@@ -264,60 +225,134 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             target.display()
         ));
     }
-    let mut written = Vec::new();
-    write(
-        &target.join("agent/agent.rs"),
-        &render_agent_template(&model, reasoning),
-        &mut written,
-    )?;
-    write(
-        &target.join("agent/instructions.md"),
-        AGENT_INSTRUCTIONS_TEMPLATE,
-        &mut written,
-    )?;
+
     if existing_project {
-        if !target.join("build.rs").exists() {
-            write(
-                &target.join("build.rs"),
-                "fn main() {\n    adam_build::agent();\n}\n",
-                &mut written,
-            )?;
-        }
-        println!("Updated existing project:");
-        for path in &written {
-            println!(
-                "  Created {}",
-                path.strip_prefix(&target).unwrap_or(path).display()
-            );
+        // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
+        // install with a `preserve` failure policy, no git init, then the same handoff (minus
+        // `--onboard`).
+        let reasoning_str = reasoning.map(|value| value.as_str().to_string());
+        let added = block_on(adam_setup::scaffold::add_agent_to_project(
+            adam_setup::scaffold::AddAgentToProjectOptions {
+                project_root: &target,
+                model: &model,
+                reasoning: reasoning_str.as_deref(),
+                adam_version: None,
+                adam_path: options.adam_path.as_deref(),
+                byok_provider: false,
+                workspace_root_mutations: None,
+            },
+        ))
+        .map_err(|error| anyhow!(error.to_string()))?;
+        report_existing_project_changes(&target, &added);
+        if !install_dependencies(&target) {
+            return Err(anyhow!(
+                "The adam agent was added, but dependency installation failed.\n\nResolve the cargo error above, then run `cargo fetch` in \"{}\".\n\nDo not rerun adam init; the agent is already configured.",
+                target.display()
+            ));
         }
         println!(
-            "  Add `adam`, `adam-build` (build-dependencies), `schemars`, `serde` and `serde_json` to Cargo.toml, declare `[package.metadata.adam]`, and start the binary with `adam::main!();`."
+            "{}",
+            render_tagged_line(
+                &theme,
+                "init",
+                Tone::Success,
+                &format!(
+                    "added an adam agent to {}",
+                    theme.bold(&target.display().to_string())
+                )
+            )
         );
-        return Ok(0);
+        return hand_off(&options, &target, false);
     }
-    write(
-        &target.join("Cargo.toml"),
-        &cargo_toml(&package, options.adam_path.as_deref()),
-        &mut written,
-    )?;
-    write(
-        &target.join("build.rs"),
-        "fn main() {\n    adam_build::agent();\n}\n",
-        &mut written,
-    )?;
-    write(
-        &target.join("src/main.rs"),
-        "adam::main!();\n",
-        &mut written,
-    )?;
-    write(&target.join("README.md"), &readme(&app_name), &mut written)?;
-    write(&target.join(".gitignore"), GITIGNORE_TEMPLATE, &mut written)?;
-    write(
-        &target.join("AGENTS.md"),
-        &agents_md(&app_name),
-        &mut written,
-    )?;
-    write(&target.join("CLAUDE.md"), "@AGENTS.md\n", &mut written)?;
+
+    // --- Fresh scaffold: eve's `runInitSteps` `scaffold` -> `install_dependencies` ->
+    // `initialize_git` pipeline. ---
+
+    let leaf_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "agent".to_string());
+    let package = sanitize_package_name(options.name.as_deref().unwrap_or(&leaf_name));
+    let (project_name, scaffold_target_directory): (String, PathBuf) = if create_in_place {
+        (
+            adam_setup::scaffold::CURRENT_DIRECTORY_PROJECT_NAME.to_string(),
+            target.clone(),
+        )
+    } else {
+        (
+            package.clone(),
+            target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(".")),
+        )
+    };
+    // The directory `scaffold_base_project` will actually write to — differs from `target` when
+    // `--name`/sanitization picked a different leaf than the one resolved above.
+    let scaffold_destination = if create_in_place {
+        scaffold_target_directory.clone()
+    } else {
+        scaffold_target_directory.join(&project_name)
+    };
+
+    // eve's `InitTarget.failurePolicy`/`preservedEntries`: a directory that already existed
+    // (even with only environment-only entries) is cleaned with `clear` so those entries
+    // survive a failure; a directory `adam init` creates outright is cleaned with `remove`.
+    let dir_existed_before_scaffold = scaffold_destination.exists();
+    let preserved_entries = if dir_existed_before_scaffold {
+        directory_entries(&scaffold_destination)
+    } else {
+        Vec::new()
+    };
+    let failure_policy = if dir_existed_before_scaffold {
+        adam_setup::InitFailurePolicy::Clear
+    } else {
+        adam_setup::InitFailurePolicy::Remove
+    };
+    let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
+    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
+
+    let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
+        adam_setup::scaffold::ScaffoldBaseProjectOptions {
+            project_name: &project_name,
+            model: &model,
+            reasoning: reasoning_str.as_deref(),
+            target_directory: Some(&scaffold_target_directory),
+            overwrite_existing: false,
+            on_overwrite_file: None,
+            adam_version: None,
+            adam_path: options.adam_path.as_deref(),
+            workspace_probe_directory: None,
+            workspace_root_mutations: None,
+            byok_provider: false,
+            with_web_chat: false,
+        },
+    ));
+    let target = match scaffold_result {
+        Ok(project_path) => project_path,
+        Err(error) => {
+            return Err(scaffold_or_install_failure(
+                &error.to_string(),
+                &scaffold_destination,
+                failure_policy,
+                &preserved_entries,
+                workspace_member,
+                None,
+            ));
+        }
+    };
+
+    if !install_dependencies(&target) {
+        return Err(scaffold_or_install_failure(
+            "Failed to install dependencies.",
+            &target,
+            failure_policy,
+            &preserved_entries,
+            workspace_member,
+            Some(format!("adam init {}", target.display())),
+        ));
+    }
+
     let git_result = adam_setup::scaffold::try_initialize_git(&target);
     println!(
         "{}",
@@ -334,24 +369,146 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     );
     report_git_init_result(&theme, &git_result, &target);
 
-    let interactive = !options.non_interactive && has_interactive_terminal();
-    if !interactive {
+    hand_off(&options, &target, true)
+}
+
+/// Dependency install: eve's `runPackageManagerInstall` (`npm install`) becomes `cargo fetch`
+/// here, run through the same setup-owned subprocess machinery
+/// (`adam_setup::primitives::run_cargo_install`) with a bounded diagnostics tail
+/// (`init-install.ts`'s `createInstallDiagnostics`). On failure the diagnostics are printed to
+/// stderr and `false` is returned; the caller applies its own failure policy.
+fn install_dependencies(target: &Path) -> bool {
+    let diagnostics = Arc::new(std::sync::Mutex::new(
+        adam_setup::primitives::InstallDiagnostics::new(),
+    ));
+    let diagnostics_sink = Arc::clone(&diagnostics);
+    let install_result = block_on(adam_setup::primitives::run_cargo_install(
+        target,
+        &adam_setup::primitives::RunInstallOptions {
+            run: adam_setup::primitives::RunPackageManagerOptions {
+                on_output: Some(Arc::new(
+                    move |line: &adam_setup::primitives::ProcessOutputLine| {
+                        if let Ok(mut diagnostics) = diagnostics_sink.lock() {
+                            diagnostics.append(&line.text);
+                        }
+                    },
+                )),
+                non_interactive: true,
+                ..Default::default()
+            },
+            install: adam_setup::primitives::PackageManagerInstallOptions {
+                auto_approve: true,
+                bypass_minimum_release_age: true,
+                ..Default::default()
+            },
+        },
+    ));
+    if adam_setup::primitives::package_manager_install_succeeded(&install_result) {
+        return true;
+    }
+    let result = diagnostics.lock().map(|d| d.result()).unwrap_or_else(|_| {
+        adam_setup::primitives::InstallDiagnosticsResult {
+            lines: Vec::new(),
+            truncated: false,
+        }
+    });
+    if result.truncated {
+        eprintln!("Earlier install output omitted; showing the final diagnostics.");
+    }
+    for line in &result.lines {
+        eprintln!("{line}");
+    }
+    if result.lines.is_empty()
+        && let Some(message) =
+            adam_setup::primitives::package_manager_install_failure_message(&install_result)
+    {
+        eprintln!("{message}");
+    }
+    false
+}
+
+/// eve's `reportExistingProjectChanges` (`init-project.ts`): what adding an agent to an existing
+/// crate created, added and updated, plus the rust-version override warning (eve's
+/// `nodeEngineOverride`) and any wiring the host crate still needs (adam-only: a cargo binary
+/// must call `adam_build::agent()` from `build.rs` and start with `adam::main!()`).
+fn existing_project_report(
+    project_path: &Path,
+    added: &adam_setup::scaffold::AddAgentToProjectResult,
+) -> Vec<String> {
+    let mut lines = vec!["Updated existing project:".to_string()];
+    for path in &added.files_written {
+        let relative = path.strip_prefix(project_path).unwrap_or(path);
+        lines.push(format!(
+            "  Created {}",
+            relative.display().to_string().replace('\\', "/")
+        ));
+    }
+    if !added.dependencies_added.is_empty() {
+        lines.push(format!(
+            "  Added dependencies: {}",
+            added.dependencies_added.join(", ")
+        ));
+    }
+    for path in &added.configuration_files_changed {
+        lines.push(format!("  Updated {}", path.display()));
+    }
+    if let Some(override_value) = &added.rust_version_override {
+        lines.push(format!(
+            "  ⚠ {}",
+            adam_setup::toolchain::format_rust_version_override_warning(override_value)
+        ));
+    }
+    for step in &added.manual_steps {
+        lines.push(format!("  Next: {step}"));
+    }
+    lines
+}
+
+fn report_existing_project_changes(
+    project_path: &Path,
+    added: &adam_setup::scaffold::AddAgentToProjectResult,
+) {
+    for line in existing_project_report(project_path, added) {
+        println!("{line}");
+    }
+}
+
+/// The tail of eve's `runInitCommand` shared by fresh and existing targets: a coding agent gets
+/// the ready summary plus the dev handoff text, a non-interactive run gets the handoff text, and
+/// an interactive run hands off to `adam dev` (with `--onboard` only for a fresh scaffold).
+fn hand_off(options: &InitOptions, target: &Path, fresh_scaffold: bool) -> anyhow::Result<i32> {
+    let agent_launched =
+        adam_setup::primitives::in_coding_agent(adam_setup::env::system_env().as_ref());
+    let dev_command = "adam dev";
+    if agent_launched {
         println!(
-            "Next steps:\n  cd {}\n  adam build\n  adam info",
-            target.display()
+            "{}",
+            adam_setup::init_agent_ready_summary(options.model.as_deref(), target, false)
+        );
+        println!(
+            "{}",
+            adam_setup::init_agent_dev_handoff(target, dev_command)
         );
         return Ok(0);
     }
 
-    // Hand off to `adam dev --onboard`, exactly as eve's `runInitCommand` spawns
-    // `spawnPackageManager(pm, projectPath, [...devArguments, "--onboard"])` once a fresh
-    // interactive scaffold is ready: the onboarding wizard (provider login, channel setup) runs
-    // inside `adam dev`'s TUI, not `adam init` itself. Re-exec the current `adam` binary rather
-    // than calling into `crate::dev`/the TUI in-process, matching eve's "hand off to a child
-    // process" shape.
+    let interactive = !options.non_interactive && has_interactive_terminal();
+    if !interactive {
+        println!(
+            "{}",
+            adam_setup::init_agent_dev_handoff(target, dev_command)
+        );
+        return Ok(0);
+    }
+
+    // Hand off to `adam dev` (`--onboard` for a fresh scaffold), exactly as eve's
+    // `runInitCommand` spawns `spawnPackageManager(pm, projectPath, [...devArguments,
+    // ...(freshScaffold ? ["--onboard"] : [])])`: the onboarding wizard (provider login, channel
+    // setup) runs inside `adam dev`'s TUI, not `adam init` itself. Re-exec the current `adam`
+    // binary rather than calling into `crate::dev`/the TUI in-process, matching eve's "hand off
+    // to a child process" shape.
     println!();
-    let status = spawn_dev_onboard(&target);
-    match status {
+    match spawn_dev(target, fresh_scaffold) {
         Ok(status) if status.success() => Ok(0),
         Ok(status) => Err(anyhow!(
             "Development server exited unsuccessfully in {}.",
@@ -359,24 +516,73 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
         )
         .context(format!("exit status: {status}"))),
         Err(error) => Err(anyhow!(error).context(format!(
-            "could not start `adam dev --onboard` in {}",
+            "could not start `adam dev` in {}",
             target.display()
         ))),
     }
 }
 
-/// Re-executes the current `adam` binary as `adam dev --onboard <target>` (eve's
-/// `spawnPackageManager(pm, projectPath, [...devArguments, "--onboard"])`, adapted: adam has no
-/// package-manager indirection, so this runs the same binary `adam init` is already running as,
-/// strictly the adam binary and never a project-local script, matching eve's own comment that it
-/// never runs "the project's dev script, which in an existing app may start unrelated processes."
-fn spawn_dev_onboard(target: &Path) -> std::io::Result<std::process::ExitStatus> {
+/// Cleans up a failed fresh-init target per eve's `cleanupFreshInitTarget` /
+/// `workspaceFailureNote` (`init-recovery.ts`), and builds the same shaped error message
+/// `runInitSteps` throws: what failed, whether cleanup succeeded, and (for an install failure)
+/// the retry command.
+fn scaffold_or_install_failure(
+    detail: &str,
+    target: &Path,
+    failure_policy: adam_setup::InitFailurePolicy,
+    preserved_entries: &[String],
+    workspace_member: bool,
+    retry_command: Option<String>,
+) -> anyhow::Error {
+    let cleaned = block_on(adam_setup::cleanup_fresh_init_target(
+        target,
+        failure_policy,
+        preserved_entries,
+    ));
+    let note = adam_setup::workspace_failure_note(workspace_member);
+    if !cleaned {
+        return anyhow!(
+            "{detail}\n\nadam could not completely clean \"{}\".{note}",
+            target.display()
+        );
+    }
+    let cleanup = match failure_policy {
+        adam_setup::InitFailurePolicy::Remove => {
+            format!(
+                "adam removed the incomplete project at \"{}\".",
+                target.display()
+            )
+        }
+        adam_setup::InitFailurePolicy::Clear => {
+            format!(
+                "adam restored \"{}\" to its original state.",
+                target.display()
+            )
+        }
+        adam_setup::InitFailurePolicy::Preserve => String::new(),
+    };
+    match retry_command {
+        Some(retry_command) => anyhow!(
+            "{detail}\n\n{cleanup}\n\nResolve the error above, then retry:\n  {retry_command}{note}"
+        ),
+        None => anyhow!("{detail}\n\n{cleanup}{note}"),
+    }
+}
+
+/// Re-executes the current `adam` binary as `adam dev [--onboard] <target>` (eve's
+/// `spawnPackageManager(pm, projectPath, [...devArguments, ...(freshScaffold ? ["--onboard"] :
+/// [])])`, adapted: adam has no package-manager indirection, so this runs the same binary
+/// `adam init` is already running as, strictly the adam binary and never a project-local script,
+/// matching eve's own comment that it never runs "the project's dev script, which in an existing
+/// app may start unrelated processes."
+fn spawn_dev(target: &Path, onboard: bool) -> std::io::Result<std::process::ExitStatus> {
     let exe = std::env::current_exe()?;
-    Command::new(exe)
-        .arg("dev")
-        .arg("--onboard")
-        .arg(target)
-        .status()
+    let mut command = Command::new(exe);
+    command.arg("dev");
+    if onboard {
+        command.arg("--onboard");
+    }
+    command.arg(target).status()
 }
 
 /// Reports `tryInitializeGit`'s result the way eve's `runInitCommand` does: a skip is silent
@@ -521,5 +727,99 @@ mod tests {
         assert!(is_environment_only(&entries));
         let entries = vec![".git".to_string(), "README.md".to_string()];
         assert!(!is_environment_only(&entries));
+    }
+
+    // Ports the shape of eve's `runInitSteps` failure messages (`init.ts`): what failed, whether
+    // cleanup succeeded, and (for an install failure only) the retry command.
+
+    #[test]
+    fn a_remove_policy_reports_that_the_incomplete_project_was_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("fresh-agent");
+        std::fs::create_dir_all(&target).unwrap();
+        let error = scaffold_or_install_failure(
+            "boom",
+            &target,
+            adam_setup::InitFailurePolicy::Remove,
+            &[],
+            false,
+            None,
+        );
+        let message = error.to_string();
+        assert!(message.starts_with("boom"));
+        assert!(message.contains("adam removed the incomplete project"));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_clear_policy_reports_that_the_target_was_restored_and_names_the_retry_command() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("existing-dir");
+        std::fs::create_dir_all(target.join("agent")).unwrap();
+        std::fs::write(target.join(".gitignore"), "target\n").unwrap();
+        let error = scaffold_or_install_failure(
+            "install failed",
+            &target,
+            adam_setup::InitFailurePolicy::Clear,
+            &[".gitignore".to_string()],
+            false,
+            Some(format!("adam init {}", target.display())),
+        );
+        let message = error.to_string();
+        assert!(message.contains("adam restored"));
+        assert!(message.contains(&format!("adam init {}", target.display())));
+        assert!(target.join(".gitignore").exists());
+        assert!(!target.join("agent").exists());
+    }
+
+    #[test]
+    fn a_workspace_member_gets_the_shared_workspace_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("fresh-agent");
+        std::fs::create_dir_all(&target).unwrap();
+        let error = scaffold_or_install_failure(
+            "boom",
+            &target,
+            adam_setup::InitFailurePolicy::Remove,
+            &[],
+            true,
+            None,
+        );
+        assert!(error.to_string().contains("Shared workspace files"));
+    }
+
+    #[test]
+    fn existing_project_report_matches_eve_report_existing_project_changes() {
+        let root = Path::new("/work/host");
+        let added = adam_setup::scaffold::AddAgentToProjectResult {
+            files_written: vec![root.join("agent/agent.rs"), root.join("build.rs")],
+            configuration_files_changed: vec![root.join("Cargo.toml")],
+            dependencies_added: vec!["adam".to_string(), "adam-build".to_string()],
+            rust_version_override: None,
+            manual_steps: vec!["Start the agent binary with `adam::main!();`.".to_string()],
+        };
+        assert_eq!(
+            existing_project_report(root, &added),
+            [
+                "Updated existing project:".to_string(),
+                "  Created agent/agent.rs".to_string(),
+                "  Created build.rs".to_string(),
+                "  Added dependencies: adam, adam-build".to_string(),
+                format!("  Updated {}", root.join("Cargo.toml").display()),
+                "  Next: Start the agent binary with `adam::main!();`.".to_string(),
+            ]
+        );
+
+        let untouched = adam_setup::scaffold::AddAgentToProjectResult {
+            files_written: vec![root.join("agent/agent.rs")],
+            configuration_files_changed: Vec::new(),
+            dependencies_added: Vec::new(),
+            rust_version_override: None,
+            manual_steps: Vec::new(),
+        };
+        assert_eq!(
+            existing_project_report(root, &untouched),
+            ["Updated existing project:", "  Created agent/agent.rs"]
+        );
     }
 }
