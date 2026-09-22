@@ -10,8 +10,8 @@ Type=simple
 User={{ user }}
 WorkingDirectory={{ path }}
 EnvironmentFile=-{{ path }}/.env.local
-Environment=ADAM_STATE_DIR={{ path }}/state
-Environment=ADAM_PORT={{ port }}
+Environment=ADAM_DB={{ path }}/state/adam.db
+Environment=ADAM_BIND=0.0.0.0:{{ port }}
 ExecStart={{ path }}/bin/{{ binary }} serve
 Restart=on-failure
 RestartSec=5s

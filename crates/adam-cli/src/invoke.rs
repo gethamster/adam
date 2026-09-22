@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dev::worker::{Worker, ephemeral_port};
 use crate::project::{cargo_build_package, package_name, resolve_project};
+use crate::url_target::resolve_development_url_target;
 
 // -------------------------------------------------------------------------------------------
 // Result contract (`cli/invoke/result.ts`)
@@ -57,7 +58,11 @@ pub struct SessionCursor {
 
 /// Which kind of target a resumed invocation reconnects to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
 pub enum InvokeTarget {
     Local,
     Remote { server_url: String },
@@ -606,16 +611,28 @@ pub async fn run(
         Some(InvokeTarget::Remote { server_url }) => Some(server_url.clone()),
         _ => None,
     });
-    if let (Some(InvokeTarget::Remote { server_url }), Some(url)) = (resumed_target, &options.url)
-        && server_url != url
+    if effective_url.is_none() && !options.headers.is_empty() {
+        anyhow::bail!("The --header option can only be used with --url or a bare URL.");
+    }
+    let remote_target = effective_url
+        .as_deref()
+        .map(|url| resolve_development_url_target(url, &options.headers))
+        .transpose()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if let (Some(InvokeTarget::Remote { server_url }), Some(_), Some(target)) =
+        (resumed_target, &options.url, &remote_target)
+        && *server_url != target.server_url
     {
-        anyhow::bail!("Session target {server_url} does not match {url}.");
+        anyhow::bail!(
+            "Session target {server_url} does not match {}.",
+            target.server_url
+        );
     }
 
     let operation = resolve_invoke_operation(prompt, previous)?;
 
-    let result = if let Some(url) = effective_url {
-        run_invoke(false, &url, options.headers, operation).await?
+    let result = if let Some(target) = remote_target {
+        run_invoke(false, &target.server_url, target.headers, operation).await?
     } else {
         let project = resolve_project(root)?;
         let app_root = PathBuf::from(&project.app_root);
@@ -776,6 +793,27 @@ mod tests {
             schema.get("title").and_then(|v| v.as_str()),
             Some("adam invoke result")
         );
+    }
+
+    #[test]
+    fn a_remote_target_serializes_its_server_url_in_camel_case() {
+        let resume = InvokeResume {
+            session: SessionCursor {
+                session_id: "s1".into(),
+                stream_index: 2,
+            },
+            target: InvokeTarget::Remote {
+                server_url: "https://example.com/".into(),
+            },
+        };
+        let json = serde_json::to_value(&resume).unwrap();
+        assert_eq!(
+            json["target"],
+            serde_json::json!({ "kind": "remote", "serverUrl": "https://example.com/" })
+        );
+        let text = r#"{"status":"running","resume":{"session":{"sessionId":"s1","streamIndex":2},"target":{"kind":"remote","serverUrl":"https://example.com/"}}}"#;
+        let parsed = parse_invoke_resume_input(text).unwrap();
+        assert_eq!(parsed.resume(), Some(&resume));
     }
 
     #[test]

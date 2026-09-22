@@ -102,11 +102,15 @@ impl Default for DeployProjectDeps {
             deploy: Arc::new(|link: DeployLink, root: PathBuf, headless: bool| {
                 Box::pin(async move {
                     let signal = crate::step::Signal::none();
+                    // Stream the platform tool's output (`docker compose build`, `systemctl`)
+                    // so a failure's cause is on screen, as the failure detail promises.
+                    let on_output: crate::primitives::process_output::ProcessOutputHandler =
+                        Arc::new(|line| eprintln!("{}", line.text));
                     let request = DeployRequest {
                         project_root: &root,
                         link: &link,
                         headless,
-                        on_output: None,
+                        on_output: Some(on_output),
                         signal: &signal,
                     };
                     driver_for(link.target).deploy(&request).await

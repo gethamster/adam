@@ -19,4 +19,15 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 
 [build-dependencies]
 adam-build = {{ adam_build_dependency }}
+{%- if root_only %}
+
+# The profile `adam dev`, `adam invoke`, `adam acp` and `adam eval` build local workers with:
+# unoptimized agent code over optimized dependencies.
+[profile.adam-dev]
+inherits = "dev"
+debug = "line-tables-only"
+
+[profile.adam-dev.package."*"]
+opt-level = 2
+{%- endif %}
 

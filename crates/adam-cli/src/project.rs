@@ -47,21 +47,37 @@ pub fn cargo_build_package(
     profile: &str,
     quiet: bool,
 ) -> anyhow::Result<PathBuf> {
+    cargo_build_package_with(app_root, package, profile, quiet, &[])
+}
+
+/// [`cargo_build_package`] with extra `cargo build` arguments (for example `--target-dir`).
+pub fn cargo_build_package_with(
+    app_root: &Path,
+    package: &str,
+    profile: &str,
+    quiet: bool,
+    extra_args: &[String],
+) -> anyhow::Result<PathBuf> {
     let mut command = Command::new(cargo());
     command
         .current_dir(app_root)
         .arg("build")
         .arg("--package")
         .arg(package)
+        .args(extra_args)
         .arg("--message-format=json-render-diagnostics");
     match profile {
         "dev" => {}
         "release" => {
             command.arg("--release");
         }
-        other => {
+        other if custom_profile_defined(app_root, other) => {
             command.arg("--profile").arg(other);
         }
+        // A crate that never declared the named profile (an `adam init .` into an existing crate,
+        // or a hand-assembled one per the manual-install docs) builds under the plain dev profile
+        // rather than failing with "profile `adam-dev` is not defined".
+        _ => {}
     }
     if quiet {
         command.arg("--quiet");
@@ -89,6 +105,42 @@ pub fn cargo_build_package(
         }
     }
     executable.ok_or_else(|| anyhow!("cargo did not report an executable for package `{package}`"))
+}
+
+/// Whether the cargo workspace owning `app_root` declares `[profile.<profile>]` in its root
+/// manifest (cargo only reads profiles from the workspace root). An unreadable workspace counts as
+/// declaring it, so cargo reports the real problem.
+pub fn custom_profile_defined(app_root: &Path, profile: &str) -> bool {
+    let Some(workspace_root) = cargo_workspace_root(app_root) else {
+        return true;
+    };
+    manifest_declares_profile(&workspace_root.join("Cargo.toml"), profile).unwrap_or(true)
+}
+
+/// The root of the cargo workspace owning the package in `dir` (`cargo metadata`'s
+/// `workspace_root`), or `None` when cargo cannot resolve it.
+pub fn cargo_workspace_root(dir: &Path) -> Option<PathBuf> {
+    let output = Command::new(cargo())
+        .current_dir(dir)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|metadata| metadata["workspace_root"].as_str().map(PathBuf::from))
+}
+
+fn manifest_declares_profile(manifest: &Path, profile: &str) -> Option<bool> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    Some(
+        value
+            .get("profile")
+            .and_then(|profiles| profiles.get(profile))
+            .is_some(),
+    )
 }
 
 /// Runs `<exe> adam-compile <app_root>` and returns the compiled manifest path it printed.
@@ -119,14 +171,96 @@ fn cargo() -> String {
 /// manifest, then hand the process over to the agent binary's own runtime entry point. `adam dev`
 /// itself now runs through [`crate::dev`]'s supervisor (proxy, watcher, rebuild transaction),
 /// which drives [`crate::dev::worker::Worker`] instead of this one-shot foreground handoff.
+///
+/// On Unix the CLI process is replaced by the agent (`exec`), so `SIGTERM`/`SIGINT` from a
+/// supervisor reach the server directly and trigger its drain, instead of killing `adam` and
+/// orphaning the server.
 pub fn exec_serve(executable: &Path, app_root: &Path, args: &[String]) -> anyhow::Result<i32> {
-    let status = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("serve")
         .args(args)
         .arg("--app-root")
         .arg(app_root)
-        .stdin(Stdio::inherit())
-        .status()
-        .with_context(|| format!("failed to run {}", executable.display()))?;
-    Ok(status.code().unwrap_or(1))
+        .stdin(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        Err(anyhow!("failed to run {}: {error}", executable.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command
+            .status()
+            .with_context(|| format!("failed to run {}", executable.display()))?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
+/// The already-built binary `adam start --no-build` runs: `<target dir>/<debug|release>/<package>`
+/// under the workspace's cargo target directory.
+pub fn built_executable(app_root: &Path, package: &str, release: bool) -> anyhow::Result<PathBuf> {
+    let output = Command::new(cargo())
+        .current_dir(app_root)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("failed to run cargo metadata")?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("cargo metadata did not return JSON")?;
+    let target_directory = metadata["target_directory"]
+        .as_str()
+        .ok_or_else(|| anyhow!("cargo metadata reported no target directory"))?;
+    let executable = PathBuf::from(target_directory)
+        .join(if release { "release" } else { "debug" })
+        .join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+    if !executable.is_file() {
+        return Err(anyhow!(
+            "{} does not exist; run `adam build{}` first or drop --no-build.",
+            executable.display(),
+            if release { " --release" } else { "" }
+        ));
+    }
+    Ok(executable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_without_the_custom_profile_does_not_declare_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"a\"\nversion = \"0.0.0\"\n").unwrap();
+        assert_eq!(
+            manifest_declares_profile(&manifest, "adam-dev"),
+            Some(false)
+        );
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[profile.adam-dev]\ninherits = \"dev\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest_declares_profile(&manifest, "adam-dev"), Some(true));
+        assert_eq!(
+            manifest_declares_profile(&dir.path().join("missing.toml"), "adam-dev"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_standalone_crate_without_the_profile_is_detected_through_cargo_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"standalone\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        assert!(!custom_profile_defined(dir.path(), "adam-dev"));
+    }
 }
