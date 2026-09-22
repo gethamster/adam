@@ -30,7 +30,7 @@ use crate::tools::workflow::step_auth::{
     SharedWorkflowBodyAuthorization, WorkflowBodyAuthorization,
 };
 use crate::tools::workflow::types::WorkflowToolRunInput;
-use crate::workflow_errors::normalize_serializable_error;
+use crate::workflow_errors::{normalize_serializable_error, normalize_tool_error};
 
 /// What one body produced.
 pub struct WorkflowBodyResult {
@@ -150,7 +150,7 @@ pub async fn execute_workflow_body(
             }
             match failure {
                 Some(error) => WorkflowToolRunOutcome::Failed {
-                    error: normalize_serializable_error(&error),
+                    error: normalize_tool_error(&error),
                 },
                 None => WorkflowToolRunOutcome::Completed {
                     output: last.unwrap_or(JsonValue::Null),
@@ -169,7 +169,7 @@ pub async fn execute_workflow_body(
                 }
             } else {
                 WorkflowToolRunOutcome::Failed {
-                    error: normalize_serializable_error(&error),
+                    error: normalize_tool_error(&error),
                 }
             }
         }

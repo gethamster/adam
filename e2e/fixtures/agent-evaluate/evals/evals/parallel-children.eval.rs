@@ -1,17 +1,33 @@
-//! Port of `parallel-children.eval.ts` — skipped, see `t.skip` reason below.
+//! Port of `parallel-children.eval.ts`: the root fans out to two `worker` children, each routed
+//! from its own prompt with its own routing state, and relays both `child-result:` replies —
+//! possibly over later turns, which the eval follows on the parent's durable stream.
+
+use adam_evals::EvalAbort;
 
 #[adam::eval(
     description: "Parallel child agents select models from their own prompts and isolated state."
 )]
 async fn parallel_children(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    Err(t.skip(
-        "same root cause as routing.eval.rs: this eval's pass condition is the literal text \
-         `child-result:openai/large:1` / `child-result:openai/small:1` in each worker subagent's \
-         reply, which eve's programmatic mock closure computes live from that child's own \
-         `routing` state. adam's mock catalog (adam::models::mock(name)/mock.json) is a static, \
-         pre-authored reply queue — it cannot embed a value computed by the dynamic model \
-         resolver moments earlier. The `worker` subagent itself (agent/subagents/worker/agent.rs) \
-         is still fully authored and shares the same real evaluation-model-routed dynamic model \
-         as the root agent (src/routing.rs).",
+    let first = t
+        .send_text("Alice and Bob need parallel investigations assigned to the worker.")
+        .await?;
+    first.expect_ok()?;
+    let session_id = first.session_id.clone();
+    let mut start_index = first.session.events().len() as i64;
+    let mut combined = first.message.clone().unwrap_or_default();
+    for _attempt in 0..6 {
+        if combined.contains("child-result:openai/large:1")
+            && combined.contains("child-result:openai/small:1")
+        {
+            return Ok(());
+        }
+        let live = t.target().watch_turn(&session_id, Some(start_index))?;
+        let turn = live.result().await?;
+        turn.expect_ok()?;
+        combined.push_str(turn.message.as_deref().unwrap_or_default());
+        start_index += turn.events.len() as i64;
+    }
+    Err(EvalAbort::failed(
+        "Both children must report one independent model selection.",
     ))
 }

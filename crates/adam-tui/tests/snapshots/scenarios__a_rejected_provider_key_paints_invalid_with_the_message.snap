@@ -1,0 +1,22 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== key rejected ===
+
+? Which provider should this agent use?
+  OpenAI  OPENAI_API_KEY
+? API key
+  ••••••
+  ⨯ AI Gateway rejected this key.
+  ⨯ API key is not valid · esc to clear
+
+
+=== final ===
+
+? Which provider should this agent use?
+  OpenAI  OPENAI_API_KEY
+? API key
+  ••••••
+  ⨯ AI Gateway rejected this key.
+  ⨯ API key is not valid · esc to clear

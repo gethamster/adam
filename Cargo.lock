@@ -1099,6 +1099,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "indexmap 2.14.2",
+ "jsonschema",
  "parking_lot",
  "pretty_assertions",
  "serde",
@@ -12092,6 +12093,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "adam-extension",
  "adam-workflow",
  "anyhow",
  "bytes",

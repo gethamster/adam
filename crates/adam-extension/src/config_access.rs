@@ -14,15 +14,13 @@
 //! bounded by the number of distinct namespaces a process mounts, which is small and fixed for the
 //! process's lifetime, so the leak is a one-time, effectively-static cost, not a per-call one.
 //!
-//! `adam-runtime`/`adam-session` (which don't fully exist yet — see the ground truth) own actually
-//! *populating* this key from `MountedExtension::config` into the active `ContextContainer` once a
-//! session boundary exists to do it at. This module provides the accessor and the write-side
-//! primitive ([`set_extension_config`]) either side can call; wiring the populate call into the
-//! session/tool-dispatch path is:
-//!
-//! TODO(adam-runtime): call `config_access::set_extension_config` with each mounted extension's
-//! `MountedExtension::config` when building a step's `ContextContainer`, once the session tier
-//! exists.
+//! The context value is an override: when no step has set one, the accessor falls back to the
+//! process-global registry the runtime binds every mount into while hydrating a compiled agent
+//! (`adam_runtime::bind_extension_mount_configs`, eve's mount-module evaluation binding into
+//! `public/definitions/extension.ts`'s `configRegistry`), keyed by the extension's package
+//! namespace (`CompiledExtensionMount::package_namespace`, e.g. `acme-crm` for `@acme/crm`).
+//! Extension code with its own `PACKAGE` static in scope reads the same registry through
+//! `adam_definitions::ExtensionPackage::config`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -50,8 +48,8 @@ fn extension_config_key<C: Send + Sync + 'static>(namespace: &str) -> ContextKey
     ContextKey::transient(key_name(namespace))
 }
 
-/// Stores a mounted extension's typed configuration into a context container, keyed by its mount
-/// namespace. Step-local: never serialized, must be set again on every step.
+/// Stores a step-local override of a mounted extension's typed configuration into a context
+/// container, keyed by its package namespace. Never serialized; must be set again on every step.
 pub fn set_extension_config<C: Send + Sync + 'static>(
     container: &mut ContextContainer,
     namespace: &str,
@@ -60,10 +58,16 @@ pub fn set_extension_config<C: Send + Sync + 'static>(
     container.set_virtual_context(&extension_config_key::<C>(namespace), value);
 }
 
-/// Reads a mounted extension's typed configuration by namespace (`ctx.extension_config::<C>()`).
+/// Reads a mounted extension's typed configuration by package namespace
+/// (`ctx.extension_config::<C>()`): the step-local override when one is set, else the config the
+/// runtime bound for the mount.
 pub trait ExtensionConfigAccess: ContextReader {
     fn extension_config<C: Send + Sync + 'static>(&self, namespace: &str) -> Option<Arc<C>> {
-        self.get(&extension_config_key::<C>(namespace)).cloned()
+        if let Some(value) = self.get(&extension_config_key::<C>(namespace)) {
+            return Some(Arc::clone(value));
+        }
+        let bound = adam_definitions::extension::bound_extension_config(namespace)?;
+        bound.config.downcast::<C>().ok()
     }
 }
 
@@ -104,6 +108,40 @@ mod tests {
             container
                 .extension_config::<CrmConfig>("other-namespace")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_config_the_runtime_bound_for_the_mount() {
+        adam_definitions::extension::bind_extension_config(
+            "acme-bound",
+            "@acme/bound",
+            serde_json::json!({"api_key": "bound"}),
+            Arc::new(CrmConfig {
+                api_key: "bound".to_string(),
+            }),
+        );
+        let container = ContextContainer::default();
+        let config = container
+            .extension_config::<CrmConfig>("acme-bound")
+            .unwrap();
+        assert_eq!(config.api_key, "bound");
+        assert!(container.extension_config::<String>("acme-bound").is_none());
+
+        let mut overridden = ContextContainer::default();
+        set_extension_config(
+            &mut overridden,
+            "acme-bound",
+            Arc::new(CrmConfig {
+                api_key: "override".to_string(),
+            }),
+        );
+        assert_eq!(
+            overridden
+                .extension_config::<CrmConfig>("acme-bound")
+                .unwrap()
+                .api_key,
+            "override"
         );
     }
 }
