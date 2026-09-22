@@ -57,3 +57,32 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `tracing/agent-otel-attributes.test.ts`. "adds the Vercel session identifier on
+/// Vercel" is intentionally not ported: adam has no Vercel deploy target (see the module docs).
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    #[test]
+    fn uses_the_gen_ai_conversation_identifier_outside_vercel() {
+        let attributes = agent_trace_identity_attributes("root-session", "session-1");
+        let expected: BTreeMap<&'static str, AgentTraceIdentityValue> = [
+            (
+                "agent.run.id",
+                AgentTraceIdentityValue::String("session-1".into()),
+            ),
+            (
+                "agent.trace.schema.version",
+                AgentTraceIdentityValue::Int(4),
+            ),
+            (
+                "gen_ai.conversation.id",
+                AgentTraceIdentityValue::String("root-session".into()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(attributes, expected);
+    }
+}

@@ -1,4 +1,4 @@
-//! `adam add` + `adam registry search|list|show|add-mapping` (`cli/commands/registry.ts`), wired
+//! `adam add` + `adam registry search|list|view|add` (`cli/commands/registry.ts`), wired
 //! to `adam-registry`.
 
 use std::path::Path;
@@ -24,51 +24,102 @@ async fn config_for(
     Ok((io, config, cargo_toml))
 }
 
-pub async fn add(root: &str, item: Option<String>, overwrite: bool) -> anyhow::Result<i32> {
+/// `adam add` options (`registerRegistryCommands`' `add` flags).
+///
+/// `non_interactive`, `yes` and `answers` are validated and accepted so eve's documented
+/// coding-agent invocation (`adam add <item> --non-interactive [--yes] [--answer k=v]`) parses,
+/// but adam does not yet run an item's declared setup commands itself: they are listed for the
+/// caller to run (`adam integration setup <kind>` for the built-in flows).
+#[derive(Clone, Debug, Default)]
+pub struct AddCliOptions {
+    pub overwrite: bool,
+    /// List the item's declared setup again without reinstalling its files.
+    pub skip_install: bool,
+    /// Install the files without listing the item's declared setup.
+    pub skip_setup: bool,
+    pub non_interactive: bool,
+    pub yes: bool,
+    pub answers: Vec<(String, String)>,
+}
+
+/// Maximum `registry search --limit` (`MAX_SEARCH_LIMIT`).
+pub const MAX_SEARCH_LIMIT: usize = 100;
+
+/// `parseSearchLimit`: a positive integer between 1 and [`MAX_SEARCH_LIMIT`].
+pub fn parse_search_limit(value: &str) -> Result<usize, String> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("Expected a positive integer, received {value:?}."));
+    }
+    match value.parse::<usize>() {
+        Ok(limit) if (1..=MAX_SEARCH_LIMIT).contains(&limit) => Ok(limit),
+        _ => Err(format!(
+            "Expected a limit between 1 and {MAX_SEARCH_LIMIT}, received {value:?}."
+        )),
+    }
+}
+
+pub async fn add(root: &str, item: String, options: AddCliOptions) -> anyhow::Result<i32> {
     let theme = Theme::detect();
-    let Some(item) = item else {
-        eprintln!("Pass an item to install, e.g. `adam add channel/slack`.");
+    if !options.answers.is_empty() && !options.non_interactive {
+        eprintln!("--answer requires --non-interactive.");
         return Ok(1);
-    };
+    }
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let (io, config, cargo_toml) = config_for(app_root).await?;
-    match add_item(
-        &io,
-        &config,
-        app_root,
-        &cargo_toml,
-        &item,
-        AddOptions {
-            overwrite,
-            host_adam_version: env!("CARGO_PKG_VERSION").to_string(),
-        },
-    )
-    .await
-    {
-        Ok(outcome) => {
-            println!(
-                "{}",
-                render_tagged_line(
-                    &theme,
-                    "add",
-                    Tone::Success,
-                    &format!(
-                        "installed {item} ({} file(s))",
-                        outcome.installed_files.len()
-                    )
-                )
-            );
-            for setup in &outcome.declared_setups {
-                println!("  setup: {setup:?}");
+
+    let declared_setups = if options.skip_install {
+        match show(&io, &config, &item).await {
+            Ok(manifest) => adam_registry::metadata::adam_metadata_from_registry_item(&manifest)
+                .and_then(|metadata| metadata.setup)
+                .unwrap_or_default(),
+            Err(error) => {
+                eprintln!("{error}");
+                return Ok(1);
             }
-            Ok(0)
         }
-        Err(error) => {
-            eprintln!("{error}");
-            Ok(1)
+    } else {
+        match add_item(
+            &io,
+            &config,
+            app_root,
+            &cargo_toml,
+            &item,
+            AddOptions {
+                overwrite: options.overwrite,
+                host_adam_version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+        )
+        .await
+        {
+            Ok(outcome) => {
+                println!(
+                    "{}",
+                    render_tagged_line(
+                        &theme,
+                        "add",
+                        Tone::Success,
+                        &format!(
+                            "installed {item} ({} file(s))",
+                            outcome.installed_files.len()
+                        )
+                    )
+                );
+                outcome.declared_setups
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                return Ok(1);
+            }
+        }
+    };
+
+    if !options.skip_setup {
+        for setup in &declared_setups {
+            println!("  setup: {setup:?}");
         }
     }
+    Ok(0)
 }
 
 pub async fn registry_add_mapping(root: &str, mappings: Vec<String>) -> anyhow::Result<i32> {

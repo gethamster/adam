@@ -690,3 +690,235 @@ mod tests {
         assert_eq!(events[1].event_type(), "session.completed");
     }
 }
+
+/// Ports of eve `client/open-stream.test.ts`. "cancels an opened response body when the stream
+/// follower closes" is JS `ReadableStream.cancel` bookkeeping; in Rust dropping the body closes it.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::clock::FakeSleeper;
+    use crate::transport::{ScriptedResponse, ScriptedTransport};
+    use adam_protocol::message::{EVE_STREAM_CONTROL_VERSION, EVE_STREAM_LEASE_ENDED_CONTROL};
+    use std::sync::Mutex;
+
+    fn no_headers() -> HeaderResolver {
+        Arc::new(|| Box::pin(async { Vec::new() }))
+    }
+    fn versioned(body: impl Into<String>) -> ScriptedResponse {
+        ScriptedResponse::text(200, body).header(EVE_STREAM_VERSION_HEADER, "25")
+    }
+    fn query(url: &str, key: &str) -> Option<String> {
+        let (_, search) = url.split_once('?')?;
+        search.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (k == key).then(|| v.to_string())
+        })
+    }
+    fn input(start_index: i64) -> FollowStreamInput {
+        FollowStreamInput {
+            host: "https://agent.example".into(),
+            route_path: "/eve/v1/session/session_1/stream".into(),
+            start_index,
+            follow: None,
+            keep_alive: false,
+            resolve_headers: no_headers(),
+            redirect: RedirectPolicy::Follow,
+            signal: None,
+            stream_reconnect_policy: None,
+            resolve_reconnect_policy: None,
+            on_caught_up: None,
+            stream_read_idle_timeout_ms: Some(60_000),
+        }
+    }
+    async fn drain(
+        input: FollowStreamInput,
+        transport: Arc<ScriptedTransport>,
+    ) -> Vec<StreamEvent> {
+        let stream = follow_stream_iterable(input, transport, Arc::new(FakeSleeper::new()));
+        futures::pin_mut!(stream);
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event.unwrap());
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn advertises_support_for_versioned_stream_controls() {
+        let transport = ScriptedTransport::new(vec![versioned("\n")]);
+        let opened = open_stream_body(
+            OpenStreamInput {
+                host: "https://agent.example".into(),
+                route_path: "/eve/v1/session/session_1/stream".into(),
+                start_index: 0,
+                request_tail_index: false,
+                keep_alive: false,
+                resolve_headers: no_headers(),
+                redirect: RedirectPolicy::Follow,
+                signal: None,
+                stream_reconnect_policy: None,
+            },
+            &transport,
+            &FakeSleeper::new(),
+        )
+        .await
+        .unwrap();
+        drop(opened);
+        let requests = transport.requests.lock().await;
+        assert_eq!(
+            query(&requests[0].url, EVE_STREAM_CONTROL_VERSION_QUERY).as_deref(),
+            Some(EVE_STREAM_CONTROL_VERSION)
+        );
+    }
+
+    #[tokio::test]
+    async fn honors_explicit_idle_retry_limits_even_while_following_continuously() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| versioned("\n")));
+        let mut follow = input(0);
+        follow.keep_alive = true;
+        follow.resolve_reconnect_policy = Some(Arc::new(|| {
+            Some(StreamReconnectPolicy::Configured(
+                ResolvedStreamReconnectPolicyOptions {
+                    stream_idle_reconnect_policy: Some(StreamReconnectRetryPolicy {
+                        max_attempts: Some(1),
+                        base_delay_ms: Some(0),
+                        max_delay_ms: None,
+                    }),
+                    ..Default::default()
+                },
+            ))
+        }));
+        assert!(drain(follow, transport.clone()).await.is_empty());
+        assert_eq!(transport.requests.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn does_not_request_a_lease_when_it_cannot_renew() {
+        let cases: Vec<(i64, Option<StreamReconnectPolicy>)> = vec![
+            (-1, None),
+            (0, Some(StreamReconnectPolicy::Disabled)),
+            (
+                0,
+                Some(StreamReconnectPolicy::Configured(
+                    ResolvedStreamReconnectPolicyOptions {
+                        stream_idle_reconnect_policy: Some(StreamReconnectRetryPolicy {
+                            max_attempts: Some(0),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            ),
+        ];
+        for (start_index, policy) in cases {
+            let transport = Arc::new(ScriptedTransport::with_handler(|_| versioned("\n")));
+            let mut follow = input(start_index);
+            follow.stream_reconnect_policy = policy;
+            assert!(drain(follow, transport.clone()).await.is_empty());
+            let requests = transport.requests.lock().await;
+            assert_eq!(requests.len(), 1, "startIndex={start_index}");
+            assert_eq!(
+                query(&requests[0].url, EVE_STREAM_CONTROL_VERSION_QUERY),
+                None,
+                "startIndex={start_index}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resumes_from_the_event_cursor_across_leases_without_gaps_or_duplicates() {
+        for follow in [true, false] {
+            let events: Vec<serde_json::Value> = (0..7)
+                .map(|index| {
+                    serde_json::json!({
+                        "type": "message.appended",
+                        "data": {"messageDelta": index.to_string(), "sequence": 0, "stepIndex": 0, "turnId": "turn_1"},
+                        "meta": {"id": format!("evt_{index}"), "at": "2026-09-15T00:00:00.000Z"},
+                    })
+                })
+                .collect();
+            let cursors = Arc::new(Mutex::new(Vec::<usize>::new()));
+            let tails = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+            let (handler_events, handler_cursors, handler_tails) =
+                (events.clone(), cursors.clone(), tails.clone());
+            let transport = Arc::new(ScriptedTransport::with_handler(move |request| {
+                assert_eq!(
+                    query(&request.url, EVE_STREAM_CONTROL_VERSION_QUERY).as_deref(),
+                    Some(EVE_STREAM_CONTROL_VERSION)
+                );
+                let cursor: usize =
+                    query(&request.url, "startIndex").map_or(0, |value| value.parse().unwrap());
+                handler_cursors.lock().unwrap().push(cursor);
+                let tail = query(&request.url, "includeTailIndex");
+                handler_tails.lock().unwrap().push(tail.clone());
+                assert!(handler_cursors.lock().unwrap().len() <= 3);
+                let records: Vec<String> = handler_events
+                    .iter()
+                    .skip(cursor)
+                    .take(2)
+                    .map(|event| event.to_string())
+                    .collect();
+                let mut response = versioned(format!(
+                    "\n{}\n\n{}\n",
+                    records.join("\n\n"),
+                    serde_json::to_string(&EVE_STREAM_LEASE_ENDED_CONTROL).unwrap()
+                ));
+                if tail.is_some() {
+                    response = response.header(
+                        EVE_STREAM_TAIL_INDEX_HEADER,
+                        (handler_events.len() - 1).to_string(),
+                    );
+                }
+                response
+            }));
+            let mut options = input(1);
+            options.follow = Some(follow);
+            let stream = follow_stream_iterable(options, transport, Arc::new(FakeSleeper::new()));
+            futures::pin_mut!(stream);
+            let mut received = Vec::new();
+            while let Some(event) = stream.next().await {
+                received.push(serde_json::to_value(event.unwrap()).unwrap());
+                if follow && received.len() == events.len() - 1 {
+                    break;
+                }
+            }
+
+            assert_eq!(received, events[1..].to_vec(), "follow={follow}");
+            assert_eq!(*cursors.lock().unwrap(), vec![1, 3, 5], "follow={follow}");
+            let expected_tails = if follow {
+                vec![None, None, None]
+            } else {
+                vec![Some("1".to_string()), None, None]
+            };
+            assert_eq!(*tails.lock().unwrap(), expected_tails, "follow={follow}");
+        }
+    }
+
+    #[tokio::test]
+    async fn renews_an_explicitly_ended_lease_without_charging_the_idle_budget() {
+        let abort = CancelSignal::new();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (handler_abort, handler_connections) = (abort.clone(), connections.clone());
+        let transport = Arc::new(ScriptedTransport::with_handler(move |_| {
+            let count = handler_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if count == 8 {
+                handler_abort.cancel();
+            }
+            versioned(format!(
+                "{}\n",
+                serde_json::to_string(&EVE_STREAM_LEASE_ENDED_CONTROL).unwrap()
+            ))
+        }));
+        let mut follow = input(0);
+        follow.signal = Some(abort);
+        let stream = follow_stream_iterable(follow, transport, Arc::new(FakeSleeper::new()));
+        futures::pin_mut!(stream);
+        while let Some(event) = stream.next().await {
+            // No durable events are expected; an abort may surface as an error item.
+            if let Ok(event) = event {
+                panic!("unexpected event {event:?}");
+            }
+        }
+        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 8);
+    }
+}

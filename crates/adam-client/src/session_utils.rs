@@ -213,3 +213,104 @@ mod tests {
         assert_eq!(summary.status, Some(TurnStatus::Waiting));
     }
 }
+
+/// Ports of eve `client/session-utils.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use serde_json::json;
+
+    fn events(values: Vec<serde_json::Value>) -> Vec<StreamEvent> {
+        values
+            .into_iter()
+            .map(|value| serde_json::from_value(value).unwrap())
+            .collect()
+    }
+    fn event_data() -> serde_json::Value {
+        json!({"sequence": 1, "stepIndex": 0, "turnId": "turn_1"})
+    }
+    fn with(extra: serde_json::Value) -> serde_json::Value {
+        let mut data = event_data();
+        for (key, value) in extra.as_object().unwrap() {
+            data[key] = value.clone();
+        }
+        data
+    }
+    fn waiting() -> serde_json::Value {
+        json!({"type": "session.waiting", "data": {"continuationToken": "session-id", "wait": "next-user-message"}})
+    }
+
+    #[test]
+    fn projects_the_complete_waiting_turn_lifecycle_in_one_pass() {
+        let request = json!({
+            "action": {"callId": "call_1", "input": {}, "kind": "tool-call", "toolName": "bash"},
+            "kind": "tool-approval",
+            "display": "confirmation",
+            "options": [{"id": "approve", "label": "Approve"}],
+            "prompt": "Approve?",
+            "requestId": "request_1",
+        });
+        let summary = summarize_turn_events(&events(vec![
+            json!({"type": "message.completed", "data": {"finishReason": "stop", "message": "Working on it", "sequence": 1, "stepIndex": 0, "turnId": "turn_1"}}),
+            json!({"type": "input.requested", "data": with(json!({"requests": [request.clone()]}))}),
+            json!({"type": "authorization.required", "data": with(json!({"description": "Sign in", "name": "linear", "webhookUrl": "https://auth"}))}),
+            waiting(),
+        ]));
+
+        assert!(matches!(
+            summary.boundary,
+            Some(StreamEventBody::SessionWaiting(_))
+        ));
+        let requests = serde_json::to_value(&summary.input_requests).unwrap();
+        assert_eq!(requests.as_array().unwrap().len(), 1);
+        for key in [
+            "kind",
+            "display",
+            "options",
+            "prompt",
+            "requestId",
+            "action",
+        ] {
+            assert_eq!(requests[0][key], request[key], "{key}");
+        }
+        assert_eq!(summary.message.as_deref(), Some("Working on it"));
+        assert_eq!(
+            summary.pending_authorizations,
+            vec![PendingAuthorization {
+                authorization: None,
+                description: "Sign in".into(),
+                name: "linear".into(),
+                webhook_url: Some("https://auth".into()),
+            }]
+        );
+        assert_eq!(summary.status, Some(TurnStatus::Waiting));
+    }
+
+    #[test]
+    fn removes_completed_authorizations_and_retains_the_final_turn_failure() {
+        let summary = summarize_turn_events(&events(vec![
+            json!({"type": "authorization.required", "data": with(json!({"description": "Sign in", "name": "linear"}))}),
+            json!({"type": "authorization.completed", "data": with(json!({"name": "linear", "outcome": "authorized"}))}),
+            json!({"type": "turn.failed", "data": {"code": "provider_error", "message": "Unavailable", "sequence": 2, "turnId": "turn_1"}}),
+            waiting(),
+        ]));
+
+        match summary.failure {
+            Some(StreamEventBody::TurnFailed(data)) => assert_eq!(data.message, "Unavailable"),
+            other => panic!("expected turn.failed, got {other:?}"),
+        }
+        assert!(summary.pending_authorizations.is_empty());
+        assert_eq!(summary.status, Some(TurnStatus::Waiting));
+    }
+
+    #[tokio::test]
+    async fn stops_at_the_current_turn_boundary() {
+        let stream = futures::stream::iter(events(vec![
+            waiting(),
+            json!({"type": "session.completed"}),
+        ]));
+        futures::pin_mut!(stream);
+        let collected = collect_turn_events(stream).await;
+        assert_eq!(collected, events(vec![waiting()]));
+    }
+}

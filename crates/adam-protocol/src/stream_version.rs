@@ -58,3 +58,34 @@ pub fn read_message_stream_version(
             .ok_or_else(|| StreamVersionError::Unsupported(value.to_string())),
     }
 }
+
+/// eve `client/stream-version.test.ts`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_stream_version() {
+        for version in ["21", "22", "23", "24", "25"] {
+            assert_eq!(
+                read_message_stream_version(Some(version)).map(MessageStreamVersion::as_str),
+                Ok(version)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_missing_version() {
+        let error = read_message_stream_version(None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Missing {EVE_STREAM_VERSION_HEADER} response header.")
+        );
+    }
+
+    #[test]
+    fn rejects_an_unsupported_version() {
+        let error = read_message_stream_version(Some("26")).unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported message stream version: 26.");
+    }
+}

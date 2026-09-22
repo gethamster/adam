@@ -457,4 +457,201 @@ mod tests {
         .unwrap_err();
         assert_eq!(response.status, StatusCode::FORBIDDEN);
     }
+
+    // Ported 1:1 from eve `channel/forwarded-principal.test.ts`.
+
+    fn slack_user_json() -> JsonValue {
+        serde_json::json!({
+            "attributes": { "user_id": "U123" },
+            "authenticator": "slack-webhook",
+            "issuer": "slack",
+            "principalId": "slack:U123",
+            "principalType": "user",
+            "subject": "U123",
+        })
+    }
+
+    fn slack_user() -> SessionAuthContext {
+        serde_json::from_value(slack_user_json()).unwrap()
+    }
+
+    fn with(mut value: JsonValue, key: &str, field: JsonValue) -> JsonValue {
+        value[key] = field;
+        value
+    }
+
+    fn parse(value: JsonValue) -> Result<ForwardedPrincipal, String> {
+        match parse_forwarded_principal(&value) {
+            ForwardedPrincipalParseResult::Ok(principal) => Ok(principal),
+            ForwardedPrincipalParseResult::Err { message } => Err(message),
+        }
+    }
+
+    #[test]
+    fn accepts_a_current_only_payload() {
+        assert_eq!(
+            parse(serde_json::json!({ "current": slack_user_json() })),
+            Ok(ForwardedPrincipal {
+                current: slack_user(),
+                initiator: None,
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_a_payload_with_a_distinct_initiator() {
+        let initiator = with(
+            with(slack_user_json(), "principalId", "slack:U999".into()),
+            "subject",
+            "U999".into(),
+        );
+        assert_eq!(
+            parse(serde_json::json!({ "current": slack_user_json(), "initiator": initiator })),
+            Ok(ForwardedPrincipal {
+                current: slack_user(),
+                initiator: Some(serde_json::from_value(initiator).unwrap()),
+            })
+        );
+    }
+
+    #[test]
+    fn keeps_authenticator_and_principal_type_open_for_channel_produced_contexts() {
+        assert!(
+            parse(serde_json::json!({
+                "current": {
+                    "attributes": {},
+                    "authenticator": "twilio-webhook",
+                    "principalId": "whatsapp:+15550001111",
+                    "principalType": "anonymous",
+                }
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn accepts_string_array_attribute_values() {
+        let principal = parse(serde_json::json!({
+            "current": with(slack_user_json(), "attributes", serde_json::json!({ "groups": ["eng", "ops"], "team": "T1" })),
+        }))
+        .unwrap();
+        let mut expected = AuthAttributes::new();
+        expected.insert(
+            "groups".into(),
+            AuthAttributeValue::Many(vec!["eng".into(), "ops".into()]),
+        );
+        expected.insert("team".into(), AuthAttributeValue::One("T1".into()));
+        assert_eq!(principal.current.attributes, expected);
+    }
+
+    #[test]
+    fn omits_absent_optional_fields_instead_of_writing_undefined() {
+        let principal = parse(serde_json::json!({
+            "current": {
+                "attributes": {},
+                "authenticator": "jwt-hmac",
+                "principalId": "user-1",
+                "principalType": "user",
+            }
+        }))
+        .unwrap();
+        assert_eq!(principal.current.issuer, None);
+        assert_eq!(principal.current.subject, None);
+        let serialized = serde_json::to_value(&principal.current).unwrap();
+        assert!(serialized.get("issuer").is_none());
+        assert!(serialized.get("subject").is_none());
+    }
+
+    #[test]
+    fn rejects_s_payload() {
+        for value in [
+            serde_json::json!("forwarded"),
+            JsonValue::Null,
+            serde_json::json!([slack_user_json()]),
+        ] {
+            assert!(parse(value).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_a_payload_without_current() {
+        let message = parse(serde_json::json!({ "initiator": slack_user_json() })).unwrap_err();
+        assert!(message.contains("forwardedPrincipal.current"), "{message}");
+    }
+
+    #[test]
+    fn rejects_unknown_keys_at_the_top_level() {
+        let message = parse(serde_json::json!({ "current": slack_user_json(), "token": "secret" }))
+            .unwrap_err();
+        assert!(
+            message.contains("Invalid forwardedPrincipal metadata"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_keys_inside_a_context() {
+        let message = parse(serde_json::json!({
+            "current": with(slack_user_json(), "credential", "secret".into()),
+        }))
+        .unwrap_err();
+        assert!(message.contains("forwardedPrincipal.current"), "{message}");
+    }
+
+    #[test]
+    fn rejects_an_empty_principal_id() {
+        let message = parse(serde_json::json!({
+            "current": with(slack_user_json(), "principalId", "".into()),
+        }))
+        .unwrap_err();
+        assert!(
+            message.contains("forwardedPrincipal.current.principalId"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn rejects_non_string_attribute_values() {
+        assert!(
+            parse(serde_json::json!({
+                "current": with(slack_user_json(), "attributes", serde_json::json!({ "count": 3 })),
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn records_the_transport_caller_as_an_attribute() {
+        let stamped = stamp_forwarded_by(&slack_user(), "router-app");
+        assert_eq!(
+            stamped.attributes.get(FORWARDED_BY_ATTRIBUTE),
+            Some(&AuthAttributeValue::One("router-app".into()))
+        );
+        assert_eq!(
+            stamped.attributes.get("user_id"),
+            Some(&AuthAttributeValue::One("U123".into()))
+        );
+        assert_eq!(stamped.principal_id, "slack:U123");
+    }
+
+    #[test]
+    fn overwrites_a_sender_supplied_forwarded_by_value() {
+        let mut forged = slack_user();
+        forged.attributes = AuthAttributes::from([(
+            FORWARDED_BY_ATTRIBUTE.to_string(),
+            AuthAttributeValue::One("someone-else".into()),
+        )]);
+        let stamped = stamp_forwarded_by(&forged, "router-app");
+        assert_eq!(
+            stamped.attributes.get(FORWARDED_BY_ATTRIBUTE),
+            Some(&AuthAttributeValue::One("router-app".into()))
+        );
+    }
+
+    #[test]
+    fn does_not_mutate_the_input_context() {
+        let original = slack_user();
+        let _ = stamp_forwarded_by(&original, "router-app");
+        assert!(!original.attributes.contains_key(FORWARDED_BY_ATTRIBUTE));
+    }
 }

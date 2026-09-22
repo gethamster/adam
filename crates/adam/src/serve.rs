@@ -74,7 +74,12 @@ pub struct ServeOptions {
     /// Application root; defaults to `ADAM_APP_ROOT`, else the recorded build-time root when it
     /// still exists, else the current directory.
     pub app_root: Option<String>,
+    /// `--bind HOST:PORT`: the full listen address; wins over `--host`/`--port`.
     pub bind: Option<String>,
+    /// `--host HOST`: the interface to bind (default loopback).
+    pub host: Option<String>,
+    /// `--port PORT`: the port to listen on (default `$PORT`, then 3000).
+    pub port: Option<String>,
     pub public_url: Option<String>,
     pub development: bool,
     /// `adam-invoke` only: the message to send.
@@ -97,11 +102,9 @@ impl ServeOptions {
             match arg {
                 "--dev" | "--development" => options.development = true,
                 "--cwd" | "--app-root" => options.app_root = Some(take(arg)?),
-                "--bind" | "--host" => options.bind = Some(take(arg)?),
-                "--port" => {
-                    let port = take(arg)?;
-                    options.bind = Some(format!("127.0.0.1:{port}"));
-                }
+                "--bind" => options.bind = Some(take(arg)?),
+                "--host" => options.host = Some(take(arg)?),
+                "--port" => options.port = Some(take(arg)?),
                 "--public-url" => options.public_url = Some(take(arg)?),
                 "--message" | "-m" => options.message = Some(take(arg)?),
                 other if other.starts_with('-') => {
@@ -643,10 +646,35 @@ fn model_calls_per_step(manifest: &CompiledAgentManifest) -> u32 {
         .unwrap_or(1)
 }
 
-fn resolve_bind_addr(options: &ServeOptions) -> Result<std::net::SocketAddr, BoxError> {
-    let raw = options
-        .bind
+/// `HOST:PORT` from separate `--host`/`--port` flags, bracketing a bare IPv6 host.
+fn join_host_port(host: &str, port: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// The listen address `--bind`, or `--host`/`--port` (either alone keeps the other's default:
+/// loopback, and `$PORT` then 3000), or `ADAM_BIND`, or `$PORT` on loopback.
+fn requested_bind(options: &ServeOptions) -> Option<String> {
+    if let Some(bind) = &options.bind {
+        return Some(bind.clone());
+    }
+    if options.host.is_none() && options.port.is_none() {
+        return None;
+    }
+    let port = options
+        .port
         .clone()
+        .or_else(|| std::env::var("PORT").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "3000".to_string());
+    let host = options.host.as_deref().unwrap_or("127.0.0.1");
+    Some(join_host_port(host, &port))
+}
+
+fn resolve_bind_addr(options: &ServeOptions) -> Result<std::net::SocketAddr, BoxError> {
+    let raw = requested_bind(options)
         .or_else(|| {
             std::env::var(BIND_ENV)
                 .ok()
@@ -799,5 +827,56 @@ fn loopback_origin(bind_addr: std::net::SocketAddr) -> String {
         }
         std::net::IpAddr::V6(ip) if ip.is_unspecified() => format!("[::1]:{}", bind_addr.port()),
         _ => bind_addr.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> ServeOptions {
+        ServeOptions::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn host_and_port_combine_in_either_order() {
+        for args in [
+            ["--host", "0.0.0.0", "--port", "8080"],
+            ["--port", "8080", "--host", "0.0.0.0"],
+        ] {
+            let options = parse(&args);
+            assert_eq!(requested_bind(&options).as_deref(), Some("0.0.0.0:8080"));
+            assert_eq!(
+                resolve_bind_addr(&options).unwrap(),
+                "0.0.0.0:8080".parse().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn port_alone_binds_loopback_and_bind_wins_over_host_and_port() {
+        assert_eq!(
+            requested_bind(&parse(&["--port", "4100"])).as_deref(),
+            Some("127.0.0.1:4100")
+        );
+        assert_eq!(
+            requested_bind(&parse(&[
+                "--host",
+                "0.0.0.0",
+                "--bind",
+                "10.0.0.1:9",
+                "--port",
+                "1"
+            ]))
+            .as_deref(),
+            Some("10.0.0.1:9")
+        );
+    }
+
+    #[test]
+    fn a_bare_ipv6_host_is_bracketed() {
+        let options = parse(&["--host", "::", "--port", "8080"]);
+        assert_eq!(requested_bind(&options).as_deref(), Some("[::]:8080"));
+        assert!(resolve_bind_addr(&options).is_ok());
     }
 }

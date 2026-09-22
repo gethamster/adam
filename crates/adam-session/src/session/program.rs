@@ -28,7 +28,7 @@ use crate::session::turn::SessionExecution;
 use crate::session::turn_step::TurnStepDependencies;
 use crate::session::turn_step_types::{TurnOutcome, TurnStepControl, TurnStepPayload};
 use crate::session_inbox::SessionInbox;
-use crate::settle_cancelled_turn_step::settle_cancelled_turn;
+use crate::settle_cancelled_turn_step::settle_cancelled_turn_step;
 
 /// One prepared owner, ready to run its session.
 pub struct SessionBoot {
@@ -231,7 +231,7 @@ async fn run_loop_body(
             return Ok(SessionTerminalOutcome::Done(action));
         }
         if action.is_cancelled() {
-            let settled = settle_cancelled_turn_and_apply(boot, cursor).await?;
+            let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
             let caller = progress.caller.take();
             execution
                 .children
@@ -319,7 +319,7 @@ async fn run_loop_body(
                     .children
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
-                settle_cancelled_turn_and_apply(boot, cursor).await?;
+                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
                 // Re-enter with `settled` cleared: the parked answer was already delivered to its
                 // caller before this wait.
                 action = TurnOutcome::Park {
@@ -467,10 +467,12 @@ async fn run_turn(
 }
 
 async fn settle_cancelled_turn_and_apply(
+    ctx: &WorkflowCtx,
     boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
 ) -> SessionResult<Option<adam_protocol::TokenUsage>> {
-    let settled = settle_cancelled_turn(
+    let settled = settle_cancelled_turn_step(
+        ctx,
         cursor.serialized_context(),
         cursor.session_state(),
         &boot.session_writable,

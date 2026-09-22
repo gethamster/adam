@@ -93,3 +93,98 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `evals/cli/filter.test.ts` ("filterEvalsByTags").
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::types::{EvalDefinition, EvalInput};
+    use std::sync::Arc;
+
+    fn create_eval(id: &str, tags: &[&str]) -> Eval {
+        let mut input = EvalInput::new(Arc::new(|_| Box::pin(async { Ok(()) })));
+        input.tags = tags.iter().map(|tag| tag.to_string()).collect();
+        Eval {
+            id: id.into(),
+            definition: EvalDefinition { input },
+        }
+    }
+    fn evaluations() -> Vec<Eval> {
+        vec![
+            create_eval("untagged", &[]),
+            create_eval("fast", &["fast"]),
+            create_eval("real-model-only", &["real-model"]),
+            create_eval("fast-real-model", &["fast", "real-model"]),
+        ]
+    }
+    fn tags(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+    fn ids(evals: Vec<Eval>) -> Vec<String> {
+        evals.into_iter().map(|eval| eval.id).collect()
+    }
+
+    #[test]
+    fn returns_every_eval_when_no_filters_are_given() {
+        assert_eq!(
+            ids(filter_evals_by_tags(&evaluations(), &[], &[])),
+            ids(evaluations())
+        );
+    }
+
+    #[test]
+    fn keeps_only_evals_carrying_an_include_tag() {
+        assert_eq!(
+            ids(filter_evals_by_tags(&evaluations(), &tags(&["fast"]), &[])),
+            ["fast", "fast-real-model"]
+        );
+    }
+
+    #[test]
+    fn drops_evals_carrying_an_exclude_tag() {
+        assert_eq!(
+            ids(filter_evals_by_tags(
+                &evaluations(),
+                &[],
+                &tags(&["real-model"])
+            )),
+            ["untagged", "fast"]
+        );
+    }
+
+    #[test]
+    fn applies_exclusion_after_inclusion() {
+        assert_eq!(
+            ids(filter_evals_by_tags(
+                &evaluations(),
+                &tags(&["fast"]),
+                &tags(&["real-model"])
+            )),
+            ["fast"]
+        );
+    }
+
+    #[test]
+    fn returns_an_empty_list_when_exclusion_removes_every_match() {
+        assert!(
+            filter_evals_by_tags(
+                &[create_eval("real-model-only", &["real-model"])],
+                &[],
+                &tags(&["real-model"])
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn treats_untagged_evals_as_excluded_by_include_filters_only() {
+        assert_eq!(
+            ids(filter_evals_by_tags(
+                &[create_eval("untagged", &[])],
+                &[],
+                &tags(&["real-model"])
+            )),
+            ["untagged"]
+        );
+    }
+}

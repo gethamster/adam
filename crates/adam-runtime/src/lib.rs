@@ -46,6 +46,7 @@ pub mod subagent_registry;
 pub mod tool_registry;
 pub mod turn;
 pub mod types;
+pub mod vercel_project;
 pub mod workflow_reference;
 pub mod workspace;
 

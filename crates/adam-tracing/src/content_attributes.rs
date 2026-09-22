@@ -181,3 +181,140 @@ mod tests {
         );
     }
 }
+
+/// Ports of eve `tracing/content-attributes.test.ts` ("withoutDeclinedContent").
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn map(value: Value) -> BTreeMap<String, Value> {
+        serde_json::from_value(value).unwrap()
+    }
+    fn attributes() -> BTreeMap<String, Value> {
+        map(json!({
+            "agent.channel.delivery.input": "{\"message\":\"private\"}",
+            "agent.session.title": "Private title",
+            "agent.trace.content.input": true,
+            "agent.trace.content.output": true,
+            "gen_ai.input.messages": "what the user said",
+            "ai.response.finish_reason": "stop",
+            "ai.response.text": "what the model said",
+            "gen_ai.request.model": "test-model",
+            "gen_ai.tool.call.arguments": "{}",
+            "gen_ai.tool.call.result": "42",
+            "gen_ai.tool.name": "weather",
+        }))
+    }
+    fn options(record_inputs: bool, record_outputs: bool) -> ResolvedContentOptions {
+        ResolvedContentOptions {
+            record_inputs,
+            record_outputs,
+        }
+    }
+
+    #[test]
+    fn keeps_everything_when_the_destination_declined_nothing() {
+        assert_eq!(
+            without_declined_content(&attributes(), options(true, true)),
+            None
+        );
+    }
+
+    #[test]
+    fn keeps_everything_when_the_span_carries_none_of_what_was_declined() {
+        assert_eq!(
+            without_declined_content(
+                &map(json!({"gen_ai.request.model": "test-model"})),
+                options(false, false)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn drops_inputs_alone() {
+        assert_eq!(
+            without_declined_content(&attributes(), options(false, true)),
+            Some(map(json!({
+                "agent.trace.content.input": false,
+                "agent.trace.content.output": true,
+                "ai.response.finish_reason": "stop",
+                "ai.response.text": "what the model said",
+                "gen_ai.request.model": "test-model",
+                "gen_ai.tool.call.result": "42",
+                "gen_ai.tool.name": "weather",
+            })))
+        );
+    }
+
+    #[test]
+    fn drops_outputs_alone() {
+        assert_eq!(
+            without_declined_content(&attributes(), options(true, false)),
+            Some(map(json!({
+                "agent.channel.delivery.input": "{\"message\":\"private\"}",
+                "agent.session.title": "Private title",
+                "agent.trace.content.input": true,
+                "agent.trace.content.output": false,
+                "gen_ai.input.messages": "what the user said",
+                "ai.response.finish_reason": "stop",
+                "gen_ai.request.model": "test-model",
+                "gen_ai.tool.call.arguments": "{}",
+                "gen_ai.tool.name": "weather",
+            })))
+        );
+    }
+
+    #[test]
+    fn keeps_metadata_that_shares_a_prefix_with_content() {
+        assert_eq!(
+            without_declined_content(&attributes(), options(false, false)),
+            Some(map(json!({
+                "agent.trace.content.input": false,
+                "agent.trace.content.output": false,
+                "ai.response.finish_reason": "stop",
+                "gen_ai.request.model": "test-model",
+                "gen_ai.tool.name": "weather",
+            })))
+        );
+    }
+
+    #[test]
+    fn leaves_the_attributes_it_was_handed_alone() {
+        let handed = attributes();
+        without_declined_content(&handed, options(false, false));
+        assert_eq!(handed, attributes());
+    }
+
+    #[test]
+    fn narrows_content_policy_attributes_even_when_no_content_is_present() {
+        assert_eq!(
+            without_declined_content(
+                &map(
+                    json!({"agent.trace.content.input": true, "agent.trace.content.output": true})
+                ),
+                options(false, true)
+            ),
+            Some(map(
+                json!({"agent.trace.content.input": false, "agent.trace.content.output": true})
+            ))
+        );
+    }
+
+    #[test]
+    fn redacts_recalled_memory_records_as_input_content() {
+        let searched = map(json!({
+            "gen_ai.memory.records": "[{\"content\":\"Private preference\"}]",
+            "gen_ai.operation.name": "search_memory",
+        }));
+        assert_eq!(
+            without_declined_content(&searched, options(false, true)),
+            Some(map(json!({"gen_ai.operation.name": "search_memory"})))
+        );
+        assert_eq!(
+            without_declined_content(&searched, options(true, false)),
+            None
+        );
+    }
+}
