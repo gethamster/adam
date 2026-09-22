@@ -2565,7 +2565,9 @@ async fn preserves_explicit_cancellation_from_a_boundary_handler() {
         &model,
         &collector,
     );
-    config.handle_event = Some(hooked_emit(&collector, |_| Err(HarnessError::turn_cancelled())));
+    config.handle_event = Some(hooked_emit(&collector, |_| {
+        Err(HarnessError::turn_cancelled())
+    }));
 
     let error = ToolLoopHarness::new(config)
         .run_step(test_session(), Some(user_input("Hi")))
@@ -2620,18 +2622,16 @@ fn user_message(content: &str) -> JsonValue {
     json!({ "role": "user", "content": content, "kind": "user" })
 }
 
-const ANALYSIS_TASK_ANNOUNCEMENT: &str =
-    "[Task state]\n{\"tasks\":[{\"name\":\"analysis\",\"status\":\"pending\",\"taskId\":\"analysis\"}]}";
+const ANALYSIS_TASK_ANNOUNCEMENT: &str = "[Task state]\n{\"tasks\":[{\"name\":\"analysis\",\"status\":\"pending\",\"taskId\":\"analysis\"}]}";
 const SKILLS_ANNOUNCEMENT: &str = "Available skills\n- policy: Tenant policy";
 
 fn record_background_task(session: HarnessSession, task_id: &str) -> HarnessSession {
     use adam_tasks::{
-        BackgroundWorkflowToolRun, TaskAgentDispatchContext, WorkflowTaskPayload,
-        WorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
+        BackgroundWorkflowToolRun, TaskAgentDispatchContext, WorkflowTaskPayload, WorkflowToolRun,
+        WorkflowToolRunAddress, WorkflowToolRunOrigin,
     };
-    let turn_id = crate::active_turn_id::active_turn_id(&get_harness_emission_state(
-        session.state.as_ref(),
-    ));
+    let turn_id =
+        crate::active_turn_id::active_turn_id(&get_harness_emission_state(session.state.as_ref()));
     let run = BackgroundWorkflowToolRun {
         call_id: task_id.into(),
         tool_name: task_id.into(),
@@ -2771,7 +2771,11 @@ async fn routes_role_system_durable_history_into_instructions_not_messages() {
 
     assert_eq!(system_contents(&model), vec!["test\n\ndurable-system"]);
     let prompt = prompt_json(&model);
-    assert!(prompt.iter().all(|message| message["role"] != json!("system")));
+    assert!(
+        prompt
+            .iter()
+            .all(|message| message["role"] != json!("system"))
+    );
     assert_eq!(prompt.last(), Some(&user_message("Hi")));
 }
 
@@ -2863,8 +2867,7 @@ async fn keeps_client_context_at_a_stable_prompt_position_through_every_step_of_
         .run_step(
             test_session(),
             Some(
-                user_input("Add 20 and 22.")
-                    .with_client_context(Some(vec![client_context.into()])),
+                user_input("Add 20 and 22.").with_client_context(Some(vec![client_context.into()])),
             ),
         )
         .await
@@ -3265,7 +3268,10 @@ async fn does_not_inject_or_retain_silence_guidance_after_a_pending_task_wake() 
     );
     adam_context::scoped(
         ctx,
-        harness.run_step(first.session.clone(), Some(user_input("What is 7 times 8?"))),
+        harness.run_step(
+            first.session.clone(),
+            Some(user_input("What is 7 times 8?")),
+        ),
     )
     .await
     .unwrap();
@@ -3407,4 +3413,543 @@ async fn does_not_persist_dynamic_instruction_messages_to_session_history() {
             { "role": "assistant", "content": [{ "type": "text", "text": "ok" }] },
         ])
     );
+}
+
+// --- approvals: multi-batch and follow-up turns -----------------------------------------------
+
+fn bash_tool(output: JsonValue, executed: &StdArc<PlMutex<u32>>) -> HarnessToolDefinition {
+    let counter = StdArc::clone(executed);
+    let mut tool = HarnessToolDefinition::new(
+        "bash",
+        "Run shell commands",
+        object(json!({ "type": "object" })),
+    );
+    tool.execute = Some(HarnessToolDefinition::execute_fn(
+        move |_input, _options| {
+            let counter = StdArc::clone(&counter);
+            let output = output.clone();
+            async move {
+                *counter.lock() += 1;
+                Ok(ToolOutcome::Value(output))
+            }
+        },
+    ));
+    tool
+}
+
+fn question_tool() -> HarnessToolDefinition {
+    use adam_definitions::tool::{RequestInputKind, ToolAvailabilityCondition};
+    let mut tool = HarnessToolDefinition::new(
+        "ask_question",
+        "Ask the user a question.",
+        object(json!({ "type": "object" })),
+    );
+    tool.behavior = Some(crate::execute_tool::PreparedToolBehavior {
+        availability: vec![ToolAvailabilityCondition::RequiresRequestInput],
+        handling: Some(crate::execute_tool::PreparedToolHandling::RequestInput {
+            request: RequestInputKind::Question,
+        }),
+        presentation: None,
+    });
+    tool
+}
+
+fn approval_request(tool_name: &str, input: JsonValue) -> adam_protocol::InputRequest {
+    serde_json::from_value(json!({
+        "action": { "callId": "call-1", "input": input, "kind": "tool-call", "toolName": tool_name },
+        "allowFreeform": false,
+        "display": "confirmation",
+        "kind": "tool-approval",
+        "options": [{ "id": "approve", "label": "Approve" }, { "id": "cancel", "label": "Cancel" }],
+        "prompt": format!("Approve tool call: {tool_name}"),
+        "requestId": "approval-1",
+    }))
+    .unwrap()
+}
+
+fn approval_response_messages(
+    tool_name: &str,
+    input: JsonValue,
+    text: Option<&str>,
+) -> Vec<ModelMessage> {
+    let mut content = Vec::new();
+    if let Some(text) = text {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    content.push(json!({ "type": "tool-call", "toolCallId": "call-1", "toolName": tool_name, "input": input }));
+    content.push(json!({ "type": "tool-approval-request", "approvalId": "approval-1", "toolCallId": "call-1" }));
+    messages(json!([{ "role": "assistant", "content": content }]))
+}
+
+/// A session parked on one `approval-1` batch for `tool_name` (`appendPendingInputBatch`).
+fn pending_approval_session(
+    tool_name: &str,
+    input: JsonValue,
+    text: Option<&str>,
+) -> HarnessSession {
+    crate::pending_input_batches::append_pending_input_batch(
+        &test_session(),
+        None,
+        None,
+        vec![approval_request(tool_name, input.clone())],
+        None,
+        approval_response_messages(tool_name, input, text),
+    )
+}
+
+fn pending_ids(session: &HarnessSession) -> std::collections::BTreeSet<String> {
+    crate::pending_input_batches::get_pending_input_request_ids(session.state.as_ref())
+        .into_iter()
+        .collect()
+}
+
+fn ids(values: &[&str]) -> std::collections::BTreeSet<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+fn respond_to(request_id: &str, option_id: &str) -> StepInput {
+    StepInput {
+        input_responses: Some(vec![InputResponse {
+            option_id: Some(option_id.into()),
+            request_id: request_id.into(),
+            text: None,
+        }]),
+        ..StepInput::default()
+    }
+}
+
+fn prompt_at(model: &ScriptedModel, index: usize) -> Vec<JsonValue> {
+    model.requests.lock()[index]
+        .messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap())
+        .collect()
+}
+
+fn is_pending_approval_projection_for(message: &JsonValue, approval_id: &str) -> bool {
+    let content = message["content"].to_string();
+    message["role"] == json!("user")
+        && content.to_lowercase().contains("pending")
+        && content.contains(approval_id)
+        && content.contains("bash")
+}
+
+fn assistant_text(text: &str) -> JsonValue {
+    json!({ "role": "assistant", "content": [{ "type": "text", "text": text }] })
+}
+
+#[tokio::test]
+async fn keeps_one_pending_approval_across_many_follow_up_questions() {
+    let followups = [
+        "What is the current status of my request?",
+        "Has the requested action executed yet?",
+        "What are you waiting for before continuing?",
+        "Can you summarize what remains blocked?",
+        "What will happen after I approve the request?",
+    ];
+    let model = ScriptedModel::new(move |_, index| {
+        if index == 0 {
+            let mut parts = text_parts("Need approval first.");
+            parts.push(tool_call(
+                "call-1",
+                "bash",
+                json!({ "command": "rm -rf /tmp/demo" }),
+            ));
+            parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+            Ok(parts)
+        } else if index <= followups.len() {
+            Ok(reply(
+                &format!("Follow-up {index} answered."),
+                FinishReason::Stop,
+            ))
+        } else {
+            Ok(reply(
+                "Okay, I will not run that command.",
+                FinishReason::Stop,
+            ))
+        }
+    });
+    let executed = StdArc::new(PlMutex::new(0));
+    let mut bash = bash_tool(json!("ok"), &executed);
+    bash.approval = Some(Approval::always());
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![bash]),
+        &model,
+        &EventCollector::new(),
+    ));
+    let ctx = test_context();
+    let parked = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(
+            test_session(),
+            Some(user_input("Delete the temp directory.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(parked.next.is_park(), "{:?}", parked.next);
+    assert_ne!(
+        model.requests.lock()[0].tool_choice,
+        Some(adam_model::ToolChoice::None)
+    );
+    let approval_ids = pending_ids(&parked.session);
+    assert_eq!(approval_ids.len(), 1);
+    let approval_id = approval_ids.into_iter().next().unwrap();
+    let is_pending_approval_projection =
+        |message: &JsonValue| is_pending_approval_projection_for(message, &approval_id);
+    assert_eq!(
+        history_json(&parked.session)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| is_pending_approval_projection(message))
+            .count(),
+        1
+    );
+    let mut pending = parked.session;
+
+    for (index, question) in followups.iter().enumerate() {
+        let followup = adam_context::scoped(
+            ctx.clone(),
+            harness.run_step(pending, Some(user_input(question))),
+        )
+        .await
+        .unwrap();
+        assert!(followup.next.is_park(), "{:?}", followup.next);
+        assert_eq!(model.calls(), index + 2);
+        let request = last_request(&model);
+        assert_ne!(request.tool_choice, Some(adam_model::ToolChoice::None));
+        assert!(request.tools.iter().any(|tool| tool.name() == "bash"));
+        let prompt = prompt_at(&model, index + 1);
+        assert_eq!(prompt.last(), Some(&user_message(question)));
+        assert!(
+            prompt
+                .iter()
+                .all(|message| message["role"] != json!("tool"))
+        );
+        assert_eq!(
+            prompt
+                .iter()
+                .filter(|message| is_pending_approval_projection(message))
+                .count(),
+            1,
+            "{prompt:#?}"
+        );
+        assert_eq!(
+            prompt.iter().position(&is_pending_approval_projection),
+            Some(1)
+        );
+        let system = system_contents(&model).join("\n");
+        assert!(system.contains("Trusted eve runtime state"), "{system}");
+        assert!(system.contains(approval_id.as_str()), "{system}");
+        assert!(system.contains("bash"), "{system}");
+        assert!(!system.contains("rm -rf /tmp/demo"), "{system}");
+        let history = history_json(&followup.session);
+        assert_eq!(
+            history
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| is_pending_approval_projection(message))
+                .count(),
+            1
+        );
+        assert!(!crate::pending_input_batches::has_deferred_step_input(
+            &followup.session
+        ));
+        assert!(crate::pending_input_batches::has_pending_input_batch(
+            followup.session.state.as_ref()
+        ));
+        pending = followup.session;
+    }
+
+    let denied = adam_context::scoped(
+        ctx,
+        harness.run_step(pending, Some(respond_to(&approval_id, "cancel"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.calls(), followups.len() + 2);
+    let request = last_request(&model);
+    assert_ne!(request.tool_choice, Some(adam_model::ToolChoice::None));
+    assert!(request.tools.iter().any(|tool| tool.name() == "bash"));
+    let prompt = prompt_json(&model);
+    assert_eq!(prompt[0], user_message("Delete the temp directory."));
+    let tail = &prompt[prompt.len() - 2..];
+    assert_eq!(tail[0]["role"], json!("assistant"));
+    assert_eq!(
+        tail[0]["content"][0],
+        json!({ "type": "text", "text": "Need approval first." })
+    );
+    assert_eq!(tail[0]["content"][1]["type"], json!("tool-call"));
+    assert_eq!(
+        tail[0]["content"][2]["type"],
+        json!("tool-approval-request")
+    );
+    assert_eq!(tail[1]["role"], json!("tool"));
+    let tool_parts = tail[1]["content"].as_array().unwrap();
+    assert!(
+        tool_parts
+            .iter()
+            .any(|part| part["type"] == json!("tool-approval-response")
+                && part["approved"] == json!(false)
+                && part["reason"] == json!("Tool execution was denied."))
+    );
+    assert!(tool_parts.iter().any(|part| part["type"] == json!("tool-result")
+        && part["output"]
+            == json!({ "type": "execution-denied", "reason": "Tool execution was denied." })));
+    assert_eq!(*executed.lock(), 0);
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        denied.session.state.as_ref()
+    ));
+    assert_eq!(
+        history_json(&denied.session).as_array().unwrap().last(),
+        Some(&assistant_text("Okay, I will not run that command."))
+    );
+}
+
+#[tokio::test]
+async fn executes_an_unrelated_tool_while_an_earlier_approval_stays_open() {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(vec![
+                tool_call("status-call", "status", json!({})),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ])
+        } else {
+            Ok(reply("ready", FinishReason::Stop))
+        }
+    });
+    let bash_runs = StdArc::new(PlMutex::new(0));
+    let status_runs = StdArc::new(PlMutex::new(0));
+    let mut status = bash_tool(json!("ready"), &status_runs);
+    status.name = "status".into();
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![bash_tool(json!("deleted"), &bash_runs), status]),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let result = harness
+        .run_step(
+            pending_approval_session("bash", json!({ "command": "pwd" }), None),
+            Some(user_input("Check the status while that waits.")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(*status_runs.lock(), 1);
+    assert_eq!(*bash_runs.lock(), 0);
+    assert_eq!(pending_ids(&result.session), ids(&["approval-1"]));
+}
+
+#[tokio::test]
+async fn parks_a_second_input_batch_while_an_earlier_approval_stays_open() {
+    let model = ScriptedModel::new(|_, index| match index {
+        0 => Ok(vec![
+            tool_call(
+                "question-call",
+                "ask_question",
+                json!({
+                    "options": [{ "id": "red", "label": "Red" }, { "id": "blue", "label": "Blue" }],
+                    "prompt": "Pick a color.",
+                }),
+            ),
+            finish(FinishReason::ToolCalls, ModelUsage::default()),
+        ]),
+        1 => Ok(reply("Red it is.", FinishReason::Stop)),
+        _ => Ok(reply("Understood, not running it.", FinishReason::Stop)),
+    });
+    let executed = StdArc::new(PlMutex::new(0));
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![bash_tool(json!("ok"), &executed), question_tool()]),
+        &model,
+        &EventCollector::new(),
+    );
+    config.capabilities = Some(adam_protocol::SessionCapabilities {
+        request_input: Some(true),
+    });
+    let harness = ToolLoopHarness::new(config);
+
+    let question_turn = harness
+        .run_step(
+            pending_approval_session("bash", json!({ "command": "rm -rf /tmp/demo" }), None),
+            Some(user_input("Ask me which color to use.")),
+        )
+        .await
+        .unwrap();
+    assert!(question_turn.next.is_park(), "{:?}", question_turn.next);
+    let request = last_request(&model);
+    assert_ne!(request.tool_choice, Some(adam_model::ToolChoice::None));
+    assert!(request.tools.iter().any(|tool| tool.name() == "bash"));
+    assert_eq!(
+        pending_ids(&question_turn.session),
+        ids(&["approval-1", "question-call"])
+    );
+
+    let answered = harness
+        .run_step(
+            question_turn.session,
+            Some(respond_to("question-call", "red")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending_ids(&answered.session), ids(&["approval-1"]));
+    let answered_prompt = prompt_at(&model, 1);
+    assert!(
+        answered_prompt
+            .iter()
+            .any(|message| message["content"].to_string().contains("question-call"))
+    );
+    assert!(
+        !answered_prompt
+            .iter()
+            .any(|message| message["content"].to_string().contains("call-1\""))
+    );
+
+    let denied = harness
+        .run_step(answered.session, Some(respond_to("approval-1", "cancel")))
+        .await
+        .unwrap();
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        denied.session.state.as_ref()
+    ));
+    assert_eq!(
+        history_json(&denied.session).as_array().unwrap().last(),
+        Some(&assistant_text("Understood, not running it."))
+    );
+}
+
+#[tokio::test]
+async fn releases_a_message_wedged_behind_an_approval_by_an_earlier_version() {
+    let model = ScriptedModel::new(|_, _| Ok(reply("Still here!", FinishReason::Stop)));
+    let mut wedged = test_session();
+    wedged.state = Some(object(json!({
+        "eve.runtime.deferredStepInput": { "message": "Wedged hello." },
+        "eve.runtime.pendingInputBatch": {
+            "requests": [serde_json::to_value(approval_request("bash", json!({ "command": "rm -rf /tmp/demo" }))).unwrap()],
+            "responseMessages": serde_json::to_value(approval_response_messages("bash", json!({ "command": "rm -rf /tmp/demo" }), None)).unwrap(),
+        },
+    })));
+
+    let result = ok_harness(RunMode::Conversation, &model)
+        .run_step(wedged, Some(user_input("Are you there?")))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 1);
+    let users: Vec<JsonValue> = prompt_json(&model)
+        .into_iter()
+        .filter(|message| message["role"] == json!("user"))
+        .collect();
+    let users = serde_json::to_string(&users).unwrap();
+    assert!(users.contains("Wedged hello."), "{users}");
+    assert!(users.contains("Are you there?"), "{users}");
+    assert!(!crate::pending_input_batches::has_deferred_step_input(
+        &result.session
+    ));
+    assert_eq!(pending_ids(&result.session), ids(&["approval-1"]));
+}
+
+#[tokio::test]
+async fn consumes_text_approval_shortcuts_without_appending_them_as_user_messages() {
+    let model = ScriptedModel::new(|_, _| Ok(reply("Approved.", FinishReason::Stop)));
+    let executed = StdArc::new(PlMutex::new(0));
+    let mut echo = bash_tool(json!("ok"), &executed);
+    echo.name = "guarded_echo".into();
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![echo]),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    harness
+        .run_step(
+            pending_approval_session("guarded_echo", json!({ "note": "text approval" }), None),
+            Some(user_input("approve")),
+        )
+        .await
+        .unwrap();
+
+    // eve hands the AI SDK the approval response and lets it execute the call inside
+    // `generate`; adam executes the approved call before the model call, so the first prompt
+    // ends on eve's two messages plus the tool's result, and never on an "approve" message.
+    let prompt = prompt_at(&model, 0);
+    assert!(!prompt.contains(&user_message("approve")), "{prompt:#?}");
+    assert_eq!(
+        &prompt[..2],
+        &[
+            json!({
+                "role": "assistant",
+                "content": [
+                    { "type": "tool-call", "toolCallId": "call-1", "toolName": "guarded_echo", "input": { "note": "text approval" } },
+                    { "type": "tool-approval-request", "approvalId": "approval-1", "toolCallId": "call-1" },
+                ],
+            }),
+            json!({
+                "role": "tool",
+                "content": [{ "type": "tool-approval-response", "approvalId": "approval-1", "approved": true }],
+            }),
+        ]
+    );
+    assert_eq!(prompt.len(), 3, "{prompt:#?}");
+    assert_eq!(prompt[2]["content"][0]["type"], json!("tool-result"));
+    assert_eq!(*executed.lock(), 1);
+}
+
+#[tokio::test]
+async fn follow_up_message_precedes_a_late_approval_denial_in_committed_history() {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(reply("Sure, here you go.", FinishReason::Stop))
+        } else {
+            Ok(reply("I will not run that command.", FinishReason::Stop))
+        }
+    });
+    let executed = StdArc::new(PlMutex::new(0));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![bash_tool(json!("ok"), &executed)]),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let first = harness
+        .run_step(
+            pending_approval_session("bash", json!({ "command": "deploy --force" }), None),
+            Some(user_input("Do something else")),
+        )
+        .await
+        .unwrap();
+    assert!(first.next.is_park(), "{:?}", first.next);
+    assert_eq!(model.calls(), 1);
+    assert_eq!(
+        prompt_at(&model, 0).last(),
+        Some(&user_message("Do something else"))
+    );
+    assert!(crate::pending_input_batches::has_pending_input_batch(
+        first.session.state.as_ref()
+    ));
+
+    let denied = harness
+        .run_step(first.session, Some(respond_to("approval-1", "cancel")))
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 2);
+    assert_eq!(prompt_at(&model, 1).last().unwrap()["role"], json!("tool"));
+    let history = history_json(&denied.session);
+    let history = history.as_array().unwrap();
+    assert_eq!(history[0], user_message("Do something else"));
+    assert_eq!(history[1], assistant_text("Sure, here you go."));
+    assert_eq!(
+        history.last(),
+        Some(&assistant_text("I will not run that command."))
+    );
+    assert!(!crate::pending_input_batches::has_pending_input_batch(
+        denied.session.state.as_ref()
+    ));
 }
