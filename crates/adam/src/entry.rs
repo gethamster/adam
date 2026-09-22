@@ -36,8 +36,9 @@ commands:
 
 options (serve, worker, invoke):
   --dev, --development  development mode (dev deployment ids, local defaults)
-  --port N              bind 127.0.0.1:N
-  --bind, --host ADDR   bind HOST:PORT
+  --port N              port to listen on (default $PORT, then 3000)
+  --host HOST           interface to bind (default 127.0.0.1); combines with --port
+  --bind HOST:PORT      full listen address; overrides --host and --port
   --app-root, --cwd DIR application root to serve
   --public-url URL      public base URL advertised to channels and callbacks
   -m, --message TEXT    the message `invoke` sends

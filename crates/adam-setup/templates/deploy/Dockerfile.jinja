@@ -12,12 +12,13 @@ FROM debian:trixie-slim AS runtime
 RUN apt-get update \
  && apt-get install --no-install-recommends --yes ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --create-home --home-dir /var/lib/adam adam
+ && useradd --system --user-group --create-home --home-dir /var/lib/adam adam \
+ && install --directory --owner adam --group adam /var/lib/adam/state
 WORKDIR /var/lib/adam
 COPY --from=build /src/target/release/{{ binary }} /usr/local/bin/{{ binary }}
 COPY --from=build /src/agent ./agent
-ENV ADAM_STATE_DIR=/var/lib/adam/state
-ENV ADAM_PORT={{ port }}
+ENV ADAM_DB=/var/lib/adam/state/adam.db
+ENV ADAM_BIND=0.0.0.0:{{ port }}
 EXPOSE {{ port }}
 USER adam
 ENTRYPOINT ["/usr/local/bin/{{ binary }}"]
