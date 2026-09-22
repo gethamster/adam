@@ -2576,3 +2576,835 @@ async fn preserves_explicit_cancellation_from_a_boundary_handler() {
         "{error:?}"
     );
 }
+
+// --- context routing --------------------------------------------------------------------------
+
+fn ok_model() -> StdArc<ScriptedModel> {
+    ScriptedModel::new(|_, _| Ok(reply("ok", FinishReason::Stop)))
+}
+
+fn last_request(model: &ScriptedModel) -> ModelRequest {
+    model.requests.lock().last().cloned().expect("a model call")
+}
+
+fn prompt_json(model: &ScriptedModel) -> Vec<JsonValue> {
+    last_request(model)
+        .messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap())
+        .collect()
+}
+
+fn system_contents(model: &ScriptedModel) -> Vec<String> {
+    last_request(model)
+        .system
+        .into_iter()
+        .map(|message| message.content)
+        .collect()
+}
+
+fn ok_harness(mode: RunMode, model: &StdArc<ScriptedModel>) -> ToolLoopHarness {
+    ToolLoopHarness::new(scripted_config(
+        mode,
+        HarnessToolMap::new(),
+        model,
+        &EventCollector::new(),
+    ))
+}
+
+fn framework_message(kind: &str, content: &str) -> JsonValue {
+    json!({ "role": "user", "content": content, "kind": kind })
+}
+
+fn user_message(content: &str) -> JsonValue {
+    json!({ "role": "user", "content": content, "kind": "user" })
+}
+
+const ANALYSIS_TASK_ANNOUNCEMENT: &str =
+    "[Task state]\n{\"tasks\":[{\"name\":\"analysis\",\"status\":\"pending\",\"taskId\":\"analysis\"}]}";
+const SKILLS_ANNOUNCEMENT: &str = "Available skills\n- policy: Tenant policy";
+
+fn record_background_task(session: HarnessSession, task_id: &str) -> HarnessSession {
+    use adam_tasks::{
+        BackgroundWorkflowToolRun, TaskAgentDispatchContext, WorkflowTaskPayload,
+        WorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
+    };
+    let turn_id = crate::active_turn_id::active_turn_id(&get_harness_emission_state(
+        session.state.as_ref(),
+    ));
+    let run = BackgroundWorkflowToolRun {
+        call_id: task_id.into(),
+        tool_name: task_id.into(),
+        origin: WorkflowToolRunOrigin {
+            turn_id,
+            step_index: 0,
+        },
+        address: WorkflowToolRunAddress {
+            hook_token: format!("token-{task_id}"),
+            run_id: format!("run-{task_id}"),
+        },
+        task: WorkflowTaskPayload::new(
+            task_id,
+            adam_protocol::TaskMetadata {
+                kind: "report-probe".into(),
+                name: task_id.into(),
+                extra: JsonObject::new(),
+            },
+            TaskAgentDispatchContext::anonymous(),
+        ),
+        extra: JsonObject::new(),
+    };
+    let mut session = session;
+    session.state = adam_tasks::register_workflow_tool_run(
+        session.state.as_ref(),
+        WorkflowToolRun::Background(run),
+    )
+    .expect("registers the task");
+    session
+}
+
+fn between_turns(session: HarnessSession) -> HarnessSession {
+    set_harness_emission_state(
+        &session,
+        &HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 1,
+            step_index: 0,
+            turn_id: String::new(),
+        },
+    )
+}
+
+fn context_with(
+    set: impl FnOnce(&mut adam_context::ContextContainer),
+) -> adam_context::SharedContext {
+    let mut container = adam_context::ContextContainer::default();
+    set(&mut container);
+    adam_context::share(container)
+}
+
+fn delivery_context(phase: adam_tasks::TaskDeliveryPhase) -> adam_context::SharedContext {
+    context_with(|ctx| {
+        ctx.set(&adam_context::keys::TURN_TASK_DELIVERY_KEY, phase);
+    })
+}
+
+fn schedule_context() -> adam_context::SharedContext {
+    let auth = adam_channel::schedule_auth::SCHEDULE_APP_AUTH.clone();
+    context_with(|ctx| {
+        ctx.set(&adam_context::keys::AUTH_KEY, Some(auth.clone()));
+        ctx.set(&adam_context::keys::INITIATOR_AUTH_KEY, Some(auth));
+        ctx.set(&adam_context::keys::SCHEDULE_ID_KEY, "test-schedule".into());
+    })
+}
+
+fn scheduled_user_context() -> adam_context::SharedContext {
+    let auth: adam_protocol::SessionAuthContext = serde_json::from_value(json!({
+        "attributes": {},
+        "authenticator": "fixture-user",
+        "principalId": "scheduled-owner",
+        "principalType": "user",
+    }))
+    .unwrap();
+    context_with(|ctx| {
+        ctx.set(&adam_context::keys::AUTH_KEY, Some(auth.clone()));
+        ctx.set(&adam_context::keys::INITIATOR_AUTH_KEY, Some(auth));
+        ctx.set(&adam_context::keys::SCHEDULE_ID_KEY, "dynamic-tasks".into());
+    })
+}
+
+fn skills_context(announcement: &str) -> adam_context::SharedContext {
+    let announcement = announcement.to_string();
+    context_with(|ctx| {
+        ctx.set(
+            &adam_context::lifecycles::PENDING_SKILL_ANNOUNCEMENT_KEY,
+            announcement,
+        );
+    })
+}
+
+fn history_state(ctx: &adam_context::SharedContext) -> Option<adam_context::keys::HistoryState> {
+    ctx.lock()
+        .get_cloned(&adam_context::keys::HISTORY_STATE_KEY)
+}
+
+fn conditional_delivery_message() -> JsonValue {
+    framework_message(
+        "context.instruction",
+        adam_tasks::empty_delivery::CONDITIONAL_DELIVERY_INSTRUCTION,
+    )
+}
+
+#[tokio::test]
+async fn appends_durable_channel_context_as_user_messages() {
+    let model = ok_model();
+    ok_harness(RunMode::Conversation, &model)
+        .run_step(
+            test_session(),
+            Some(StepInput {
+                context: Some(vec!["ephemeral-context".into()]),
+                ..user_input("Hi")
+            }),
+        )
+        .await
+        .unwrap();
+
+    let prompt = prompt_json(&model);
+    let context = prompt
+        .iter()
+        .find(|message| message["content"] == json!("ephemeral-context"))
+        .expect("context message");
+    assert_eq!(context["role"], json!("user"));
+}
+
+#[tokio::test]
+async fn routes_role_system_durable_history_into_instructions_not_messages() {
+    let model = ok_model();
+    let mut session = test_session();
+    session.history = messages(json!([{ "role": "system", "content": "durable-system" }]));
+
+    ok_harness(RunMode::Conversation, &model)
+        .run_step(session, Some(user_input("Hi")))
+        .await
+        .unwrap();
+
+    assert_eq!(system_contents(&model), vec!["test\n\ndurable-system"]);
+    let prompt = prompt_json(&model);
+    assert!(prompt.iter().all(|message| message["role"] != json!("system")));
+    assert_eq!(prompt.last(), Some(&user_message("Hi")));
+}
+
+#[tokio::test]
+async fn persists_context_strings_in_session_history_as_user_messages() {
+    let model = ok_model();
+    let result = ok_harness(RunMode::Conversation, &model)
+        .run_step(
+            test_session(),
+            Some(StepInput {
+                context: Some(vec!["background-context".into()]),
+                ..user_input("Hi")
+            }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        history_json(&result.session),
+        json!([
+            framework_message("context.instruction", "background-context"),
+            user_message("Hi"),
+            { "role": "assistant", "content": [{ "type": "text", "text": "ok" }] },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn does_not_replay_ephemeral_client_context_on_later_turns() {
+    let model = ok_model();
+    let harness = ok_harness(RunMode::Conversation, &model);
+    let mut session = test_session();
+    for token in ["CTX-A", "CTX-B", "CTX-C"] {
+        let client_context = format!("Client context:\n{token}");
+        let result = harness
+            .run_step(
+                session,
+                Some(
+                    user_input(&format!("Turn {token}"))
+                        .with_client_context(Some(vec![client_context.clone()])),
+                ),
+            )
+            .await
+            .unwrap();
+        let visible: Vec<JsonValue> = prompt_json(&model)
+            .into_iter()
+            .filter(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.starts_with("Client context:"))
+            })
+            .collect();
+        assert_eq!(
+            visible,
+            vec![framework_message("context.instruction", &client_context)]
+        );
+        let history = history_json(&result.session);
+        assert!(
+            !history
+                .as_array()
+                .unwrap()
+                .contains(&user_message(&client_context))
+        );
+        session = result.session;
+    }
+}
+
+#[tokio::test]
+async fn keeps_client_context_at_a_stable_prompt_position_through_every_step_of_its_turn() {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Ok(vec![
+                tool_call("call-1", "add", json!({ "a": 20, "b": 22 })),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ])
+        } else {
+            Ok(reply("ok", FinishReason::Stop))
+        }
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("42"))]),
+        &model,
+        &EventCollector::new(),
+    ));
+    let client_context = "Client context:\nroute=/billing";
+
+    let first = harness
+        .run_step(
+            test_session(),
+            Some(
+                user_input("Add 20 and 22.")
+                    .with_client_context(Some(vec![client_context.into()])),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    let first_prompt = prompt_json(&model);
+
+    let restored: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&first.session).unwrap()).unwrap();
+    let second = harness.run_step(restored, None).await.unwrap();
+    assert!(second.next.is_park(), "{:?}", second.next);
+    let second_prompt = prompt_json(&model);
+
+    assert_eq!(&second_prompt[..first_prompt.len()], &first_prompt[..]);
+    assert_eq!(second_prompt.len(), 4, "{second_prompt:#?}");
+    assert_eq!(
+        second_prompt[0],
+        framework_message("context.instruction", client_context)
+    );
+    assert_eq!(second_prompt[1], user_message("Add 20 and 22."));
+    assert_eq!(second_prompt[2]["role"], json!("assistant"));
+    assert_eq!(second_prompt[3]["role"], json!("tool"));
+    let history = history_json(&second.session);
+    assert!(
+        !history
+            .as_array()
+            .unwrap()
+            .contains(&user_message(client_context))
+    );
+    assert!(
+        !serde_json::to_string(&second.session.state)
+            .unwrap()
+            .contains("route=/billing")
+    );
+
+    harness
+        .run_step(second.session, Some(user_input("Start another turn.")))
+        .await
+        .unwrap();
+    assert!(!prompt_json(&model).contains(&user_message(client_context)));
+}
+
+#[tokio::test]
+async fn does_not_advance_history_state_when_the_model_call_fails() {
+    let ctx = skills_context(SKILLS_ANNOUNCEMENT);
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            Err(ModelError::Other("Model unavailable".into()))
+        } else {
+            Ok(reply("ok", FinishReason::Stop))
+        }
+    });
+    let harness = ok_harness(RunMode::Conversation, &model);
+
+    let failed = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(test_session(), Some(user_input("Check progress."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history_state(&ctx), None);
+    assert!(
+        !history_json(&failed.session)
+            .as_array()
+            .unwrap()
+            .contains(&user_message(SKILLS_ANNOUNCEMENT))
+    );
+
+    let retried = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(failed.session, Some(user_input("Try again."))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        history_json(&retried.session)
+            .as_array()
+            .unwrap()
+            .contains(&framework_message("context.state", SKILLS_ANNOUNCEMENT))
+    );
+    assert_eq!(
+        history_state(&ctx),
+        Some(adam_context::keys::HistoryState {
+            available_skills: Some(SKILLS_ANNOUNCEMENT.into()),
+            ..Default::default()
+        })
+    );
+}
+
+#[tokio::test]
+async fn does_not_advance_history_state_when_recording_the_step_result_fails() {
+    let ctx = skills_context(SKILLS_ANNOUNCEMENT);
+    let model = ok_model();
+    let collector = EventCollector::new();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.handle_event = Some(hooked_emit(&collector, |event| {
+        if event.event_type() == "session.waiting" {
+            return Err(HarnessError::message("Failed to finish the turn"));
+        }
+        Ok(())
+    }));
+
+    let error = adam_context::scoped(
+        ctx.clone(),
+        ToolLoopHarness::new(config).run_step(test_session(), Some(user_input("Check progress."))),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, HarnessError::Message(message) if message == "Failed to finish the turn"),
+        "{error:?}"
+    );
+    assert!(prompt_json(&model).contains(&framework_message("context.state", SKILLS_ANNOUNCEMENT)));
+    assert_eq!(history_state(&ctx), None);
+}
+
+#[tokio::test]
+async fn skips_empty_skill_announcements_without_rewriting_earlier_history() {
+    let ctx = skills_context(SKILLS_ANNOUNCEMENT);
+    let model = ok_model();
+    let harness = ok_harness(RunMode::Conversation, &model);
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(test_session(), Some(user_input("Check the policy."))),
+    )
+    .await
+    .unwrap();
+    ctx.lock().set(
+        &adam_context::lifecycles::PENDING_SKILL_ANNOUNCEMENT_KEY,
+        String::new(),
+    );
+    let next = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(first.session.clone(), Some(user_input("Continue."))),
+    )
+    .await
+    .unwrap();
+
+    let first_history = history_json(&first.session);
+    let first_history = first_history.as_array().unwrap();
+    let next_history = history_json(&next.session);
+    assert_eq!(
+        &next_history.as_array().unwrap()[..first_history.len()],
+        &first_history[..]
+    );
+    let mut expected = first_history.clone();
+    expected.push(user_message("Continue."));
+    assert_eq!(prompt_json(&model), expected);
+}
+
+#[tokio::test]
+async fn leaves_instructions_unchanged_when_no_context_is_provided() {
+    let model = ok_model();
+    ok_harness(RunMode::Conversation, &model)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+}
+
+async fn adds_conditional_delivery_guidance_to_a_top_level_scheduled_turn(mode: RunMode) {
+    let model = ok_model();
+    adam_context::scoped(
+        schedule_context(),
+        ok_harness(mode, &model).run_step(test_session(), Some(user_input("Check for alerts."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+#[tokio::test]
+async fn adds_conditional_delivery_guidance_to_a_top_level_scheduled_conversation_turn() {
+    adds_conditional_delivery_guidance_to_a_top_level_scheduled_turn(RunMode::Conversation).await;
+}
+
+#[tokio::test]
+async fn adds_conditional_delivery_guidance_to_a_top_level_scheduled_task_turn() {
+    adds_conditional_delivery_guidance_to_a_top_level_scheduled_turn(RunMode::Task).await;
+}
+
+async fn does_not_add_conditional_delivery_guidance_when_a_scheduled_turn_has_an_output_schema(
+    mode: RunMode,
+) {
+    let model = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Done.");
+        parts.push(tool_call(
+            "final-1",
+            "final_output",
+            json!({ "status": "ok" }),
+        ));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let mut session = test_session();
+    session.output_schema = Some(object(json!({ "type": "object" })));
+    adam_context::scoped(
+        schedule_context(),
+        ok_harness(mode, &model).run_step(session, Some(user_input("Check for alerts."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(!prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+#[tokio::test]
+async fn does_not_add_conditional_delivery_guidance_when_a_scheduled_conversation_turn_has_an_output_schema()
+ {
+    does_not_add_conditional_delivery_guidance_when_a_scheduled_turn_has_an_output_schema(
+        RunMode::Conversation,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn does_not_add_conditional_delivery_guidance_when_a_scheduled_task_turn_has_an_output_schema()
+ {
+    does_not_add_conditional_delivery_guidance_when_a_scheduled_turn_has_an_output_schema(
+        RunMode::Task,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn does_not_add_conditional_delivery_guidance_to_an_ordinary_task_run() {
+    let model = ok_model();
+    ok_harness(RunMode::Task, &model)
+        .run_step(test_session(), Some(user_input("Run this task.")))
+        .await
+        .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(!prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+#[tokio::test]
+async fn adds_initiating_task_reporting_guidance_without_enabling_silent_delivery() {
+    let model = ok_model();
+    adam_context::scoped(
+        delivery_context(adam_tasks::TaskDeliveryPhase::Initiating),
+        ok_harness(RunMode::Conversation, &model).run_step(
+            record_background_task(test_session(), "analysis"),
+            Some(user_input("Start the background work.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert_eq!(
+        &prompt_json(&model)[..2],
+        &[
+            framework_message("context.state", ANALYSIS_TASK_ANNOUNCEMENT),
+            framework_message(
+                "context.instruction",
+                adam_tasks::delivery_context::TASK_DELIVERY_INITIATING_INSTRUCTION,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn routes_later_turn_initiating_task_context_through_user_messages() {
+    let model = ok_model();
+    adam_context::scoped(
+        delivery_context(adam_tasks::TaskDeliveryPhase::Initiating),
+        ok_harness(RunMode::Conversation, &model).run_step(
+            record_background_task(between_turns(test_session()), "analysis"),
+            Some(user_input("Start the background work.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    let prompt = prompt_json(&model);
+    assert_eq!(
+        &prompt[prompt.len() - 3..],
+        &[
+            framework_message("context.state", ANALYSIS_TASK_ANNOUNCEMENT),
+            framework_message(
+                "context.instruction",
+                adam_tasks::delivery_context::TASK_DELIVERY_INITIATING_INSTRUCTION,
+            ),
+            user_message("Start the background work."),
+        ]
+    );
+}
+
+async fn does_not_inject_initiating_task_state_during_the_phase(
+    phase: adam_tasks::TaskDeliveryPhase,
+) {
+    let model = ok_model();
+    let ctx = delivery_context(phase);
+    adam_context::scoped(
+        ctx.clone(),
+        ok_harness(RunMode::Conversation, &model).run_step(
+            record_background_task(test_session(), "analysis"),
+            Some(user_input("Check progress.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!prompt_json(&model).contains(&user_message(ANALYSIS_TASK_ANNOUNCEMENT)));
+    assert_eq!(history_state(&ctx).and_then(|state| state.task_state), None);
+}
+
+#[tokio::test]
+async fn does_not_inject_initiating_task_state_during_the_none_phase() {
+    does_not_inject_initiating_task_state_during_the_phase(adam_tasks::TaskDeliveryPhase::None)
+        .await;
+}
+
+#[tokio::test]
+async fn does_not_inject_initiating_task_state_during_the_pending_phase() {
+    does_not_inject_initiating_task_state_during_the_phase(adam_tasks::TaskDeliveryPhase::Pending)
+        .await;
+}
+
+#[tokio::test]
+async fn does_not_inject_initiating_task_state_during_the_settled_phase() {
+    does_not_inject_initiating_task_state_during_the_phase(adam_tasks::TaskDeliveryPhase::Settled)
+        .await;
+}
+
+#[tokio::test]
+async fn keeps_a_scheduled_initiating_task_turn_conditionally_deliverable() {
+    let model = ok_model();
+    let ctx = scheduled_user_context();
+    ctx.lock().set(
+        &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+        adam_tasks::TaskDeliveryPhase::Initiating,
+    );
+    adam_context::scoped(
+        ctx,
+        ok_harness(RunMode::Conversation, &model)
+            .run_step(test_session(), Some(user_input("[Task state]"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+#[tokio::test]
+async fn does_not_apply_session_schedule_provenance_to_a_later_human_turn() {
+    let model = ok_model();
+    adam_context::scoped(
+        scheduled_user_context(),
+        ok_harness(RunMode::Conversation, &model).run_step(
+            between_turns(test_session()),
+            Some(user_input("What happened?")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(!prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+fn background_wake() -> StepInput {
+    StepInput {
+        framework_message_kind: Some(UserMessageKind::ExecutionBackgroundTask),
+        ..user_input("Background task task_1 is completed.")
+    }
+}
+
+#[tokio::test]
+async fn does_not_inject_or_retain_silence_guidance_after_a_pending_task_wake() {
+    let model = ok_model();
+    let harness = ok_harness(RunMode::Conversation, &model);
+    let ctx = delivery_context(adam_tasks::TaskDeliveryPhase::Pending);
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(between_turns(test_session()), Some(background_wake())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        prompt_json(&model),
+        vec![framework_message(
+            "execution.background_task",
+            "Background task task_1 is completed."
+        )]
+    );
+    assert_eq!(
+        history_state(&ctx).and_then(|state| state.delivery_instruction),
+        None
+    );
+
+    ctx.lock().set(
+        &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+        adam_tasks::TaskDeliveryPhase::None,
+    );
+    adam_context::scoped(
+        ctx,
+        harness.run_step(first.session.clone(), Some(user_input("What is 7 times 8?"))),
+    )
+    .await
+    .unwrap();
+    let mut expected = history_json(&first.session).as_array().unwrap().clone();
+    expected.push(user_message("What is 7 times 8?"));
+    assert_eq!(prompt_json(&model), expected);
+}
+
+#[tokio::test]
+async fn adds_settled_task_delivery_guidance_to_a_top_level_framework_wake() {
+    let model = ok_model();
+    adam_context::scoped(
+        delivery_context(adam_tasks::TaskDeliveryPhase::Settled),
+        ok_harness(RunMode::Conversation, &model)
+            .run_step(between_turns(test_session()), Some(background_wake())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    let prompt = prompt_json(&model);
+    assert_eq!(
+        &prompt[prompt.len() - 2..],
+        &[
+            framework_message(
+                "context.instruction",
+                adam_tasks::delivery_context::TASK_DELIVERY_SETTLED_INSTRUCTION,
+            ),
+            framework_message(
+                "execution.background_task",
+                "Background task task_1 is completed."
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn does_not_add_conditional_delivery_guidance_to_a_task_owned_conversation_child() {
+    let model = ok_model();
+    let ctx = delegated_context();
+    ctx.lock().set(
+        &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+        adam_tasks::TaskDeliveryPhase::Pending,
+    );
+    adam_context::scoped(
+        ctx,
+        ok_harness(RunMode::Conversation, &model)
+            .run_step(test_session(), Some(user_input("Resume after HITL."))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(system_contents(&model), vec!["test"]);
+    assert!(!prompt_json(&model).contains(&conditional_delivery_message()));
+}
+
+fn dynamic_system_context(content: &str) -> adam_context::SharedContext {
+    let mut instructions = indexmap::IndexMap::new();
+    instructions.insert(
+        "context".to_string(),
+        messages(json!([{ "role": "system", "content": content }])),
+    );
+    context_with(|ctx| {
+        ctx.set(
+            &adam_context::keys::SESSION_DYNAMIC_INSTRUCTIONS_KEY,
+            instructions,
+        );
+    })
+}
+
+#[tokio::test]
+async fn routes_dynamic_instruction_messages_from_durable_keys_into_instructions() {
+    let model = ok_model();
+    let content: UserContent =
+        serde_json::from_value(json!([{ "type": "text", "text": "Hi" }])).unwrap();
+    adam_context::scoped(
+        dynamic_system_context("dynamic-system-instruction"),
+        ok_harness(RunMode::Conversation, &model).run_step(
+            test_session(),
+            Some(StepInput {
+                message: Some(content),
+                ..StepInput::default()
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        system_contents(&model),
+        vec!["test\n\ndynamic-system-instruction"]
+    );
+    let prompt = prompt_json(&model);
+    assert!(
+        prompt
+            .iter()
+            .all(|message| message["content"] != json!("dynamic-system-instruction"))
+    );
+    assert_eq!(
+        prompt.last().unwrap()["content"],
+        json!([{ "type": "text", "text": "Hi" }])
+    );
+}
+
+#[tokio::test]
+async fn preserves_the_anthropic_system_cache_breakpoint_when_merging_instructions() {
+    let model = ScriptedModel::with_provider("anthropic.messages", |_, _| {
+        Ok(reply("ok", FinishReason::Stop))
+    });
+    adam_context::scoped(
+        dynamic_system_context("dynamic-system-instruction"),
+        ok_harness(RunMode::Conversation, &model).run_step(test_session(), Some(user_input("Hi"))),
+    )
+    .await
+    .unwrap();
+    let system = last_request(&model).system;
+    assert_eq!(
+        serde_json::to_value(&system).unwrap(),
+        json!([{
+            "content": "test\n\ndynamic-system-instruction",
+            "providerOptions": {
+                "anthropic": { "cacheControl": { "type": "ephemeral" } },
+                "bedrock": { "cachePoint": { "type": "default" } },
+            },
+        }])
+    );
+}
+
+#[tokio::test]
+async fn does_not_persist_dynamic_instruction_messages_to_session_history() {
+    let model = ok_model();
+    let result = adam_context::scoped(
+        dynamic_system_context("dynamic-sys"),
+        ok_harness(RunMode::Conversation, &model).run_step(test_session(), Some(user_input("Hi"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        history_json(&result.session),
+        json!([
+            user_message("Hi"),
+            { "role": "assistant", "content": [{ "type": "text", "text": "ok" }] },
+        ])
+    );
+}
