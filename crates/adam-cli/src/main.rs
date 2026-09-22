@@ -200,7 +200,7 @@ enum Command {
         /// Eval ids (or directory prefixes) to run (all discovered evals when omitted)
         eval_ids: Vec<String>,
         /// Remote agent URL (skip local host startup)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_server_url)]
         url: Option<String>,
         /// Run only evals carrying a tag
         #[arg(long = "tag")]
@@ -403,8 +403,12 @@ enum ExtensionAction {
     /// Create a new adam extension package.
     Init {
         target: Option<String>,
+        /// Accepted for compatibility; has no effect
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Use path dependencies on an adam checkout instead of published crates
+        #[arg(long, env = "ADAM_PATH")]
+        adam_path: Option<String>,
     },
     /// Build the current package as an adam extension.
     Build,
@@ -585,13 +589,19 @@ fn main() {
         Some(Command::Deploy {
             non_interactive,
             yes,
-        }) => setup_bridge.deploy(
-            std::path::Path::new(&root),
-            &DeployOptions {
-                non_interactive,
-                yes,
-            },
-        ),
+        }) => match adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes) {
+            Some(message) => {
+                eprintln!("{message}");
+                Ok(1)
+            }
+            None => setup_bridge.deploy(
+                std::path::Path::new(&root),
+                &DeployOptions {
+                    non_interactive,
+                    yes,
+                },
+            ),
+        },
         Some(Command::Link {
             target,
             non_interactive,
@@ -689,7 +699,11 @@ fn main() {
             action: ChannelsAction::List { json },
         }) => channels::run(&root, json),
         Some(Command::Extension { action }) => match action {
-            ExtensionAction::Init { target, yes } => extension_cmd::init(&root, target, yes),
+            ExtensionAction::Init {
+                target,
+                yes,
+                adam_path,
+            } => extension_cmd::init(&root, target, yes, adam_path),
             ExtensionAction::Build => extension_cmd::build(&root),
         },
         Some(Command::Add {
