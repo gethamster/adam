@@ -45,7 +45,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/acp | 3 | 1 | 2 | 0 | 0 | 20 | 6 |
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 0 | 0 | 1 | 0 | 3 | 0 |
-| eve/channel | 14 | 6 | 4 | 4 | 0 | 112 | 56 |
+| eve/channel | 14 | 8 | 5 | 1 | 0 | 112 | 85 |
 | eve/cli | 101 | 26 | 34 | 40 | 1 | 1339 | 409 |
 | eve/client | 18 | 1 | 11 | 6 | 0 | 200 | 13 |
 | eve/compiler | 16 | 8 | 3 | 5 | 0 | 117 | 87 |
@@ -60,7 +60,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/internal | 142 | 1 | 24 | 54 | 63 | 1107 | 28 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 6 | 2 | 0 | 0 | 67 | 31 |
-| eve/public | 105 | 49 | 24 | 20 | 12 | 1282 | 788 |
+| eve/public | 105 | 57 | 16 | 20 | 12 | 1282 | 863 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
 | eve/runtime | 36 | 6 | 18 | 11 | 1 | 320 | 121 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
@@ -75,7 +75,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tools | 12 | 1 | 4 | 7 | 0 | 59 | 6 |
 | eve/tracing | 26 | 1 | 16 | 8 | 1 | 250 | 17 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 213 | 375 | 366 | 102 | 9523 | 2910 |
+| **all** | 1056 | 223 | 368 | 363 | 102 | 9523 | 3014 |
 
 
 ## Cheapest next ports
@@ -102,13 +102,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
 | `execution/session/timeout-control.test.ts` | 3 | `adam-session/src/session/timeout_control.rs` |
 | `execution/tools/subagent/invoke-preparation.test.ts` | 3 | `adam-subagents/src/tools/invoke_preparation.rs` |
-| `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations.rs` |
 | `execution/session-inbox/release-step.test.ts` | 4 | `adam-session/src/session_inbox/release_step.rs` |
 | `execution/tools/subagent/metadata.test.ts` | 4 | `adam-session/src/tools/workflow/agent_metadata.rs`, `adam-subagents/src/tools/metadata.rs` |
 | `execution/tools/subagent/task-cancel.test.ts` | 4 | `adam-subagents/src/tools/task_cancel.rs` |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
-| `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade.rs` |
-| `execution/sandbox/abort-bound-session.test.ts` | 5 | `adam-context/src/tool_context.rs` |
 | `execution/session/timeout-steps.test.ts` | 6 | `adam-session/src/session/timeout_steps.rs` |
 | `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs` |
 
@@ -162,18 +159,18 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `channel/activity-sink.test.ts` | 3 | `adam-channel/src/activity_sink.rs` | 3 | ported | hand-checked: `validates_sinks` covers the absolute-URL and opaque-token/reserved-host cases; this branch ports the named-agent case |
 | `channel/adapter.test.ts` | 13 | `adam-channel/src/adapter.rs` | 13 | ported | this branch: fetchFile, getAdapterKind, defaultDeliverResult, and waiting-continuation cases |
-| `channel/channel-address.test.ts` | 7 | `adam-channel/src/channel_address.rs`, `adam-session/tests/session_runtime.rs` | 0 | partial | no case maps by name; cited adam files hold 13 tests of their own. missing: "rejects channel addresses in the framework-reserved session namespace"; "sends directly through the address and returns a fixed session handle"; "uses the channel policy unless a send overrides it"; "mints a distinct delivery identity for each channel operation"; "enables activity only for a newly created session with configured renderers"; +2 more |
-| `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations.rs` | 0 | missing | source ported, tests not |
-| `channel/cross-channel-receive.test.ts` | 10 | `adam-channel/src/cross_channel_receive.rs` | 0 | missing | source ported, tests not |
+| `channel/channel-address.test.ts` | 7 | `adam-channel/src/channel_address.rs`, `adam-channel/src/channel_address_tests.rs` | 6 | partial | this branch: 6 cases in `channel_address_tests.rs`. missing: "enables activity only for a newly created session with configured renderers" |
+| `channel/channel-operations.test.ts` | 4 | `adam-channel/src/channel_operations_tests.rs` | 4 | ported | this branch |
+| `channel/cross-channel-receive.test.ts` | 10 | `adam-channel/src/cross_channel_receive_tests.rs` | 8 | partial | this branch: 8 runtime cases. The two `@ts-expect-error` cases are compile-time in Rust (`CrossChannelToFn` takes `&dyn ChannelExport`) |
 | `channel/forwarded-principal.test.ts` | 14 | `adam-channel/src/forwarded_principal.rs` | 14 | ported | this branch |
-| `channel/instrumentation.test.ts` | 10 | `adam-channel/src/instrumentation.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "uses the registered path-derived channel name as the instrumentation kind"; "preserves the %s audience"; "normalizes an invalid audience to unknown"; "drops the former audience key from metadata"; "uses deprecated metadata audience as the v19 compatibility fallback"; +5 more |
+| `channel/instrumentation.test.ts` | 10 | `adam-channel/src/instrumentation_tests.rs` | 6 | partial | this branch: 6 cases. Not representable: the invalid-audience case (closed `ChannelAudience` enum) and the three promise/thenable cases (projectors are synchronous) |
 | `channel/resolve-text.test.ts` | 14 | `adam-channel/src/resolve_text.rs` | 14 | ported | this branch |
 | `channel/schedule-auth.test.ts` | 2 | `adam-channel/src/schedule_auth.rs` | 2 | ported | this branch |
 | `channel/schedule.test.ts` | 7 | `adam-host/src/cron.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "starts a Session via runtime.createSession with the SCHEDULE_ADAPTER"; "propagates runtime.createSession failures"; "invokes the author's run() with { to, waitUntil, appAuth }"; "collects waitUntil promises so the caller can await them"; "scopes user-auth sessions started through waitUntil to the active schedule"; +2 more |
 | `channel/session-callback.test.ts` | 9 | `adam-channel/src/session_callback.rs` | 9 | ported | this branch |
 | `channel/session.test.ts` | 13 | `adam-channel/src/session.rs` | 1 | partial | missing: "cancels this session's turn by session id"; "forwards the turn guard and owned-task scope"; "is available on sessions returned by attachSession"; "dispatches ephemeral context separately from durable channel context"; "keeps the session turn policy out of channel delivery metadata"; +7 more |
 | `channel/subagent-emitter.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade.rs` | 0 | missing | source ported, tests not |
+| `channel/websocket-upgrade-server.test.ts` | 5 | `adam-channel/src/websocket_upgrade_tests.rs` | 5 | ported | this branch |
 
 ### eve/cli
 
@@ -824,9 +821,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` | 0 | missing | source ported, tests not |
 | `public/channels/auth.test.ts` | 91 | `adam-channel-auth/src/oidc.rs`, `adam-connections/src/mcp_client.rs` | 88 | ported | this branch (`adam-channel-auth/src/auth_tests.rs`): 88 of 91; Vercel OIDC cases verify against a seeded discovery + JWKS cache instead of a stubbed fetch. Unrepresentable: "recognizes response-carrying auth errors from another bundle instance" (one `AuthError` type), "rejects unknown environment values" (closed enum), "emits debug logs on the auth.vercel-oidc namespace for rejection paths" (adam logs through `tracing`) |
-| `public/channels/chat-sdk/chatSdkChannel.test.ts` | 24 | `adam-channel-chat/src/channel.rs`, `adam-channel-chat/src/message_to_user_content.rs` | 9 | partial | missing: "classifies the $audience audience"; "mounts GET and POST webhook routes per Chat SDK adapter"; "routes GET verification challenges to the adapter webhook"; "hands Chat SDK mentions to eve through bridge.send"; "carries a steering send on the shared delivery"; +10 more |
+| `public/channels/chat-sdk/chatSdkChannel.test.ts` | 24 | `adam-channel-chat/src/channel.rs`, `adam-channel-chat/src/channel_route_tests.rs`, `adam-channel-chat/src/message_to_user_content.rs` | 24 | ported | this branch: 15 route, receive, default-event and `isNotImplemented` cases (`channel_route_tests.rs`; the non-error `isNotImplemented` inputs are unrepresentable) |
 | `public/channels/discord/api.test.ts` | 6 | `adam-channel-discord/src/api.rs` | 6 | ported | hand-checked: `adam-channel-discord/src/api.rs` ports all six (`split_discord_message_content_splits_long_content_at_discords_2000_character_cap`, `trigger_discord_typing_indicator_posts_to_discords_typing_endpoint_with_bot_auth`, ...) |
-| `public/channels/discord/discordChannel.test.ts` | 14 | `adam-channel-discord/src/channel.rs`, `adam-channel-discord/src/defaults.rs` | 13 | ported | this branch: audience, typing-failure, first-post edit/alias. missing: "uses the environment bot token for proactive messages" (process-env mutation) |
+| `public/channels/discord/discordChannel.test.ts` | 14 | `adam-channel-discord/src/channel.rs`, `adam-channel-discord/src/defaults.rs` | 14 | ported | this branch: "uses the environment bot token for proactive messages" |
 | `public/channels/discord/hitl.test.ts` | 4 | `adam-channel-discord/src/hitl.rs` | 4 | ported |  |
 | `public/channels/discord/inbound.test.ts` | 7 | `adam-channel-discord/src/inbound.rs` | 7 | ported | hand-checked: `returns_none_for_unsupported_or_incomplete_interactions`, `command_interaction_message_prefers_a_string_option_named_message`, `command_interaction_message_falls_back_to_a_deterministic_command_summary` |
 | `public/channels/discord/verify.test.ts` | 8 | `adam-channel-discord/src/verify.rs`, `adam-channel-slack/src/verify.rs` | 8 | ported | hand-checked: `rejects_when_the_timestamp_is_older_than_the_default_five_minute_skew` |
@@ -837,7 +834,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/channels/github/api.test.ts` | 6 | `adam-channel-github/src/api.rs` | 6 | ported |  |
 | `public/channels/github/auth.test.ts` | 6 | `adam-channel-github/src/auth.rs` | 6 | ported |  |
 | `public/channels/github/checkout.test.ts` | 4 | `adam-channel-github/src/checkout.rs` | 4 | ported |  |
-| `public/channels/github/githubChannel.test.ts` | 26 | `adam-channel-github/src/auth.rs`, `adam-channel-github/src/inbound.rs`, `adam-channel-github/src/verify.rs` | 4 | partial | missing: "acks ping deliveries without dispatching"; "dispatches mentioned issue comments with auth, context, token, and state"; "marks an accepted unmentioned issue comment as not mentioned"; "resolves a lazy botName on first dispatch and caches it"; "retries a failed botName resolver on the next delivery instead of pinning"; +17 more |
+| `public/channels/github/githubChannel.test.ts` | 26 | `adam-channel-github/src/github_route_tests.rs`, `adam-channel-github/src/auth.rs`, `adam-channel-github/src/inbound.rs`, `adam-channel-github/src/verify.rs` | 25 | ported | this branch: 23 route and default-event cases (`github_route_tests.rs`). missing: "turn.started checks out the triggering GitHub ref" (needs a sandbox mock; `checkout.rs` tests cover the command sequence) |
 | `public/channels/github/inbound.test.ts` | 10 | `adam-channel-github/src/inbound.rs` | 9 | ported |  |
 | `public/channels/github/limits.test.ts` | 1 | `adam-channel-github/src/limits.rs` | 1 | ported |  |
 | `public/channels/github/pr-context.test.ts` | 6 | `adam-channel-github/src/pr_context.rs` | 6 | ported |  |
@@ -845,13 +842,13 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/channels/linear/defaults.test.ts` | 4 | `adam-channel-linear/src/defaults.rs` | 4 | ported |  |
 | `public/channels/linear/hitl.test.ts` | 3 | `adam-channel-linear/src/hitl.rs` | 3 | ported |  |
 | `public/channels/linear/inbound-images.test.ts` | 5 | `adam-channel-linear/src/inbound_images.rs` | 5 | ported |  |
-| `public/channels/linear/linearChannel.test.ts` | 11 | `adam-channel-linear/tests/linear_channel.rs` | 6 | partial | missing: "attaches authenticated Linear upload images to prompted messages"; "posts input requests with native Linear select metadata and no visible marker"; "posts completed messages as Linear response activities"; "posts turn-start and tool-call progress as ephemeral Linear activities"; "surfaces pre-tool-call assistant text as the next ephemeral Linear thought" |
+| `public/channels/linear/linearChannel.test.ts` | 11 | `adam-channel-linear/tests/linear_channel.rs`, `adam-channel-linear/src/defaults.rs` | 11 | ported | this branch: upload images (route), select elicitation, response/progress activities, pre-tool-call thought |
 | `public/channels/linear/verify.test.ts` | 6 | `adam-channel-linear/src/verify.rs` | 5 | partial | hand-checked: "rejects invalid maxSkewMs values (%s)" is unrepresentable (`max_skew_ms: Option<u64>` rejects NaN/Infinity/-1 at the type level) |
-| `public/channels/linq/linqChannel.test.ts` | 3 | `adam-channel-linq/src/lib.rs`, `adam-chat-adapter-linq/src/adapter.rs`, `adam-chat-adapter-linq/src/verify.rs` | 0 | partial | no case maps by name; cited adam files hold 11 tests of their own. missing: "dispatches direct messages to eve"; "uses lazy credentials and the managed credential verifier"; "drops blank inbound messages" |
+| `public/channels/linq/linqChannel.test.ts` | 3 | `adam-channel-linq/src/channel_tests.rs` | 3 | ported | this branch |
 | `public/channels/mcp.test.ts` | 12 | `adam-channel-mcp/src/protected_resource.rs` | 2 | partial | missing: "fails closed when auth is omitted"; "publishes task-mode durable invocation compatibility tools"; "uses existing eve auth strategies directly"; "rejects cross-origin requests before running auth"; "bounds and rejects external output schemas before starting work"; +5 more |
 | `public/channels/oauth-resource.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `public/channels/photon/inboundContent.test.ts` | 3 | `adam-channel-photon/src/lib.rs` | 3 | ported | this branch: `photon_inbound_content` (eve `inboundContent.ts`) extracted from dispatch |
-| `public/channels/photon/photonIMessageChannel.test.ts` | 4 | `adam-channel-photon/src/lib.rs`, `adam-chat-adapter-imessage/src/adapter.rs`, `adam-chat-adapter-imessage/src/verify.rs` | 0 | partial | no case maps by name; cited adam files hold 9 tests of their own. missing: "inherits the shared steering default for a direct message"; "derives user auth for default direct-message dispatch"; "drops blank inbound messages without cancelling or sending"; "routes group messages without a Chat SDK subscription" |
+| `public/channels/photon/photonIMessageChannel.test.ts` | 4 | `adam-channel-photon/src/channel_tests.rs` | 4 | ported | this branch |
 | `public/channels/slack/action-status.test.ts` | 7 | `adam-channel-slack/src/action_status.rs` | 7 | ported |  |
 | `public/channels/slack/activity-plan.test.ts` | 1 | `adam-channel-slack/src/activity_plan.rs` | 1 | ported |  |
 | `public/channels/slack/activity-progress.test.ts` | 13 | `adam-channel-slack/src/activity.rs` | 13 | ported |  |
@@ -874,16 +871,16 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/channels/slack/verify.test.ts` | 16 | `adam-channel-slack/src/verify.rs` | 15 | ported |  |
 | `public/channels/teams/api.test.ts` | 7 | `adam-channel-teams/src/api.rs` | 6 | partial | missing: "exposes a raw Connector request helper" |
 | `public/channels/teams/attachments.test.ts` | 9 | `adam-channel-teams/src/attachments.rs` | 7 | partial | this branch: "never authenticates an explicitly allowlisted alternate port", "never sends the Connector token to arbitrary allowlisted hosts". missing: "does not send the Connector token to lookalike URLs: %s" and "reports the status and host without leaking signed URL query parameters" (both need an HTTPS Bot Connector host) |
-| `public/channels/teams/defaults.test.ts` | 7 | `adam-channel-teams/src/defaults.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "records a posted tool approval card for settlement"; "replaces the settled approval card with the responder's identity"; "renders the title-cased connection name when the challenge has no displayName"; "renders the challenge displayName instead of the title-cased connection name"; "restarts the typing indicator after authorization succeeds"; +2 more |
+| `public/channels/teams/defaults.test.ts` | 7 | `adam-channel-teams/src/teams_route_tests.rs` | 7 | ported | this branch |
 | `public/channels/teams/hitl.test.ts` | 5 | `adam-channel-teams/src/hitl.rs` | 5 | ported |  |
 | `public/channels/teams/inbound.test.ts` | 4 | `adam-channel-teams/src/inbound.rs` | 4 | ported |  |
-| `public/channels/teams/teamsChannel.test.ts` | 16 | `adam-channel-teams/src/teams_channel.rs` | 3 | partial | missing: "dispatches verified personal messages with Teams state"; "marks an accepted personal message without a mention as not mentioned"; "default dispatch ignores unmentioned group messages"; "default dispatch ignores bot-authored personal messages"; "exposes the subscription helper to onMessage"; +8 more |
+| `public/channels/teams/teamsChannel.test.ts` | 16 | `adam-channel-teams/src/teams_channel.rs`, `adam-channel-teams/src/teams_route_tests.rs` | 16 | ported | this branch: 13 route, receive and approval-settlement cases |
 | `public/channels/teams/verify.test.ts` | 5 | `adam-channel-teams/src/verify.rs` | 5 | ported |  |
 | `public/channels/telegram/api.test.ts` | 10 | `adam-channel-telegram/src/api.rs` | 9 | ported |  |
 | `public/channels/telegram/attachments.test.ts` | 4 | `adam-channel-telegram/src/attachments.rs` | 4 | ported |  |
 | `public/channels/telegram/hitl.test.ts` | 5 | `adam-channel-telegram/src/hitl.rs` | 5 | ported |  |
 | `public/channels/telegram/inbound.test.ts` | 5 | `adam-channel-telegram/src/inbound.rs` | 5 | ported |  |
-| `public/channels/telegram/telegramChannel.test.ts` | 27 | `adam-channel-telegram/src/channel.rs`, `adam-channel-telegram/src/defaults.rs`, `adam-channel-telegram/src/hitl.rs` | 21 | partial | this branch: 16 route, deliver, and default-event cases (`channel_route_tests.rs`); hand-checked: "group message posts alias the session to the posted message id" = `post_anchors_the_conversation_in_group_chats_and_aliases_the_continuation`. missing: "sends authorization privately after the requester taps its group callback"; "keeps the group status link-free and sends the challenge ephemerally"; "preserves explicit conversation ids after Telegram identifies a private chat"; the six `initialMessage` / `receive` target cases |
+| `public/channels/telegram/telegramChannel.test.ts` | 27 | `adam-channel-telegram/src/channel.rs`, `adam-channel-telegram/src/channel_route_tests.rs`, `adam-channel-telegram/src/defaults.rs`, `adam-channel-telegram/src/hitl.rs` | 27 | ported | `channel_route_tests.rs` (#36 and this branch); hand-checked: "group message posts alias the session to the posted message id" = `post_anchors_the_conversation_in_group_chats_and_aliases_the_continuation` |
 | `public/channels/telegram/verify.test.ts` | 4 | `adam-channel-telegram/src/verify.rs` | 4 | ported |  |
 | `public/channels/twilio/api.test.ts` | 6 | `adam-channel-twilio/src/api.rs` | 6 | ported | hand-checked: `update_twilio_call_posts_replacement_twiml_to_calls_resource`, `send_twilio_message_errors_before_calling_fetch_when_no_sender_is_configured` |
 | `public/channels/twilio/twilioChannel.test.ts` | 20 | `adam-channel-twilio/src/inbound.rs`, `adam-channel-twilio/src/twilio_channel.rs` | 18 | ported |  |

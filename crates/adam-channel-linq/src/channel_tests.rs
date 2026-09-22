@@ -1,0 +1,131 @@
+//! Cases ported 1:1 from eve `public/channels/linq/linqChannel.test.ts`.
+//!
+//! eve mocks `chatSdkChannel()` and invokes the registered `onDirectMessage` handler by hand.
+//! Here the same handlers ([`register_handlers`]) are registered on a Chat SDK bridge over the
+//! in-memory [`TestAdapter`], and the bridge's webhook route delivers the message, so
+//! `bridge.send` runs against [`RecordingRuntime`].
+
+use adam_channel::http::ChannelRequest;
+use adam_channel::testing::{RecordingRuntime, fire_route};
+use adam_channel_chat::channel::{ChatSdkChannelBridge, ChatSdkChannelConfig};
+use adam_chat_adapter::test_adapter::TestAdapter;
+use serde_json::json;
+
+use super::*;
+
+const THREAD_ID: &str = "test:C01:1700000000.000001";
+
+fn bridge(adapter: Arc<TestAdapter>, on_message: LinqOnMessage) -> Arc<ChatSdkChannelBridge> {
+    let mut config = ChatSdkChannelConfig::new("eve", Arc::new(MemoryState::new()));
+    config
+        .adapters
+        .insert("test".to_string(), adapter as Arc<dyn ChatAdapter>);
+    config.streaming = Some(false);
+    config.concurrency = Concurrency::Concurrent;
+    let bridge = Arc::new(chat_channel(config));
+    register_handlers(&bridge, on_message);
+    bridge
+}
+
+async fn deliver(bridge: &ChatSdkChannelBridge, text: &str) -> Arc<RecordingRuntime> {
+    let runtime = Arc::new(RecordingRuntime::default());
+    let request = ChannelRequest::new(
+        http::Method::POST,
+        url::Url::parse("https://example.com/eve/v1/test").unwrap(),
+    )
+    .with_header("content-type", "application/json")
+    .with_body(serde_json::to_vec(&json!({ "text": text })).unwrap());
+    fire_route(&bridge.channel, "linq", request, runtime.clone())
+        .await
+        .unwrap();
+    runtime
+}
+
+#[tokio::test]
+async fn dispatches_direct_messages_to_eve() {
+    let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
+    let bridge = bridge(adapter.clone(), default_on_message());
+
+    let runtime = deliver(&bridge, "Hello Linq").await;
+
+    assert_eq!(
+        adapter.marked_read(),
+        vec![(THREAD_ID.to_string(), "message-1".to_string())]
+    );
+    let sends = runtime.sends();
+    assert_eq!(sends.len(), 1);
+    let (token, send) = &sends[0];
+    assert_eq!(token, &format!("linq:{THREAD_ID}"));
+    assert!(
+        send["payload"]["message"]
+            .to_string()
+            .contains("Hello Linq"),
+        "{send}"
+    );
+    assert_eq!(
+        send["auth"],
+        json!({
+            "attributes": { "user_name": "alice" },
+            "authenticator": "linq-message",
+            "issuer": "linq",
+            "principalId": "linq:user-1",
+            "principalType": "user",
+            "subject": "user-1",
+        })
+    );
+    assert_eq!(send["payload"]["state"]["thread"]["id"], THREAD_ID);
+}
+
+#[tokio::test]
+async fn uses_lazy_credentials_and_the_managed_credential_verifier() {
+    struct Managed;
+    #[async_trait::async_trait]
+    impl LinqWebhookVerifier for Managed {
+        async fn verify(
+            &self,
+            _request: &adam_channel::http::ChannelRequest,
+        ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
+            Ok(true)
+        }
+    }
+    let api_key = LinqCredentialValue::Resolver(Arc::new(|| {
+        Box::pin(async { "rotating-token".to_string() })
+    }));
+    let signing_secret = LinqCredentialValue::Resolver(Arc::new(|| {
+        Box::pin(async { "rotating-secret".to_string() })
+    }));
+
+    let (provider, verifier) = normalize_credentials(Some(LinqChannelCredentials {
+        api_key: Some(api_key),
+        signing_secret: Some(signing_secret),
+        webhook_verifier: Some(Arc::new(Managed)),
+    }))
+    .await;
+
+    // The managed verifier is used as-is (not an HMAC verifier over the signing secret).
+    let unsigned = adam_channel::http::ChannelRequest::new(
+        http::Method::POST,
+        url::Url::parse("https://example.com/eve/v1/linq").unwrap(),
+    );
+    assert!(verifier.verify(&unsigned).await.unwrap());
+    let credentials = provider.expect("api key configured")().await.unwrap();
+    assert_eq!(credentials.api_key, "rotating-token");
+    assert_eq!(
+        credentials.signing_secret.as_deref(),
+        Some("rotating-secret")
+    );
+}
+
+#[tokio::test]
+async fn drops_blank_inbound_messages() {
+    let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
+    let bridge = bridge(adapter.clone(), default_on_message());
+
+    let runtime = deliver(&bridge, "  \n").await;
+
+    assert_eq!(
+        adapter.marked_read(),
+        vec![(THREAD_ID.to_string(), "message-1".to_string())]
+    );
+    assert!(runtime.sends().is_empty());
+}

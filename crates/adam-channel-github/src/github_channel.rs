@@ -585,6 +585,10 @@ fn merge_channel_events(
 }
 
 #[cfg(test)]
+#[path = "github_route_tests.rs"]
+mod github_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

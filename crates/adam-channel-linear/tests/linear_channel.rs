@@ -527,3 +527,67 @@ fn kind_hint_and_default_route_match_eve() {
         .expect("linear channel exposes an HTTP route");
     assert_eq!(post.path, "/eve/v1/linear");
 }
+
+#[tokio::test]
+async fn attaches_authenticated_linear_upload_images_to_prompted_messages() {
+    use adam_protocol::{FileData, UserContentPart};
+
+    let uploads = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/acme/image.webp"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer linear-token",
+        ))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "image/webp")
+                .set_body_bytes(vec![1u8, 2, 3]),
+        )
+        .expect(1)
+        .mount(&uploads)
+        .await;
+    let channel = linear_channel(LinearChannelConfig {
+        credentials: Some(LinearChannelCredentials {
+            access_token: Some("linear-token".into()),
+            webhook_secret: Some(SECRET.into()),
+            ..Default::default()
+        }),
+        upload_base_url_override: Some(uploads.uri()),
+        ..Default::default()
+    });
+    let request = signed_request(session_payload(serde_json::json!({
+        "action": "prompted",
+        "agentActivity": {
+            "content": {
+                "body": "Inspect ![screenshot](https://uploads.linear.app/acme/image.webp).",
+                "type": "prompt",
+            },
+            "id": "activity_prompt",
+            "user": { "id": "user_1" },
+            "userId": "user_1",
+        },
+    })));
+
+    let (_response, runtime) = fire_post(&channel, request).await;
+    let runs = runtime.runs.lock();
+    let Some(UserContent::Parts(parts)) = runs[0].message.clone() else {
+        panic!("expected structured content: {:?}", runs[0].message);
+    };
+    assert_eq!(
+        parts[0],
+        UserContentPart::Text {
+            text: "Inspect screenshot.".to_string(),
+            provider_options: None,
+        }
+    );
+    match &parts[1] {
+        UserContentPart::File {
+            data, media_type, ..
+        } => {
+            assert_eq!(media_type, "image/webp");
+            assert_eq!(*data, FileData::Bytes(vec![1, 2, 3]));
+        }
+        other => panic!("expected a file part, got {other:?}"),
+    }
+}

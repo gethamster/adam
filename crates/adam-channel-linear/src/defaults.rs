@@ -929,4 +929,196 @@ mod tests {
             })
         );
     }
+
+    fn event<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn posted_inputs(server: &MockServer) -> Vec<serde_json::Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                body["variables"]["input"].clone()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn posts_input_requests_with_native_linear_select_metadata_and_no_visible_marker() {
+        let server = mounted_activity_server().await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+
+        (events.input_requested.as_ref().unwrap())(
+            event(serde_json::json!({
+                "requests": [{
+                    "action": { "callId": "call_1", "input": {}, "kind": "tool-call", "toolName": "ask_question" },
+                    "allowFreeform": true,
+                    "kind": "question",
+                    "options": [
+                        { "id": "alpha", "label": "Alpha" },
+                        { "id": "beta", "label": "Beta" },
+                    ],
+                    "prompt": "Approve deployment?",
+                    "requestId": "call_1",
+                }],
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "t1",
+            })),
+            channel,
+            session_context(None),
+        )
+        .await
+        .unwrap();
+
+        let input = posted_input(&server).await;
+        assert_eq!(input["agentSessionId"], "agent_session_1");
+        assert_eq!(
+            input["content"],
+            serde_json::json!({
+                "body": "Approve deployment?\n\n1. Alpha\n2. Beta\n\nYou can also reply with a custom answer.",
+                "type": "elicitation",
+            })
+        );
+        assert_eq!(input["signal"], "select");
+        assert_eq!(
+            input["signalMetadata"],
+            serde_json::json!({
+                "options": [
+                    { "label": "Alpha", "value": "alpha" },
+                    { "label": "Beta", "value": "beta" },
+                ],
+            })
+        );
+        assert!(!input["content"]["body"].to_string().contains("eve-input"));
+    }
+
+    #[tokio::test]
+    async fn posts_completed_messages_as_linear_response_activities() {
+        let server = mounted_activity_server().await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+
+        (events.message_completed.as_ref().unwrap())(
+            event(serde_json::json!({
+                "finishReason": "stop",
+                "message": "Final answer",
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "t1",
+            })),
+            channel,
+            session_context(None),
+        )
+        .await
+        .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer linear-token")
+        );
+        let input = posted_input(&server).await;
+        assert_eq!(input["agentSessionId"], "agent_session_1");
+        assert_eq!(
+            input["content"],
+            serde_json::json!({ "body": "Final answer", "type": "response" })
+        );
+        assert!(input.get("ephemeral").is_none(), "{input}");
+    }
+
+    #[tokio::test]
+    async fn posts_turn_start_and_tool_call_progress_as_ephemeral_linear_activities() {
+        let server = mounted_activity_server().await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+
+        (events.turn_started.as_ref().unwrap())(
+            event(serde_json::json!({ "sequence": 0, "turnId": "t1" })),
+            channel.clone(),
+            session_context(None),
+        )
+        .await
+        .unwrap();
+        (events.actions_requested.as_ref().unwrap())(
+            event(serde_json::json!({
+                "actions": [{ "callId": "call_1", "input": {}, "kind": "tool-call", "toolName": "search" }],
+                "sequence": 1,
+                "stepIndex": 0,
+                "turnId": "t1",
+            })),
+            channel,
+            session_context(None),
+        )
+        .await
+        .unwrap();
+
+        let inputs = posted_inputs(&server).await;
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0]["agentSessionId"], "agent_session_1");
+        assert_eq!(
+            inputs[0]["content"],
+            serde_json::json!({ "body": "Working on this.", "type": "thought" })
+        );
+        assert_eq!(inputs[0]["ephemeral"], true);
+        assert_eq!(
+            inputs[1]["content"],
+            serde_json::json!({ "action": "search", "parameter": "{}", "type": "action" })
+        );
+        assert_eq!(inputs[1]["ephemeral"], true);
+    }
+
+    #[tokio::test]
+    async fn surfaces_pre_tool_call_assistant_text_as_the_next_ephemeral_linear_thought() {
+        let server = mounted_activity_server().await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+
+        (events.message_completed.as_ref().unwrap())(
+            event(serde_json::json!({
+                "finishReason": "tool-calls",
+                "message": "\nChecking the issue context first.\nThen I will run a search.",
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "t1",
+            })),
+            channel.clone(),
+            session_context(None),
+        )
+        .await
+        .unwrap();
+        (events.actions_requested.as_ref().unwrap())(
+            event(serde_json::json!({
+                "actions": [{ "callId": "call_1", "input": {}, "kind": "tool-call", "toolName": "search" }],
+                "sequence": 1,
+                "stepIndex": 0,
+                "turnId": "t1",
+            })),
+            channel.clone(),
+            session_context(None),
+        )
+        .await
+        .unwrap();
+
+        let inputs = posted_inputs(&server).await;
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(
+            inputs[0]["content"],
+            serde_json::json!({ "body": "Checking the issue context first.", "type": "thought" })
+        );
+        assert_eq!(inputs[0]["ephemeral"], true);
+        assert_eq!(
+            channel.state.lock()["pendingToolCallMessage"],
+            JsonValue::Null
+        );
+    }
 }
