@@ -41,8 +41,8 @@ use crate::remote_connection_types::RemoteConnectionSnapshot;
 use crate::runner::{
     AgentTUIAgentHeader, AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer,
     AgentTUISessionOptions, AgentTUIStreamEvent, AgentTUIStreamOutcome, AgentTUIStreamResult,
-    AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, ConnectionAuthUpdate,
-    RendererFuture, ResultTone, StartupPhase,
+    AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, ConnectionAuthState,
+    ConnectionAuthUpdate, RendererFuture, ResultTone, StartupPhase,
 };
 use crate::screen::Screen;
 use crate::setup_flow::SetupFlowRenderer;
@@ -56,6 +56,7 @@ use crate::terminal_text::{
 use crate::theme::Theme;
 use crate::todo_panel::{TodoPanelItem, TodoPanelRowsInput, render_todo_panel_rows};
 use crate::tool_block_groups::{GroupToolBlocksOptions, group_tool_blocks_for_display};
+use crate::traces::trace_viewer_session::TraceViewerRenderer;
 use crate::turn_clock::TurnClock;
 use crate::types::{TerminalPartDisplayMode, TuiDisplayOptions};
 use crate::vercel_status::VercelStatusSnapshot;
@@ -470,6 +471,12 @@ struct RendererState {
     interactive: bool,
     /// Whether the renderer has shut down, so a late paint is inert.
     shut_down: bool,
+    /// Whether a full-screen view (the `/traces` viewer) owns the alternate screen, so the
+    /// transcript's live region must not paint over it.
+    alt_screen: bool,
+    /// Whether the open prompt was suspended so a server-initiated request can own input
+    /// (eve's `suspendPromptForInput` rejecting the active reader).
+    prompt_suspended: bool,
     /// Monotonically increasing, so an out-of-order update cannot overwrite a newer one (eve's
     /// `#updateSequence`).
     update_sequence: u64,
@@ -479,6 +486,13 @@ struct RendererState {
     /// Call ids owned by a subagent section, whose parent-level row is suppressed (eve's
     /// `#childToolCallIds`).
     child_tool_call_ids: BTreeSet<String>,
+    /// Subagent calls whose dispatch returned a background receipt: their sections stay live
+    /// across parent turns (eve's `#backgroundSubagentCallIds`).
+    background_subagent_call_ids: BTreeSet<String>,
+    /// Subagent calls completed non-authoritatively (the child boundary arrived before
+    /// `subagent.completed`): kept live until the authoritative completion (eve's
+    /// `#provisionalSubagentCallIds`).
+    provisional_subagent_call_ids: BTreeSet<String>,
     /// Base names of the agent's local subagents, from the last agent-header info, so a tool
     /// call that dispatches one presents as a delegation (eve's `#agentHeader?.info?.subagents.local`).
     local_subagent_names: BTreeSet<String>,
@@ -617,9 +631,13 @@ impl TerminalRenderer {
             exit_requested: false,
             interactive: true,
             shut_down: false,
+            alt_screen: false,
+            prompt_suspended: false,
             update_sequence: 0,
             startup_phase: None,
             child_tool_call_ids: BTreeSet::new(),
+            background_subagent_call_ids: BTreeSet::new(),
+            provisional_subagent_call_ids: BTreeSet::new(),
             local_subagent_names: BTreeSet::new(),
             file_contents: crate::file_content_cache::FileContentCache::new(),
             parent_tool_block_ids: HashMap::new(),
@@ -726,6 +744,7 @@ impl TerminalRenderer {
             Some(undelivered) if carried.is_empty() => undelivered,
             Some(undelivered) => format!("{undelivered}\n\n{carried}"),
         };
+        state.prompt_suspended = false;
         state.stream_draft = LineState::default();
         state.editor = LineState::new(seeded);
         state.input_active = true;
@@ -740,6 +759,7 @@ impl TerminalRenderer {
     pub fn end_prompt(&self) {
         let mut state = self.state.lock();
         state.input_active = false;
+        state.prompt_suspended = false;
         state.typeahead = None;
         state.paint();
     }
@@ -857,6 +877,11 @@ impl TerminalRenderer {
             notified.as_mut().enable();
             {
                 let mut state = self.state.lock();
+                // A suspended prompt gives up input: its reader stops here and the keys stay
+                // queued for the request that suspended it.
+                if state.prompt_suspended {
+                    return None;
+                }
                 if let Some(key) = state.keys.pop_front() {
                     return Some(key);
                 }
@@ -921,26 +946,7 @@ impl TerminalRenderer {
         // resumed stream's update replaces the same block. An interrupted or cancelled turn gets
         // no further updates for its in-flight calls, so those settle as interrupted instead
         // (eve's `#settleCurrentTurnToolBlocks`), rather than wedging the settled prefix.
-        let abandoned = interrupted || cancelled;
-        for block in &mut state.blocks {
-            if abandoned
-                && block.kind == BlockKind::Tool
-                && block.status == Some(ToolStatus::Running)
-            {
-                block.status = Some(ToolStatus::Error);
-                block.live = Some(false);
-                continue;
-            }
-            let awaiting = matches!(
-                block.status,
-                Some(ToolStatus::Approval) | Some(ToolStatus::Running)
-            );
-            let pending_auth = block.kind == BlockKind::ConnectionAuth && block.live == Some(true);
-            if awaiting || pending_auth {
-                continue;
-            }
-            block.live = Some(false);
-        }
+        state.finalize_blocks(interrupted || cancelled);
         if let Some(settled) = state.turn_clock.settle() {
             // The coda renders only for turns that were long or expensive; a quick cheap
             // exchange closes silently.
@@ -1300,7 +1306,7 @@ impl RendererState {
     /// can be re-entered from a listener; adam holds the state lock for the whole paint, so a
     /// nested paint is impossible by construction.
     fn paint(&mut self) {
-        if !self.interactive || self.shut_down {
+        if !self.interactive || self.shut_down || self.alt_screen {
             return;
         }
         let width = self.width();
@@ -1698,6 +1704,48 @@ impl RendererState {
                 }
             }
         }
+    }
+
+    /// eve's `#finalizeAllBlocks`: the blocks a stream left open settle with it (scrollback
+    /// cannot be corrected later) — except a call still awaiting its approval decision or
+    /// result, and a pending authorization, which stay live past this stream boundary so the
+    /// resumed stream's update replaces the same block. An `abandoned` (interrupted or
+    /// cancelled) turn gets no further updates for its in-flight calls, so those settle as
+    /// interrupted instead (eve's `#settleCurrentTurnToolBlocks`), rather than wedging the
+    /// settled prefix.
+    fn finalize_blocks(&mut self, abandoned: bool) {
+        for block in &mut self.blocks {
+            if abandoned
+                && block.kind == BlockKind::Tool
+                && block.status == Some(ToolStatus::Running)
+            {
+                block.status = Some(ToolStatus::Error);
+                block.live = Some(false);
+                continue;
+            }
+            let awaiting = matches!(
+                block.status,
+                Some(ToolStatus::Approval) | Some(ToolStatus::Running)
+            );
+            let pending_auth = block.kind == BlockKind::ConnectionAuth && block.live == Some(true);
+            // Background and provisionally completed subagent sections stay mutable across
+            // parent turns; the pump settles them itself.
+            let mutable_subagent = block.subagent_call_id.as_ref().is_some_and(|call_id| {
+                self.background_subagent_call_ids.contains(call_id)
+                    || self.provisional_subagent_call_ids.contains(call_id)
+            });
+            if awaiting || pending_auth || mutable_subagent {
+                continue;
+            }
+            block.live = Some(false);
+        }
+    }
+
+    /// The idle-stream end of eve's `renderIdleStream`: finalize what the wake turn opened,
+    /// treating a cancelled wake turn as abandoned.
+    fn finalize_idle_blocks(&mut self) {
+        let cancelled = self.turn.as_ref().is_some_and(|turn| turn.cancelled);
+        self.finalize_blocks(cancelled);
     }
 
     /// eve's `#applyStreamEvent`: folds one turn event into the block list.
@@ -2118,6 +2166,69 @@ fn subagent_tool_status(status: SubagentToolStatus) -> ToolStatus {
     }
 }
 
+/// eve's `connectionAuthTerminalMessage`: the one-line outcome a settled authorization shows in
+/// place of its challenge.
+fn connection_auth_terminal_message(state: ConnectionAuthState) -> Option<&'static str> {
+    use adam_protocol::message::AuthorizationOutcome;
+    match state {
+        ConnectionAuthState::Settled(AuthorizationOutcome::Authorized) => {
+            Some("Authorization complete")
+        }
+        ConnectionAuthState::Settled(AuthorizationOutcome::Declined) => {
+            Some("Authorization declined")
+        }
+        ConnectionAuthState::Settled(AuthorizationOutcome::Failed) => Some("Authorization failed"),
+        ConnectionAuthState::Settled(AuthorizationOutcome::TimedOut) => {
+            Some("Authorization timed out")
+        }
+        ConnectionAuthState::Required | ConnectionAuthState::Pending => None,
+    }
+}
+
+/// eve's `formatConnectionAuthContent`: the sign-in panel's body — the description, then the
+/// challenge's `URL:` / `Code:` / `Expires:` lines and instructions while the authorization is
+/// open, or the terminal outcome once it settles; a `Reason:` line either way.
+fn format_connection_auth_content(update: &ConnectionAuthUpdate) -> String {
+    let strip = strip_terminal_controls;
+    let mut lines: Vec<String> = Vec::new();
+    match connection_auth_terminal_message(update.state) {
+        Some(message) => lines.push(message.to_string()),
+        None => {
+            let description = strip(&update.description);
+            if !description.is_empty() {
+                lines.push(description);
+            }
+            if let Some(challenge) = &update.challenge {
+                let present = |value: &Option<String>| {
+                    value
+                        .as_deref()
+                        .filter(|value| !value.is_empty())
+                        .map(strip)
+                };
+                if let Some(url) = present(&challenge.url) {
+                    lines.push(format!("URL: {url}"));
+                }
+                if let Some(code) = present(&challenge.user_code) {
+                    lines.push(format!("Code: {code}"));
+                }
+                if let Some(expires_at) = present(&challenge.expires_at) {
+                    lines.push(format!("Expires: {expires_at}"));
+                }
+                if let Some(instructions) = present(&challenge.instructions) {
+                    lines.push(instructions);
+                }
+            }
+        }
+    }
+    if let Some(reason) = &update.reason {
+        let reason = strip(reason);
+        if !reason.is_empty() {
+            lines.push(format!("Reason: {reason}"));
+        }
+    }
+    lines.join("\n")
+}
+
 /// The renderer's own view onto a subagent section (eve's `TerminalRenderer#subagents`).
 ///
 /// Each call becomes one `※`-headed section keyed by its call id; its child steps and tool rows
@@ -2164,6 +2275,9 @@ impl SubagentView for RendererSubagents {
         {
             block.live = Some(true);
             block.subtitle = Some("background".to_string());
+            state
+                .background_subagent_call_ids
+                .insert(call_id.to_string());
         }
         state.paint();
     }
@@ -2258,18 +2372,22 @@ impl SubagentView for RendererSubagents {
         state.paint();
     }
 
-    fn complete(&self, call_id: &str, _authoritative: bool) {
+    fn complete(&self, call_id: &str, authoritative: bool) {
         let mut state = self.state.lock();
-        let id = Self::section_id(call_id);
-        if let Some(index) = state.block_index.get(&id).copied()
-            && let Some(block) = state.blocks.get_mut(index)
-        {
-            block.live = Some(false);
+        // eve's `completeSubagent`: an authoritative completion settles every row of the run so
+        // it commits as one unit; a provisional one (the child's own boundary, before the
+        // parent's `subagent.completed`) keeps the section live until that arrives.
+        if authoritative {
+            state.background_subagent_call_ids.remove(call_id);
+            state.provisional_subagent_call_ids.remove(call_id);
+        } else {
+            state
+                .provisional_subagent_call_ids
+                .insert(call_id.to_string());
         }
-        // Every child row settles with its section, so the whole run commits as one unit.
         for block in &mut state.blocks {
             if block.subagent_call_id.as_deref() == Some(call_id) {
-                block.live = Some(false);
+                block.live = Some(!authoritative);
             }
         }
         state.paint();
@@ -2286,6 +2404,86 @@ impl SubagentView for RendererSubagents {
         });
         state.reindex();
         state.paint();
+    }
+}
+
+/// eve's `TerminalRenderer#openTraceViewer` / `#closeTraceViewer`: the `/traces` viewer on the
+/// alternate screen, owning the keyboard until the user closes it. The transcript's live region
+/// stays untouched underneath (the terminal restores it on exit), so closing just repaints.
+impl TraceViewerRenderer for TerminalRenderer {
+    fn open(
+        &self,
+        store: crate::trace_store::SharedTraceStore,
+        options: crate::traces::trace_viewer_session::TraceViewerOpenOptions,
+    ) -> crate::trace_store::TraceFuture<'_, ()> {
+        Box::pin(async move {
+            use crate::traces::trace_viewer_session::{
+                TraceViewerSession, TraceViewerSessionOptions,
+            };
+            let (theme, ambient) = {
+                let mut state = self.state.lock();
+                if state.alt_screen || !state.interactive || state.shut_down {
+                    return;
+                }
+                state.alt_screen = true;
+                let _ = state.screen.enter_alt_screen();
+                (state.theme, state.ambient.clone())
+            };
+            let paint_state = self.state.clone();
+            let size_state = self.state.clone();
+            let env = ambient.env.clone();
+            let session = TraceViewerSession::new(TraceViewerSessionOptions {
+                session_id: options.session_id,
+                reference: options.reference,
+                theme,
+                paint: Arc::new(move |rows| {
+                    let mut state = paint_state.lock();
+                    if !state.alt_screen {
+                        return;
+                    }
+                    let _ = state.screen.paint_alt_screen(&rows);
+                    let _ = state.screen.flush();
+                }),
+                dimensions: Arc::new(move || {
+                    let (columns, rows) = size_state.lock().screen.size();
+                    (usize::from(columns), usize::from(rows))
+                }),
+                tracing_disabled: env.var("EVE_TRACES").as_deref() == Some("off"),
+                store,
+                copy_text: Some(Arc::new(move |text: String| {
+                    // Node's `process.platform` spelling, which the clipboard table keys on.
+                    let platform = match std::env::consts::OS {
+                        "macos" => "darwin",
+                        "windows" => "win32",
+                        other => other,
+                    };
+                    crate::clipboard::copy_text_to_clipboard(
+                        &text,
+                        platform,
+                        env.as_ref(),
+                        &mut |_| {},
+                    );
+                })),
+                terminal_background: None,
+                clock: ambient.clock.clone(),
+                sleeper: ambient.sleeper.clone(),
+            });
+            session.start();
+            loop {
+                let Some(key) = self.next_key().await else {
+                    break;
+                };
+                if session.handle_key(&key) {
+                    break;
+                }
+            }
+            session.dispose();
+            let mut state = self.state.lock();
+            state.alt_screen = false;
+            let _ = state.screen.leave_alt_screen();
+            // The main screen comes back exactly as it was, so a normal paint re-anchors.
+            state.paint();
+        })
     }
 }
 
@@ -2421,6 +2619,14 @@ impl AgentTUIRenderer for TerminalRenderer {
         Some(self.subagents.as_ref())
     }
 
+    fn subagent_view(&self) -> Option<Arc<dyn SubagentView>> {
+        Some(self.subagents.clone())
+    }
+
+    fn trace_viewer(&self) -> Option<&dyn TraceViewerRenderer> {
+        Some(self)
+    }
+
     fn read_prompt<'a>(
         &'a self,
         options: AgentTUISessionOptions,
@@ -2513,15 +2719,28 @@ impl AgentTUIRenderer for TerminalRenderer {
 
     fn render_idle_stream<'a>(
         &'a self,
-        events: Vec<AgentTUIStreamEvent>,
+        result: AgentTUIStreamResult,
         _options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, ()> {
-        // A server-initiated turn must not replace the active key consumer or clear the draft,
-        // so it renders its events without opening or closing the prompt.
+        // eve's `renderIdleStream`: a wake-initiated turn must not replace the active key
+        // consumer or clear the draft, so it applies its events as they arrive — the prompt
+        // redraws around them exactly as it does for subagent pumps — and then finalizes the
+        // blocks it opened without opening or closing the prompt.
         Box::pin(async move {
-            for event in events {
+            use futures::StreamExt;
+            let mut events = result.events;
+            {
+                let mut state = self.state.lock();
+                state.committed_ids.clear();
+                state.turn = Some(RenderTurnState::default());
+            }
+            while let Some(event) = events.next().await {
                 self.apply_stream_event(&event);
             }
+            let mut state = self.state.lock();
+            state.finalize_idle_blocks();
+            state.turn = None;
+            state.paint();
         })
     }
 
@@ -2530,31 +2749,8 @@ impl AgentTUIRenderer for TerminalRenderer {
         if state.display.connection_auth.is_hidden() {
             return;
         }
-        let mut body = String::new();
-        if let Some(challenge) = &update.challenge {
-            if let Some(url) = &challenge.url {
-                body.push_str(url);
-            }
-            if let Some(code) = &challenge.user_code {
-                if !body.is_empty() {
-                    body.push('\n');
-                }
-                body.push_str(&format!("code: {code}"));
-            }
-            if let Some(instructions) = &challenge.instructions {
-                if !body.is_empty() {
-                    body.push('\n');
-                }
-                body.push_str(instructions);
-            }
-        }
-        if let Some(reason) = &update.reason {
-            if !body.is_empty() {
-                body.push('\n');
-            }
-            body.push_str(reason);
-        }
-        let settled = update.state.is_settled();
+        let body = format_connection_auth_content(&update);
+        let live = connection_auth_terminal_message(update.state).is_none();
         state.upsert_block(Block {
             kind: BlockKind::ConnectionAuth,
             id: Some(format!("connection-auth:{}", update.name)),
@@ -2565,7 +2761,7 @@ impl AgentTUIRenderer for TerminalRenderer {
             )),
             body: (!body.is_empty()).then_some(body),
             preformatted: Some(true),
-            live: Some(!settled),
+            live: Some(live),
             ..Block::default()
         });
         state.paint();
@@ -2646,6 +2842,8 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.stream_draft = LineState::default();
         state.message_queue.reset();
         state.child_tool_call_ids.clear();
+        state.background_subagent_call_ids.clear();
+        state.provisional_subagent_call_ids.clear();
         state.parent_tool_block_ids.clear();
         state.file_contents.clear();
         state.turn_clock.reset();
@@ -2674,12 +2872,19 @@ impl AgentTUIRenderer for TerminalRenderer {
 
     fn suspend_prompt_for_input(&self) {
         let mut state = self.state.lock();
+        if !state.input_active {
+            return;
+        }
         // The suspended draft carries into the prompt that reopens after the request is
         // answered (eve's `#streamDraft = { cursor, text }` of the input).
         state.stream_draft = state.editor.clone();
         state.input_active = false;
+        state.prompt_suspended = true;
         state.typeahead = None;
         state.paint();
+        drop(state);
+        // Wake the prompt's parked key read so `read_prompt` returns.
+        self.keys_ready.notify_waiters();
     }
 
     fn request_interrupt(&self) {

@@ -1,0 +1,51 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== /traces on an empty spool ===
+
+ ▲ traces
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+No local traces yet.
+Chat with your agent — spans stream in live.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ select · ←→ expand · enter attrs · tab focus · [ ] traces · q close
+ No local traces yet — chat with your agent and spans stream in live.
+
+=== final ===
+
+│ /traces
+
+│ /exit

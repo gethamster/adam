@@ -847,84 +847,400 @@ fn the_queue_panel_sits_above_the_prompt() {
 // 14. `tui-traces.ts` — the `/traces` viewer.
 // ---------------------------------------------------------------------------------------------
 
-/// eve's `tui-traces.ts`: with no local spool, `/traces` says so rather than opening an empty
-/// viewer.
-#[tokio::test]
-async fn traces_reports_an_empty_spool() {
-    use adam_tui::trace_store::NO_TRACES_MESSAGE;
+/// A sleeper that yields once instead of waiting, so the viewer's one-second spool poll keeps
+/// turning over on the test's own executor without wall time passing.
+struct YieldingSleeper;
 
-    let screen = scenario_screen();
-    let renderer = Arc::new(renderer(screen.clone()));
-    let mut options = RunnerOptions::new(local_target());
-    options.renderer = Some(renderer.clone());
-    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
-    options.screen = Some(Box::new(screen.clone()));
-    options.ambient = Ambient::fake(0, BTreeMap::new());
-    renderer.push_key(TerminalKey::Text {
-        value: "/".into(),
-        framing: TextFraming::Unframed,
-    });
-    for key in typed("traces") {
-        renderer.push_key(key);
+impl adam_tui::env::Sleeper for YieldingSleeper {
+    fn sleep(
+        &self,
+        _duration: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::task::yield_now())
     }
-    renderer.push_key(TerminalKey::Enter);
-    renderer.push_key(TerminalKey::CtrlD);
-
-    adam_tui::runner::Runner::new(options)
-        .run()
-        .await
-        .expect("run");
-    screen.checkpoint("/traces with no spool");
-    assert!(
-        screen.contains(NO_TRACES_MESSAGE),
-        "an empty spool is reported, not an empty viewer:\n{}",
-        screen.snapshot()
-    );
-    insta::assert_snapshot!(screen.transcript_snapshot());
 }
 
-/// A populated spool: `/traces` names the trace it opens.
-#[tokio::test]
-async fn traces_opens_the_most_recent_trace() {
-    use adam_tui::trace_store::{InMemoryTraceStore, LocalTrace, LocalTraceSpan};
+fn live_ambient() -> Ambient {
+    Ambient {
+        sleeper: Arc::new(YieldingSleeper),
+        ..Ambient::fake(0, BTreeMap::new())
+    }
+}
 
-    let trace = LocalTrace {
-        trace_id: "a".repeat(32),
-        start_time_ns: 1_000,
-        end_time_ns: 3_000,
-        spans: vec![LocalTraceSpan {
-            span_id: "b".repeat(16),
-            trace_id: "a".repeat(32),
-            name: "turn".into(),
-            start_time_ns: 1_000,
-            end_time_ns: 3_000,
-            ..LocalTraceSpan::default()
-        }],
-        ..LocalTrace::default()
+/// eve's `waitForText` for a live scenario: yields to the runner (bounded) until `screen`
+/// satisfies `ready`.
+async fn await_screen(screen: &MockScreen, what: &str, ready: impl Fn(&MockScreen) -> bool) {
+    for _ in 0..200_000 {
+        if ready(screen) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("screen never showed {what}:\n{}", screen.snapshot());
+}
+
+async fn wait_for_text(screen: &MockScreen, text: &str) {
+    await_screen(screen, text, |screen| screen.contains(text)).await;
+}
+
+async fn wait_for_absence(screen: &MockScreen, text: &str) {
+    await_screen(screen, &format!("no {text}"), |screen| {
+        !screen.contains(text)
+    })
+    .await;
+}
+
+fn push_text(renderer: &TerminalRenderer, text: &str) {
+    for key in typed(text) {
+        renderer.push_key(key);
+    }
+}
+
+fn span(
+    trace_id: &str,
+    span_id: &str,
+    name: &str,
+    (start, end): (u64, u64),
+    parent: Option<&str>,
+    attributes: &[(&str, &str)],
+) -> adam_tui::trace_store::LocalTraceSpan {
+    adam_tui::trace_store::LocalTraceSpan {
+        trace_id: trace_id.into(),
+        span_id: span_id.into(),
+        name: name.into(),
+        start_time_ns: start * 1_000_000,
+        end_time_ns: end * 1_000_000,
+        parent_span_id: parent.map(str::to_string),
+        attributes: attributes
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect(),
+        ..adam_tui::trace_store::LocalTraceSpan::default()
+    }
+}
+
+/// The spool eve's `tui-traces.ts` seeds: a session-rooted conversation with a system prompt
+/// long enough to cap, a user message, a model reply, a tool call and a subagent child turn —
+/// plus an older trace with no model spans.
+fn seeded_trace_store() -> adam_tui::trace_store::InMemoryTraceStore {
+    use adam_tui::trace_store::{InMemoryTraceStore, LocalTrace};
+    let one = "1".repeat(32);
+    let two = "2".repeat(32);
+    let system_prompt = format!(
+        "{}{SYSTEM_PROMPT_TAIL}",
+        "smoke system prompt guidance. ".repeat(24)
+    );
+    let session_root = "9".repeat(16);
+    let turn = "a".repeat(16);
+    let step = "b".repeat(16);
+    let subagent_action = "d".repeat(16);
+    let child_turn = "8".repeat(16);
+    let child_step = "7".repeat(16);
+    let spans = vec![
+        span(
+            &one,
+            &session_root,
+            "agent.session",
+            (900, 900),
+            None,
+            &[
+                ("gen_ai.conversation.id", "session-smoke"),
+                ("agent.name", "smoke-agent"),
+            ],
+        ),
+        span(
+            &one,
+            &turn,
+            "agent.turn",
+            (1_000, 1_000),
+            Some(&session_root),
+            &[
+                ("gen_ai.conversation.id", "session-smoke"),
+                ("agent.name", "smoke-agent"),
+                ("agent.turn.id", "turn_0"),
+            ],
+        ),
+        span(
+            &one,
+            &"0".repeat(16),
+            "agent.channel.delivery",
+            (1_000, 1_000),
+            Some(&session_root),
+            &[
+                (
+                    "agent.channel.delivery.input",
+                    r#"{"message":"smoke prompt"}"#,
+                ),
+                ("agent.turn.id", "turn_0"),
+            ],
+        ),
+        span(
+            &one,
+            &step,
+            "agent.step",
+            (1_500, 9_000),
+            Some(&turn),
+            &[("agent.step.index", "0")],
+        ),
+        span(
+            &one,
+            &"c".repeat(16),
+            "ai.streamText.doStream",
+            (2_000, 5_000),
+            Some(&step),
+            &[
+                ("gen_ai.request.model", "smoke-model-v1"),
+                ("ai.prompt.system", &system_prompt),
+                ("ai.response.text", "smoke reply"),
+            ],
+        ),
+        span(
+            &one,
+            &"e".repeat(16),
+            "agent.action",
+            (6_000, 6_300),
+            Some(&turn),
+            &[
+                ("agent.action.kind", "tool"),
+                ("agent.action.name", "get_weather"),
+                ("gen_ai.tool.call.arguments", r#"{"city":"San Francisco"}"#),
+                ("gen_ai.tool.call.result", r#"{"temperature":72}"#),
+            ],
+        ),
+        span(
+            &one,
+            &subagent_action,
+            "agent.action",
+            (6_500, 7_000),
+            Some(&turn),
+            &[
+                ("agent.action.call_id", "call-1"),
+                ("agent.action.kind", "subagent-call"),
+                ("agent.action.name", "echo"),
+                ("agent.turn.id", "turn_0"),
+            ],
+        ),
+        span(
+            &one,
+            &child_turn,
+            "agent.turn",
+            (7_000, 7_000),
+            Some(&subagent_action),
+            &[
+                ("gen_ai.conversation.id", "child-session"),
+                ("agent.turn.id", "turn_child"),
+            ],
+        ),
+        span(
+            &one,
+            &"5".repeat(16),
+            "agent.channel.delivery",
+            (7_000, 7_000),
+            Some(&session_root),
+            &[
+                (
+                    "agent.channel.delivery.input",
+                    r#"{"message":"delegated task"}"#,
+                ),
+                ("agent.turn.id", "turn_child"),
+            ],
+        ),
+        span(
+            &one,
+            &child_step,
+            "agent.step",
+            (7_100, 8_000),
+            Some(&child_turn),
+            &[("agent.step.index", "0")],
+        ),
+        span(
+            &one,
+            &"6".repeat(16),
+            "ai.streamText.doStream",
+            (7_200, 7_900),
+            Some(&child_step),
+            &[
+                ("gen_ai.request.model", "smoke-model-v1"),
+                ("ai.response.text", "delegated reply"),
+            ],
+        ),
+    ];
+    let newer = LocalTrace {
+        trace_id: one.clone(),
+        start_time_ns: 900 * 1_000_000,
+        end_time_ns: 9_000 * 1_000_000,
+        conversation_id: Some("session-smoke".into()),
+        conversation_ids: vec!["session-smoke".into(), "child-session".into()],
+        agent_name: Some("smoke-agent".into()),
+        spans,
     };
+    let older = LocalTrace {
+        trace_id: two.clone(),
+        start_time_ns: 500 * 1_000_000,
+        end_time_ns: 900 * 1_000_000,
+        conversation_id: Some("older-session".into()),
+        conversation_ids: vec!["older-session".into()],
+        agent_name: None,
+        spans: vec![span(
+            &two,
+            &"d".repeat(16),
+            "agent.turn",
+            (500, 900),
+            None,
+            &[("gen_ai.conversation.id", "older-session")],
+        )],
+    };
+    InMemoryTraceStore::new(vec![(newer, 120_000), (older, 60_000)])
+}
 
-    let screen = scenario_screen();
-    let renderer = Arc::new(renderer(screen.clone()));
+const SYSTEM_PROMPT_TAIL: &str = "END-OF-SYSTEM-PROMPT-MARKER";
+
+/// The viewer prints span start times in the machine's local timezone (as eve does); mask them
+/// so the snapshot does not depend on where it runs.
+fn without_wall_clock(snapshot: &str) -> String {
+    regex::Regex::new(r"\b\d\d:\d\d:\d\d\.\d{3}\b")
+        .expect("pattern")
+        .replace_all(snapshot, "HH:MM:SS.mmm")
+        .into_owned()
+}
+
+/// A runner driven concurrently with the scenario's own key pushes.
+type RunnerFuture = std::pin::Pin<Box<dyn std::future::Future<Output = adam_tui::TuiResult<()>>>>;
+
+/// Boots a live runner (keys pushed while it runs) over `store` on a 110×40 screen.
+fn boot_traces_runner(
+    store: Arc<dyn adam_tui::trace_store::TraceStore>,
+) -> (MockScreen, Arc<TerminalRenderer>, RunnerFuture) {
+    let screen = MockScreen::new(110, 40);
+    let renderer = Arc::new(TerminalRenderer::new(TerminalRendererOptions {
+        screen: Box::new(screen.clone()),
+        theme: create_theme(CreateThemeOptions {
+            color: false,
+            unicode: true,
+        }),
+        display: TuiDisplayOptions::default(),
+        ambient: live_ambient(),
+        render_markdown: false,
+        capture_foreign_output: true,
+        available_prompt_commands: adam_tui::prompt_commands::all_prompt_commands(),
+    }));
+    renderer.open_input();
     let mut options = RunnerOptions::new(local_target());
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
-    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = live_ambient();
+    options.traces = store;
+    let running = Box::pin(adam_tui::runner::Runner::new(options).run());
+    (screen, renderer, running)
+}
+
+/// eve's `tui-traces.ts`: `/traces` opens the alt-screen conversation viewer on the seeded
+/// spool (system, user, assistant and tool cards; the long system prompt capped behind its
+/// card), `→`/`←` expand and collapse the selected card, `[` cycles to the older trace, and
+/// Escape returns to the prompt with the transcript restored.
+#[tokio::test]
+async fn traces_opens_the_conversation_viewer_and_closes_back_to_the_prompt() {
+    let (screen, renderer, running) = boot_traces_runner(Arc::new(seeded_trace_store()));
+    let drive = async {
+        await_screen(&screen, "the idle prompt", MockScreen::is_idle_prompt).await;
+        push_text(&renderer, "/traces");
+        renderer.push_key(TerminalKey::Enter);
+
+        // The viewer opens in the conversation view, with no chat prompt leaking into its frame.
+        wait_for_text(&screen, "smoke prompt").await;
+        wait_for_text(&screen, "smoke reply").await;
+        wait_for_text(&screen, "get_weather").await;
+        wait_for_text(&screen, "Click to expand").await;
+        assert!(
+            !screen.contains("❯"),
+            "the chat prompt leaked into the viewer frame:\n{}",
+            screen.snapshot()
+        );
+        assert!(
+            !screen.contains(SYSTEM_PROMPT_TAIL),
+            "the system card did not cap its preview:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("/traces opens on the conversation cards");
+
+        // → expands the selected (system) card; ← collapses it again.
+        renderer.push_key(TerminalKey::Right);
+        wait_for_text(&screen, SYSTEM_PROMPT_TAIL).await;
+        wait_for_text(&screen, "Click to collapse").await;
+        screen.checkpoint("→ expands the system card");
+        renderer.push_key(TerminalKey::Left);
+        wait_for_absence(&screen, SYSTEM_PROMPT_TAIL).await;
+        wait_for_text(&screen, "Click to expand").await;
+
+        // `[` cycles to the older trace — a turn with no model spans.
+        push_text(&renderer, "[");
+        wait_for_text(&screen, "[2/2]").await;
+        wait_for_text(&screen, "No conversation content").await;
+        screen.checkpoint("[ cycles to the older trace");
+
+        // Escape closes the viewer and restores the transcript.
+        renderer.push_key(TerminalKey::Escape);
+        await_screen(&screen, "the idle prompt", MockScreen::is_idle_prompt).await;
+        assert!(
+            !screen.contains("Click to expand"),
+            "the viewer did not restore the transcript:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("Escape returns to the prompt");
+
+        push_text(&renderer, "/exit");
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (result, ()) = tokio::join!(running, drive);
+    result.expect("run");
+    insta::assert_snapshot!(without_wall_clock(&screen.transcript_snapshot()));
+}
+
+/// eve's `tui-traces.ts` empty-spool leg: `/traces` over an empty spool renders the viewer's
+/// live empty state instead of an error, and `q` closes it.
+#[tokio::test]
+async fn traces_renders_the_empty_state_for_an_empty_spool() {
+    let (screen, renderer, running) = boot_traces_runner(Arc::new(
+        adam_tui::trace_store::InMemoryTraceStore::new(Vec::new()),
+    ));
+    let drive = async {
+        await_screen(&screen, "the idle prompt", MockScreen::is_idle_prompt).await;
+        push_text(&renderer, "/traces");
+        renderer.push_key(TerminalKey::Enter);
+        wait_for_text(&screen, "No local traces yet.").await;
+        screen.checkpoint("/traces on an empty spool");
+        push_text(&renderer, "q");
+        await_screen(&screen, "the idle prompt", MockScreen::is_idle_prompt).await;
+        push_text(&renderer, "/exit");
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (result, ()) = tokio::join!(running, drive);
+    result.expect("run");
+    insta::assert_snapshot!(without_wall_clock(&screen.transcript_snapshot()));
+}
+
+/// eve's `EveTUIRunner /traces` "renders a local-only notice": a remote session has no local
+/// spool, so `/traces` explains itself instead of opening a viewer.
+#[tokio::test]
+async fn traces_is_local_only() {
+    let screen = scenario_screen();
+    let renderer = Arc::new(renderer(screen.clone()));
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Remote(DevelopmentTargetBase {
+        server_url: "https://agent.example.com".into(),
+        workspace_root: "/workspace/support-agent".into(),
+        agent_root: None,
+    }));
+    options.renderer = Some(renderer.clone());
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.ambient = Ambient::fake(0, BTreeMap::new());
-    options.traces = Arc::new(InMemoryTraceStore::new(vec![(trace, 42)]));
-    for key in typed("/traces") {
-        renderer.push_key(key);
-    }
+    push_text(&renderer, "/traces");
     renderer.push_key(TerminalKey::Enter);
     renderer.push_key(TerminalKey::CtrlD);
-
     adam_tui::runner::Runner::new(options)
         .run()
         .await
         .expect("run");
-    screen.checkpoint("/traces opens a trace");
-    assert!(screen.contains(&"a".repeat(32)));
-    assert!(screen.contains("1 spans"));
-    insta::assert_snapshot!(screen.transcript_snapshot());
+    screen.expect_text(adam_tui::run_loop::TRACES_LOCAL_ONLY_MESSAGE);
 }
 
 // ---------------------------------------------------------------------------------------------

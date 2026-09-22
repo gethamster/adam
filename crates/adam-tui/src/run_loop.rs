@@ -18,8 +18,13 @@ use futures::StreamExt;
 
 use crate::runner::{
     AgentTUIInputResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
-    AgentTUIStreamOutcome, AgentTUIStreamResult, RunnerOptions, ScriptedTurnSource, TurnSource,
+    AgentTUIStreamOutcome, AgentTUIStreamResult, RunnerOptions, ScriptedTurnSource,
+    TurnBoundaryEvent, TurnSource,
 };
+use crate::session_hooks::SessionHooks;
+
+/// eve's `/traces` notice for sessions without a local trace viewer.
+pub const TRACES_LOCAL_ONLY_MESSAGE: &str = "/traces is only available in local dev sessions.";
 
 /// Runs the TUI until the user exits.
 ///
@@ -181,21 +186,82 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         ..AgentTUISessionOptions::default()
     };
 
+    // eve's runner-owned session state: the subagent pump, the connection-authorization
+    // lifecycle and the registry-setup queue, fed by every turn's translator.
+    let hooks = SessionHooks::new(
+        renderer.clone(),
+        turns.child_stream_source(&options.ambient),
+        options.ambient.sleeper.clone(),
+        !options.target.is_remote(),
+    );
+    turns.set_observer(hooks.clone());
+    let context = LoopContext {
+        renderer: renderer.clone(),
+        turns: turns.clone(),
+        hooks: hooks.clone(),
+        sleeper: options.ambient.sleeper.clone(),
+    };
+
     // A prompt produced by mid-turn input (eve's `prompt = takeQueuedPrompt()`), submitted
     // directly as the next turn without reading the prompt again.
     let mut queued_prompt: Option<String> = None;
+    // eve's `#idleInputResult`: an idle wake turn parked on approvals or questions, handed from
+    // the prompt follower into the normal human-input loop.
+    let mut idle_parked = false;
     loop {
         if renderer.exit_requested() {
             break;
         }
+        // eve opens a queued registry setup before anything else, but never between a parked
+        // request and its answers.
+        if !idle_parked && let Some(address) = hooks.take_registry_setup() {
+            let command = PromptCommand::Extension {
+                name: crate::prompt_commands::PromptCommandExtensionName::Add,
+                argument: address,
+            };
+            let outcome = race_setup_pump(
+                renderer.as_ref(),
+                dispatch(
+                    &command,
+                    handler.as_ref(),
+                    renderer.as_ref(),
+                    turns.as_ref(),
+                    REGISTRY_SETUP_TITLE,
+                    &options,
+                    &hooks,
+                ),
+            )
+            .await;
+            hooks.finish_registry_setup();
+            if let Err(error) = outcome {
+                renderer
+                    .render_command_result(&error.to_string(), crate::runner::ResultTone::Error);
+            }
+            continue;
+        }
+        if idle_parked {
+            idle_parked = false;
+            match run_turn(&context, &session, TurnRequest::Parked).await {
+                TurnEnd::Exit => break,
+                TurnEnd::Interrupted | TurnEnd::AwaitingPrompt => {}
+                TurnEnd::Clean => queued_prompt = renderer.take_queued_prompt(),
+            }
+            continue;
+        }
         let prompt = match queued_prompt.take() {
             Some(prompt) => prompt,
-            None => {
-                let Some(prompt) = renderer.read_prompt(session.clone()).await else {
+            None => match read_prompt_following_session(&context, session.clone()).await {
+                PromptRead::Submitted(prompt) => prompt,
+                PromptRead::Suspended { parked } => {
+                    // The prompt gave up input to a server-initiated request or a queued
+                    // registry setup; the draft carries into the next prompt.
+                    idle_parked = parked;
+                    if parked || hooks.has_pending_registry_setups() {
+                        continue;
+                    }
                     break;
-                };
-                prompt
-            }
+                }
+            },
         };
         session.initial_draft = None;
 
@@ -209,24 +275,21 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
             // key press — but `read_prompt`'s own key loop already returned above. Race the
             // dispatch against the renderer's setup-input pump so a real terminal's keys still
             // reach the parked question; a renderer with nothing to pump (the default) never
-            // resolves its side, so this is a no-op for every other command.
-            let dispatch_future = dispatch(
+            // resolves its side, so this is a no-op for every other command. The `/traces`
+            // viewer reads the keys itself, so it must not race a pump that would steal them.
+            let dispatched = dispatch(
                 &command,
                 handler.as_ref(),
                 renderer.as_ref(),
                 turns.as_ref(),
                 &title,
                 &options,
+                &hooks,
             );
-            let pump_future = renderer.pump_setup_input();
-            tokio::pin!(dispatch_future);
-            tokio::pin!(pump_future);
-            let dispatch_result = tokio::select! {
-                result = &mut dispatch_future => result,
-                () = &mut pump_future => unreachable!(
-                    "pump_setup_input resolves only if the renderer chooses to end it; the \
-                     default and TerminalRenderer's implementation never do"
-                ),
+            let dispatch_result = if matches!(command, PromptCommand::Traces { .. }) {
+                dispatched.await
+            } else {
+                race_setup_pump(renderer.as_ref(), dispatched).await
             };
             match dispatch_result {
                 Ok(()) => {}
@@ -241,7 +304,7 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         }
 
         renderer.flush_delayed_dev_build_errors();
-        match run_turn(renderer.as_ref(), &turns, &session, prompt).await {
+        match run_turn(&context, &session, TurnRequest::Prompt(prompt)).await {
             TurnEnd::Exit => break,
             TurnEnd::Interrupted | TurnEnd::AwaitingPrompt => {}
             // eve drains mid-turn input only across a clean turn boundary and submits it as the
@@ -250,6 +313,7 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         }
     }
 
+    hooks.shutdown();
     renderer.shutdown();
     Ok(())
 }
@@ -267,10 +331,174 @@ enum TurnEnd {
     Exit,
 }
 
-/// What a turn dispatch sends: the user's prompt, or answers to parked requests.
+/// What a turn dispatch sends.
 enum TurnRequest {
+    /// The user's prompt.
     Prompt(String),
+    /// Answers to parked requests.
     Responses(Vec<AgentTUIInputResponse>),
+    /// Nothing: keep following the current session (eve's `#streamCurrentSession`), e.g. for
+    /// the callback turn of a parked connection authorization.
+    Follow,
+    /// Nothing to stream: an idle wake turn already rendered and parked on human input (eve's
+    /// `#idleInputResult`), so go straight to the approvals and questions.
+    Parked,
+}
+
+/// The title eve's runner gives a registry setup opened by a tool-result handoff.
+const REGISTRY_SETUP_TITLE: &str = "Add to your agent";
+
+/// eve's `idleSessionReconnectBaseDelayMs`.
+const IDLE_SESSION_RECONNECT_BASE_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(100);
+/// eve's `idleSessionReconnectMaxDelayMs`.
+const IDLE_SESSION_RECONNECT_MAX_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(2_000);
+
+/// What the runner loop threads through its turn helpers.
+struct LoopContext {
+    renderer: Arc<dyn AgentTUIRenderer>,
+    turns: Arc<dyn TurnSource>,
+    hooks: Arc<SessionHooks>,
+    sleeper: Arc<dyn crate::env::Sleeper>,
+}
+
+/// Races a dispatched command against the renderer's setup-input pump.
+///
+/// A dispatched command may park on the renderer's setup flow (`/login`, `/add`, `/deploy`,
+/// `/model`) waiting for a `TuiPrompter::answer_*` that only arrives from a key press — but
+/// `read_prompt`'s own key loop already returned. Racing the dispatch against the pump lets a
+/// real terminal's keys still reach the parked question; a renderer with nothing to pump (the
+/// default) never resolves its side, so this is a no-op for every other command.
+async fn race_setup_pump<T>(
+    renderer: &dyn AgentTUIRenderer,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let pump_future = renderer.pump_setup_input();
+    tokio::pin!(work);
+    tokio::pin!(pump_future);
+    tokio::select! {
+        result = &mut work => result,
+        () = &mut pump_future => unreachable!(
+            "pump_setup_input resolves only if the renderer chooses to end it; the default and \
+             TerminalRenderer's implementation never do"
+        ),
+    }
+}
+
+/// How a prompt read ended.
+enum PromptRead {
+    /// The user submitted a draft.
+    Submitted(String),
+    /// The prompt closed without a submission: an exit, or a suspension that handed input to
+    /// a parked idle request (`parked`) or a queued registry setup.
+    Suspended {
+        /// An idle wake turn parked on approvals or questions.
+        parked: bool,
+    },
+}
+
+/// eve's `#readPromptFollowingSession`: while the prompt is open, follow the session for
+/// server-initiated turns (background-task completions, schedules, channel deliveries); once
+/// the prompt returns, stop the follow and wait for it before the next send, so both readers
+/// advance the same session cursor and nothing already rendered is replayed.
+async fn read_prompt_following_session(
+    context: &LoopContext,
+    options: AgentTUISessionOptions,
+) -> PromptRead {
+    context.hooks.set_reading_prompt(true);
+    let signal = adam_client::cancel::CancelSignal::new();
+    let prompt_future = context.renderer.read_prompt(options.clone());
+    let follow_future = follow_idle_session(context, signal.clone(), options);
+    tokio::pin!(prompt_future);
+    tokio::pin!(follow_future);
+    let mut parked: Option<bool> = None;
+    let prompt = loop {
+        tokio::select! {
+            prompt = &mut prompt_future => break prompt,
+            end = &mut follow_future, if parked.is_none() => parked = Some(end),
+        }
+    };
+    signal.cancel();
+    let parked = match parked {
+        Some(parked) => parked,
+        None => follow_future.await,
+    };
+    context.hooks.set_reading_prompt(false);
+    match prompt {
+        Some(prompt) if !parked => PromptRead::Submitted(prompt),
+        _ => PromptRead::Suspended { parked },
+    }
+}
+
+/// eve's `#followIdleSession`: holds one boundary-blind session stream open, splitting it into
+/// complete turns rendered through [`AgentTUIRenderer::render_idle_stream`]. Returns `true`
+/// when a wake turn parked on human input (the prompt was suspended so the runner can answer
+/// it); `false` when the follow stopped for any other reason. A stream that ends is reopened
+/// with eve's backoff (100ms doubling to 2s, reset whenever an event arrived).
+async fn follow_idle_session(
+    context: &LoopContext,
+    signal: adam_client::cancel::CancelSignal,
+    options: AgentTUISessionOptions,
+) -> bool {
+    if context.turns.session_id().is_none() {
+        // Nothing to follow until a send is accepted (eve skips the follow entirely).
+        signal.cancelled().await;
+        return false;
+    }
+    let mut delay = IDLE_SESSION_RECONNECT_BASE_DELAY;
+    let idle_options = AgentTUISessionOptions {
+        continue_session: true,
+        ..options
+    };
+    while !signal.is_cancelled() {
+        let Some(follow) = context.turns.follow_idle(signal.clone()) else {
+            break;
+        };
+        while !signal.is_cancelled() {
+            let turn = follow.next_turn();
+            let render = context
+                .renderer
+                .render_idle_stream(turn.result, idle_options.clone());
+            let cancelled = signal.clone();
+            tokio::select! {
+                () = render => {}
+                () = cancelled.cancelled() => return false,
+            }
+            let outcome = (turn.outcome)();
+            context
+                .hooks
+                .enter_pending_connection_authorization(outcome.boundary);
+            if outcome.parked {
+                context.renderer.suspend_prompt_for_input();
+                return true;
+            }
+            if matches!(
+                outcome.boundary,
+                Some(TurnBoundaryEvent::SessionCompleted | TurnBoundaryEvent::SessionFailed)
+            ) {
+                return false;
+            }
+            if !outcome.consumed {
+                break;
+            }
+        }
+        delay = if follow.delivered_event() {
+            IDLE_SESSION_RECONNECT_BASE_DELAY
+        } else {
+            (delay * 2).min(IDLE_SESSION_RECONNECT_MAX_DELAY)
+        };
+        let sleep = context.sleeper.sleep(delay);
+        let cancelled = signal.clone();
+        tokio::select! {
+            () = sleep => {}
+            () = cancelled.cancelled() => return false,
+        }
+        // A fake sleeper resolves instantly; yield so a follow over an idle stream never
+        // starves the prompt it races.
+        tokio::task::yield_now().await;
+    }
+    false
 }
 
 /// Opens one turn as a live stream.
@@ -284,6 +512,8 @@ fn open_turn(turns: &Arc<dyn TurnSource>, request: TurnRequest) -> AgentTUIStrea
     let streamed = match &request {
         TurnRequest::Prompt(prompt) => turns.stream_turn(prompt),
         TurnRequest::Responses(responses) => turns.stream_respond(responses.clone()),
+        TurnRequest::Follow => turns.stream_current(),
+        TurnRequest::Parked => Some(AgentTUIStreamResult::from_events(Vec::new())),
     };
     if let Some(mut result) = streamed {
         if result.cancel.is_none() {
@@ -297,6 +527,7 @@ fn open_turn(turns: &Arc<dyn TurnSource>, request: TurnRequest) -> AgentTUIStrea
         let outcome = match &request {
             TurnRequest::Prompt(prompt) => source.send(prompt).await,
             TurnRequest::Responses(responses) => source.respond(responses.clone()).await,
+            TurnRequest::Follow | TurnRequest::Parked => Ok(Vec::new()),
         };
         match outcome {
             Ok(events) => futures::stream::iter(events),
@@ -315,32 +546,43 @@ fn open_turn(turns: &Arc<dyn TurnSource>, request: TurnRequest) -> AgentTUIStrea
 }
 
 /// eve's per-prompt turn loop: stream the turn, then answer whatever it parked on — each tool
-/// approval, then each question — and resume with the answers until the turn stops parking.
+/// approval, then each question — and resume with the answers until the turn stops parking. A
+/// turn that parks on a framework-owned OAuth callback keeps following the session until the
+/// callback turn completes the authorization.
 async fn run_turn(
-    renderer: &dyn AgentTUIRenderer,
-    turns: &Arc<dyn TurnSource>,
+    context: &LoopContext,
     session: &AgentTUISessionOptions,
-    prompt: String,
+    mut request: TurnRequest,
 ) -> TurnEnd {
-    let mut request = TurnRequest::Prompt(prompt);
+    let renderer = context.renderer.as_ref();
+    let turns = &context.turns;
     loop {
-        let mut options = session.clone();
-        if let TurnRequest::Prompt(prompt) = &request {
-            options.submitted_prompt = Some(prompt.clone());
-        }
-        options.continue_session = true;
-        let outcome = renderer
-            .render_stream_result(open_turn(turns, request), options)
-            .await;
-        if let Some(session_id) = turns.session_id() {
-            renderer.set_session_id(&session_id);
-        }
-        if outcome == AgentTUIStreamOutcome::Interrupted {
-            return TurnEnd::Interrupted;
+        if !matches!(request, TurnRequest::Parked) {
+            let mut options = session.clone();
+            if let TurnRequest::Prompt(prompt) = &request {
+                options.submitted_prompt = Some(prompt.clone());
+            }
+            options.continue_session = true;
+            let outcome = renderer
+                .render_stream_result(open_turn(turns, request), options)
+                .await;
+            if let Some(session_id) = turns.session_id() {
+                renderer.set_session_id(&session_id);
+            }
+            if outcome == AgentTUIStreamOutcome::Interrupted {
+                return TurnEnd::Interrupted;
+            }
         }
 
         let pending = turns.pending_input();
         if pending.is_empty() {
+            if context
+                .hooks
+                .enter_pending_connection_authorization(turns.turn_boundary())
+            {
+                request = TurnRequest::Follow;
+                continue;
+            }
             return TurnEnd::Clean;
         }
         let mut responses: Vec<AgentTUIInputResponse> = Vec::new();
@@ -397,6 +639,7 @@ async fn dispatch(
     turns: &dyn TurnSource,
     title: &str,
     options: &RunnerOptions,
+    hooks: &SessionHooks,
 ) -> TuiResult<()> {
     match command {
         PromptCommand::Exit => Ok(()),
@@ -412,6 +655,7 @@ async fn dispatch(
         PromptCommand::Compact => turns.compact().await,
         PromptCommand::Reset => {
             let session_id = turns.reset().await?;
+            hooks.start_new_session();
             renderer.reset();
             if let Some(session_id) = session_id {
                 renderer.set_session_id(&session_id);
@@ -446,29 +690,28 @@ async fn dispatch(
             Ok(())
         }
         PromptCommand::Traces { argument } => {
-            let entries = options.traces.list().await;
-            if entries.is_empty() {
+            // eve's `#openTraceViewer`: renderer-local, over the local spool; the viewer owns the
+            // screen until the user closes it.
+            let Some(viewer) = renderer
+                .trace_viewer()
+                .filter(|_| !options.target.is_remote())
+            else {
                 renderer.render_command_result(
-                    crate::trace_store::NO_TRACES_MESSAGE,
+                    TRACES_LOCAL_ONLY_MESSAGE,
                     crate::runner::ResultTone::Neutral,
                 );
                 return Ok(());
-            }
-            let wanted = if argument.is_empty() {
-                entries[0].trace_id.clone()
-            } else {
-                argument.clone()
             };
-            match options.traces.read(&wanted).await {
-                Some(trace) => {
-                    renderer.render_command_result(
-                        &format!("{} · {} spans", trace.trace_id, trace.spans.len()),
-                        crate::runner::ResultTone::Neutral,
-                    );
-                    Ok(())
-                }
-                None => Err(TuiError::Command(format!("No trace found for {wanted}"))),
-            }
+            viewer
+                .open(
+                    options.traces.clone(),
+                    crate::traces::trace_viewer_session::TraceViewerOpenOptions {
+                        session_id: turns.session_id(),
+                        reference: (!argument.is_empty()).then(|| argument.clone()),
+                    },
+                )
+                .await;
+            Ok(())
         }
         PromptCommand::Info => {
             renderer.render_command_result(title, crate::runner::ResultTone::Neutral);
