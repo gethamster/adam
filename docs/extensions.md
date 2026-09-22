@@ -86,7 +86,7 @@ pub fn crm_config_schema() -> schemars::Schema {
 }
 ```
 
-Contributions read the validated configuration through whatever handle your crate exposes for it (a `static`/`OnceLock`, or a value threaded through your own module structure) — adam has no `extension.config` runtime singleton macro of its own; that plumbing is ordinary Rust. If no configuration is needed, omit `adam-extension.schema.json` and let `mount!(crm_extension)` take no config argument.
+When the runtime loads the consuming agent it validates each mount's configuration against `adam-extension.schema.json` (applying schema `default`s; an invalid config fails boot with `Invalid extension config: <path>: <message>`) and binds it under the extension's package namespace. Contributions read it back with `crate::PACKAGE.config::<Config>()` (eve's `extension.config`), which returns the mount's typed value, or the type's serde defaults when nothing is mounted. If no configuration is needed, omit `adam-extension.schema.json` and let `mount!(crm_extension)` take no config argument.
 
 `defineState`'s automatic per-extension scoping has no adam equivalent yet; namespace any durable state key yourself (for example, prefix it with your crate name) until that lands.
 
