@@ -12091,6 +12091,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "adam-extension",
  "adam-workflow",
  "anyhow",
  "bytes",
