@@ -9,6 +9,7 @@ use adam_model::{
     FinishReason, LanguageModel, ModelError, ModelStream, ModelStreamPart, ModelUsage,
 };
 
+mod compaction_accounting;
 mod steering;
 
 type Script =

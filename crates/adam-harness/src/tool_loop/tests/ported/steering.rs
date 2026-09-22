@@ -16,10 +16,7 @@ pub(super) struct StreamingModel {
 
 impl StreamingModel {
     pub(super) fn new(
-        script: impl Fn(&ModelRequest, usize) -> Result<ModelStream, ModelError>
-        + Send
-        + Sync
-        + 'static,
+        script: impl Fn(&ModelRequest, usize) -> Result<ModelStream, ModelError> + Send + Sync + 'static,
     ) -> StdArc<Self> {
         StdArc::new(Self {
             script: Box::new(script),
@@ -140,7 +137,10 @@ async fn wakes_retry_backoff_immediately_on(kind: &str) {
 
     let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
-            harness.run_step(steering_session(), Some(user_input("Prepare Alice's report"))),
+            harness.run_step(
+                steering_session(),
+                Some(user_input("Prepare Alice's report"))
+            ),
             async {
                 sleeping.notified().await;
                 if kind == "cancel" {
@@ -250,7 +250,11 @@ async fn commits_the_original_input_and_turn_preamble_when_steering_precedes_mod
 
     assert!(result.steered);
     assert_eq!(model.calls(), 0);
-    assert!(history_json(&result.session).to_string().contains("Original request"));
+    assert!(
+        history_json(&result.session)
+            .to_string()
+            .contains("Original request")
+    );
     assert_eq!(count(&collector, "turn.started"), 1);
     assert_eq!(count(&collector, "turn.completed"), 0);
     assert_eq!(count(&collector, "turn.cancelled"), 0);
@@ -259,8 +263,9 @@ async fn commits_the_original_input_and_turn_preamble_when_steering_precedes_mod
 #[tokio::test]
 async fn interrupts_before_provider_search_drops_late_output_and_resumes_the_same_turn() {
     let steering = CancelToken::new();
-    let first_stream: StdArc<PlMutex<Option<UnboundedSender<adam_model::ModelResult<ModelStreamPart>>>>> =
-        StdArc::new(PlMutex::new(None));
+    let first_stream: StdArc<
+        PlMutex<Option<UnboundedSender<adam_model::ModelResult<ModelStreamPart>>>>,
+    > = StdArc::new(PlMutex::new(None));
     let slot = StdArc::clone(&first_stream);
     let model = StreamingModel::new(move |_, index| {
         if index > 0 {
@@ -363,26 +368,25 @@ async fn finishes_a_local_tool_once_and_preserves_its_result_for_the_corrected_m
     let executing = StdArc::new(tokio::sync::Notify::new());
     let release = StdArc::new(tokio::sync::Notify::new());
     let executions = StdArc::new(AtomicUsize::new(0));
-    let mut save = HarnessToolDefinition::new(
-        "save",
-        "Save once",
-        object(json!({ "type": "object" })),
-    );
+    let mut save =
+        HarnessToolDefinition::new("save", "Save once", object(json!({ "type": "object" })));
     {
         let executing = StdArc::clone(&executing);
         let release = StdArc::clone(&release);
         let executions = StdArc::clone(&executions);
-        save.execute = Some(HarnessToolDefinition::execute_fn(move |_input, _options| {
-            let executing = StdArc::clone(&executing);
-            let release = StdArc::clone(&release);
-            let executions = StdArc::clone(&executions);
-            async move {
-                executions.fetch_add(1, Ordering::SeqCst);
-                executing.notify_one();
-                release.notified().await;
-                Ok(ToolOutcome::Value(json!("saved")))
-            }
-        }));
+        save.execute = Some(HarnessToolDefinition::execute_fn(
+            move |_input, _options| {
+                let executing = StdArc::clone(&executing);
+                let release = StdArc::clone(&release);
+                let executions = StdArc::clone(&executions);
+                async move {
+                    executions.fetch_add(1, Ordering::SeqCst);
+                    executing.notify_one();
+                    release.notified().await;
+                    Ok(ToolOutcome::Value(json!("saved")))
+                }
+            },
+        ));
     }
     let model = StreamingModel::new(|_, index| {
         Ok(parts_stream(if index == 0 {
@@ -416,7 +420,10 @@ async fn finishes_a_local_tool_once_and_preserves_its_result_for_the_corrected_m
     assert!(!completed.steered);
 
     ToolLoopHarness::new(streaming_config(tools, &model, collector.emit_fn()))
-        .run_step(completed.session, Some(user_input("Use the corrected year")))
+        .run_step(
+            completed.session,
+            Some(user_input("Use the corrected year")),
+        )
         .await
         .unwrap();
 
