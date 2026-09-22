@@ -246,15 +246,13 @@ async fn keeps_the_action_open_until_its_terminal_task_view_arrives() {
     .await;
 
     let events = events.lock();
-    // eve's `InstrumentationActionCompletedEvent` also carries the literal `outcome: "completed"`;
-    // adam's `adam_instrumentation::lifecycle::InstrumentationActionCompletedEvent` does not
-    // serialize it (the variant tag already says so). Everything else matches eve's shape.
     assert_eq!(
         serde_json::to_value(&events[1]).expect("serializes"),
         json!({
             "acceptedAtMs": 1_234.0,
             "idempotencyKey": action_idempotency_key("session-1", "turn-1", "workflow-1"),
-            "output": { "output": { "reportId": "report-1" }, "type": "result" },
+            "outcome": "completed",
+            "output":{ "output": { "reportId": "report-1" }, "type": "result" },
             "scope": serde_json::to_value(scope()).expect("serializes"),
             "type": "action.completed",
             "usage": {
