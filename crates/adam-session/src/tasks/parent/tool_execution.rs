@@ -250,11 +250,16 @@ impl BackgroundToolExecutionScope {
     /// What a successful commit would have produced, when turn cancellation raced a successfully
     /// delegated task (`retainedResult`).
     pub fn retained_result(&self) -> Option<(HarnessSession, Vec<StartedBackgroundTask>)> {
-        self.inner
-            .lock()
-            .retained
-            .then(|| self.decorate_fields())
-            .flatten()
+        // Reads `retained` and drops the guard before calling `decorate_fields`, which takes its
+        // own lock on `inner` — chaining `.lock().retained.then(...)` in one expression would
+        // keep this call's guard alive for the whole `.then(...)`, so `decorate_fields`'s lock
+        // would deadlock against it (`parking_lot::Mutex` is not reentrant). Found by
+        // `crates/adam-session/tests/tasks_parent_tool_execution.rs`'s
+        // `does_not_compensate_the_pre_existing_task_on_rollback_turn_cancellation`, which hung
+        // the test process on this exact path (a turn-cancelled rollback with a settled record
+        // sets `retained = true`, and the test then calls `retained_result()`).
+        let retained = self.inner.lock().retained;
+        retained.then(|| self.decorate_fields()).flatten()
     }
 
     /// Applies every settled record (and any agent-handle change) onto `session` (`apply`).
