@@ -48,11 +48,24 @@ fn world() -> support::World {
 }
 
 fn state() -> DurableSessionState {
-    create_durable_session_state(&HarnessSession {
+    state_with("")
+}
+
+/// eve's `state(continuationToken)`: a started session whose active turn is `turn_0`.
+fn state_with(continuation_token: &str) -> DurableSessionState {
+    let state = create_durable_session_state(&HarnessSession {
         session_id: "session-1".into(),
-        continuation_token: String::new(),
+        continuation_token: continuation_token.into(),
         ..Default::default()
-    })
+    });
+    let mut value = serde_json::to_value(&state).expect("state");
+    value["emissionState"] = json!({
+        "sequence": 0,
+        "sessionStarted": true,
+        "stepIndex": 0,
+        "turnId": "turn_0",
+    });
+    serde_json::from_value(value).expect("state with an active turn")
 }
 
 /// Records `cancel_descendant_turns` calls; every other child operation is the passthrough.
@@ -133,6 +146,8 @@ struct TurnRun {
     next: JsonValue,
     pending: usize,
     failures: Vec<String>,
+    /// The cursor's session state after the turn.
+    session_state: JsonValue,
 }
 
 /// Runs one turn on a real owner run with `script` standing in for `turnStep`.
@@ -214,6 +229,8 @@ async fn run_turn(script: Script, payload: Option<TurnStepPayload>) -> TurnRun {
                 .await
                 .map_err(|error| WorkflowError::failed(error.to_string()))?;
             let pending = queue.pending_count();
+            let session_state = serde_json::to_value(cursor.session_state())
+                .map_err(|error| WorkflowError::failed(error.to_string()))?;
             let next = match queue
                 .take_next(&Default::default(), &Default::default())
                 .map_err(|error| WorkflowError::failed(error.to_string()))?
@@ -229,6 +246,7 @@ async fn run_turn(script: Script, payload: Option<TurnStepPayload>) -> TurnRun {
                 "outcome": outcome,
                 "pending": pending,
                 "next": next,
+                "sessionState": session_state,
             }))
         }
     })
@@ -244,6 +262,7 @@ async fn run_turn(script: Script, payload: Option<TurnStepPayload>) -> TurnRun {
         next: result["next"].clone(),
         pending: result["pending"].as_u64().unwrap_or_default() as usize,
         failures,
+        session_state: result["sessionState"].clone(),
     }
 }
 
@@ -523,5 +542,73 @@ async fn steers_a_continuing_turn_with_user_input_while_retaining_background_not
     let run = run_turn(script, Some(deliver_payload(delivery("Start the work.")))).await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
     assert_eq!(run.calls, 2);
+    assert_eq!(run.pending, 1);
+}
+
+#[tokio::test]
+async fn treats_input_that_arrives_after_a_settled_turn_as_the_next_turn() {
+    let script: Script = Arc::new(|call| {
+        async move {
+            call.session.accept(delivery("One more thing.")).await;
+            let inbox = call.session.inbox.clone();
+            eventually(|| inbox.has_pending().unwrap_or(true)).await;
+            step_result(
+                &call.input,
+                json!({
+                    "action": "park",
+                    "hasPendingAuthorization": false,
+                    "hasPendingInputBatch": false,
+                    "settled": { "output": "Done." },
+                }),
+            )
+        }
+        .boxed()
+    });
+    let run = run_turn(script, Some(deliver_payload(delivery("Start the work.")))).await;
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.outcome["kind"], json!("park"));
+    assert_eq!(run.outcome["settled"]["output"], json!("Done."));
+    assert_eq!(run.calls, 1);
+    assert_eq!(run.pending, 1);
+}
+
+/// `(background tasks: false)`. The `true` row needs `acknowledgeDelegatedTasksStep` to release
+/// real task runs, which `tasks_parent_delegate.rs` covers.
+#[tokio::test]
+async fn keeps_a_settled_turn_when_a_late_cancellation_races_its_checkpoint_background_tasks_false()
+{
+    let script: Script = Arc::new(|call| {
+        async move {
+            call.session
+                .accept(json!({ "kind": "cancel", "turnId": "turn_0" }))
+                .await;
+            call.session
+                .accept(delivery("Follow up after completion."))
+                .await;
+            let abort = abort_of(&call.input);
+            eventually(|| abort.is_cancelled()).await;
+            let mut result = step_result(
+                &call.input,
+                json!({
+                    "action": "park",
+                    "hasPendingAuthorization": false,
+                    "hasPendingInputBatch": false,
+                    "settled": { "output": "Done." },
+                }),
+            )?;
+            result.fields.session_state = state_with("http:completed");
+            Ok(result)
+        }
+        .boxed()
+    });
+    let run = run_turn(script, None).await;
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.outcome["kind"], json!("park"));
+    assert_eq!(run.outcome["settled"]["output"], json!("Done."));
+    assert_eq!(
+        run.session_state,
+        serde_json::to_value(state_with("http:completed")).unwrap()
+    );
+    assert_eq!(run.cancelled_descendants, 0);
     assert_eq!(run.pending, 1);
 }
