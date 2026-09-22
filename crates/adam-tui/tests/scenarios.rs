@@ -18,8 +18,8 @@ use adam_tui::blocks::{Block, BlockKind};
 use adam_tui::env::Ambient;
 use adam_tui::log_display_mode::LogDisplayMode;
 use adam_tui::mock::MockScreen;
-use adam_tui::model_picker::{ModelChoice, ModelKind, ModelSettingsRequest};
-use adam_tui::provider_picker::{ProviderChoice, ProviderKeyValidation, ProviderPickerRequest};
+use adam_tui::model_picker::{ModelChoice, ModelSettingsRequest};
+use adam_tui::provider_picker::{ProviderChoice, ProviderPickerRequest};
 use adam_tui::runner::{
     AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
     AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions, AgentTUIStreamEvent,
