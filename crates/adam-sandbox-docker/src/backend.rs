@@ -73,12 +73,18 @@ impl DockerBackend {
         }
     }
 
-    async fn container_exists(&self, name: &str) -> Result<bool, BoxError> {
+    /// `None` when no container has this name, else whether it is running.
+    async fn container_running(&self, name: &str) -> Result<Option<bool>, BoxError> {
         match self.docker.inspect_container(name, None).await {
-            Ok(_) => Ok(true),
+            Ok(container) => Ok(Some(
+                container
+                    .state
+                    .and_then(|state| state.running)
+                    .unwrap_or(false),
+            )),
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
-            }) => Ok(false),
+            }) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -117,7 +123,13 @@ impl SandboxBackend for DockerBackend {
             let docker = self.docker.clone();
             let container_name = Self::container_name(&input.session_key);
 
-            if !self.container_exists(&container_name).await? {
+            let running = self.container_running(&container_name).await?;
+            if running == Some(false) {
+                // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
+                // durable container: its workspace survives, only compute resumes.
+                docker.start_container(&container_name, None).await?;
+            }
+            if running.is_none() {
                 let image = match &input.template_key {
                     Some(template_key) => {
                         let image = Self::template_image(template_key);
@@ -195,7 +207,7 @@ impl SandboxBackend for DockerBackend {
 
             ensure_base_image(&docker).await?;
             let container_name = format!("adam-sbx-prewarm-{}", sanitize_tag(&input.template_key));
-            if self.container_exists(&container_name).await? {
+            if self.container_running(&container_name).await?.is_some() {
                 docker
                     .remove_container(
                         &container_name,
@@ -601,6 +613,43 @@ mod tests {
         assert_eq!(result.stdout.trim(), "run-ok");
 
         handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn create_reopens_a_stopped_session_container() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let session_key = format!("test-{}", uuid_like());
+        let input = || SandboxBackendCreateInput {
+            template_key: None,
+            session_key: session_key.clone(),
+            existing_metadata: None,
+            tags: None,
+            runtime_context: runtime_context(),
+        };
+        let handle = backend.create(input()).await.unwrap();
+        handle
+            .session()
+            .write_text_file("kept.txt", "kept".to_string())
+            .await
+            .unwrap();
+        handle.stop().await.unwrap();
+
+        let reopened = backend.create(input()).await.unwrap();
+        let read = reopened
+            .session()
+            .read_text_file(SandboxReadTextFileOptions {
+                path: "kept.txt".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.as_deref(), Some("kept"));
+        reopened
             .delete(SandboxDeleteOptions::default())
             .await
             .unwrap();

@@ -24,11 +24,13 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design (global decisions, crate-
 ## Quick start
 
 ```bash
-# Create a new agent (or add one to the current directory)
+# Create a new agent: scaffolds the crate, runs `cargo fetch`, initializes Git,
+# then opens the terminal UI (`/login` connects a model if none is ready).
+# `adam init .` adds an agent to an existing crate instead.
 adam init my-agent
 cd my-agent
 
-# Run the dev server: file watcher, hot rebuild, terminal UI
+# Later: the dev server with file watcher, hot rebuild, and terminal UI
 adam dev
 
 # Or run without the interactive UI
@@ -84,6 +86,7 @@ One crate per eve component (`crates/*`); descriptions below are each crate's ow
 - `adam-runtime` — resolves the compiled manifest into the runtime-owned agent graph: tool/hook/subagent/sandbox/channel registries, prompt composition, model resolution.
 - `adam-model` — streaming language-model client: Anthropic Messages, OpenAI Chat/Responses, OpenAI-compatible gateways, mock models, pricing, the auto model router.
 - `adam-tools` — framework tools with eve's schemas: bash, read_file, write_file, glob, grep, todo, web_fetch, web_search, load_skill, ask_question, sleep, agent, agent_router, connection_search, task_cancel, workflow.
+- `adam-workflow-program` — the provided `workflow` tool's generated-program runtime: a side-effect-free JavaScript sandbox (QuickJS via `rquickjs`) that parks on host bridge calls, plus the signed continuation and durable program loop.
 - `adam-subagents` — subagent dispatch, HITL proxy and child-session runtime.
 - `adam-memory` — memory providers, `MemoryDocumentBackend` (in-memory/lazy/fs/sqlite/object_store), memory lifecycle dispatchers.
 
@@ -125,19 +128,40 @@ One crate per eve component (`crates/*`); descriptions below are each crate's ow
 Run these before trusting a change (see `HANDOFF.md` for current status of each):
 
 ```bash
+cargo run -p xtask -- prepare-extensions  # build extension fixtures' dist/ (needed before workspace clippy/test)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 cargo run -p xtask -- check-deps      # import-direction guard
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo test -p docs-snippets           # compile-checks every Rust sample in docs/
 cargo run -p xtask -- e2e             # builds every e2e/fixtures/* agent and runs its evals
+cargo run -p xtask -- e2e --fixture agent-tools   # one fixture (repeatable; also for `conformance`)
 cargo run -p xtask -- soak --minutes 5
 cargo run -p xtask -- ci              # all of the above in CI order (.github/workflows/ci.yml mirrors it)
 ```
 
+`xtask prepare-extensions` runs `adam extension build` for every extension fixture under `e2e/fixtures/` (in
+dependency order) so consuming fixtures find their gitignored `dist/`; `e2e`, `conformance`, and `ci` run it
+automatically. To run one fixture's evals by hand, run its evals binary from the fixture directory with a fresh
+store: `cd e2e/fixtures/<fixture> && ADAM_DB=/tmp/<fixture>.db cargo run -q -p <fixture>-evals`. Run fixtures one
+at a time; concurrent runs starve each other into timeouts.
+
 For a single crate during development, prefer the scoped forms (`cargo check -p <crate>`, `cargo test -p <crate>`,
-`cargo clippy -p <crate> --all-targets -- -D warnings`) — the full workspace build is large (65+ crates).
+`cargo clippy -p <crate> --all-targets -- -D warnings`) — the full workspace is large (140+ members, including about
+40 fixture crates).
+
+### Build economy
+
+`target/` grows fast with this many fixture crates. The root `Cargo.toml` sets `debug = "line-tables-only"` for the
+dev and test profiles, so backtraces still resolve without full DWARF. On top of that:
+
+- Set `CARGO_INCREMENTAL=0` for one-shot or automated builds; incremental caches are the largest part of `target/`.
+  (`.cargo/config.toml` leaves incremental on, because fixture-eval loops rely on fast rebuilds.)
+- `rm -rf target/debug/incremental` is always safe; it deletes only incremental caches.
+- Between fixture sweeps, `cargo clean -p <fixture>-agent` rather than a workspace-wide `cargo clean`.
+- A killed build can leave an idle `rustc` holding the build lock; find it with `ps aux | grep rustc` and kill it.
 
 Porting tests: eve's own tests are ported 1:1 as Rust tests alongside each feature rather than re-derived, so a
 failing adam test should point at a concrete eve behavior that broke.

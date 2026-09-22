@@ -15,11 +15,20 @@ whether the parent agent receives a task receipt and continues before the body f
 workflow can suspend in either execution mode; running in the background does not require a
 suspension.
 
-adam provides `ctx.ask()` for questions answered through the session's channel, `ctx.agents()` for
-effective callable-agent descriptions, and `ctx.agent()` for durable agent delegation
-(`WorkflowToolContext`, `crates/adam-definitions/src/tool.rs`). Values needed after a durable wait
-stay in local variables in the workflow body — adam replays the function on resume, exactly as
-eve's Workflow SDK does.
+The body receives a `WorkflowToolContext` (`crates/adam-definitions/src/tool.rs`). On top of the
+ordinary [`ToolContext`](./overview#the-ctx-parameter) it provides:
+
+| Method | eve equivalent | What it does |
+| --- | --- | --- |
+| `ctx.ask(request)` | `ctx.ask` | Asks the human on the session's channel; awaiting the answer suspends the run. |
+| `ctx.agents()` | `ctx.agents` | Replay-stable metadata for every agent this workflow can call, including hidden ones. |
+| `ctx.agent(name, input)` | `ctx.agent` | Starts or continues an agent and waits for its result. |
+| `ctx.sleep(ms)` | `sleep` from `workflow` | Waits durably without holding a runtime open. |
+| `ctx.step(name, input, body)` | a `"use step"` function | Runs `body` at least once and journals its result, so replay reuses it. |
+| `ctx.create_webhook(options)` | `createWebhook` from `workflow` | Mints a public callback URL and lets the body await inbound requests. |
+
+Values needed after a durable wait stay in local variables in the workflow body — adam replays
+the function on resume, exactly as eve's Workflow SDK does.
 
 A workflow tool runs code you wrote and appears to the model under its path-derived tool name,
 such as `deploy`.
@@ -28,7 +37,7 @@ such as `deploy`.
 
 ```rust title="agent/tools/deploy.rs"
 use adam::prelude::*;
-use std::sync::Arc;
+use adam_protocol::input::{InputDisplay, InputOption, InputOptionStyle};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Input {
@@ -44,57 +53,60 @@ pub struct Output {
 
 /// Deploy a service to production. Pauses for a human to approve the plan.
 #[adam::workflow_tool]
-pub async fn deploy(input: Input, ctx: Arc<dyn WorkflowToolContext>) -> Result<Output, anyhow::Error> {
-    let plan = compute_plan(&input.service).await?;
+pub async fn deploy(input: Input, ctx: &dyn WorkflowToolContext) -> Result<Output, anyhow::Error> {
+    let plan = format!("Roll {} forward to the latest build.", input.service);
     let answer = ctx
         .ask(adam::ToolInputRequest {
-            prompt: format!("Deploy {}?\n\n{}", input.service, plan.summary),
-            display: Some(adam::InputDisplay::Confirmation),
-            options: vec![
-                adam::InputOption { id: "approve".into(), label: "Deploy".into(), ..Default::default() },
-                adam::InputOption { id: "cancel".into(), label: "Cancel".into(), ..Default::default() },
-            ],
-            allow_freeform: false,
+            prompt: format!("Deploy {}?\n\n{plan}", input.service),
+            display: Some(InputDisplay::Confirmation),
+            options: Some(vec![
+                InputOption {
+                    id: "approve".into(),
+                    label: "Deploy".into(),
+                    description: None,
+                    style: Some(InputOptionStyle::Primary),
+                },
+                InputOption { id: "cancel".into(), label: "Cancel".into(), description: None, style: None },
+            ]),
+            allow_freeform: None,
         })
         .await?;
 
     if answer.option_id.as_deref() != Some("approve") {
         return Ok(Output { deployed: false, reason: Some("rejected".into()), url: None });
     }
-    let url = apply_deploy(&plan).await?;
+    let url = format!("https://{}.example.com", input.service);
     Ok(Output { deployed: true, reason: None, url: Some(url) })
 }
 ```
 
-(Illustrative — `ToolInputRequest`/`InputDisplay`/`InputOption`'s exact fields and `ctx.ask`'s
-return type are drawn from `adam_protocol::input` and `crates/adam-definitions/src/tool.rs`;
-confirm field names and `Default` availability before relying on this verbatim. The macro syntax
-and `WorkflowToolContext`'s method set — `agent`, `agents`, `ask`, `sleep` — are verified.)
+(Compile-checked in `docs/snippets/src/tools/workflows.rs`, module `deploy`.)
 
 The model calls `deploy`. The turn parks while the human reads the plan. When they answer, minutes
 or days later, the run resumes, deploys, and returns. The model sees one tool result.
 
 ### Rules
 
-- Write `#[adam::workflow_tool]` on an `async fn(input: Input, ctx: Arc<dyn WorkflowToolContext>) ->
-  Result<Output, E>`. Unlike eve's `"use workflow"` pragma-string convention (a runtime-checked
-  directive string as the function's first statement), adam expresses the same contract as a Rust
-  type signature: the attribute macro itself marks the function as a durable workflow body, and
-  ordinary `async fn`/`await` calls inside it replay deterministically the way eve's pragma-marked
-  function does.
-- Side effects, clocks, randomness, environment reads, and OS APIs belong behind adam-workflow's
-  own step primitive (`adam_workflow::WorkflowCtx::step(name, ..)`, per the plan's design — see
-  [Execution model and durability](../concepts/execution-model-and-durability)) so replay does not
-  repeat them. Exactly how a workflow-tool body reaches `WorkflowCtx` (an implicit ambient context,
-  or an explicit parameter) is an area still settling; check `adam-workflow`'s current public API
-  and `crates/adam-tools/src/tools/workflow.rs` before authoring a step-heavy workflow tool.
+- Write `#[adam::workflow_tool]` on an `async fn(input: Input, ctx: &dyn WorkflowToolContext) ->
+  Result<Output, E>` (an `Arc<dyn WorkflowToolContext>` parameter is accepted too). Where eve marks
+  the executor with a `"use workflow"` directive, adam uses the attribute: it registers the
+  function as a durable workflow body, and its `await`s replay deterministically the way eve's
+  directive-marked function does.
+- The body is replayed, so it must stay deterministic. Side effects, clocks, randomness,
+  environment reads, and network or OS calls belong in a step: `ctx.step(name, input, body)`
+  runs `body` (an `Arc<dyn Fn(JsonValue) -> BoxFuture<Result<JsonValue, ToolError>>>`) at least
+  once and journals its JSON result, so a replayed body never repeats the effect. Pass the step
+  only the serializable values it needs as `input`; the closure must not capture anything else.
+  See [Durable steps](#durable-steps-ctxstep).
 - The tool's input must be a JSON object (an ordinary `#[derive(Deserialize, JsonSchema)] struct
   Input`). Workflow bodies are for static tools under `agent/tools/`, not tools returned from
   `dynamic!(tools { .. })` resolvers.
 
-`ctx.agent()`, `ctx.agents()`, and `ctx.ask()` are available only on `WorkflowToolContext` in the
-workflow body. Ordinary tools, channel handlers, and schedule handlers do not receive these
-methods.
+`ctx.agent()`, `ctx.agents()`, `ctx.ask()`, `ctx.step()`, and `ctx.create_webhook()` are
+available only on `WorkflowToolContext` in the workflow body. Ordinary tools, channel handlers,
+and schedule handlers do not receive them; `step` and `create_webhook` called outside a workflow
+function fail with eve's messages (`A step can only be called inside a workflow function`,
+`` `createWebhook()` can only be called inside a workflow function ``).
 
 Workflow executors require `#[adam::workflow_tool]`. `#[adam::tool(background)]` is a compile
 error — background tools must use `#[adam::workflow_tool(background)]`. To start a session from a
@@ -104,12 +116,9 @@ or [schedule handler](../schedules) APIs instead.
 ### Add a runtime-generated workflow tool
 
 Export the provided `workflow` factory from `crates/adam-tools/src/tools/workflow.rs` when the
-model should supply the program at runtime. Note the eve-to-adam gap here: eve's runtime-generated
-`workflow` tool lets the model submit a **JavaScript** program body executed in an isolated
-runtime; adam's equivalent (`WORKFLOW_TOOL_WORKFLOW_ID` in that module) is real and present, but
-what language/format the generated program takes in adam — since adam has no embedded JS engine by
-design (zero TypeScript in the repo) — is worth confirming directly against that module before
-documenting a worked example; this page does not claim a verified answer.
+model should supply the program at runtime. As in eve, the model submits a JavaScript program
+body; adam runs it in an embedded QuickJS runtime (`crates/adam-workflow-program`, via
+`rquickjs`), so no JavaScript lives in the adam source tree.
 
 ```rust title="agent/tools/workflow.rs"
 use adam_tools::tools::workflow::{WorkflowToolOptions, workflow};
@@ -145,20 +154,15 @@ flag. `#[adam::tool]` does not accept background execution. See the
 ### How suspension works
 
 Suspension happens when a workflow must wait for an unresolved durable operation, such as
-`ctx.ask()`, an awaited hook or webhook, or a durable sleep. The runtime persists the wait and
-releases the workflow's compute. When the answer, event, or timer arrives, the runtime replays the
-workflow, reuses recorded step results, and continues past the wait. Put side effects behind
-adam-workflow's step primitive so replay does not repeat completed effects.
-
-`yield`-based progress reporting (an async generator body) is part of eve's model; whether
-`#[adam::workflow_tool]` supports an equivalent streaming form (vs. only a single `Result` return)
-is worth confirming against `crates/adam-macros/src/tool.rs`'s `ToolKind::Workflow` expansion
-before relying on a multi-yield example — this page does not present one as verified.
+`ctx.ask()`, an awaited webhook request, or `ctx.sleep()`. The runtime persists the wait and
+releases the workflow's compute. When the answer, request, or timer arrives, the runtime replays
+the workflow, reuses recorded step results, and continues past the wait. Put side effects in
+`ctx.step` so replay does not repeat completed effects.
 
 ## Ask a human: `ctx.ask`
 
 ```rust
-let answer = ctx.ask(request).await?; // ToolInputRequest -> ToolInputResponse
+let answer = ctx.ask(request).await?; // ToolInputRequest -> ToolInputResponse { option_id, text }
 ```
 
 `ctx.ask` publishes an `input.requested` event on the session — rendered the way channels render
@@ -177,19 +181,63 @@ Compare the [`approval`](../tools/human-in-the-loop) policy, which gates the cal
 runs and can only show the model's input. Both compose: `approval` before the run, `ctx.ask`
 inside it.
 
+## Durable steps: `ctx.step`
+
+A step is adam's form of eve's `"use step"` function. Wrap each side effect in one, usually in a
+helper the tool body calls:
+
+```rust title="src/support/deploy_api.rs"
+use std::sync::Arc;
+
+use adam::{JsonValue, ToolError, WorkflowToolContext};
+
+/// Starts a deploy in the external system. The body runs at least once; its result is
+/// journaled, so a replayed workflow reuses it instead of starting a second deploy.
+pub async fn start_deploy(
+    ctx: &dyn WorkflowToolContext,
+    service: &str,
+    callback_url: &str,
+) -> Result<String, ToolError> {
+    let result = ctx
+        .step(
+            "startDeploy",
+            serde_json::json!({ "service": service, "callbackUrl": callback_url }),
+            Arc::new(|input: JsonValue| {
+                Box::pin(async move {
+                    // Call your deploy API here, passing `input["callbackUrl"]` so it can
+                    // report back. Return JSON; it is what a replay sees.
+                    let service = input["service"].as_str().unwrap_or_default();
+                    Ok(serde_json::json!({ "deployId": format!("dep_{service}") }))
+                })
+            }),
+        )
+        .await?;
+    Ok(result["deployId"].as_str().unwrap_or_default().to_string())
+}
+```
+
+The `name` identifies the step in the journal. A step can run more than once if the process
+stops before its result is recorded, so pass an idempotency key to the upstream service when a
+duplicate would matter.
+
 ## Delegate work: `ctx.agent`
 
 Workflow tools can call a subagent and wait for its result:
 
 ```rust
-let result: adam::JsonValue = ctx
-    .agent("reviewer", adam::AgentInput {
-        message: "Review the deployment plan for security risks.".to_string(),
-        agent_id: None,
-        output_schema: Some(review_output_schema()),
-    })
+let review = ctx
+    .agent(
+        "reviewer",
+        adam::AgentInput {
+            message: format!("Review this deployment plan for security risks:\n\n{}", input.plan).into(),
+            agent_id: None,
+            output_schema: Some(review_output_schema()),
+        },
+    )
     .await?;
 ```
+
+(Module `review_plan` in `docs/snippets/src/tools/workflows.rs`.)
 
 The first argument is an available agent target. On the root agent, `"agent"` starts or continues
 a copy of the root agent. A declared subagent uses its path-derived name and remains callable when
@@ -205,98 +253,110 @@ Set `tool: false` on each specialist subagent so the parent model sees only a ro
 route with `adam::agent_router()` (the adam port of eve's `agentRouter()`,
 `crates/adam-tools/src/tools/agent_router.rs`) or your own workflow tool that evaluates and calls
 `ctx.agent()`. The specialists remain available through `ctx.agents()` and callable through
-`ctx.agent()`. See [Reference: Rust API](../reference/rust-api) and
-`crates/adam-tools/src/tools/agent_router.rs`'s doc comments for the exact selection mechanism
-(adam's evaluation model story is `adam::guides::evaluate` — see [Evaluate](../guides/evaluate)).
+`ctx.agent()`. See [Reference: Rust API](../reference/rust-api) and [Evaluate](../guides/evaluate)
+for the evaluation model a router uses.
 
-## Report progress: `yield`
+## Report progress: streaming bodies
 
-eve's `defineWorkflowTool` executor can be an async generator, yielding progress snapshots before
-a final return. Whether adam's `#[adam::workflow_tool]` supports a streaming/yielding form is one
-of the points flagged above as unverified — if your use case needs incremental progress reporting,
-check `crates/adam-macros/src/tool.rs` (the `streaming` flag applies to `#[adam::tool]`; whether it
-composes with `#[adam::workflow_tool]` and `background` needs confirming) before assuming eve's
-exact yield/return table carries over unchanged.
+eve's `defineWorkflowTool` executor can be an async generator that yields progress snapshots
+before its final value. adam's form is `#[adam::workflow_tool(streaming)]`: the body returns an
+`impl Stream<Item = Result<JsonValue, E>>` (built with `async-stream`'s `stream!` or any other
+stream), with the same snapshot semantics as a
+[streaming `#[adam::tool]`](./overview#stream-preliminary-tool-results): earlier items are
+`action.partial` events and the final item is the tool's output. Durable waits
+such as `ctx.ask` work inside the stream the same way. See
+`e2e/fixtures/agent-workflow-tools/agent/tools/confirm_deploy.rs` for a worked example that
+yields `"awaiting approval"`, asks, then yields the outcome.
 
 ## Cancel and clean up
 
-`ctx` (as the `ToolContext` supertrait `WorkflowToolContext` extends) exposes a cancellation
-signal that fires when the run is cancelled: explicit turn cancellation for a waiting tool,
-`task_cancel` or the session ending for a background one. It is durable — it survives replay, and
-a step that receives it observes the abort. Pass it into the steps that should stop, and clean up
-in a `finally`-equivalent (Rust's `Drop`, or an explicit cleanup call after the awaited operation
-errors/cancels):
+`ctx.abort()` (from the `ToolContext` supertrait) returns the run's `CancelToken`, the
+equivalent of eve's `abortSignal`. It fires when the run is cancelled: explicit turn cancellation
+for a waiting tool, `task_cancel` or the session ending for a background one. Check
+`is_cancelled()` or await `cancelled()` in long-running work, and clean up when the awaited
+operation errors or is cancelled:
 
 ```rust
-async fn render_workflow(ctx: Arc<dyn WorkflowToolContext>, project_id: String) -> Result<String, anyhow::Error> {
-    let job_id = submit_render(&project_id).await?;
-    let result = wait_for_render(&job_id).await;
-    if result.is_err() {
-        abort_render(&job_id).await?;
-    }
-    result
+let job_id = submit_render(&project_id).await?;
+let result = wait_for_render(&job_id).await;
+if result.is_err() || ctx.abort().is_cancelled() {
+    abort_render(&job_id).await?;
 }
+result
 ```
 
-(Illustrative outline — adam's exact cancellation-signal accessor on `WorkflowToolContext`/
-`ToolContext` should be confirmed against `crates/adam-definitions/src/context.rs`/`tool.rs`
-before relying on a specific field or method name.)
-
-After the signal fires, the run waits some grace period for the body to finish unwinding, then
-ends as cancelled whether or not it did. A body parked on a hook or a durable sleep does not
-observe the signal directly; it is abandoned when the grace period ends. Steps that received the
-signal are how you clean up first.
+After the token fires, the run waits some grace period for the body to finish unwinding, then
+ends as cancelled whether or not it did. A body parked on a webhook or a durable sleep does not
+observe the token directly; it is abandoned when the grace period ends. Steps that observed the
+token are how you clean up first.
 
 ## Workflow tool examples
 
-The shapes below are ported conceptually from eve; each needs the same "confirm the exact
-adam-workflow primitive" caveat as the sections above (durable hooks/webhooks, `sleep`) since this
-page does not claim to have verified every one of adam-workflow's low-level operations.
-
 ### Wait for an external system to call back
 
-adam-workflow's `WorkflowCtx::create_hook(HookSpec) -> Hook<P>` (per the project plan) is the
-durable-hook primitive a workflow tool would use to mint a webhook-style callback URL and await
-its delivery, replacing eve's `createWebhook`. Confirm the exact API (URL minting, `.next()`/
-`.dispose()` on `Hook<P>`) against `adam-workflow`'s current source before authoring this pattern.
-
-### Ask now, act when answered
-
-```rust title="agent/tools/refund_order.rs"
+```rust title="agent/tools/deploy_and_wait.rs"
 use adam::prelude::*;
-use std::sync::Arc;
+use adam::{WebhookOptions, WebhookResponse};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Input {
-    pub order_id: String,
-    pub amount: f64,
+    pub service: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Output {
-    pub refunded: bool,
-    pub receipt: Option<String>,
+    pub deploy_id: String,
+    pub status: adam::JsonValue,
 }
 
+/// Deploy a service and wait for the deploy system to report the result.
+#[adam::workflow_tool]
+pub async fn deploy_and_wait(input: Input, ctx: &dyn WorkflowToolContext) -> Result<Output, anyhow::Error> {
+    let done = ctx.create_webhook(WebhookOptions {
+        respond_with: Some(WebhookResponse::new(202, "accepted")),
+    })?;
+    // `None` once the minted token is registered for this run.
+    done.get_conflict().await?;
+
+    let deploy_id = crate::support::deploy_api::start_deploy(ctx, &input.service, done.url()).await?;
+
+    let request = done.next().await?;
+    done.dispose();
+    Ok(Output { deploy_id, status: request.json()? })
+}
+```
+
+(Module `deploy_and_wait` in `docs/snippets/src/tools/workflows.rs`; the fixture
+`e2e/fixtures/agent-workflow-tools/agent/tools/webhook_deploy.rs` runs this shape end to end.)
+
+`create_webhook` mints a token and a URL under `/.well-known/workflow/v1/webhook/<token>` on
+the agent's own origin. The external system posts to it when it is done; nothing runs in
+between. Each inbound request resumes the body through `done.next()` with a `WebhookRequest`
+(`method`, `url`, `headers`, and the body as UTF-8 text, read with `text()` or `json()`), in
+delivery order. Call `dispose()` to release the token once you have what you need.
+
+The public route answers each request with `respond_with` when you set one, or `202 Accepted`
+with no body otherwise. A request with no token gets `400`; an unknown or already-released
+token gets `404` with `{"error":"Webhook not pending.","ok":false}`. Only webhooks are reachable
+this way — hooks the runtime creates for `ctx.ask` and other internal waits cannot be resumed
+through the public route.
+
+Differences from eve: webhook tokens are always minted (there is no deterministic-token
+`createHook` + `resumeHook` pair on `WorkflowToolContext`), `respondWith: "manual"` (a response
+written from inside the workflow) is not supported, and request bodies are decoded as UTF-8
+text.
+
+### Ask now, act when answered
+
+```rust title="agent/tools/refund_order.rs"
 /// Request approval to refund an order, then issue the refund once approved.
 #[adam::workflow_tool(background)]
-pub async fn refund_order(input: Input, ctx: Arc<dyn WorkflowToolContext>) -> Result<Output, anyhow::Error> {
-    let decision = ctx
-        .ask(adam::ToolInputRequest {
-            prompt: format!("Refund ${} on order {}?", input.amount, input.order_id),
-            display: Some(adam::InputDisplay::Confirmation),
-            options: vec![
-                adam::InputOption { id: "approve".into(), label: "Refund".into(), ..Default::default() },
-                adam::InputOption { id: "deny".into(), label: "Deny".into(), ..Default::default() },
-            ],
-            allow_freeform: false,
-        })
-        .await?;
-
+pub async fn refund_order(input: Input, ctx: &dyn WorkflowToolContext) -> Result<Output, anyhow::Error> {
+    let decision = ctx.ask(refund_request(&input)).await?;
     if decision.option_id.as_deref() != Some("approve") {
         return Ok(Output { refunded: false, receipt: None });
     }
-    let receipt = issue_refund(&input.order_id, input.amount).await?;
+    let receipt = issue_refund(ctx, &input.order_id, input.amount).await?; // a `ctx.step` helper
     Ok(Output { refunded: true, receipt: Some(receipt) })
 }
 ```
@@ -329,8 +389,8 @@ run, its retry starts another run, and both may execute. The parent tracks the r
 successful dispatch attempt. Use an application idempotency key for side effects that must happen
 only once.
 
-The workflow id derives from the tool's identity (per the plan: stable ids of the form
-`workflow//adam//<name>`, not versioned). Runs in flight finish on the deployment that started
+The workflow id derives from the tool's identity (a stable `workflow//adam//...` id, not
+versioned). Runs in flight finish on the deployment that started
 them; a run that resumes on a deployment without its tool fails with an error naming the missing
 workflow.
 

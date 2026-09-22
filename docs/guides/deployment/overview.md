@@ -27,6 +27,11 @@ Every production deployment must satisfy the same runtime requirements:
    backend that matches the host.
 5. Verify the health route and complete a real agent turn.
 
+`adam link` records a Docker or systemd target for the directory, and `adam deploy` (or `/deploy`
+in the terminal UI) builds the release binary locally and hands off to `docker build` or
+`systemctl` rather than starting a system service on your behalf; see
+[`adam deploy`](../../reference/cli#adam-deploy). You can also run the steps above by hand.
+
 `adam build` always writes compiler artifacts under `.adam/` (`.adam/discovery/`, `.adam/compile/`
 — see [Project Structure](../../concepts/project-structure)). There is no separate per-platform
 build-output directory to choose between; `--release` controls the Cargo profile, not the output

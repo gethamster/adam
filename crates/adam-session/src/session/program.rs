@@ -82,6 +82,7 @@ pub async fn run_prepared_session(
             let result = finalize_session(
                 &outcome,
                 SessionFinalizationContext {
+                    ctx,
                     caller: progress.caller.clone(),
                     serialized_context: cursor.serialized_context(),
                     session_state: Some(cursor.session_state()),
@@ -103,6 +104,7 @@ pub async fn run_prepared_session(
                         turn_id: progress.turn_id.clone(),
                     },
                     SessionFinalizationContext {
+                        ctx,
                         caller: progress.caller.clone(),
                         serialized_context: cursor.serialized_context(),
                         session_state: Some(cursor.session_state()),
@@ -120,6 +122,7 @@ pub async fn run_prepared_session(
 
 /// The terminal path for a boot that failed before the session loop could run.
 pub async fn fail_session(
+    ctx: &WorkflowCtx,
     serialized_context: &adam_protocol::JsonObject,
     session_state: Option<&DurableSessionState>,
     session_writable: &RunWritable,
@@ -139,6 +142,7 @@ pub async fn fail_session(
     if let Err(error) = finalize_session(
         &outcome,
         SessionFinalizationContext {
+            ctx,
             caller,
             serialized_context,
             session_state,

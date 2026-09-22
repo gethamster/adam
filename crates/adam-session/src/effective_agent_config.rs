@@ -5,6 +5,7 @@
 
 use adam_context::keys::{DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY, DynamicSubagentAgentConfig};
 use adam_context::{ContextReader, ContextReaderExt};
+use adam_protocol::RunSessionLimits;
 use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
 use adam_runtime::runtime_context_keys::CompiledBundle;
 
@@ -13,6 +14,9 @@ use crate::error::{SessionError, SessionResult};
 /// The effective runtime configuration of one step.
 #[derive(Clone, Debug)]
 pub struct EffectiveAgentRuntime {
+    /// The authored session usage caps (`resolvedAgent.config.limits`, or the dynamic
+    /// selection's `limits`); resolved against inherited caps when the session is created.
+    pub limits: Option<RunSessionLimits>,
     pub threshold_percent: Option<f64>,
     pub turn_agent: RuntimeTurnAgent,
 }
@@ -39,6 +43,16 @@ pub fn resolve_effective_agent_runtime_from_config(
             ));
         }
         return Ok(EffectiveAgentRuntime {
+            limits: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .and_then(|config| config.limits.as_ref())
+                .map(|limits| RunSessionLimits {
+                    max_input_tokens_per_session: limits.max_input_tokens_per_session,
+                    max_output_tokens_per_session: limits.max_output_tokens_per_session,
+                    max_token_cost_usd_per_session: limits.max_token_cost_usd_per_session,
+                }),
             threshold_percent: bundle
                 .resolved_agent()
                 .config
@@ -49,6 +63,11 @@ pub fn resolve_effective_agent_runtime_from_config(
         });
     };
     Ok(EffectiveAgentRuntime {
+        limits: config.limits.as_ref().map(|limits| RunSessionLimits {
+            max_input_tokens_per_session: limits.max_input_tokens_per_session,
+            max_output_tokens_per_session: limits.max_output_tokens_per_session,
+            max_token_cost_usd_per_session: limits.max_token_cost_usd_per_session,
+        }),
         threshold_percent: config
             .compaction
             .as_ref()

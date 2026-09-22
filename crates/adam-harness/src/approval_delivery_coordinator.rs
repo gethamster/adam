@@ -39,7 +39,9 @@ use crate::authorization::{
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_request_class::is_approval_request;
 use crate::pending_input_batches::get_pending_input_batches;
-use crate::tool_auth::{build_approval_response_auth, handle_approval_response_policy_error};
+use crate::tool_auth::{
+    build_approval_response_authorization, handle_approval_response_policy_error,
+};
 use crate::types::{HarnessSession, HarnessToolMap, StepInput};
 
 const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
@@ -509,8 +511,10 @@ async fn authorize_candidate(
     };
     let callback = build_callback_context()?;
     let info = callback.session();
+    let (response_auth, authorization) =
+        build_approval_response_authorization(responder, candidate_id);
     let context = ApprovalResponseContext {
-        auth: build_approval_response_auth(responder, candidate_id),
+        auth: response_auth,
         request: ApprovalRequest {
             call_id: request.action.call_id.clone(),
             request_id: request.request_id.clone(),
@@ -562,7 +566,9 @@ async fn authorize_candidate(
             })
         }
         Err(error) => {
-            if let Some(authorization) = handle_approval_response_policy_error(&error).await {
+            if let Some(authorization) =
+                handle_approval_response_policy_error(&error, Some(&authorization)).await
+            {
                 let provider_expires_at = authorization
                     .challenges
                     .iter()
