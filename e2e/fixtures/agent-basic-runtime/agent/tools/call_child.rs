@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use adam::serde_json::json;
 use adam::{
-    DynamicResolveContext, DynamicToolResult, JsonValue, ModelMessage, ToolContext,
+    DynamicResolveContext, DynamicToolResult, JsonObject, JsonValue, ModelMessage, ToolContext,
     ToolDefinition, ToolError, ToolOutcome, UserContent,
 };
 use adam_client::Client;
@@ -48,13 +48,22 @@ async fn call_child_resolver(
     .as_object()
     .expect("object literal")
     .clone();
-    Ok(DynamicToolResult::Single(Arc::new(ToolDefinition::new(
-        "Create a session on this fixture and return its structured result.",
-        input_schema,
-        Arc::new(|_input: JsonValue, _ctx: Arc<dyn ToolContext>| {
-            Box::pin(async move { execute().await })
-        }),
-    ))))
+    // `execute` reads no per-resolve state (it discovers the host from an env var and always
+    // sends the same child request), so the durable closure snapshot is empty — matching eve's
+    // `dynamic-tool-transform.ts`, which hoists a callback with no referenced free variables
+    // into a module-level function stamped with an empty closure.
+    Ok(DynamicToolResult::Single(Arc::new(
+        ToolDefinition::new_durable(
+            "Create a session on this fixture and return its structured result.",
+            input_schema,
+            JsonObject::new(),
+            Arc::new(
+                |_closure: JsonObject, _input: JsonValue, _ctx: Arc<dyn ToolContext>| {
+                    Box::pin(async move { execute().await })
+                },
+            ),
+        ),
+    )))
 }
 
 /// Reads visible text out of a user-role history message (system/assistant/tool messages never
@@ -108,7 +117,7 @@ async fn execute() -> Result<ToolOutcome, ToolError> {
         .map_err(|error| ToolError::message(error.to_string()))?;
     Ok(ToolOutcome::Value(json!({
         "data": result.data,
-        "status": format!("{:?}", result.status),
+        "status": result.status.as_str(),
         "sessionId": created.session.session_id(),
     })))
 }

@@ -23,6 +23,25 @@ pub enum TurnStatus {
     Waiting,
 }
 
+impl TurnStatus {
+    /// The wire value eve's client uses (`client/session-utils.ts`'s `"completed" | "failed" |
+    /// "waiting"` union) — `Debug`'s `PascalCase` variant name is a Rust-ism callers must not
+    /// leak into anything eve-facing (a JSON payload, a log line another tool parses, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TurnStatus::Completed => "completed",
+            TurnStatus::Failed => "failed",
+            TurnStatus::Waiting => "waiting",
+        }
+    }
+}
+
+impl std::fmt::Display for TurnStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Canonical projection of the lifecycle state represented by one turn's events.
 #[derive(Clone, Debug, Default)]
 pub struct TurnEventSummary {
@@ -141,6 +160,19 @@ mod tests {
             id: None,
             delivery_ids: None,
         })
+    }
+
+    /// `client/session-utils.ts`'s status union is `"completed" | "failed" | "waiting"`;
+    /// `TurnStatus`'s `Debug` output (`"Completed"`, …) must never leak into anything
+    /// eve-facing — see `agent/tools/call_child.rs` in the `agent-basic-runtime` fixture, which
+    /// used to serialize `result.status` with `format!("{:?}", ..)` and broke the
+    /// `runtime/recursive-client-result` eval's `"status":"waiting"` assertion.
+    #[test]
+    fn as_str_matches_eves_lowercase_wire_values() {
+        assert_eq!(TurnStatus::Completed.as_str(), "completed");
+        assert_eq!(TurnStatus::Failed.as_str(), "failed");
+        assert_eq!(TurnStatus::Waiting.as_str(), "waiting");
+        assert_eq!(TurnStatus::Waiting.to_string(), "waiting");
     }
 
     #[test]

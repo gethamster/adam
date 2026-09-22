@@ -1056,6 +1056,35 @@ mod tests {
         );
     }
 
+    /// `ToolDefinition::new_durable` is the authoring surface for a dynamic tool whose
+    /// `execute` must survive replay (`agent/tools/call_child.rs` in the `agent-basic-runtime`
+    /// fixture is a real authored example): it stamps a durable descriptor at construction
+    /// time, so it passes the same validation `still_requires_durable_behavioral_callbacks`
+    /// shows rejects a plain `ToolDefinition::new`.
+    #[tokio::test]
+    async fn accepts_a_tool_built_with_new_durable() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut closure = adam_protocol::JsonObject::new();
+        closure.insert("city".into(), JsonValue::String("Paris".into()));
+        let definition = adam_definitions::tool::ToolDefinition::new_durable(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            closure.clone(),
+            std::sync::Arc::new(|closure, _input, _ctx| {
+                Box::pin(async move { Ok(ToolOutcome::Value(JsonValue::Object(closure))) })
+            }),
+        );
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("a stamped execute callback is accepted");
+        assert_eq!(callbacks.execute.closure, closure);
+    }
+
     // -------------------------------------------------------------------------------------
     // dispatchDynamicToolEvent
     // -------------------------------------------------------------------------------------

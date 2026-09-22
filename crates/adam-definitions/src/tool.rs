@@ -11,7 +11,7 @@ use crate::approval::Approval;
 use crate::authorization::AuthorizationSignal;
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};
-use crate::durable_callbacks::LiveDurableDynamicToolCallbacks;
+use crate::durable_callbacks::{LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback};
 use crate::{BoxError, BoxFuture, BoxStream, DefinitionKey};
 
 /// Model-facing tool result produced by `to_model_output` (`ToolModelOutput`).
@@ -180,6 +180,21 @@ pub trait WorkflowToolContext: ToolContext {
 
 pub type ToolExecuteFn = Arc<
     dyn Fn(JsonValue, Arc<dyn ToolContext>) -> BoxFuture<'static, Result<ToolOutcome, ToolError>>
+        + Send
+        + Sync,
+>;
+/// A durable `execute` callback: eve's transform hoists a dynamic tool's `execute` closure body
+/// into a module-level function and stamps it with the JSON-serializable values its body
+/// referenced (`internal/workflow-bundle/dynamic-tool-transform.ts`); adam has no equivalent
+/// bundler AST pass, so an authored dynamic tool instead supplies that snapshot itself as
+/// `closure` and an `execute` that only reads it (never captures anything else), which is
+/// exactly what the hoisted function would have received. See [`ToolDefinition::new_durable`].
+pub type DurableToolExecuteFn = Arc<
+    dyn Fn(
+            JsonObject,
+            JsonValue,
+            Arc<dyn ToolContext>,
+        ) -> BoxFuture<'static, Result<ToolOutcome, ToolError>>
         + Send
         + Sync,
 >;
@@ -433,6 +448,54 @@ impl ToolDefinition {
         }
     }
 
+    /// Builds a tool returned from a dynamic resolver whose `execute` callback must survive
+    /// replay (`stampDurableDynamicToolCallbacks` requires every dynamic tool's `execute` to
+    /// carry a durable descriptor — see `adam_runtime::lifecycles::dynamic_tool_lifecycle`).
+    ///
+    /// `closure` is the JSON snapshot of whatever state `execute` needs (eve's bundler transform
+    /// derives this automatically from the closure's free variables; adam has no such AST pass,
+    /// so the author supplies it explicitly), and `execute` is re-invoked with that same
+    /// snapshot on every resolve, so it must not capture anything beyond it — this is what makes
+    /// the callback reconstructible without the original closure's environment.
+    pub fn new_durable(
+        description: impl Into<String>,
+        input_schema: JsonObject,
+        closure: JsonObject,
+        execute: DurableToolExecuteFn,
+    ) -> Self {
+        let description = description.into();
+        let stamped = StampedDurableDynamicCallback::new(execute.clone(), closure.clone());
+        let inline_execute: ToolExecuteFn = {
+            let execute = execute.clone();
+            let closure = closure.clone();
+            Arc::new(move |input, ctx| execute(closure.clone(), input, ctx))
+        };
+        Self {
+            definition_key: DefinitionKey::tool(&description),
+            description,
+            input_schema,
+            output_schema: None,
+            available_in_subagents: None,
+            label: None,
+            approval: None,
+            approval_key: None,
+            execution: ToolExecution::Inline(inline_execute),
+            to_model_output: None,
+            behavior: None,
+            workflow_program: None,
+            durable_callbacks: Some(LiveDurableDynamicToolCallbacks {
+                execute: Some(stamped),
+                input_schema: None,
+                output_schema: None,
+                label: None,
+                approval_key: None,
+                approval_request: None,
+                approval_response: None,
+                to_model_output: None,
+            }),
+        }
+    }
+
     pub fn has_execute(&self) -> bool {
         self.execution.has_execute()
     }
@@ -491,4 +554,45 @@ impl std::fmt::Debug for DynamicToolResult {
 pub enum WebSearchProvider {
     Exa,
     Parallel,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ToolDefinition::new` (the plain constructor authored dynamic tools reach for by
+    /// default) leaves `durable_callbacks` unset, which is why an authored dynamic tool built
+    /// that way is rejected by `validate_durable_dynamic_tool_callbacks` with "does not have a
+    /// durable descriptor" (`adam_runtime::lifecycles::dynamic_tool_lifecycle`).
+    #[test]
+    fn new_leaves_durable_callbacks_unset() {
+        let tool = ToolDefinition::new(
+            "desc",
+            JsonObject::new(),
+            Arc::new(|_input, _ctx| Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })),
+        );
+        assert!(tool.durable_callbacks.is_none());
+    }
+
+    /// `ToolDefinition::new_durable` is the authoring surface a dynamic resolver should use
+    /// instead: it stamps `durable_callbacks.execute` with the supplied closure snapshot, so the
+    /// descriptor survives being cleared and re-registered on every resolve.
+    #[test]
+    fn new_durable_stamps_the_execute_descriptor_with_the_given_closure() {
+        let mut closure = JsonObject::new();
+        closure.insert("city".into(), JsonValue::String("Paris".into()));
+        let execute: DurableToolExecuteFn = Arc::new(|closure, _input, _ctx| {
+            Box::pin(async move { Ok(ToolOutcome::Value(JsonValue::Object(closure))) })
+        });
+        let tool = ToolDefinition::new_durable("desc", JsonObject::new(), closure.clone(), execute);
+
+        let stamped = tool
+            .durable_callbacks
+            .as_ref()
+            .and_then(|callbacks| callbacks.execute.as_ref())
+            .expect("execute callback is stamped");
+        assert_eq!(stamped.closure, closure);
+        // The live callback is also wired as the tool's ordinary inline executor.
+        assert!(tool.has_execute());
+    }
 }
