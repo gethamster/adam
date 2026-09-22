@@ -41,6 +41,10 @@ pub fn create_eval_client(kind: TargetKind, url: &str) -> Arc<Client> {
 mod tests {
     use super::*;
 
+    /// Serializes the tests that write `ADAM_EVAL_AUTH_TOKEN_ENV`: the test harness runs them on
+    /// parallel threads, and one removing the variable raced the other reading it.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_local_target_needs_no_auth() {
         let options = resolve_eval_client_options(TargetKind::Local, "http://localhost:3000");
@@ -50,6 +54,9 @@ mod tests {
 
     #[test]
     fn a_remote_target_without_a_token_stays_anonymous() {
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: single-threaded test process; the variable is set and read here only.
         unsafe { std::env::remove_var(ADAM_EVAL_AUTH_TOKEN_ENV) };
         let options = resolve_eval_client_options(TargetKind::Remote, "https://agent.example");
@@ -58,13 +65,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_remote_target_uses_the_bearer_token_when_set() {
-        // SAFETY: as above.
-        unsafe { std::env::set_var(ADAM_EVAL_AUTH_TOKEN_ENV, "  secret  ") };
-        let options = resolve_eval_client_options(TargetKind::Remote, "https://agent.example");
+        let options = {
+            let _env = ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: as above.
+            unsafe { std::env::set_var(ADAM_EVAL_AUTH_TOKEN_ENV, "  secret  ") };
+            let options = resolve_eval_client_options(TargetKind::Remote, "https://agent.example");
+            unsafe { std::env::remove_var(ADAM_EVAL_AUTH_TOKEN_ENV) };
+            options
+        };
         match options.auth {
             Some(ClientAuth::Bearer(token)) => assert_eq!(token.resolve().await, "secret"),
             other => panic!("expected a bearer token, got {}", other.is_some()),
         }
-        unsafe { std::env::remove_var(ADAM_EVAL_AUTH_TOKEN_ENV) };
     }
 }
