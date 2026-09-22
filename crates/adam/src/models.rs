@@ -278,6 +278,29 @@ pub mod mock {
         String::new()
     }
 
+    /// Resolves [`ScriptedReply::echo_tool_result`]: the JSON of the named tool's latest result
+    /// (`"*"` for the latest result of any tool), as text when it is a JSON string and as
+    /// serialized JSON otherwise. `None` when the prompt carries no such result yet, so the
+    /// caller can fall back to `text`.
+    fn resolve_echo_tool_result(
+        name: &str,
+        request: &adam_model::mock::MockModelRequest,
+    ) -> Option<String> {
+        let result = if name == "*" {
+            request.tool_results.last()
+        } else {
+            request
+                .tool_results
+                .iter()
+                .rev()
+                .find(|result| result.name == name)
+        }?;
+        Some(match &result.output {
+            adam_protocol::JsonValue::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+    }
+
     fn interpolate_value(
         value: &adam_protocol::JsonValue,
         request: &adam_model::mock::MockModelRequest,
@@ -404,7 +427,11 @@ pub mod mock {
                 return MockModelResponse::from("Mock response");
             };
             MockModelResponse {
-                text: reply.text.as_ref().map(|text| interpolate(text, &request)),
+                text: reply
+                    .echo_tool_result
+                    .as_deref()
+                    .and_then(|name| resolve_echo_tool_result(name, &request))
+                    .or_else(|| reply.text.as_ref().map(|text| interpolate(text, &request))),
                 tool_calls: reply
                     .tool_calls
                     .iter()
@@ -534,6 +561,90 @@ pub mod mock {
             )
             .await;
             assert_eq!(alpha_second, "ALPHA-SECOND");
+        }
+
+        fn tool_result_message(
+            tool_call_id: &str,
+            tool_name: &str,
+            output: adam_protocol::JsonValue,
+        ) -> ModelMessage {
+            ModelMessage::Tool {
+                content: vec![adam_protocol::model_message::ToolContentPart::ToolResult {
+                    tool_call_id: tool_call_id.to_string(),
+                    tool_name: tool_name.to_string(),
+                    output: adam_protocol::model_message::ToolResultOutput::Json { value: output },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }
+        }
+
+        /// `echoToolResult` replies with the named tool's latest result instead of `text` (eve's
+        /// fixtures do this from a programmatic `mockModel({ respond })` — see
+        /// `static-tools/to-model-output-content-parts` in the `agent-tools` fixture, which needs
+        /// to echo back randomized colors a fixed `text` string could never match).
+        #[tokio::test]
+        async fn echo_tool_result_replies_with_the_named_tools_latest_result() {
+            let model = scripted_model(
+                "m",
+                vec![ScriptedReply {
+                    echo_tool_result: Some("render-stripes".to_string()),
+                    ..Default::default()
+                }],
+            );
+            let reply = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("go"),
+                    tool_result_message(
+                        "c1",
+                        "render-stripes",
+                        serde_json::json!({ "colors": ["red", "blue"] }),
+                    ),
+                ],
+            )
+            .await;
+            assert_eq!(reply, r#"{"colors":["red","blue"]}"#);
+        }
+
+        /// `"*"` matches the latest result of any tool.
+        #[tokio::test]
+        async fn echo_tool_result_star_matches_any_tools_latest_result() {
+            let model = scripted_model(
+                "m",
+                vec![ScriptedReply {
+                    echo_tool_result: Some("*".to_string()),
+                    ..Default::default()
+                }],
+            );
+            let reply = text_of(
+                &model,
+                vec![
+                    ModelMessage::user_text("go"),
+                    tool_result_message(
+                        "c1",
+                        "whatever-tool",
+                        adam_protocol::JsonValue::String("plain text result".to_string()),
+                    ),
+                ],
+            )
+            .await;
+            assert_eq!(reply, "plain text result");
+        }
+
+        /// It falls back to `text` when the prompt carries no matching tool result yet.
+        #[tokio::test]
+        async fn echo_tool_result_falls_back_to_text_without_a_matching_result() {
+            let model = scripted_model(
+                "m",
+                vec![ScriptedReply {
+                    echo_tool_result: Some("render-stripes".to_string()),
+                    text: Some("fallback".to_string()),
+                    ..Default::default()
+                }],
+            );
+            let reply = text_of(&model, vec![ModelMessage::user_text("go")]).await;
+            assert_eq!(reply, "fallback");
         }
 
         /// Two sessions sharing one model instance, distinguished only by their own markers,

@@ -30,11 +30,17 @@ fn identity_tool(implementation: &'static str, topic: String) -> ToolDefinition 
 
 // Approximates eve's `isChannel(ctx.channel, metadataProvider)` narrowing (see
 // `agent/channels/metadata-provider.rs` for why) with a plain `kind` string comparison.
+//
+// `resolve_channel_definition` (`crates/adam-channel/src/resolved.rs`) rewrites a
+// behavior-carrying adapter's `kind` to the path-derived `channel:<name>` registry key before
+// any session is created from it, so `ctx.channel.kind` here is always that prefixed form
+// (`"channel:metadata-provider"`), never the bare `.kind_hint(..)` string authored in
+// `agent/channels/metadata-provider.rs`.
 async fn resolve_session(
     _event: JsonValue,
     ctx: DynamicResolveContext,
 ) -> Result<DynamicToolResult, anyhow::Error> {
-    if ctx.channel.kind.as_deref() != Some("metadata-provider") {
+    if ctx.channel.kind.as_deref() != Some("channel:metadata-provider") {
         return Ok(DynamicToolResult::None);
     }
     let topic = ctx

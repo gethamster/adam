@@ -16,7 +16,10 @@ async fn resolve_turn(
     _event: JsonValue,
     ctx: DynamicResolveContext,
 ) -> Result<DynamicToolResult, anyhow::Error> {
-    if ctx.channel.kind.as_deref() != Some("metadata-provider") {
+    // `ctx.channel.kind` is always the `channel:<name>` registry key
+    // (`resolve_channel_definition` in `crates/adam-channel/src/resolved.rs`), never the bare
+    // `.kind_hint(..)` string authored in `agent/channels/metadata-provider.rs`.
+    if ctx.channel.kind.as_deref() != Some("channel:metadata-provider") {
         return Ok(DynamicToolResult::None);
     }
     let Some(metadata) = ctx.channel.metadata.clone() else {

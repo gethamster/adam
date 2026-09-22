@@ -168,11 +168,25 @@ impl RouteSessionInput {
             }
             (_, token) => token,
         };
+        // Dynamic resolvers gated on `ctx.channel.metadata` (e.g. `session.started` tools
+        // narrowed to one channel `topic`, as `agent/tools/dynamic-callback-identity.rs` does in
+        // the `agent-tools` fixture) need this projected here, at session creation, since
+        // `session.started` resolvers run once and their result is cached for the session's
+        // whole lifetime — a later turn computing it correctly would be too late.
+        let channel_metadata = Some(
+            crate::instrumentation::build_channel_instrumentation_projection(
+                crate::instrumentation::ChannelInstrumentationInput {
+                    adapter: &adapter,
+                    channel_name: channel_name.as_deref(),
+                    existing_kind: None,
+                },
+            ),
+        );
         RunInput {
             adapter,
             task_id: self.task_id,
             channel_name,
-            channel_metadata: None,
+            channel_metadata,
             inherited_conversation: self.inherited_conversation,
             delivery: self.delivery,
             auth: self.auth,

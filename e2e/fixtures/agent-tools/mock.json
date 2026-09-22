@@ -145,8 +145,8 @@
     { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
       "toolCalls": [{ "name": "render-stripes", "input": {} }] },
     { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
-      "text": "The stripes are red, blue, green." },
+      "echoToolResult": "render-stripes" },
     { "whenUserMessageIncludes": "render-stripes` exactly once, look at the rendered image",
-      "text": "The stripes are red, blue, green." }
+      "echoToolResult": "render-stripes" }
   ]
 }

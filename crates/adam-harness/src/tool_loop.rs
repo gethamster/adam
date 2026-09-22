@@ -2021,13 +2021,16 @@ impl<'a> ModelCallState<'a> {
             &model_reference,
         )?;
         if let Some(store) = &self.store {
-            let dynamic = get_advertised_tools(
-                &self.session,
-                &build_dynamic_tools(&*store.lock())?
-                    .into_iter()
-                    .map(|t| (t.name.clone(), t))
-                    .collect(),
-            );
+            // `build_dynamic_tools` orders its result narrowest-scope-first (step, then turn,
+            // then session) specifically so the narrower one wins a same-named collision; a
+            // plain `.collect()` into a map would instead let the *last* entry win (session
+            // overwriting turn/step), backwards from that contract, so this folds with
+            // `or_insert` instead — first write (narrowest scope) keeps its slot.
+            let mut dynamic_by_name = HarnessToolMap::new();
+            for tool in build_dynamic_tools(&*store.lock())? {
+                dynamic_by_name.entry(tool.name.clone()).or_insert(tool);
+            }
+            let dynamic = get_advertised_tools(&self.session, &dynamic_by_name);
             let dynamic_definitions: Vec<HarnessToolDefinition> = dynamic.into_values().collect();
             let dynamic_set = build_tool_set_from_definitions(
                 &self.approved_tools,
@@ -3534,6 +3537,31 @@ mod tests {
             .into_iter()
             .map(|tool| (tool.name.clone(), tool))
             .collect()
+    }
+
+    /// `prepare_model_tools` folds `build_dynamic_tools`'s narrowest-scope-first order (step,
+    /// then turn, then session) into a map with `entry(..).or_insert(..)` so the *first* entry
+    /// for a name — the narrowest scope — keeps its slot; a plain `.collect()` would instead let
+    /// the *last* one (session) win, exactly backwards. This mirrors eve's dynamic-tool merge
+    /// order (`agent-tools` fixture's `dynamic-tools/overwrite` eval and
+    /// `agent/tools/dynamic-overwrite.rs`: a `turn.started` tool must shadow a same-named
+    /// `session.started` one).
+    #[test]
+    fn dynamic_tool_merge_lets_a_narrower_scope_win_a_same_named_collision() {
+        let scoped = |scope: &str| {
+            HarnessToolDefinition::new(
+                "shared",
+                format!("shared tool, {scope} version"),
+                object(json!({ "type": "object", "properties": {} })),
+            )
+        };
+        let mut by_name = HarnessToolMap::new();
+        // Narrowest first, exactly as `build_dynamic_tools` orders its result.
+        for tool in [scoped("step"), scoped("turn"), scoped("session")] {
+            by_name.entry(tool.name.clone()).or_insert(tool);
+        }
+        let winner = by_name.get("shared").expect("shared tool present");
+        assert_eq!(winner.description, "shared tool, step version");
     }
 
     // --- (1) a plain text reply in conversation mode ------------------------------------------

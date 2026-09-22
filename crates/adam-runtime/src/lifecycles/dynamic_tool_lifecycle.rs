@@ -25,11 +25,14 @@ use adam_context::keys::{
 use adam_context::{ContextKey, ContextReaderExt, SharedContext, context_key};
 use adam_definitions::durable_callbacks::{
     DurableDynamicCallbackPhase, DurableDynamicCallbackReference, DurableDynamicLabelCallbacks,
-    DurableDynamicToolCallbacks, StampedDurableDynamicCallback,
+    DurableDynamicToolCallbacks, LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
 use adam_definitions::dynamic::{ALLOWED_DYNAMIC_TOOL_EVENTS, DynamicEvent};
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolExecution};
-use adam_harness::dynamic_tools::replay_dynamic_tools;
+use adam_harness::dynamic_tools::{
+    DurableApprovalKeyCallback, DurableApprovalRequestCallback, DurableApprovalResponseCallback,
+    DurableExecuteCallback, DurableToModelOutputCallback, replay_dynamic_tools,
+};
 use adam_harness::error::HarnessResult;
 use adam_harness::execute_tool::HarnessToolDefinition;
 use adam_protocol::{ModelMessage, StepStartedData, StreamEventBody};
@@ -176,6 +179,87 @@ fn validate_reference(
     Ok(Some(stamped.reference()))
 }
 
+/// Fills in a default durable stamp — an empty closure wrapping the entry's own live
+/// implementation, ignoring the closure argument — for every behavioral callback the entry
+/// carries but that was not already explicitly stamped (e.g. via `ToolDefinition::new_durable`,
+/// for state that must survive replay).
+///
+/// eve's `dynamic-tool-transform.ts` stamps every zero-free-variable `defineTool()` callback —
+/// `execute`, `toModelOutput`, `approvalKey`, the approval request/response policies, … — with
+/// no authoring effort at all; adam has no build-time AST pass to hoist and stamp callback
+/// bodies, so the same default is derived here instead, at validation time, from whatever the
+/// entry already carries as a live `Arc<dyn Fn>`. This runs for every dynamic tool regardless of
+/// which constructor built it, so an author who sets `to_model_output`/`approval_key`/`approval`
+/// directly on the struct after `ToolDefinition::new(..)` (rather than through a durable-aware
+/// builder) still gets a working, durable dynamic tool — see `agent/tools/dynamic-model-output.rs`
+/// in the `agent-tools` fixture.
+fn default_stamp_missing_callbacks(entry: &ToolDefinition) -> LiveDurableDynamicToolCallbacks {
+    let mut live = entry.durable_callbacks.clone().unwrap_or_default();
+    if live.execute.is_none() {
+        let execute = match &entry.execution {
+            ToolExecution::Inline(execute) | ToolExecution::BackgroundInline(execute) => {
+                Some(execute.clone())
+            }
+            _ => None,
+        };
+        if let Some(execute) = execute {
+            let stamped: DurableExecuteCallback =
+                Arc::new(move |_closure, input, ctx| execute(input, ctx));
+            live.execute = Some(StampedDurableDynamicCallback::new(
+                stamped,
+                adam_protocol::JsonObject::new(),
+            ));
+        }
+    }
+    if live.to_model_output.is_none()
+        && let Some(to_model_output) = entry.to_model_output.clone()
+    {
+        let stamped: DurableToModelOutputCallback = Arc::new(move |_closure, output| {
+            let future = to_model_output(output);
+            Box::pin(async move { future.await.map_err(Into::into) })
+        });
+        live.to_model_output = Some(StampedDurableDynamicCallback::new(
+            stamped,
+            adam_protocol::JsonObject::new(),
+        ));
+    }
+    if live.approval_key.is_none()
+        && let Some(approval_key) = entry.approval_key.clone()
+    {
+        let stamped: DurableApprovalKeyCallback =
+            Arc::new(move |_closure, input| Ok(approval_key(input)));
+        live.approval_key = Some(StampedDurableDynamicCallback::new(
+            stamped,
+            adam_protocol::JsonObject::new(),
+        ));
+    }
+    if live.approval_request.is_none()
+        && let Some(approval) = entry.approval.as_ref()
+    {
+        let request_policy = approval.request_policy().clone();
+        let stamped: DurableApprovalRequestCallback =
+            Arc::new(move |_closure, context| request_policy(context));
+        live.approval_request = Some(StampedDurableDynamicCallback::new(
+            stamped,
+            adam_protocol::JsonObject::new(),
+        ));
+    }
+    if live.approval_response.is_none()
+        && let Some(response_policy) = entry
+            .approval
+            .as_ref()
+            .and_then(|approval| approval.response_policy().cloned())
+    {
+        let stamped: DurableApprovalResponseCallback =
+            Arc::new(move |_closure, context| response_policy(context));
+        live.approval_response = Some(StampedDurableDynamicCallback::new(
+            stamped,
+            adam_protocol::JsonObject::new(),
+        ));
+    }
+    live
+}
+
 /// `validateDurableDynamicToolCallbacks`: validates and registers every stamped phase of one
 /// dynamic tool, returning the persisted descriptor set.
 pub fn validate_durable_dynamic_tool_callbacks(
@@ -183,7 +267,7 @@ pub fn validate_durable_dynamic_tool_callbacks(
     entry: &ToolDefinition,
     owner: &DynamicToolCallbackOwner,
 ) -> Result<DurableDynamicToolCallbacks, BoxError> {
-    let live = entry.durable_callbacks.clone().unwrap_or_default();
+    let live = default_stamp_missing_callbacks(entry);
     let has_approval = entry.approval.is_some();
     let has_approval_response = matches!(
         &entry.approval,
@@ -1058,11 +1142,13 @@ mod tests {
         assert_eq!(callbacks.execute.closure, adam_protocol::JsonObject::new());
     }
 
-    /// Validation still enforces the descriptor's presence (defense in depth): a `ToolDefinition`
-    /// that somehow reaches this check with `durable_callbacks` cleared — which neither `new`
-    /// nor `new_durable` produce any more — is still rejected.
+    /// `default_stamp_missing_callbacks` (used by `validate_durable_dynamic_tool_callbacks`)
+    /// derives `execute` from the entry's own live closure even when `durable_callbacks` was
+    /// left unset entirely — a `ToolDefinition` built by direct struct construction rather than
+    /// through `new`/`new_durable` — matching eve's zero-free-variable fast path, which stamps
+    /// every authored `defineTool()` callback regardless of how it was written.
     #[tokio::test]
-    async fn still_rejects_a_tool_with_no_durable_execute_descriptor() {
+    async fn defaults_the_execute_descriptor_even_without_using_new_or_new_durable() {
         let owner = DynamicToolCallbackOwner {
             session_id: next_session_id(),
             scope: DynamicToolCallbackScope::Session,
@@ -1078,13 +1164,124 @@ mod tests {
             }),
         );
         definition.durable_callbacks = None;
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("execute is derived from the entry's own live closure");
+        assert_eq!(callbacks.execute.closure, adam_protocol::JsonObject::new());
+    }
+
+    /// Validation still enforces the descriptor's presence (defense in depth): a dynamic tool
+    /// whose `execution` carries no live closure to derive a default from (a framework-native
+    /// tool, which authored dynamic resolvers never construct) is still rejected.
+    #[tokio::test]
+    async fn still_rejects_a_tool_with_no_derivable_execute() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut definition = adam_definitions::tool::ToolDefinition::new(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            std::sync::Arc::new(|_input, _ctx| {
+                Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
+            }),
+        );
+        definition.execution = adam_definitions::tool::ToolExecution::Native;
+        definition.durable_callbacks = None;
         let error = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
-            .expect_err("an unstamped execute callback is rejected");
+            .expect_err("an execution with no live closure to derive from is rejected");
         assert!(
             error
                 .to_string()
                 .contains("does not have a durable descriptor")
         );
+    }
+
+    /// `to_model_output` set directly on the struct after `ToolDefinition::new` (rather than via
+    /// a durable-aware builder) still gets a default durable stamp — the exact shape
+    /// `agent/tools/dynamic-model-output.rs` in the `agent-tools` fixture uses, which previously
+    /// made the resolver's whole result rejected with "does not have a durable descriptor" for
+    /// `toModelOutput` even though `execute` was fine.
+    #[tokio::test]
+    async fn defaults_the_to_model_output_descriptor_when_set_after_construction() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut definition = adam_definitions::tool::ToolDefinition::new(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            std::sync::Arc::new(|_input, _ctx| {
+                Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
+            }),
+        );
+        definition.to_model_output = Some(std::sync::Arc::new(|output: JsonValue| {
+            Box::pin(async move {
+                Ok::<_, adam_definitions::tool::ToolError>(
+                    adam_definitions::tool::ToolModelOutput::json(output),
+                )
+            })
+        }));
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("to_model_output is derived from the entry's own live closure");
+        assert!(callbacks.to_model_output.is_some());
+    }
+
+    /// Same as above, for `approval_key` set directly on the struct.
+    #[tokio::test]
+    async fn defaults_the_approval_key_descriptor_when_set_after_construction() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut definition = adam_definitions::tool::ToolDefinition::new(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            std::sync::Arc::new(|_input, _ctx| {
+                Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
+            }),
+        );
+        definition.approval_key = Some(std::sync::Arc::new(|_input: &JsonValue| "key".to_string()));
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("approval_key is derived from the entry's own live closure");
+        assert!(callbacks.approval_key.is_some());
+    }
+
+    /// Same as above, for `approval` (a `Policy`, exercising the request-only shape) set
+    /// directly on the struct.
+    #[tokio::test]
+    async fn defaults_the_approval_request_descriptor_when_set_after_construction() {
+        let owner = DynamicToolCallbackOwner {
+            session_id: next_session_id(),
+            scope: DynamicToolCallbackScope::Session,
+            resolver_slug: "weather".into(),
+            entry_key: SINGLE_ENTRY_KEY.into(),
+            name: "weather".into(),
+        };
+        let mut definition = adam_definitions::tool::ToolDefinition::new(
+            "Weather",
+            adam_protocol::JsonObject::new(),
+            std::sync::Arc::new(|_input, _ctx| {
+                Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })
+            }),
+        );
+        definition.approval = Some(adam_definitions::approval::Approval::Policy(
+            std::sync::Arc::new(|_ctx| {
+                Box::pin(async { Ok(adam_definitions::approval::ApprovalStatus::UserApproval) })
+            }),
+        ));
+        let callbacks = validate_durable_dynamic_tool_callbacks("weather", &definition, &owner)
+            .expect("the approval request policy is derived from the entry's own live closure");
+        assert!(callbacks.approval_request.is_some());
+        assert!(callbacks.approval_response.is_none());
     }
 
     /// `ToolDefinition::new_durable` is the authoring surface for a dynamic tool whose

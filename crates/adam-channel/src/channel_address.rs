@@ -195,6 +195,20 @@ impl ChannelAddress {
                 request_input: Some(true),
             }),
         };
+        // Dynamic resolvers gated on `ctx.channel.metadata` (e.g. `session.started` tools
+        // narrowed to one channel `topic`, as `agent/tools/dynamic-callback-identity.rs` does in
+        // the `agent-tools` fixture) need this projected here, at session creation, since
+        // `session.started` resolvers run once and their result is cached for the session's
+        // whole lifetime — a later turn computing it correctly would be too late.
+        let channel_metadata = Some(
+            crate::instrumentation::build_channel_instrumentation_projection(
+                crate::instrumentation::ChannelInstrumentationInput {
+                    adapter: &adapter,
+                    channel_name: Some(&self.channel_name),
+                    existing_kind: None,
+                },
+            ),
+        );
         let mut run_input = RunInput::new(
             adapter,
             options.auth.clone(),
@@ -208,6 +222,7 @@ impl ChannelAddress {
         );
         run_input.capabilities = capabilities;
         run_input.callback = options.callback.clone();
+        run_input.channel_metadata = channel_metadata;
         run_input.channel_name = Some(self.channel_name.clone());
         run_input.continuation_conflict_command = Some(command);
         run_input.continuation_token = Some(self.namespaced_token.clone());
@@ -412,6 +427,118 @@ mod tests {
             Some(state_patch()),
             "the adapter-state patch must reach the existing session's send command, \
              not only the branch that creates a new one"
+        );
+    }
+
+    /// Records the `RunInput` passed to `create_session` (the new-session branch, unlike
+    /// `RecordingRuntime` above which always short-circuits into the existing-session branch).
+    #[derive(Default)]
+    struct NewSessionRuntime {
+        created: Mutex<Vec<RunInput>>,
+    }
+
+    #[async_trait]
+    impl Runtime for NewSessionRuntime {
+        async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+            self.created.lock().unwrap().push(input);
+            Ok(RunHandle {
+                session_id: "sess_new".to_string(),
+                events: Box::pin(futures::stream::empty()),
+            })
+        }
+
+        async fn dispatch_continuation(
+            &self,
+            _continuation_token: &str,
+            _command: SessionCommand,
+        ) -> Result<SessionCommandResult, BoxError> {
+            // No owner yet: `deliver` must fall through to `create_session`.
+            Ok(SessionCommandResult::Send(
+                SessionSendCommandResult::SessionNotActive { retryable: None },
+            ))
+        }
+
+        async fn dispatch_session(
+            &self,
+            _session_id: &str,
+            _command: SessionCommand,
+        ) -> Result<SessionCommandResult, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn resolve_continuation(
+            &self,
+            _continuation_token: &str,
+        ) -> Result<Option<ResolvedContinuation>, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn get_event_stream(
+            &self,
+            _session_id: &str,
+            _options: GetEventStreamOptions,
+        ) -> Result<EventStream, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+
+        async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
+            unreachable!("not exercised by this test")
+        }
+    }
+
+    /// `deliver`'s new-session branch must project the channel's instrumentation metadata onto
+    /// `RunInput.channel_metadata` (`crates/adam-context::keys::CHANNEL_INSTRUMENTATION_KEY`
+    /// downstream) — `session.started` dynamic-tool resolvers narrowed to one channel `topic`
+    /// (e.g. `agent/tools/dynamic-callback-identity.rs` in the `agent-tools` fixture) read it at
+    /// resolve time, and that resolver runs exactly once per session, so it must see the right
+    /// value on the very first `RunInput` a channel-originated session is created from.
+    #[tokio::test]
+    async fn deliver_projects_channel_metadata_onto_a_newly_created_session() {
+        let recorder = Arc::new(NewSessionRuntime::default());
+        let runtime: SharedRuntime = recorder.clone();
+        let mut metadata_state = JsonObject::new();
+        metadata_state.insert(
+            "topic".to_string(),
+            JsonValue::String("callback-guarded".into()),
+        );
+        struct WithMetadata;
+        impl crate::adapter::AdapterBehavior for WithMetadata {
+            fn instrumentation(&self) -> crate::adapter::AdapterInstrumentation {
+                crate::adapter::AdapterInstrumentation {
+                    metadata: Some(Arc::new(|state: Option<&JsonObject>| {
+                        Ok(JsonValue::Object(state.cloned().unwrap_or_default()))
+                    })),
+                    audience: None,
+                }
+            }
+        }
+        let adapter = ChannelAdapter::new(
+            "channel:metadata-provider",
+            Some(metadata_state.clone()),
+            Arc::new(WithMetadata),
+        );
+        let input = ChannelAddressInput {
+            adapter,
+            channel_name: "metadata-provider".to_string(),
+            metadata: None,
+            runtime,
+            turn_policy: None,
+        };
+        let address = create_channel_address(&input, "token-1").unwrap();
+        address
+            .send("hello", ChannelAddressDeliveryOptions::default())
+            .await
+            .expect("a new session is created");
+
+        let created = recorder.created.lock().unwrap();
+        assert_eq!(created.len(), 1);
+        let metadata = created[0]
+            .channel_metadata
+            .as_ref()
+            .expect("channel_metadata is projected onto the new session's RunInput");
+        assert_eq!(
+            metadata.metadata.get("topic"),
+            Some(&JsonValue::String("callback-guarded".into()))
         );
     }
 }
