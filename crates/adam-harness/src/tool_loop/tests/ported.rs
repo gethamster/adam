@@ -4384,8 +4384,7 @@ async fn gateway_request_headers(
         .run_step(test_session(), Some(user_input("hi")))
         .await
         .unwrap();
-    let headers = model.requests.lock()[0].headers.clone();
-    headers
+    model.requests.lock()[0].headers.clone()
 }
 
 fn assert_eve_user_agent(headers: &mut std::collections::BTreeMap<String, String>) {
@@ -4535,8 +4534,7 @@ async fn first_provider_options(
     .run_step(session, Some(user_input("hi")))
     .await
     .unwrap();
-    let options = model.requests.lock()[0].provider_options.clone();
-    options
+    model.requests.lock()[0].provider_options.clone()
 }
 
 #[tokio::test]
