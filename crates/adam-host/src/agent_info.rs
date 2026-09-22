@@ -12,8 +12,8 @@
 //!
 //! Two fields stay explicit gaps, both needing crates later phases build:
 //! - `agent.model.endpoint` (gateway API-key/OIDC presence, ChatGPT/Claude OAuth state): needs
-//!   `adam-model`'s gateway credential resolution and OAuth brokers. Reported as `null` with a
-//!   `"pending": "adam-model"` marker rather than fabricated.
+//!   `adam-model`'s gateway credential resolution and OAuth brokers. Omitted (eve's field is
+//!   optional, not nullable) with an `"endpointPending": "adam-model"` marker, never fabricated.
 //! - `chatgptAuth`: same crate, omitted entirely (eve only includes it for ChatGPT-routed models).
 //!
 //! A *dynamic* subagent's `configResolver` binding is looked up against that dynamic subagent's
@@ -399,8 +399,9 @@ pub fn build_agent_info_response(
             "reasoning": config.reasoning,
             // TODO(adam-model): gateway API-key/OIDC presence and ChatGPT/Claude OAuth state.
             // `resolveModelEndpointStatus` in eve needs the gateway credential broker and the
-            // ChatGPT/Claude OAuth token brokers, neither of which exist yet.
-            "endpoint": Value::Null,
+            // ChatGPT/Claude OAuth token brokers, neither of which exist yet. eve's
+            // `modelEndpoint` is optional but not nullable (clients reject `null`), so the key is
+            // omitted until it can be resolved.
             "endpointPending": "adam-model",
         });
         if let Some(source) = &model.source {
