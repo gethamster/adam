@@ -335,7 +335,10 @@ pub mod mock {
 
     /// Appends one JSON line describing `request` to [`crate::serve::MOCK_CAPTURE_ENV`], when
     /// set. Best-effort: a test seam never fails a real server over a missing/unwritable path.
-    fn append_mock_capture(model_name: &str, request: &adam_model::mock::MockModelRequest) {
+    pub(super) fn append_mock_capture(
+        model_name: &str,
+        request: &adam_model::mock::MockModelRequest,
+    ) {
         let Some(path) = std::env::var(crate::serve::MOCK_CAPTURE_ENV)
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -814,4 +817,286 @@ pub mod mock {
     }
 }
 
+/// Programmatic mock models (`evals/mock-model.ts`'s `mockModel({ respond(request) { .. } })`).
+///
+/// eve's fixtures compute each mock reply from the live request — the last user message, the
+/// tools on offer, the tool results already in the prompt — with an authored closure. The JSON
+/// catalog in [`mock`](self::mock) can only replay a pre-recorded, positional queue, so it cannot
+/// branch on request content, echo a tool result it has never seen, or count the calls a session
+/// has made. [`mock_fn`] is that closure's Rust authoring surface:
+///
+/// ```no_run
+/// use adam::models::{MockModelRequest, MockModelResponse, MockModelToolCall, mock_fn};
+///
+/// let model = mock_fn("echo", |request: &MockModelRequest| {
+///     match request.tool_results.iter().find(|result| result.name == "lookup") {
+///         Some(result) => MockModelResponse::from(result.output.to_string()),
+///         None => MockModelResponse {
+///             tool_calls: vec![MockModelToolCall::new("lookup", serde_json::json!({}))],
+///             ..Default::default()
+///         },
+///     }
+/// });
+/// ```
+///
+/// The responder is an `Fn(&MockModelRequest)`, not an `FnMut`: a durable session replays its
+/// steps, and a replayed model call must re-derive exactly the reply the original call produced.
+/// Everything a reply depends on therefore has to be read from the request itself (eve fixtures
+/// that read mutable session state, such as `agent-evaluate`'s routing counter, derive the same
+/// value from the prompt instead — see that fixture's `src/routing.rs`). The model is registered
+/// in the process-local mock registry under `name`, exactly like a catalog entry, and the
+/// returned [`StaticModel`](adam_definitions::agent::StaticModel) references it; an
+/// `ADAM_MOCK_SCRIPT` catalog entry with the same name would replace it, so a fixture should not
+/// author both.
+pub mod programmatic {
+    use std::sync::Arc;
+
+    use adam_definitions::BoxError;
+    use adam_definitions::agent::StaticModel;
+    use adam_model::mock::{MockModel, MockModelRequest, MockModelResponse};
+
+    /// A value a [`mock_fn`] responder may return: a full [`MockModelResponse`], plain reply
+    /// text, or a `Result` whose error fails the model call (eve's responders may `throw`).
+    pub trait IntoMockReply {
+        /// Converts the responder's return value into the model call's outcome.
+        fn into_mock_reply(self) -> Result<MockModelResponse, BoxError>;
+    }
+
+    impl IntoMockReply for MockModelResponse {
+        fn into_mock_reply(self) -> Result<MockModelResponse, BoxError> {
+            Ok(self)
+        }
+    }
+
+    impl IntoMockReply for String {
+        fn into_mock_reply(self) -> Result<MockModelResponse, BoxError> {
+            Ok(MockModelResponse::from(self))
+        }
+    }
+
+    impl IntoMockReply for &str {
+        fn into_mock_reply(self) -> Result<MockModelResponse, BoxError> {
+            Ok(MockModelResponse::from(self))
+        }
+    }
+
+    impl<T, E> IntoMockReply for Result<T, E>
+    where
+        T: IntoMockReply,
+        E: Into<BoxError>,
+    {
+        fn into_mock_reply(self) -> Result<MockModelResponse, BoxError> {
+            self.map_err(Into::into)?.into_mock_reply()
+        }
+    }
+
+    /// Builds (without registering) the programmatic mock model [`mock_fn`] registers: model id
+    /// `name`, provider `eve-mock`, each call answered by `respond(&request)`. Requests are
+    /// appended to `ADAM_MOCK_CAPTURE` when set, like the catalog's scripted models.
+    pub fn mock_fn_model<R>(
+        name: &str,
+        respond: impl Fn(&MockModelRequest) -> R + Send + Sync + 'static,
+    ) -> MockModel
+    where
+        R: IntoMockReply,
+    {
+        let respond = Arc::new(respond);
+        let model_name = name.to_string();
+        MockModel::respond_async(move |request| {
+            super::mock::append_mock_capture(&model_name, &request);
+            let reply = respond(&request).into_mock_reply();
+            Box::pin(async move { reply })
+        })
+        .with_model_id(name)
+    }
+
+    /// Registers a programmatic mock model under `name` and returns the authored model that
+    /// references it (`mockModel({ modelId: name, respond })`). Registering the same name again
+    /// replaces the earlier responder, so calling this from an agent definition that is built
+    /// more than once is harmless.
+    pub fn mock_fn<R>(
+        name: &str,
+        respond: impl Fn(&MockModelRequest) -> R + Send + Sync + 'static,
+    ) -> StaticModel
+    where
+        R: IntoMockReply,
+    {
+        adam_model::resolve::register_mock_model(name, mock_fn_model(name, respond));
+        super::mock::mock(name)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use adam_definitions::agent::ModelInstance;
+        use adam_model::mock::{MockModelToolCall, MockModelUsage};
+        use adam_model::model::{LanguageModel, collect_stream};
+        use adam_model::types::{GenerateResult, ModelRequest, ToolSpec};
+        use adam_protocol::ModelMessage;
+        use adam_protocol::model_message::{ToolContentPart, ToolResultOutput};
+
+        async fn call(model: &MockModel, request: ModelRequest) -> Result<GenerateResult, String> {
+            let stream = model
+                .stream(request)
+                .await
+                .map_err(|error| error.to_string())?;
+            collect_stream(stream)
+                .await
+                .map_err(|error| error.to_string())
+        }
+
+        async fn reply(model: &MockModel, messages: Vec<ModelMessage>) -> GenerateResult {
+            call(model, ModelRequest::new(messages)).await.unwrap()
+        }
+
+        fn tool_result(id: &str, name: &str, output: adam_protocol::JsonValue) -> ModelMessage {
+            ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: id.to_string(),
+                    tool_name: name.to_string(),
+                    output: ToolResultOutput::Json { value: output },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }
+        }
+
+        /// The eve fixture shape: call a tool first, then echo its result once the prompt
+        /// carries it — branching on request content, not on call position.
+        fn echo_responder(request: &MockModelRequest) -> MockModelResponse {
+            match request.tool_results.iter().find(|r| r.name == "lookup") {
+                Some(result) => MockModelResponse::from(
+                    serde_json::json!({ "isError": result.is_error, "output": result.output })
+                        .to_string(),
+                ),
+                None => MockModelResponse {
+                    tool_calls: vec![MockModelToolCall {
+                        name: "lookup".to_string(),
+                        input: Some(serde_json::json!({
+                            "query": request.last_user_message.clone().unwrap_or_default()
+                        })),
+                        id: Some("lookup-1".to_string()),
+                    }],
+                    ..Default::default()
+                },
+            }
+        }
+
+        #[tokio::test]
+        async fn a_responder_branches_on_the_live_request() {
+            let model = mock_fn_model("echo", echo_responder);
+            let first = reply(&model, vec![ModelMessage::user_text("find it")]).await;
+            assert_eq!(first.tool_calls().count(), 1);
+            assert!(first.text().is_empty());
+
+            let second = reply(
+                &model,
+                vec![
+                    ModelMessage::user_text("find it"),
+                    tool_result("lookup-1", "lookup", serde_json::json!({ "found": true })),
+                ],
+            )
+            .await;
+            assert_eq!(
+                second.text(),
+                r#"{"isError":false,"output":{"found":true}}"#
+            );
+            assert_eq!(second.tool_calls().count(), 0);
+        }
+
+        /// The reply is a pure function of the request: replaying the same prompt (a durable
+        /// step re-run) yields the same answer no matter how many other calls came between.
+        #[tokio::test]
+        async fn replaying_a_request_reproduces_its_reply() {
+            let model = mock_fn_model("counter", |request: &MockModelRequest| {
+                let assistant_turns = request
+                    .messages
+                    .iter()
+                    .filter(|message| message.role == "assistant")
+                    .count();
+                format!("call {}", assistant_turns + 1)
+            });
+            let prompt = vec![
+                ModelMessage::user_text("one"),
+                ModelMessage::assistant_text("call 1"),
+                ModelMessage::user_text("two"),
+            ];
+            let first = reply(&model, prompt.clone()).await.text();
+            reply(&model, vec![ModelMessage::user_text("unrelated")]).await;
+            let replayed = reply(&model, prompt).await.text();
+            assert_eq!(first, "call 2");
+            assert_eq!(first, replayed);
+        }
+
+        #[tokio::test]
+        async fn text_and_usage_replies_convert() {
+            let text = mock_fn_model("s", |_: &MockModelRequest| "plain");
+            let result = reply(&text, vec![ModelMessage::user_text("hi")]).await;
+            assert_eq!(result.text(), "plain");
+
+            let usage = mock_fn_model("u", |_: &MockModelRequest| MockModelResponse {
+                text: Some("counted".to_string()),
+                tool_calls: Vec::new(),
+                usage: Some(MockModelUsage {
+                    input_tokens: Some(7),
+                    output_tokens: Some(3),
+                }),
+            });
+            let result = reply(&usage, vec![ModelMessage::user_text("hi")]).await;
+            assert_eq!(result.text(), "counted");
+            assert_eq!(result.usage.total_input_tokens(), 7);
+            assert_eq!(result.usage.output_tokens, 3);
+        }
+
+        /// eve's responders may `throw`; an `Err` fails the model call with its message.
+        #[tokio::test]
+        async fn an_error_reply_fails_the_model_call() {
+            let model = mock_fn_model("strict", |request: &MockModelRequest| {
+                if request.tools.iter().any(|tool| tool.name == "agent") {
+                    return Err("A hidden agent tool was exposed to the model.");
+                }
+                Ok("ok")
+            });
+            assert_eq!(
+                reply(&model, vec![ModelMessage::user_text("hi")])
+                    .await
+                    .text(),
+                "ok"
+            );
+
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.tools = vec![ToolSpec::function("agent", None, Default::default())];
+            let error = call(&model, request).await.unwrap_err();
+            assert!(error.contains("A hidden agent tool was exposed"), "{error}");
+        }
+
+        /// `mock_fn` registers the model and returns the `eve-mock` instance that resolves it.
+        #[tokio::test]
+        async fn mock_fn_registers_under_its_name() {
+            let authored = mock_fn("programmatic-unit-registered", |_: &MockModelRequest| {
+                "registered"
+            });
+            match authored {
+                StaticModel::Instance(ModelInstance {
+                    provider, model_id, ..
+                }) => {
+                    assert_eq!(provider, "eve-mock");
+                    assert_eq!(model_id, "programmatic-unit-registered");
+                }
+                other => panic!("expected a mock instance, got {other:?}"),
+            }
+            let model = adam_model::resolve::registered_mock_model("programmatic-unit-registered")
+                .expect("registered");
+            assert_eq!(model.model_id(), "programmatic-unit-registered");
+            let result = reply(&model, vec![ModelMessage::user_text("hi")]).await;
+            assert_eq!(result.text(), "registered");
+        }
+    }
+}
+
+pub use adam_model::mock::{
+    MockModelMessage, MockModelRequest, MockModelResponse, MockModelTool, MockModelToolCall,
+    MockModelToolResult, MockModelUsage,
+};
 pub use mock::{mock, register_scripted_mock_models};
+pub use programmatic::{IntoMockReply, mock_fn, mock_fn_model};
