@@ -67,7 +67,7 @@ A static `skill!` module is evaluated during compilation and its resolved defini
 
 ## Find and install community skills
 
-There is no `adam add`/`adam registry` command yet — see [Add Integrations](./install-integrations.md) for the current state of the registry tooling. Until that lands, install a community skill by copying its `SKILL.md` (and sibling files, if packaged) into `agent/skills/` by hand, after reviewing the source: skills.sh skills are community-authored project files, and the same review discipline applies whether the copy is automated or manual.
+Search [skills.sh](https://skills.sh) with `adam registry search <query>` (it is available as the `@skills` source without configuration) and install a result with `adam add`, or copy its `SKILL.md` (and sibling files, if packaged) into `agent/skills/` by hand. See [Add Integrations](./install-integrations.md). Review the source first: skills.sh skills are community-authored project files, and the same review discipline applies whether the copy is automated or manual.
 
 ## Skills are scoped per agent
 
