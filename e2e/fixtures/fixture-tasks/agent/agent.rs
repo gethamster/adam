@@ -598,7 +598,7 @@ fn race_busy_worker(request: &MockModelRequest) -> MockModelResponse {
     if first.is_none() && second.is_none() {
         let initial = result_by_id(request, "child-task-exclusivity-initial-worker");
         let agent_id = initial
-            .and_then(|result| find_agent_id_in_text(&result.output.to_string()))
+            .and_then(|result| find_agent_id(&result.output))
             .expect("Busy-worker race has no initial agent id.");
         return MockModelResponse {
             text: None,
@@ -689,6 +689,20 @@ fn find_task_id(value: &adam::JsonValue) -> Option<String> {
 
 fn find_agent_id_in_text(text: &str) -> Option<String> {
     agent_id_pattern().find(text).map(|m| m.as_str().to_string())
+}
+
+/// eve's `findAgentId`: a string is scanned with the agent-id pattern; an object's own `agentId`
+/// wins before its nested values are searched.
+fn find_agent_id(value: &adam::JsonValue) -> Option<String> {
+    match value {
+        adam::JsonValue::String(text) => find_agent_id_in_text(text),
+        adam::JsonValue::Array(items) => items.iter().find_map(find_agent_id),
+        adam::JsonValue::Object(map) => match map.get("agentId") {
+            Some(adam::JsonValue::String(agent_id)) => Some(agent_id.clone()),
+            _ => map.values().find_map(find_agent_id),
+        },
+        _ => None,
+    }
 }
 
 fn find_string_with_prefix(value: &adam::JsonValue, prefix: &str) -> Option<String> {
