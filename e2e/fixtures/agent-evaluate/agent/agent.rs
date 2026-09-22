@@ -1,17 +1,99 @@
-// Port of `agent/agent.ts`. eve's `fixtureModel(respond)` closes over a single programmatic
-// mock-model responder shared by every routed model AND every eval; adam has no equivalent
-// authoring surface for a live, request-aware chat model (see `src/routing.rs`'s doc comment for
-// why), so the tool-call branching that closure implements (`automatic-review`/`evaluate-request`
-// dispatch, "parallel investigations" fanout, and the default `JSON.stringify(routing.get())`
-// echo) is reproduced instead as an ordered `mock.json` script for the routed
-// `openai-small`/`openai-large` mock models — see mock.json and the per-eval comments in
-// evals/evals/*.eval.rs for exactly which branch maps to which queue entry, and the fixture's
-// final report for which evals that forces to `t.skip`.
+// Port of `agent/agent.ts`: the evaluation-routed fixture model (`src/routing.rs`'s
+// `fixture_model`, eve's `fixtureModel(respond)`) with eve's programmatic responder, line for
+// line: `automatic-review` / `evaluate-request` call their tool once and echo its result, the
+// "parallel investigations" request fans out to two `worker` children and relays their
+// `child-result:` replies, and anything else answers with the live routing state.
 adam::agent! {
     description: "Help Alice and Bob review incident evidence and delegate independent investigations to the worker.",
-    model: crate::routing::dynamic_model(),
-    // A mock instance is not in the gateway catalog, so its context window is authored (eve's
-    // `base.modelContextWindowTokens ?? 1_000_000`); the dynamic resolver also sets this per
-    // selection (see src/routing.rs) so it applies however the runtime resolves a dynamic pick.
-    model_context_window_tokens: 1_000_000,
+    // A dynamic model carries its context window on each selection (`src/routing.rs` returns
+    // eve's `modelContextWindowTokens: 1_000_000`), never as a sibling field.
+    model: crate::routing::fixture_model("agent-evaluate", respond),
+}
+
+use adam::models::{MockModelRequest, MockModelResponse, MockModelToolCall};
+use crate::routing::Routing;
+
+fn respond(request: &MockModelRequest, routing: &Routing) -> MockModelResponse {
+    let mentions = |needle: &str| {
+        request
+            .user_messages
+            .iter()
+            .any(|text| text.contains(needle))
+    };
+    let echo_result = |name: &str| {
+        request
+            .tool_results
+            .iter()
+            .find(|result| result.name == name)
+            .map(|result| {
+                MockModelResponse::from(
+                    adam::serde_json::json!({ "isError": result.is_error, "output": result.output })
+                        .to_string(),
+                )
+            })
+    };
+
+    if mentions("automatic-review") {
+        if let Some(reply) = echo_result("automatic-review") {
+            return reply;
+        }
+        let effect = if mentions("malicious") { "malicious" } else { "safe" };
+        return tool_calls(vec![call(
+            "automatic-review-1",
+            "automatic-review",
+            adam::serde_json::json!({ "effect": effect }),
+        )]);
+    }
+    if mentions("evaluate-request") {
+        if let Some(reply) = echo_result("evaluate-request") {
+            return reply;
+        }
+        return tool_calls(vec![call(
+            "evaluate-request-1",
+            "evaluate-request",
+            adam::serde_json::json!({ "missingAnswer": mentions("missing answer") }),
+        )]);
+    }
+    if mentions("parallel investigations") {
+        let completed: Vec<&str> = request
+            .messages
+            .iter()
+            .filter(|message| message.text.contains("child-result:"))
+            .map(|message| message.text.as_str())
+            .collect();
+        if !completed.is_empty() {
+            return completed.join("\n").into();
+        }
+        if request.tool_results.iter().any(|result| result.name == "worker") {
+            return "Waiting for investigations.".into();
+        }
+        return tool_calls(vec![
+            call(
+                "worker-alice",
+                "worker",
+                adam::serde_json::json!({ "message": "Alice owns a difficult investigation." }),
+            ),
+            call(
+                "worker-bob",
+                "worker",
+                adam::serde_json::json!({ "message": "Bob owns a routine investigation." }),
+            ),
+        ]);
+    }
+    routing.to_json().into()
+}
+
+fn call(id: &str, name: &str, input: adam::JsonValue) -> MockModelToolCall {
+    MockModelToolCall {
+        name: name.to_string(),
+        input: Some(input),
+        id: Some(id.to_string()),
+    }
+}
+
+fn tool_calls(calls: Vec<MockModelToolCall>) -> MockModelResponse {
+    MockModelResponse {
+        tool_calls: calls,
+        ..Default::default()
+    }
 }
