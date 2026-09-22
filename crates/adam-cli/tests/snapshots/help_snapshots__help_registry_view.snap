@@ -1,0 +1,15 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+expression: "help_for(& [\"registry\", \"view\"])"
+---
+Inspect one registry item
+
+Usage: adam registry view [OPTIONS] <ITEM>
+
+Arguments:
+  <ITEM>  
+
+Options:
+      --cwd <CWD>  Project directory (defaults to the current directory)
+      --json       Output the raw registry item as JSON
+  -h, --help       Print help

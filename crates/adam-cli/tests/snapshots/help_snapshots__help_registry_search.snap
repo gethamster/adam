@@ -10,8 +10,8 @@ Arguments:
   <QUERY>  
 
 Options:
-      --cwd <CWD>            Project directory (defaults to the current directory)
-  -r, --registry <REGISTRY>  
-      --limit <LIMIT>        [default: 10]
-      --json                 
-  -h, --help                 Print help
+      --cwd <CWD>          Project directory (defaults to the current directory)
+  -r, --registry <SOURCE>  Search one registry
+      --limit <COUNT>      Maximum results to return [default: 10]
+      --json               Output as JSON
+  -h, --help               Print help

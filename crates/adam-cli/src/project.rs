@@ -59,9 +59,13 @@ pub fn cargo_build_package(
         "release" => {
             command.arg("--release");
         }
-        other => {
+        other if custom_profile_defined(app_root, other) => {
             command.arg("--profile").arg(other);
         }
+        // A crate that never declared the named profile (an `adam init .` into an existing crate,
+        // or a hand-assembled one per the manual-install docs) builds under the plain dev profile
+        // rather than failing with "profile `adam-dev` is not defined".
+        _ => {}
     }
     if quiet {
         command.arg("--quiet");
@@ -89,6 +93,37 @@ pub fn cargo_build_package(
         }
     }
     executable.ok_or_else(|| anyhow!("cargo did not report an executable for package `{package}`"))
+}
+
+/// Whether the cargo workspace owning `app_root` declares `[profile.<profile>]` in its root
+/// manifest (cargo only reads profiles from the workspace root). An unreadable workspace counts as
+/// declaring it, so cargo reports the real problem.
+pub fn custom_profile_defined(app_root: &Path, profile: &str) -> bool {
+    let output = Command::new(cargo())
+        .current_dir(app_root)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(output) = output else { return true };
+    let Some(workspace_root) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|metadata| metadata["workspace_root"].as_str().map(PathBuf::from))
+    else {
+        return true;
+    };
+    manifest_declares_profile(&workspace_root.join("Cargo.toml"), profile).unwrap_or(true)
+}
+
+fn manifest_declares_profile(manifest: &Path, profile: &str) -> Option<bool> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    Some(
+        value
+            .get("profile")
+            .and_then(|profiles| profiles.get(profile))
+            .is_some(),
+    )
 }
 
 /// Runs `<exe> adam-compile <app_root>` and returns the compiled manifest path it printed.
@@ -129,4 +164,43 @@ pub fn exec_serve(executable: &Path, app_root: &Path, args: &[String]) -> anyhow
         .status()
         .with_context(|| format!("failed to run {}", executable.display()))?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_without_the_custom_profile_does_not_declare_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"a\"\nversion = \"0.0.0\"\n").unwrap();
+        assert_eq!(
+            manifest_declares_profile(&manifest, "adam-dev"),
+            Some(false)
+        );
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[profile.adam-dev]\ninherits = \"dev\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest_declares_profile(&manifest, "adam-dev"), Some(true));
+        assert_eq!(
+            manifest_declares_profile(&dir.path().join("missing.toml"), "adam-dev"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_standalone_crate_without_the_profile_is_detected_through_cargo_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"standalone\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        assert!(!custom_profile_defined(dir.path(), "adam-dev"));
+    }
 }

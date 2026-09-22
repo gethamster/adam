@@ -145,10 +145,11 @@ those models in `agent.rs`.
 ```bash
 adam add channel/slack
 adam add extension/agent-browser --overwrite
-adam registry add-mapping @acme=https://example.com/r/{name}.json
+adam add channel/slack --skip-install
+adam registry add @acme=https://example.com/r/{name}.json
 adam registry list [--registry <source>] [--json]
 adam registry search browser [--registry <source>] [--limit <n>] [--json]
-adam registry show @acme/my-extension [--json]
+adam registry view @acme/my-extension [--json]
 adam integration list [--json]
 adam integration setup slack [--non-interactive --answer key=value ...] [--force] [-y]
 ```
@@ -157,7 +158,12 @@ adam integration setup slack [--non-interactive --answer key=value ...] [--force
 the item's adam-version requirement, adds its crate dependencies to `Cargo.toml`, writes its files
 transactionally (`--overwrite` replaces existing ones), and lists any setup flows the item
 declares. Run those with `adam integration setup <kind>`; `/add` in the terminal UI runs them for
-you. `adam registry add-mapping` records a namespace mapping in `Cargo.toml`.
+you. `--skip-setup` installs without listing the declared setup, and `--skip-install` lists it again
+without reinstalling the files. `--non-interactive`, `--answer key=value` (which requires
+`--non-interactive`) and `-y` are accepted for eve compatibility; adam does not yet run a registry
+item's declared setup commands itself. `adam registry add` (alias `add-mapping`) records a namespace
+mapping in `Cargo.toml`; `adam registry view` (alias `show`) prints one item's manifest; `--limit`
+accepts 1 to 100.
 `adam integration setup <kind>` runs a built-in setup flow directly; with `--non-interactive`,
 supply answers with repeatable `--answer key=value`. Do not put secrets in command-line answers.
 
@@ -355,7 +361,9 @@ See [Evals](../evals/overview) for authoring evals.
 adam channels list [--json]
 ```
 
-Lists the user-authored channels in the compiled manifest's route plan.
+Lists the user-authored channels under `agent/channels/`: a flat `<name>.rs` module, or a `<name>/`
+folder with a `connection.rs`. The framework-supplied default `eve` channel is not listed. `--json`
+prints `{ "channels": [...] }`; with none, it prints a hint to run `adam add <channel>`.
 
 ## `adam telemetry`
 
@@ -371,7 +379,7 @@ so nothing is sent either way; see [CLI telemetry](./telemetry).
 Every agent binary built with `adam::main!()` accepts these (`crates/adam/src/entry.rs`):
 
 ```text
-<agent-binary> serve [--dev] [--port N] [--bind HOST:PORT] [--app-root DIR]
+<agent-binary> serve [--dev] [--port N] [--host HOST] [--bind HOST:PORT] [--app-root DIR]
 <agent-binary> adam-worker
 <agent-binary> adam-compile [START_PATH]
 <agent-binary> adam-info
@@ -380,7 +388,7 @@ Every agent binary built with `adam::main!()` accepts these (`crates/adam/src/en
 
 | Subcommand | What it does |
 | --- | --- |
-| `serve [--dev]` | Stands up the full HTTP deployment: compiled artifacts, durable store, session runtime, worker, cron. `--dev`/`--development` marks the process as a development server (the framework `channels/eve` auth defaults trust a synthetic `local-dev` principal only in this mode). `--bind`/`--host` and `--port` set the listen address; `--cwd`/`--app-root` sets the app root. |
+| `serve [--dev]` | Stands up the full HTTP deployment: compiled artifacts, durable store, session runtime, worker, cron. `--dev`/`--development` marks the process as a development server (the framework `channels/eve` auth defaults trust a synthetic `local-dev` principal only in this mode). `--host` (default loopback) and `--port` (default `$PORT`, then 3000) set the listen address in either order, and `--bind HOST:PORT` overrides both (`ADAM_BIND` is the environment form); `--cwd`/`--app-root` sets the app root. |
 | `adam-worker` | Runs the durable worker with no HTTP listener. |
 | `adam-compile [START_PATH]` | Writes the compiled manifest under `.adam/compile/` (defaults to the agent's own root when `START_PATH` is omitted) and prints its path. See [Project Structure](../concepts/project-structure) for the two-tier model. |
 | `adam-info` | Prints every linked slot (`logical_path`, export kind, source path) and every embedded resource (markdown, skill packages, workspace files), one line per entry. |
