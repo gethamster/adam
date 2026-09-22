@@ -111,8 +111,13 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
-8. Extension config never reaches `extension::config()` at runtime (`ctx.extension_config::<C>()` unwired in
-   adam-runtime); `seed_files` is passed empty in `crates/adam-sandbox/src/lazy_backend.rs:128`.
+8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound
+   at hydration (`adam-runtime/src/resolve_agent_graph.rs` → `extension_config::bind_extension_mount_configs`,
+   `commit 321aca0`, #11) and read via `ctx.extension_config::<C>()` (`adam-extension/src/config_access.rs`).
+   `lazy_backend.rs:128`'s `seed_files: vec![]` is the `delegates_prewarm_and_create` unit-test fixture; production
+   prewarm passes real seeds from `adam-session/src/sandbox_provider.rs` `collect_seed_files` (`commit 8515ea4`).
+   Stale templates built before seeding are now rotated by `adam_sandbox::template_build`
+   (`SANDBOX_TEMPLATE_BUILD_VERSION`, base-image identity, docker seed-hash label).
 9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by
    agents this session but left **untracked** (stability unverified) — re-record deliberately with `xtask conformance`.
 10. `docs/PARITY.md` needs the sub-audit evidence folded in (channels, connections, catalog, authoring, runtime core,
