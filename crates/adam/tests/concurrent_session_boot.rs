@@ -1,4 +1,5 @@
 //! Concurrent session boot against a cold compiled-bundle cache, through the real host path.
+//! (It lives in the facade because only `adam` may depend on both `adam-host` and `adam-session`.)
 //!
 //! The host serves `POST /eve/v1/session` from the real `channels/eve` handlers over a real
 //! [`SessionRuntime`] and a real workflow worker (what [`adam_host::serve::serve`] starts). The
