@@ -1,13 +1,13 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 537
 expression: screen.transcript_snapshot()
 ---
 === authorization required ===
 
 ● linear · authorization · required
-  https://linear.app/oauth/authorize?code=ABCD
-  code: ABCD-1234
+  Linear issues
+  URL: https://linear.app/oauth/authorize?code=ABCD
+  Code: ABCD-1234
 
 ❯ Send a message…
 
@@ -15,8 +15,9 @@ expression: screen.transcript_snapshot()
 === authorization pending ===
 
 ● linear · authorization · pending
-  https://linear.app/oauth/authorize?code=ABCD
-  code: ABCD-1234
+  Linear issues
+  URL: https://linear.app/oauth/authorize?code=ABCD
+  Code: ABCD-1234
 
 ❯ Send a message…
 
@@ -24,8 +25,7 @@ expression: screen.transcript_snapshot()
 === authorization authorized ===
 
 ● linear · authorization · authorized
-  https://linear.app/oauth/authorize?code=ABCD
-  code: ABCD-1234
+  Authorization complete
 
 ❯ Send a message…
 
@@ -33,7 +33,6 @@ expression: screen.transcript_snapshot()
 === final ===
 
 ● linear · authorization · authorized
-  https://linear.app/oauth/authorize?code=ABCD
-  code: ABCD-1234
+  Authorization complete
 
 ❯ Send a message…
