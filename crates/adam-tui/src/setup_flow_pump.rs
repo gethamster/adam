@@ -4,16 +4,21 @@
 //!
 //! `terminal_renderer.rs`'s paint loop has no rendering path for these questions and no key
 //! dispatch to `TuiPrompter::answer_*` — this module is that path, kept separate so the
-//! request-to-reducer wiring is unit-testable without a screen. [`PendingSetup::from_prompter`]
-//! snapshots whichever question is open; [`PendingSetup::apply_key`] advances it one key at a
-//! time; [`PendingSetup::render`] draws it with `crate::setup_panel`'s existing row primitives.
+//! request-to-reducer wiring is unit-testable without a screen. `PendingSetup::from_prompter`
+//! snapshots whichever question is open; `PendingSetup::apply_key` advances it one key at a
+//! time; `PendingSetup::render` draws it with `crate::setup_panel`'s existing row primitives.
+//!
+//! The provider picker's key check is eve's cancellable async phase: Enter yields
+//! `PumpKeyOutcome::Validate` carrying the started check, the renderer's pump polls it alongside
+//! the key stream, `PendingSetup::apply_validation` folds its outcome back in, and Esc while
+//! `validating` clears the field (the pump then drops the check — eve's `AbortController`).
 
 use ratatui::text::Line;
 
 use crate::line_editor::{self, LineState};
 use crate::model_picker::{
-    ModelChoice, ModelPickerPhase, ModelSettingsRequest, ModelSettingsResult, ReasoningEffort,
-    model_options, reasoning_options,
+    ModelKind, ModelPickerPhase, ModelSettingsRequest, ModelSettingsResult, ReasoningEffort,
+    ReasoningSetting, ServiceTierKind, model_options, reasoning_options_for,
 };
 use crate::provider_picker::{ProviderPickerChoice, ProviderPickerRequest, provider_options};
 use crate::setup_flow::{
@@ -130,49 +135,116 @@ fn select_initial_state(
     }
 }
 
-/// One page of the model picker's draft (which model/reasoning/speed have been chosen so far).
+/// The model picker's draft (eve's `ModelPickerDraft`): which model/speed/reasoning have been
+/// chosen so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ModelDraft {
     model: Option<String>,
-    reasoning: ReasoningEffort,
+    reasoning: ReasoningSetting,
     fast: bool,
 }
 
-fn model_choice<'a>(request: &'a ModelSettingsRequest, id: &str) -> Option<&'a ModelChoice> {
-    request.models.iter().find(|model| model.id == id)
+/// eve's `reasoningLevels`: the levels the reasoning page offers for the draft's model. Known
+/// capabilities decide outright; without catalog evidence only a setting already authored for
+/// the current model can be kept or cleared.
+fn reasoning_levels(request: &ModelSettingsRequest, draft: &ModelDraft) -> Vec<ReasoningEffort> {
+    if let Some(capabilities) = request.capabilities_for(draft.model.as_deref()) {
+        return if capabilities.reasoning {
+            capabilities.reasoning_levels
+        } else {
+            Vec::new()
+        };
+    }
+    match request.current_reasoning.level() {
+        Some(level) if draft.model == request.current_model => vec![level],
+        _ => Vec::new(),
+    }
 }
 
-/// Which pages the model picker's draft still owes, in order, given what the chosen model
-/// supports (a simplified port of eve's `nextStep`: adam's request carries no
-/// fixed/external-routing/service-tier distinctions to branch on).
-fn model_picker_pages(
+/// eve's `nextStep`: the page after `step` for `draft`, `None` when `step` is the last.
+fn next_model_picker_page(
     request: &ModelSettingsRequest,
-    model: Option<&ModelChoice>,
-) -> Vec<ModelPickerPhase> {
-    let mut pages = vec![ModelPickerPhase::Model];
-    // eve's `nextStep`: once the agent config can't carry reasoning/tier edits at all, the
-    // model page is the whole journey, fixed or picked.
+    draft: &ModelDraft,
+    step: ModelPickerPhase,
+) -> Option<ModelPickerPhase> {
     if !request.settings_editable {
-        return pages;
+        return None;
     }
-    if let Some(model) = model {
-        // The speed page only makes sense against the Gateway's own tiers: a direct external
-        // provider has no Gateway tier to set, and an authored tier eve/adam doesn't recognize
-        // ("custom") must be left alone rather than silently replaced by Standard/Fast.
-        if model.supports_fast
-            && !request.external_routing
-            && !matches!(
-                request.service_tier,
-                crate::model_picker::ServiceTierKind::Custom
-            )
-        {
-            pages.push(ModelPickerPhase::Speed);
+    if step == ModelPickerPhase::Model
+        && !request.external_routing
+        && request.service_tier != ServiceTierKind::Custom
+    {
+        let speed = match request.capabilities_for(draft.model.as_deref()) {
+            Some(capabilities) => capabilities.fast_mode,
+            // Unknown capabilities: keep offering the speed page only to switch an authored
+            // Fast tier back off on the current model.
+            None => draft.model == request.current_model && request.authored_priority(),
+        };
+        if speed {
+            return Some(ModelPickerPhase::Speed);
         }
-        if model.supports_reasoning {
-            pages.push(ModelPickerPhase::Reasoning);
-        }
+    }
+    if step != ModelPickerPhase::Reasoning && !reasoning_levels(request, draft).is_empty() {
+        return Some(ModelPickerPhase::Reasoning);
+    }
+    None
+}
+
+/// Every page the picker walks for `draft`, in order — eve's `nextStep` chained from the model
+/// page. Speed and reasoning availability depend only on the draft's model, so this is stable
+/// across the later pages.
+fn model_picker_pages(request: &ModelSettingsRequest, draft: &ModelDraft) -> Vec<ModelPickerPhase> {
+    let mut pages = vec![ModelPickerPhase::Model];
+    while let Some(next) = next_model_picker_page(request, draft, pages[pages.len() - 1]) {
+        pages.push(next);
     }
     pages
+}
+
+/// eve's `selectionDraft`: folds the row chosen on `phase` into `draft`. Choosing a model whose
+/// capabilities are known drops a Fast tier or reasoning level it does not support.
+fn selection_draft(
+    request: &ModelSettingsRequest,
+    phase: ModelPickerPhase,
+    mut draft: ModelDraft,
+    value: &str,
+) -> ModelDraft {
+    match phase {
+        ModelPickerPhase::Model => {
+            if matches!(request.model_kind, ModelKind::Fixed { .. }) {
+                return draft;
+            }
+            draft.model = Some(value.to_string());
+            if let Some(capabilities) = request.capabilities_for(Some(value)) {
+                if !capabilities.fast_mode {
+                    draft.fast = false;
+                }
+                if let Some(level) = draft.reasoning.level()
+                    && (!capabilities.reasoning || !capabilities.reasoning_levels.contains(&level))
+                {
+                    draft.reasoning = ReasoningSetting::ProviderDefault;
+                }
+            }
+        }
+        ModelPickerPhase::Speed => draft.fast = value == "priority",
+        ModelPickerPhase::Reasoning => {
+            if let Some(setting) = ReasoningSetting::parse(value) {
+                draft.reasoning = setting;
+            }
+        }
+    }
+    draft
+}
+
+/// The row a page's cursor starts on (eve's `defaultValue: draft[step]`).
+fn page_default_value(phase: ModelPickerPhase, draft: &ModelDraft) -> Option<String> {
+    match phase {
+        ModelPickerPhase::Model => draft.model.clone(),
+        ModelPickerPhase::Reasoning => Some(draft.reasoning.as_str().to_string()),
+        ModelPickerPhase::Speed => {
+            Some(if draft.fast { "priority" } else { "standard" }.to_string())
+        }
+    }
 }
 
 fn model_picker_options(
@@ -191,12 +263,7 @@ fn model_picker_options(
                 option
             })
             .collect(),
-        ModelPickerPhase::Reasoning => draft
-            .model
-            .as_deref()
-            .and_then(|id| model_choice(request, id))
-            .map(reasoning_options)
-            .unwrap_or_default(),
+        ModelPickerPhase::Reasoning => reasoning_options_for(&reasoning_levels(request, draft)),
     }
 }
 
@@ -210,6 +277,14 @@ pub(crate) enum ProviderPickerStage {
         provider_id: String,
         editor: LineState,
         error: Option<String>,
+    },
+    /// eve's `validating` phase: `key` (the trimmed text) is being checked. The field is inert —
+    /// only Esc/Ctrl+C (which drop the check and clear the field) do anything — while the pump
+    /// polls the in-flight [`crate::provider_picker::ProviderKeyValidationFuture`].
+    Validating {
+        provider_id: String,
+        editor: LineState,
+        key: String,
     },
 }
 
@@ -276,6 +351,13 @@ pub(crate) enum PumpKeyOutcome {
     AnswerChoice(Option<String>),
     /// The key did nothing; repaint unchanged.
     Ignored(PendingSetup),
+    /// eve's `validate` transition: repaint `pending` (now `validating`) and drive `validation`
+    /// concurrently with the key stream, feeding its outcome to
+    /// [`PendingSetup::apply_validation`] unless the field leaves `validating` first.
+    Validate {
+        pending: PendingSetup,
+        validation: crate::provider_picker::ProviderKeyValidationFuture,
+    },
 }
 
 impl PendingSetup {
@@ -314,17 +396,16 @@ impl PendingSetup {
             });
         }
         if let Some(request) = prompter.pending_model_picker() {
-            let model = request
-                .preselect
-                .as_deref()
-                .or(request.current_model.as_deref())
-                .and_then(|id| model_choice(&request, id));
-            let pages = model_picker_pages(&request, model);
+            // eve's `initialModelPickerState`: the draft starts from what is authored.
             let draft = ModelDraft {
-                model: model.map(|model| model.id.clone()),
+                model: request
+                    .preselect
+                    .clone()
+                    .or_else(|| request.current_model.clone()),
                 reasoning: request.current_reasoning,
-                fast: request.current_fast,
+                fast: request.authored_priority(),
             };
+            let pages = model_picker_pages(&request, &draft);
             let phase = pages[0];
             let options = to_selection_options(&model_picker_options(&request, phase, &draft));
             let select = initial_selection_state(InitialSelectionStateInput {
@@ -693,34 +774,24 @@ impl PendingSetup {
                             },
                         });
                     }
-                    // eve's `validate` transition: the field moves through `validating` before
-                    // it can settle, and a rejection lands back on `invalid` with the gateway's
-                    // message rather than submitting. adam has no non-blocking terminal-key loop
-                    // to race a real network call against here, so the seam runs to completion
-                    // in place of the async `validating` gap `ProviderPickerPhase::Validating`
-                    // models for rendering; a slow validator still blocks the key that triggered
-                    // it, which is the one behavior this port does not carry over (see
-                    // `ProviderKeyValidation` docs).
+                    // eve's `validate` transition: the field moves to `validating` and the
+                    // check starts; the pump drives it alongside the key stream.
                     match request.validate_key.clone() {
-                        Some(validate) => match validate(&text) {
-                            crate::provider_picker::ProviderKeyValidation::Valid => {
-                                PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
-                                    provider: provider_id,
-                                    api_key: Some(text),
-                                }))
-                            }
-                            crate::provider_picker::ProviderKeyValidation::Invalid { message } => {
-                                PumpKeyOutcome::Update(Self::ProviderPicker {
+                        Some(validate) => {
+                            let validation = validate(&text);
+                            PumpKeyOutcome::Validate {
+                                pending: Self::ProviderPicker {
                                     request,
                                     select,
-                                    stage: ProviderPickerStage::Key {
+                                    stage: ProviderPickerStage::Validating {
                                         provider_id,
                                         editor,
-                                        error: Some(message),
+                                        key: text,
                                     },
-                                })
+                                },
+                                validation,
                             }
-                        },
+                        }
                         None => PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
                             provider: provider_id,
                             api_key: Some(text),
@@ -752,6 +823,89 @@ impl PendingSetup {
                     }),
                 },
             },
+            // eve's `transitionProviderPicker` while `validating`: `cancel` (Esc and Ctrl+C both
+            // decode to it) on a non-empty field is `clear` — the renderer aborts the check and
+            // the field returns to an empty `editing` — and every other event is ignored.
+            ProviderPickerStage::Validating {
+                provider_id,
+                editor,
+                key: typed,
+            } => match key {
+                TerminalKey::CtrlC | TerminalKey::Escape => {
+                    PumpKeyOutcome::Update(Self::ProviderPicker {
+                        request,
+                        select,
+                        stage: ProviderPickerStage::Key {
+                            provider_id,
+                            editor: line_editor::empty_line(),
+                            error: None,
+                        },
+                    })
+                }
+                _ => PumpKeyOutcome::Ignored(Self::ProviderPicker {
+                    request,
+                    select,
+                    stage: ProviderPickerStage::Validating {
+                        provider_id,
+                        editor,
+                        key: typed,
+                    },
+                }),
+            },
+        }
+    }
+
+    /// Whether this is a provider key field in eve's `validating` phase — the pump keeps the
+    /// in-flight check alive only while this holds.
+    #[must_use]
+    pub fn is_validating(&self) -> bool {
+        matches!(
+            self,
+            Self::ProviderPicker {
+                stage: ProviderPickerStage::Validating { .. },
+                ..
+            }
+        )
+    }
+
+    /// Feeds a finished key check back in (eve's `validated` event): a rejection lands on
+    /// `invalid` with the message and the typed key still editable, acceptance submits the key.
+    /// Outside `validating` the outcome is stale (the field was cleared) and is ignored.
+    #[must_use]
+    pub fn apply_validation(
+        self,
+        validation: crate::provider_picker::ProviderKeyValidation,
+    ) -> PumpKeyOutcome {
+        match self {
+            Self::ProviderPicker {
+                request,
+                select,
+                stage:
+                    ProviderPickerStage::Validating {
+                        provider_id,
+                        editor,
+                        key,
+                    },
+            } => match validation {
+                crate::provider_picker::ProviderKeyValidation::Valid => {
+                    PumpKeyOutcome::AnswerProviderPicker(Some(ProviderPickerChoice {
+                        provider: provider_id,
+                        api_key: Some(key),
+                    }))
+                }
+                crate::provider_picker::ProviderKeyValidation::Invalid { message } => {
+                    PumpKeyOutcome::Update(Self::ProviderPicker {
+                        request,
+                        select,
+                        stage: ProviderPickerStage::Key {
+                            provider_id,
+                            editor,
+                            error: Some(message),
+                        },
+                    })
+                }
+            },
+            other => PumpKeyOutcome::Ignored(other),
         }
     }
 
@@ -787,13 +941,7 @@ impl PendingSetup {
                     let previous = pages[page_index - 1];
                     let options =
                         to_selection_options(&model_picker_options(&request, previous, &draft));
-                    let default_value = match previous {
-                        ModelPickerPhase::Model => draft.model.clone(),
-                        ModelPickerPhase::Reasoning => Some(draft.reasoning.as_str().to_string()),
-                        ModelPickerPhase::Speed => {
-                            Some(if draft.fast { "priority" } else { "standard" }.to_string())
-                        }
-                    };
+                    let default_value = page_default_value(previous, &draft);
                     let select = initial_selection_state(InitialSelectionStateInput {
                         options: &options,
                         default_value: default_value.as_deref(),
@@ -818,27 +966,11 @@ impl PendingSetup {
                         draft,
                     });
                 };
-                let mut draft = draft;
-                match phase {
-                    ModelPickerPhase::Model => draft.model = Some(value),
-                    ModelPickerPhase::Speed => draft.fast = value == "priority",
-                    ModelPickerPhase::Reasoning => {
-                        draft.reasoning = match value.as_str() {
-                            "low" => ReasoningEffort::Low,
-                            "medium" => ReasoningEffort::Medium,
-                            "high" => ReasoningEffort::High,
-                            _ => ReasoningEffort::None,
-                        };
-                    }
-                }
+                let draft = selection_draft(&request, phase, draft, &value);
                 // Choosing a model can change which later pages apply (a model without fast mode
                 // drops the speed page, one without reasoning drops the reasoning page).
-                let model = draft
-                    .model
-                    .as_deref()
-                    .and_then(|id| model_choice(&request, id));
                 let pages = if matches!(phase, ModelPickerPhase::Model) {
-                    model_picker_pages(&request, model)
+                    model_picker_pages(&request, &draft)
                 } else {
                     pages
                 };
@@ -847,15 +979,7 @@ impl PendingSetup {
                     Some(next) => {
                         let options =
                             to_selection_options(&model_picker_options(&request, next, &draft));
-                        let default_value = match next {
-                            ModelPickerPhase::Model => draft.model.clone(),
-                            ModelPickerPhase::Reasoning => {
-                                Some(draft.reasoning.as_str().to_string())
-                            }
-                            ModelPickerPhase::Speed => {
-                                Some(if draft.fast { "priority" } else { "standard" }.to_string())
-                            }
-                        };
+                        let default_value = page_default_value(next, &draft);
                         let select = initial_selection_state(InitialSelectionStateInput {
                             options: &options,
                             default_value: default_value.as_deref(),
@@ -1080,16 +1204,49 @@ fn render_provider_picker(
         let state = setup_panel::resolve_option_row_state(option, focused, false);
         lines.push(setup_panel::render_option_row(option, state, theme));
     }
-    if let ProviderPickerStage::Key { editor, error, .. } = stage {
-        let panel_state = setup_panel::SetupTextPanelState {
-            message: "API key".to_string(),
-            editor: editor.clone(),
-            placeholder: None,
-            mask: true,
-            error: error.clone(),
-            caret_visible: true,
-        };
-        lines.extend(setup_panel::render_text_panel(&panel_state, width, theme));
+    match stage {
+        ProviderPickerStage::Select => {}
+        ProviderPickerStage::Key { editor, error, .. } => {
+            let panel_state = setup_panel::SetupTextPanelState {
+                message: "API key".to_string(),
+                editor: editor.clone(),
+                placeholder: None,
+                mask: true,
+                error: error.clone(),
+                caret_visible: true,
+            };
+            lines.extend(setup_panel::render_text_panel(&panel_state, width, theme));
+            let hint = if error.is_some() {
+                format!("{} API key is not valid", theme.glyph.error)
+            } else {
+                "\u{21b5} validate".to_string()
+            };
+            let cancel = if editor.text().is_empty() {
+                "esc to cancel"
+            } else {
+                "esc to clear"
+            };
+            lines.push(theme.dim(format!("  {hint} \u{b7} {cancel}")).into());
+        }
+        // eve's `keyHint` for `validating`: the masked key without a caret, a yellow
+        // `▪ validating` badge, and only the cancel hint in the footer.
+        ProviderPickerStage::Validating { editor, .. } => {
+            let panel_state = setup_panel::SetupTextPanelState {
+                message: "API key".to_string(),
+                editor: editor.clone(),
+                placeholder: None,
+                mask: true,
+                error: None,
+                caret_visible: false,
+            };
+            lines.extend(setup_panel::render_text_panel(&panel_state, width, theme));
+            lines.push(Line::from(vec![
+                theme.plain_span("  "),
+                theme.yellow(theme.glyph.validating.to_string()),
+                theme.dim(" validating".to_string()),
+            ]));
+            lines.push(theme.dim("  esc to clear").into());
+        }
     }
     lines
 }
@@ -1130,6 +1287,7 @@ fn render_model_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_picker::ModelChoice;
     use crate::setup_flow::{SetupSelectRequestBase, SingleSelectLayout};
 
     fn theme() -> Theme {
@@ -1346,6 +1504,13 @@ mod tests {
         assert_eq!(rows[0].label, "anthropic/claude");
     }
 
+    fn draft_for(model: &str) -> ModelDraft {
+        ModelDraft {
+            model: Some(model.to_string()),
+            ..ModelDraft::default()
+        }
+    }
+
     #[test]
     fn settings_editable_false_stops_after_the_model_page() {
         let request = ModelSettingsRequest {
@@ -1353,7 +1518,7 @@ mod tests {
             settings_editable: false,
             ..ModelSettingsRequest::default()
         };
-        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        let pages = model_picker_pages(&request, &draft_for("openai/gpt-5"));
         assert_eq!(pages, vec![ModelPickerPhase::Model]);
     }
 
@@ -1365,7 +1530,7 @@ mod tests {
             external_routing: true,
             ..ModelSettingsRequest::default()
         };
-        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        let pages = model_picker_pages(&request, &draft_for("openai/gpt-5"));
         assert_eq!(
             pages,
             vec![ModelPickerPhase::Model, ModelPickerPhase::Reasoning]
@@ -1380,7 +1545,7 @@ mod tests {
             service_tier: crate::model_picker::ServiceTierKind::Custom,
             ..ModelSettingsRequest::default()
         };
-        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        let pages = model_picker_pages(&request, &draft_for("openai/gpt-5"));
         assert_eq!(
             pages,
             vec![ModelPickerPhase::Model, ModelPickerPhase::Reasoning]
@@ -1394,7 +1559,7 @@ mod tests {
             settings_editable: true,
             ..ModelSettingsRequest::default()
         };
-        let pages = model_picker_pages(&request, Some(&fast_reasoning_model()));
+        let pages = model_picker_pages(&request, &draft_for("openai/gpt-5"));
         assert_eq!(
             pages,
             vec![
@@ -1440,16 +1605,36 @@ mod tests {
         }
     }
 
+    /// Drives one Enter through the `validate` transition, returning the `validating` state and
+    /// the in-flight check.
+    fn start_validation(
+        pending: PendingSetup,
+    ) -> (
+        PendingSetup,
+        crate::provider_picker::ProviderKeyValidationFuture,
+    ) {
+        let PumpKeyOutcome::Validate {
+            pending,
+            validation,
+        } = pending.apply_key(&TerminalKey::Enter)
+        else {
+            panic!("expected the validate transition");
+        };
+        assert!(pending.is_validating());
+        (pending, validation)
+    }
+
     #[test]
     fn a_rejected_key_shows_the_gateways_message_and_stays_editable() {
-        let request = provider_request(Some(std::sync::Arc::new(|_key: &str| {
+        let request = provider_request(Some(crate::provider_picker::validate_key_with(|_key| {
             crate::provider_picker::ProviderKeyValidation::Invalid {
                 message: "That key doesn't look right.".to_string(),
             }
         })));
-        let pending = key_pending(request, "sk-bad");
+        let (pending, validation) = start_validation(key_pending(request, "sk-bad"));
+        let outcome = futures::executor::block_on(validation);
         let PumpKeyOutcome::Update(PendingSetup::ProviderPicker { stage, .. }) =
-            pending.apply_key(&TerminalKey::Enter)
+            pending.apply_validation(outcome)
         else {
             panic!("expected update");
         };
@@ -1462,17 +1647,87 @@ mod tests {
 
     #[test]
     fn an_accepted_key_answers_the_picker() {
-        let request = provider_request(Some(std::sync::Arc::new(|_key: &str| {
+        let request = provider_request(Some(crate::provider_picker::validate_key_with(|_key| {
             crate::provider_picker::ProviderKeyValidation::Valid
         })));
-        let pending = key_pending(request, "sk-good");
-        let PumpKeyOutcome::AnswerProviderPicker(Some(choice)) =
-            pending.apply_key(&TerminalKey::Enter)
+        let (pending, validation) = start_validation(key_pending(request, " sk-good "));
+        let outcome = futures::executor::block_on(validation);
+        let PumpKeyOutcome::AnswerProviderPicker(Some(choice)) = pending.apply_validation(outcome)
         else {
             panic!("expected answer");
         };
         assert_eq!(choice.provider, "openai");
         assert_eq!(choice.api_key.as_deref(), Some("sk-good"));
+    }
+
+    /// eve's `transitionProviderPicker`: while `validating`, only `cancel` does anything - it
+    /// clears the field back to an empty `editing` (the renderer aborts the check) - and moves,
+    /// submits and edits are ignored.
+    #[test]
+    fn escape_while_validating_clears_the_field_and_other_keys_are_ignored() {
+        let request = provider_request(Some(crate::provider_picker::validate_key_with(|_key| {
+            crate::provider_picker::ProviderKeyValidation::Valid
+        })));
+        let (pending, _validation) = start_validation(key_pending(request, "sk-slow"));
+        let PumpKeyOutcome::Ignored(pending) = pending.apply_key(&TerminalKey::Enter) else {
+            panic!("Enter while validating is ignored");
+        };
+        let PumpKeyOutcome::Ignored(pending) = pending.apply_key(&TerminalKey::Text {
+            value: "x".to_string(),
+            framing: crate::stream_format::TextFraming::Unframed,
+        }) else {
+            panic!("typing while validating is ignored");
+        };
+        let PumpKeyOutcome::Update(pending) = pending.apply_key(&TerminalKey::Escape) else {
+            panic!("Esc while validating clears");
+        };
+        assert!(!pending.is_validating());
+        let PendingSetup::ProviderPicker {
+            stage: ProviderPickerStage::Key { editor, error, .. },
+            ..
+        } = &pending
+        else {
+            panic!("expected the key stage");
+        };
+        assert_eq!(editor.text(), "");
+        assert_eq!(*error, None);
+        // A stale outcome arriving after the clear is ignored.
+        assert!(matches!(
+            pending.apply_validation(crate::provider_picker::ProviderKeyValidation::Valid),
+            PumpKeyOutcome::Ignored(_)
+        ));
+    }
+
+    #[test]
+    fn an_empty_key_is_rejected_without_starting_a_check() {
+        let request = provider_request(Some(crate::provider_picker::validate_key_with(|_key| {
+            panic!("an empty key must not reach the validator")
+        })));
+        let PumpKeyOutcome::Update(PendingSetup::ProviderPicker {
+            stage: ProviderPickerStage::Key { error, .. },
+            ..
+        }) = key_pending(request, "   ").apply_key(&TerminalKey::Enter)
+        else {
+            panic!("expected update");
+        };
+        assert_eq!(error.as_deref(), Some("API key cannot be empty."));
+    }
+
+    #[test]
+    fn the_validating_phase_renders_its_badge() {
+        let request = provider_request(Some(crate::provider_picker::validate_key_with(|_key| {
+            crate::provider_picker::ProviderKeyValidation::Valid
+        })));
+        let (pending, _validation) = start_validation(key_pending(request, "sk-slow"));
+        let text = pending
+            .render(&theme(), 80)
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("validating"), "{text}");
+        assert!(text.contains("esc to clear"), "{text}");
+        assert!(!text.contains("sk-slow"), "the key stays masked: {text}");
     }
 
     #[test]
