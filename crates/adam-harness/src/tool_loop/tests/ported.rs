@@ -5215,3 +5215,168 @@ async fn rechecks_instructions_added_before_an_empty_response_retry() {
     assert_eq!(last["role"], json!("assistant"));
     assert!(last["content"].is_array(), "{last}");
 }
+
+// --- cancellation (`tool-loop-cancellation.integration.test.ts`) ------------------------------
+
+const FAILURE_EVENT_TYPES: [&str; 3] = ["step.failed", "turn.failed", "session.failed"];
+
+/// Streams a partial text block, fires `on_started`, then never finishes (until aborted).
+struct HangingModel {
+    on_started: Box<dyn Fn() + Send + Sync>,
+}
+
+impl LanguageModel for HangingModel {
+    fn provider(&self) -> &str {
+        "eve-integration-mock"
+    }
+    fn model_id(&self) -> &str {
+        "integration-model"
+    }
+    fn is_mock(&self) -> bool {
+        true
+    }
+    fn stream(
+        &self,
+        _request: ModelRequest,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<ModelStream>> {
+        use futures::StreamExt as _;
+        let parts = vec![
+            ModelStreamPart::StreamStart {
+                warnings: Vec::new(),
+            },
+            ModelStreamPart::TextStart {
+                id: "text-1".into(),
+                provider_metadata: None,
+            },
+            ModelStreamPart::TextDelta {
+                id: "text-1".into(),
+                delta: "Working on it".into(),
+            },
+        ];
+        (self.on_started)();
+        Box::pin(async move {
+            let stream: ModelStream = Box::pin(
+                futures::stream::iter(parts.into_iter().map(Ok)).chain(futures::stream::pending()),
+            );
+            Ok(stream)
+        })
+    }
+}
+
+fn assert_no_failure_events(collector: &EventCollector) {
+    let types = collector.types();
+    for failure in FAILURE_EVENT_TYPES {
+        assert!(!types.contains(&failure), "{failure}: {types:?}");
+    }
+}
+
+#[tokio::test]
+async fn aborting_mid_stream_settles_with_the_canonical_cancellation_and_no_failure_events() {
+    let abort = CancelToken::new();
+    let trigger = abort.clone();
+    let model: SharedModel = StdArc::new(HangingModel {
+        on_started: Box::new(move || trigger.cancel()),
+    });
+    let collector = EventCollector::new();
+    let resolve: ResolveModelFn = Arc::new(move |_reference, _instance| {
+        let model = model.clone();
+        Box::pin(async move { Ok(model) })
+    });
+    let mut config =
+        ToolLoopHarnessConfig::new(RunMode::Conversation, HarnessToolMap::new(), resolve);
+    config.clock = Arc::new(TestClock);
+    config.handle_event = Some(collector.emit_fn());
+    config.abort = Some(abort);
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Do a lot of work")))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, HarnessError::TurnCancelled { .. }),
+        "{error:?}"
+    );
+    assert_no_failure_events(&collector);
+}
+
+#[tokio::test]
+async fn forwards_a_live_signal_to_executing_tools_and_discards_the_straggler_result() {
+    let abort = CancelToken::new();
+    let trigger = abort.clone();
+    let tool_signal_aborted = StdArc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = StdArc::clone(&tool_signal_aborted);
+    let mut wait = HarnessToolDefinition::new(
+        "wait_for_cancel",
+        "Waits until the turn is cancelled.",
+        object(json!({ "type": "object" })),
+    );
+    wait.execute = Some(HarnessToolDefinition::execute_fn(move |_input, options| {
+        let trigger = trigger.clone();
+        let observed = StdArc::clone(&observed);
+        async move {
+            trigger.cancel();
+            options.abort.cancelled().await;
+            observed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(adam_definitions::tool::ToolError::message(
+                "The turn was cancelled.",
+            ))
+        }
+    }));
+    let model = ScriptedModel::new(|_, _| {
+        Ok(vec![
+            tool_call("call-wait-1", "wait_for_cancel", json!({})),
+            finish(FinishReason::ToolCalls, usage(1, 1)),
+        ])
+    });
+    let collector = EventCollector::new();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![wait]),
+        &model,
+        &collector,
+    );
+    config.abort = Some(abort);
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("wait for cancel")))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, HarnessError::TurnCancelled { .. }),
+        "{error:?}"
+    );
+    assert_eq!(model.calls(), 1);
+    assert!(tool_signal_aborted.load(std::sync::atomic::Ordering::SeqCst));
+    assert_no_failure_events(&collector);
+}
+
+#[tokio::test]
+async fn leaves_behavior_unchanged_when_the_signal_never_aborts() {
+    let run = |abort: Option<CancelToken>| async move {
+        let model = ScriptedModel::new(|_, _| {
+            let mut parts = text_parts("All done.");
+            parts.push(finish(FinishReason::Stop, usage(1, 1)));
+            Ok(parts)
+        });
+        let collector = EventCollector::new();
+        let mut config = scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        );
+        config.abort = abort;
+        let result = ToolLoopHarness::new(config)
+            .run_step(test_session(), Some(user_input("Hi")))
+            .await
+            .unwrap();
+        (result, collector.types())
+    };
+    let (inert, inert_types) = run(Some(CancelToken::new())).await;
+    let (bare, bare_types) = run(None).await;
+    assert_eq!(inert.next.is_park(), bare.next.is_park());
+    assert!(bare.next.is_park(), "{:?}", bare.next);
+    assert_eq!(inert_types, bare_types);
+}
