@@ -824,3 +824,370 @@ async fn commands_to_an_unknown_session_report_it_inactive() {
         SessionCommandResult::Cancel(adam_protocol::CancelTurnResult::NoActiveTurn)
     );
 }
+
+mod entry_integration {
+    //! `execution/session/entry.integration.test.ts` (`describe("workflowEntry integration")`).
+    //!
+    //! Not ported: `describe("deployment handoff")` (adam has no deployment handoff; see
+    //! `adam-session/src/lib.rs`), the authored-hook cases (`session.started` counting and
+    //! `session.completed` sandbox deletion need a hooks module this bundle does not install),
+    //! and the authorization / delegated / HITL cases (covered by the fixture evals).
+
+    use super::*;
+    use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
+
+    fn auth(principal_id: &str) -> adam_protocol::SessionAuthContext {
+        adam_protocol::SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "test".into(),
+            issuer: None,
+            principal_id: principal_id.into(),
+            principal_type: "user".into(),
+            subject: None,
+        }
+    }
+
+    async fn run_attributes(
+        engine: &Arc<Engine>,
+        run_id: &str,
+    ) -> std::collections::BTreeMap<String, String> {
+        engine
+            .store()
+            .get_run(run_id)
+            .await
+            .expect("session run")
+            .attributes
+    }
+
+    async fn owner_of(engine: &Arc<Engine>, token: &str) -> Option<String> {
+        engine
+            .get_hook_by_token(&session_inbox_hook_token(token))
+            .await
+            .ok()
+            .map(|hook| hook.run_id)
+    }
+
+    fn event_json(event: &StreamEvent) -> serde_json::Value {
+        serde_json::to_value(event).expect("event serializes")
+    }
+
+    #[tokio::test]
+    async fn parks_before_initialization_and_initializes_with_the_first_message_identity_and_title()
+    {
+        install_bundle().await;
+        let harness = harness(MockModel::respond(|_| "Hello".to_string()));
+        let mut input = run_input("unused");
+        input.input.message = None;
+        input.continuation_token = None;
+        input.auth = Some(auth("mount"));
+        let handle = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        assert_eq!(
+            owner_of(
+                &harness.engine,
+                &session_command_hook_token(&handle.session_id)
+            )
+            .await
+            .as_deref(),
+            Some(handle.session_id.as_str())
+        );
+        assert_eq!(
+            harness
+                .runtime
+                .get_stream_tail_index(&handle.session_id)
+                .await
+                .expect("tail"),
+            -1,
+            "nothing is emitted before the first message"
+        );
+        let token = session_inbox_hook_token(&session_command_hook_token(&handle.session_id));
+        for kind in ["clear", "compact", "cancel"] {
+            harness
+                .engine
+                .resume_hook(&token, json!({ "kind": kind }))
+                .await
+                .expect("resume");
+        }
+        let first_auth = auth("alice");
+        harness
+            .engine
+            .resume_hook(
+                &token,
+                json!({
+                    "auth": first_auth,
+                    "title": "Alice’s first chat",
+                    "kind": "send",
+                    "payload": { "message": "Say hello to Alice." },
+                    "turnPolicy": "steer",
+                }),
+            )
+            .await
+            .expect("first send");
+        drive(&harness.engine, &handle.session_id).await;
+        let first = recorded_events(&harness.runtime, &handle.session_id).await;
+        let types = event_types(&first);
+        assert_eq!(
+            types.iter().filter(|t| **t == "session.started").count(),
+            1,
+            "{types:?}"
+        );
+        assert_eq!(types.iter().filter(|t| **t == "turn.started").count(), 1);
+        assert_eq!(types.last(), Some(&"session.waiting"));
+        let started = first
+            .iter()
+            .find(|event| event.event_type() == "turn.started")
+            .map(event_json)
+            .expect("turn.started");
+        assert_eq!(started["data"]["turnId"], json!("turn_0"), "{started}");
+        assert_eq!(
+            run_attributes(&harness.engine, &handle.session_id)
+                .await
+                .get("$eve.title")
+                .map(String::as_str),
+            Some("Alice’s first chat")
+        );
+
+        harness
+            .engine
+            .resume_hook(
+                &token,
+                json!({
+                    "auth": auth("bob"),
+                    "title": "Do not rename",
+                    "kind": "send",
+                    "payload": { "message": "Bob joins the conversation. Greet him briefly." },
+                }),
+            )
+            .await
+            .expect("second send");
+        drive(&harness.engine, &handle.session_id).await;
+        let all = recorded_events(&harness.runtime, &handle.session_id).await;
+        let second = &all[first.len()..];
+        let types = event_types(second);
+        assert_eq!(
+            types.iter().filter(|t| **t == "session.started").count(),
+            0,
+            "{types:?}"
+        );
+        let started = second
+            .iter()
+            .find(|event| event.event_type() == "turn.started")
+            .map(event_json)
+            .expect("second turn.started");
+        assert_eq!(started["data"]["turnId"], json!("turn_1"));
+        assert_eq!(
+            run_attributes(&harness.engine, &handle.session_id)
+                .await
+                .get("$eve.title")
+                .map(String::as_str),
+            Some("Alice’s first chat")
+        );
+    }
+
+    #[tokio::test]
+    async fn publishes_the_session_id_as_the_waiting_address_for_an_id_only_session() {
+        install_bundle().await;
+        let harness = harness(MockModel::respond(|_| "hi".to_string()));
+        let mut input = run_input("hello there");
+        input.continuation_token = None;
+        let handle = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        let events = recorded_events(&harness.runtime, &handle.session_id).await;
+        let last = event_json(events.last().expect("events"));
+        assert_eq!(last["type"], json!("session.waiting"));
+        assert_eq!(
+            last["data"]["continuationToken"],
+            json!(handle.session_id),
+            "{last}"
+        );
+        let claimed: Vec<String> = harness
+            .engine
+            .store()
+            .list_hooks(&handle.session_id)
+            .await
+            .expect("hooks")
+            .into_iter()
+            .map(|hook| hook.token)
+            .filter(|token| token.starts_with(&session_inbox_hook_token("")))
+            .collect();
+        assert_eq!(
+            claimed,
+            vec![session_inbox_hook_token(&session_command_hook_token(
+                &handle.session_id
+            ))]
+        );
+    }
+
+    #[tokio::test]
+    async fn stamps_every_stream_event_with_an_id_that_survives_a_rewind() {
+        install_bundle().await;
+        let harness = harness(MockModel::respond(|_| "identified".to_string()));
+        let mut input = run_input("identify these events");
+        input.continuation_token = Some("http:workflow-entry-event-ids".into());
+        let handle = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        let first = recorded_events(&harness.runtime, &handle.session_id).await;
+        assert!(first.len() > 1);
+        let ids: Vec<String> = first
+            .iter()
+            .map(|event| event.id().expect("every event has an id").to_string())
+            .collect();
+        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "no two events share an id");
+        // Re-reading the durable stream from the start returns the same ids.
+        let replayed: Vec<String> = recorded_events(&harness.runtime, &handle.session_id)
+            .await
+            .iter()
+            .map(|event| event.id().expect("id").to_string())
+            .collect();
+        assert_eq!(replayed.len(), ids.len());
+        assert_eq!(
+            replayed.iter().collect::<std::collections::BTreeSet<_>>(),
+            unique
+        );
+    }
+
+    #[tokio::test]
+    // The harness engine runs on the wall clock; the 25ms deadline has to actually pass.
+    #[allow(clippy::disallowed_methods)]
+    async fn completes_an_expired_conversation_and_lets_its_channel_start_a_fresh_session() {
+        install_bundle().await;
+        let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(25));
+        let mut input = run_input("hello there");
+        input.continuation_token = Some("http:workflow-entry-timeout".into());
+        let handle = harness
+            .runtime
+            .create_session(input.clone())
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        for _ in 0..6 {
+            let runs = harness
+                .engine
+                .store()
+                .list_runs(adam_workflow::ListRunsParams {
+                    limit: 32,
+                    ..Default::default()
+                })
+                .await
+                .expect("list runs");
+            for run in runs.data {
+                let _ = harness.engine.drive(&run.run_id).await;
+            }
+        }
+        let events = recorded_events(&harness.runtime, &handle.session_id).await;
+        let types = event_types(&events);
+        assert!(types.contains(&"session.waiting"), "{types:?}");
+        assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
+        assert!(events.last().unwrap().id().is_some());
+        assert!(!types.contains(&"session.failed"));
+        let run = harness
+            .engine
+            .store()
+            .get_run(&handle.session_id)
+            .await
+            .expect("run");
+        assert_eq!(run.status, adam_workflow::RunStatus::Completed);
+        assert_eq!(run.output, Some(json!({ "output": "" })));
+
+        input.input.message = Some(UserContent::text("start fresh"));
+        let replacement = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("fresh session");
+        assert_ne!(replacement.session_id, handle.session_id);
+        drive(&harness.engine, &replacement.session_id).await;
+        assert_eq!(
+            owner_of(&harness.engine, "http:workflow-entry-timeout").await,
+            Some(replacement.session_id.clone())
+        );
+    }
+
+    #[tokio::test]
+    async fn completes_immediately_in_task_mode() {
+        install_bundle().await;
+        let harness = harness(MockModel::respond(|_| "hello there".to_string()));
+        let mut input = run_input("hello there");
+        input.continuation_token = Some("http:workflow-entry-task".into());
+        input.mode = RunMode::Task;
+        let handle = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        let run = harness
+            .engine
+            .store()
+            .get_run(&handle.session_id)
+            .await
+            .expect("run");
+        assert_eq!(run.status, adam_workflow::RunStatus::Completed);
+        let output = run.output.expect("return value");
+        // eve's test model echoes the prompt; the mock resolver here is process-global and
+        // shared by parallel tests, so only the shape of the final answer is asserted.
+        assert!(
+            output["output"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "parity gap: eve_workflow_attributes.rs predates eve's buildSessionAttributes \
+                ($eve.type, $eve.trigger and $eve.is_trace_content_visible are never emitted); \
+                needs a full port of execution/eve-workflow-attributes.ts"]
+    async fn emits_eve_session_attributes_onto_the_parent_workflow_run() {
+        install_bundle().await;
+        let harness = harness(MockModel::respond(|_| "tagged".to_string()));
+        let mut input = run_input("session tag round-trip");
+        input.continuation_token = Some("http:workflow-entry-tags".into());
+        input.title = Some("session tag round-trip".into());
+        input.audience_auth = Some(None);
+        let handle = harness
+            .runtime
+            .create_session(input)
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        let attributes = run_attributes(&harness.engine, &handle.session_id).await;
+        assert_eq!(
+            attributes.get("$eve.type").map(String::as_str),
+            Some("session")
+        );
+        assert_eq!(
+            attributes
+                .get("$eve.is_trace_content_visible")
+                .map(String::as_str),
+            Some("true"),
+            "{attributes:?}"
+        );
+        assert_eq!(
+            attributes.get("$eve.trigger").map(String::as_str),
+            Some("http")
+        );
+        assert!(
+            attributes
+                .get("$eve.title")
+                .is_some_and(|title| title.contains("session tag round-trip")),
+            "{attributes:?}"
+        );
+        assert!(!attributes.contains_key("$eve.parent"));
+        assert!(!attributes.contains_key("$eve.subagent"));
+    }
+}
