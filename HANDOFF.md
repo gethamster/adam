@@ -61,9 +61,15 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    Also: running the whole agent-cancellation eval binary in one process cascades mock-queue offsets because the
    always-skipped `background-steering` never consumes its queue slot (`cancel-turn`, `clear-channel-session` then
    fail) — the positional mock queue needs per-eval isolation (see item 4).
-2. **eve's `execution/tasks/parent/*.test.ts` are not ported** (delegate, dispatch, hitl-proxy-steps,
-   tool-execution.integration, cancel-notification.integration, child/notify) — needs a fake `WorkflowCtx`/engine
-   harness in adam-session.
+2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
+   tasks_parent_dispatch.rs,tasks_parent_hitl_proxy_steps.rs}` port delegate (5/5), the portable dispatch and
+   record-task-input-request cases, on a real Engine+MemoryStore harness (WorkflowCtx has no public constructor).
+   Not yet: `recordTerminalTaskViewsStep`, `tool-execution.integration.test.ts`, `cancel-notification.integration
+   .test.ts`, `child/notify.test.ts`. Real parity gaps found: eve's `cancelOwnedTask` has timer/watchdog machinery
+   (hard-cancel after N seconds, retry after inbox closed) that adam's `tasks/parent/{dispatch,task_cancel}.rs`
+   lacks; the child-side task machinery (`emitTaskActivityStep`, `projectTaskActivity`, `notifyTaskParent`,
+   `deliverTaskInputResponsesStep` from eve `execution/tasks/child/`) is not implemented in adam-session — this is
+   why fixture-tasks' background children never reach a terminal state (item 3).
 3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
    fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
    the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
