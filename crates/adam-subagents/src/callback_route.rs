@@ -577,4 +577,448 @@ mod tests {
             ))
         );
     }
+
+    // ---- eve cases, one per `it` (`describe("session callback route")`) ----
+
+    const TASK_ID: &str = "task_1";
+    const TASK_TOKEN: &str = "task:task_1:0123456789abcdef0123456789abcdef";
+
+    /// The hook payload an accepted body resumes its token with, as it crosses the wire.
+    fn resumed(token: &str, body: JsonValue) -> JsonValue {
+        match project_session_callback(token, &body) {
+            Ok(SessionCallbackEffect::ResumeHook(payload)) => {
+                serde_json::to_value(payload).expect("serializes")
+            }
+            Err(rejection) => panic!("rejected: {rejection:?}"),
+        }
+    }
+
+    fn rejected(token: &str, body: JsonValue) -> SessionCallbackRejection {
+        project_session_callback(token, &body).expect_err("rejected")
+    }
+
+    fn zero_usage() -> JsonValue {
+        json!({ "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 0, "outputTokens": 0 })
+    }
+
+    fn one_result(result: JsonValue) -> JsonValue {
+        json!({ "kind": "runtime-action-result", "results": [result] })
+    }
+
+    /// eve: "rejects removed direct task turn-start callbacks".
+    #[test]
+    fn rejects_removed_direct_task_turn_start_callbacks() {
+        let rejection = rejected(
+            TASK_TOKEN,
+            json!({
+                "callId": "call-task",
+                "kind": "turn.started",
+                "sessionId": "child-session",
+                "subagentName": "research",
+                "taskId": TASK_ID,
+                "turnId": "turn_child_7",
+            }),
+        );
+        assert_eq!(rejection.status, 410);
+    }
+
+    fn task_input_event() -> JsonValue {
+        json!({
+            "requests": [{
+                "action": { "callId": "call-1", "input": {}, "kind": "tool-call", "toolName": "ask" },
+                "kind": "question",
+                "prompt": "Continue?",
+                "requestId": "request-1",
+            }],
+            "sequence": 3,
+            "stepIndex": 2,
+            "turnId": "turn-child",
+        })
+    }
+
+    /// eve: "rejects removed direct task input callbacks".
+    #[test]
+    fn rejects_removed_direct_task_input_callbacks() {
+        let rejection = rejected(
+            TASK_TOKEN,
+            json!({
+                "callId": "call-task",
+                "childContinuationToken": "remote-child-token",
+                "childSessionId": "child-session",
+                "event": task_input_event(),
+                "kind": "task.input-requested",
+                "subagentName": "research",
+                "taskId": TASK_ID,
+            }),
+        );
+        assert_eq!(rejection.status, 410);
+    }
+
+    /// eve: "routes remote task input through an invocation reply hook".
+    #[test]
+    fn routes_remote_task_input_through_an_invocation_reply_hook() {
+        assert_eq!(
+            resumed(
+                "invocation-reply",
+                json!({
+                    "callId": "call-task",
+                    "childContinuationToken": "remote-child-token",
+                    "childSessionId": "child-session",
+                    "event": task_input_event(),
+                    "kind": "task.input-requested",
+                    "subagentName": "research",
+                    "taskId": TASK_ID,
+                }),
+            ),
+            json!({
+                "callId": "call-task",
+                "childContinuationToken": "remote-child-token",
+                "childSessionId": "child-session",
+                "event": task_input_event(),
+                "kind": "subagent-input-request",
+                "subagentName": "research",
+            })
+        );
+    }
+
+    /// eve: "routes remote task authorization through an invocation reply hook". eve's fixture
+    /// also carries a `data.url` that is not part of `authorization.required`'s schema; eve
+    /// forwards the event untyped while adam's typed event drops unknown keys, so it is omitted.
+    #[test]
+    fn routes_remote_task_authorization_through_an_invocation_reply_hook() {
+        let event = json!({
+            "data": {
+                "description": "Authorize Linear",
+                "name": "linear",
+                "sequence": 3,
+                "stepIndex": 2,
+                "turnId": "turn-child",
+            },
+            "type": "authorization.required",
+        });
+        assert_eq!(
+            resumed(
+                "invocation-reply",
+                json!({
+                    "callId": "call-task",
+                    "childContinuationToken": "remote-child-token",
+                    "childSessionId": "child-session",
+                    "event": event,
+                    "kind": "task.authorization",
+                    "subagentName": "research",
+                    "taskId": TASK_ID,
+                }),
+            ),
+            json!({
+                "callId": "call-task",
+                "childSessionId": "child-session",
+                "event": event,
+                "kind": "subagent-authorization-event",
+                "subagentName": "research",
+            })
+        );
+    }
+
+    /// eve: "rejects obsolete child task.update callbacks on %s" (both tokens).
+    #[test]
+    fn rejects_obsolete_child_task_update_callbacks_on_each_token() {
+        for token in [TASK_TOKEN, "invocation-reply"] {
+            assert_eq!(
+                rejected(
+                    token,
+                    json!({
+                        "callId": "update-call",
+                        "updateIndex": 2,
+                        "updateEpoch": "turn-child",
+                        "kind": "task.update",
+                        "message": "Found three matching records.",
+                        "taskId": TASK_ID,
+                    }),
+                ),
+                SessionCallbackRejection::new(400, "Unsupported callback kind."),
+                "{token}"
+            );
+        }
+    }
+
+    /// eve: "rejects task events carried by a %s" (parent turn token, different task token).
+    #[test]
+    fn rejects_task_events_carried_by_a_foreign_token() {
+        for (token, task_id) in [("turn-inbox", TASK_ID), (TASK_TOKEN, "task_other")] {
+            let rejection = rejected(
+                token,
+                json!({
+                    "kind": "turn.started",
+                    "sessionId": "child-session",
+                    "taskId": task_id,
+                    "turnId": "turn-child",
+                }),
+            );
+            assert_eq!(rejection.status, 403, "{token} / {task_id}");
+        }
+    }
+
+    /// eve: "synthesizes a terminal outcome envelope for session.completed".
+    #[test]
+    fn synthesizes_a_terminal_outcome_envelope_for_session_completed() {
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-1",
+                    "kind": "session.completed",
+                    "output": "done",
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-1",
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": {
+                    "kind": "terminal",
+                    "result": { "kind": "succeeded", "output": "done" },
+                    "usageDelta": zero_usage(),
+                },
+                "output": "done",
+                "subagentName": "research",
+            }))
+        );
+    }
+
+    /// eve: "accepts a sessionId-less callback from an older eve deployment".
+    #[test]
+    fn accepts_a_sessionid_less_callback_from_an_older_eve_deployment() {
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-1",
+                    "kind": "session.completed",
+                    "output": "done",
+                    "subagentName": "research",
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-1",
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": {
+                    "kind": "terminal",
+                    "result": { "kind": "succeeded", "output": "done" },
+                    "usageDelta": zero_usage(),
+                },
+                "output": "done",
+                "subagentName": "research",
+            }))
+        );
+    }
+
+    /// eve: "synthesizes a terminal failed outcome for session.failed".
+    #[test]
+    fn synthesizes_a_terminal_failed_outcome_for_session_failed() {
+        let error = json!({ "code": "REMOTE_AGENT_FAILED", "message": "remote crashed" });
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-1",
+                    "error": error,
+                    "kind": "session.failed",
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-1",
+                "isError": true,
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": {
+                    "kind": "terminal",
+                    "result": { "error": error, "kind": "failed" },
+                    "usageDelta": zero_usage(),
+                },
+                "output": error,
+                "subagentName": "research",
+            }))
+        );
+    }
+
+    /// eve: "projects reported usage onto the resumed result and its outcome delta".
+    #[test]
+    fn projects_reported_usage_onto_the_resumed_result_and_its_outcome_delta() {
+        let usage = json!({
+            "cacheReadTokens": 10, "cacheWriteTokens": 5, "inputTokens": 100, "outputTokens": 50,
+        });
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-1",
+                    "kind": "session.completed",
+                    "output": "done",
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                    "usage": usage,
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-1",
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": {
+                    "kind": "terminal",
+                    "result": { "kind": "succeeded", "output": "done" },
+                    "usageDelta": usage,
+                },
+                "output": "done",
+                "subagentName": "research",
+                "usage": usage,
+            }))
+        );
+    }
+
+    /// eve: "strips unknown usage keys from a newer callee".
+    #[test]
+    fn strips_unknown_usage_keys_from_a_newer_callee() {
+        let payload = resumed(
+            "tok123",
+            json!({
+                "callId": "call-1",
+                "kind": "session.completed",
+                "output": "done",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+                "usage": {
+                    "cacheReadTokens": 10,
+                    "cacheWriteTokens": 5,
+                    "inputTokens": 100,
+                    "outputTokens": 50,
+                    "reasoningOutputTokens": 7,
+                },
+            }),
+        );
+        assert_eq!(
+            payload["results"][0]["usage"],
+            json!({ "cacheReadTokens": 10, "cacheWriteTokens": 5, "inputTokens": 100, "outputTokens": 50 })
+        );
+    }
+
+    /// eve: "drops malformed usage but still resumes the result".
+    #[test]
+    fn drops_malformed_usage_but_still_resumes_the_result() {
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-1",
+                    "kind": "session.completed",
+                    "output": "done",
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                    "usage": {
+                        "cacheReadTokens": 10,
+                        "cacheWriteTokens": 5,
+                        "inputTokens": "lots",
+                        "outputTokens": 50,
+                    },
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-1",
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": {
+                    "kind": "terminal",
+                    "result": { "kind": "succeeded", "output": "done" },
+                    "usageDelta": zero_usage(),
+                },
+                "output": "done",
+                "subagentName": "research",
+            }))
+        );
+    }
+
+    /// eve: "resumes a completed conversation turn with its outcome envelope".
+    #[test]
+    fn resumes_a_completed_conversation_turn_with_its_outcome_envelope() {
+        let outcome = json!({
+            "kind": "parked",
+            "result": { "kind": "succeeded", "output": "next result" },
+            "usageDelta": { "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 25, "outputTokens": 10 },
+        });
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-2",
+                    "kind": "turn.completed",
+                    "outcome": outcome,
+                    "output": "next result",
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-2",
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": outcome,
+                "output": "next result",
+                "subagentName": "research",
+                "usage": outcome["usageDelta"],
+            }))
+        );
+    }
+
+    /// eve: "rejects a turn callback without an outcome envelope".
+    #[test]
+    fn rejects_a_turn_callback_without_an_outcome_envelope() {
+        let rejection = rejected(
+            "tok123",
+            json!({
+                "callId": "call-2",
+                "kind": "turn.completed",
+                "output": "next result",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+            }),
+        );
+        assert_eq!(rejection.status, 400);
+    }
+
+    /// eve: "resumes a failed conversation turn as an error result carrying its outcome".
+    #[test]
+    fn resumes_a_failed_conversation_turn_as_an_error_result_carrying_its_outcome() {
+        let error = json!({ "code": "SUBAGENT_EXECUTION_FAILED", "message": "remote failed" });
+        let outcome = json!({
+            "kind": "terminal",
+            "result": { "error": error, "kind": "failed" },
+            "usageDelta": zero_usage(),
+        });
+        assert_eq!(
+            resumed(
+                "tok123",
+                json!({
+                    "callId": "call-2",
+                    "error": error,
+                    "kind": "turn.failed",
+                    "outcome": outcome,
+                    "sessionId": "remote-session",
+                    "subagentName": "research",
+                }),
+            ),
+            one_result(json!({
+                "callId": "call-2",
+                "isError": true,
+                "kind": "subagent-result",
+                "origin": "child",
+                "outcome": outcome,
+                "output": error,
+                "subagentName": "research",
+            }))
+        );
+    }
 }
