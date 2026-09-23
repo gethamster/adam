@@ -3,9 +3,10 @@
 //! eve's `just-bash` backend (a JS bash interpreter over a virtual filesystem) is replaced in adam
 //! by the `shell` backend (a pure-Rust bash interpreter over a jailed session directory; see
 //! `docs/sandbox.md`, decision 10). The session-surface, template and seeding cases run against
-//! it 1:1. Not ported: the custom-filesystem and custom-command cases (adam's shell backend takes
-//! no authored filesystem or command factories) and the template prune/touch cases (the shell
-//! backend keeps no template recency index to prune).
+//! it 1:1, as are the template prune/touch cases (from the file's version before eve #3271, which
+//! moved them out; the same rules now cover adam's shell and process template directories). Not
+//! ported: the custom-filesystem and custom-command cases (adam's shell backend takes no authored
+//! filesystem or command factories).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -359,6 +360,101 @@ async fn reports_a_fresh_build_on_first_prewarm_and_a_reuse_on_the_second() {
         .unwrap();
     assert!(!first.reused);
     assert!(second.reused);
+}
+
+fn templates_root(app_root: &Path) -> std::path::PathBuf {
+    adam_sandbox::local_template_prune::shell_templates_directory(
+        app_root.to_str().expect("utf-8 path"),
+    )
+}
+
+fn epoch_ms_ago(now: i64, offset: i64) -> filetime::FileTime {
+    let millis = now - offset;
+    filetime::FileTime::from_unix_time(millis / 1_000, ((millis % 1_000) * 1_000_000) as u32)
+}
+
+/// "prunes stale cached templates while preserving retained and recent templates"
+#[tokio::test]
+async fn prunes_stale_cached_templates_while_preserving_retained_and_recent_templates() {
+    let app_root = tempfile::tempdir().unwrap();
+    let templates_root = templates_root(app_root.path());
+    let now: i64 = 1_000_000;
+    let roots = [
+        ("recent", 1_000),
+        ("retained", 20_000),
+        ("stale", 30_000),
+        ("stale-publish.tmp", 30_000),
+        ("recent-publish.tmp", 1_000),
+    ];
+    for (name, _) in roots {
+        let root = templates_root.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("marker.txt"), root.to_string_lossy().as_bytes()).unwrap();
+    }
+    for (name, offset) in roots {
+        filetime::set_file_mtime(templates_root.join(name), epoch_ms_ago(now, offset)).unwrap();
+    }
+
+    adam_sandbox_shell::backend::prune_shell_sandbox_templates(
+        app_root.path().to_str().unwrap(),
+        adam_sandbox::local_template_prune::PruneTemplateDirectoriesInput {
+            now: Some(now),
+            recent_window_ms: Some(5_000),
+            retain_count: Some(2),
+        },
+    )
+    .await
+    .unwrap();
+
+    for kept in ["recent", "retained", "recent-publish.tmp"] {
+        assert!(templates_root.join(kept).exists(), "{kept} was pruned");
+    }
+    assert!(!templates_root.join("stale").exists());
+    assert!(!templates_root.join("stale-publish.tmp").exists());
+}
+
+/// "touches a reused template so cleanup keeps the active template"
+#[tokio::test]
+async fn touches_a_reused_template_so_cleanup_keeps_the_active_template() {
+    let app_root = tempfile::tempdir().unwrap();
+    ShellBackend
+        .prewarm(prewarm_input(app_root.path(), "active", vec![]))
+        .await
+        .unwrap();
+    // adam's template directory name carries the template build version, so find it.
+    let entries: Vec<_> = std::fs::read_dir(templates_root(app_root.path()))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    let template_root = entries[0].clone();
+    let old_time = filetime::FileTime::from_unix_time(1, 0);
+    filetime::set_file_mtime(&template_root, old_time).unwrap();
+    let reused = ShellBackend
+        .prewarm(prewarm_input(app_root.path(), "active", vec![]))
+        .await
+        .unwrap();
+    assert!(reused.reused);
+    let modified = filetime::FileTime::from_last_modification_time(
+        &std::fs::metadata(&template_root).unwrap(),
+    );
+    assert!(modified > old_time);
+    // eve prunes at `Date.now()` taken before the reuse; the touched mtime stands in for it here
+    // (the workspace lint keeps wall-clock reads out of tests too).
+    let now = modified.unix_seconds() * 1_000 + i64::from(modified.nanoseconds() / 1_000_000);
+
+    adam_sandbox_shell::backend::prune_shell_sandbox_templates(
+        app_root.path().to_str().unwrap(),
+        adam_sandbox::local_template_prune::PruneTemplateDirectoriesInput {
+            now: Some(now),
+            recent_window_ms: Some(now - 1_000 - 1),
+            retain_count: Some(0),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(template_root.exists());
 }
 
 /// "creates a session from a prewarmed template with seed files"

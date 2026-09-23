@@ -43,7 +43,9 @@ pub fn photon_channel_env_credentials() -> Channel {
         route: None,
         turn_policy: None,
         user_name: Some("my-agent".to_string()),
-        webhook_secret: std::env::var("IMESSAGE_WEBHOOK_SECRET").ok().map(Into::into),
+        webhook_secret: std::env::var("IMESSAGE_WEBHOOK_SECRET")
+            .ok()
+            .map(Into::into),
         webhook_verifier: None,
         base_url: None,
     })

@@ -206,6 +206,8 @@ backend: Some(adam::SandboxBackendSource::Value(adam_sandbox_docker::docker(
 
 The options are hashed into the template image name, so changing any of them builds a fresh template. Commands run under a small wrapper that records the process id, so `kill()` and an aborted run stop the whole process tree inside the container, not just the local `docker exec` client. Template images are tracked with per-app usage markers under `.adam/cache/sandbox/docker/templates/`; `DockerBackend::prune_templates` (or `adam_sandbox_docker::prune_docker_sandbox_templates`) removes templates outside the five most recently used and not used in the last 15 minutes, keeping any that a container still uses.
 
+The shell and process backends keep their templates as directories (`.adam/sandbox/shell/templates/` and `.adam/sandbox/templates/`). As in eve's just-bash backend, a template is built in a `<name>.<unique>.tmp` sibling and renamed into place, so a failed build never leaves a half-built template behind, and reusing a template marks it as used. `adam dev` prunes both directories in the background at startup with the same rule as Docker (the five most recently used and anything used in the last 15 minutes survive), and removes leftover `.tmp` builds older than 15 minutes (`adam_sandbox::local_template_prune::prune_local_template_directories`).
+
 adam prewarms every node's sandbox template when the server boots, in the background. A session that reaches a node before its template is ready builds that template on first use; the two paths share a cross-process lock, so a template is never built twice.
 
 ## Lifecycle

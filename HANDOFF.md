@@ -242,21 +242,34 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
 2. **Local-dev capability (#105).** `with_local_dev_request_scope` and `install_local_dev_capability_environment`
    exist but nothing calls them: neither the HTTP ingress nor `adam dev` uses them, and no HTTP
    `DevRuntimeArtifactsControl` is installed, so `get_local_dev_capability` never returns a value at runtime.
-3. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
-   The Photon validation skip covers only adopting an existing project. Stored credentials now resolve on each use
-   (the vault is re-read when its files change), except the two webhook secrets a channel takes only as a plain
-   string (Slack's signing secret, Photon's webhook secret): those are still read when the module is constructed.
+3. **Managed channel credentials (#82, #75).** Stored credentials resolve on each use (the vault is re-read when
+   its files change), including Slack's signing secret and Photon's webhook secret, which now take a lazy
+   `adam::channels::credential(..).secret(..)` handle as well as a plain string (claude/secrets-and-prune). When the
+   deploy target already has a public URL, the Photon setup registers the webhook through Spectrum's API
+   (`POST /projects/{id}/webhooks/`, the only response that carries the signing secret) and stores
+   `IMESSAGE_WEBHOOK_SECRET`; eve leaves this manual because its managed path uses a Connect trigger. What remains:
+   - Before the first deploy the webhook is still a manual step (or a second `adam integration setup photon` run
+     that adopts the existing project once the agent is deployed).
+   - The Photon validation skip covers only adopting an existing project.
+   - **Suspected parity bug, not verified against Photon:** `adam-setup/src/integrations/photon/management.rs` calls
+     endpoints eve does not (`spectrum.photon.codes/oauth/device/code`, `/api/v1/projects`, `/dedicated_lines`,
+     bearer auth). eve's `management.ts` uses `app.photon.codes/api/auth/device/{code,token}`, `/api/projects`,
+     `/api/projects/{id}/regenerate-secret`, and Spectrum `/projects/{id}/users/` and `/projects/{id}/lines/route`
+     with basic auth. The new webhook registration follows Photon's published API reference (basic auth), not
+     `management.rs`.
 4. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
-   `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
+   `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background,
+   and the shell and process backends' template directories with eve's just-bash rules (retain 5, 15-minute window,
+   stale `.tmp` builds removed); those backends now build a template in a `.tmp` sibling, rename it into place and
+   touch it on reuse (`adam-sandbox/src/local_template_prune.rs`, claude/secrets-and-prune).
    Bundled sandbox session keys are scoped by `bundled:<root agent>:<sha256(app root)>`
    (`adam-runtime/src/sandbox_keys.rs`). Template keys keep eve's content-addressed scope, so identical content shares
    one template across deploy roots, as eve's prewarm scenario requires.
    What remains:
    - Stopped session containers still accumulate. eve has no retention policy either and removes a container only on
      an explicit session delete.
-   - The shell and process backends' directory templates are not pruned. eve's just-bash backend prunes its own.
    - The Linux deny-all (`unshare`) paths have only run in CI.
 5. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
