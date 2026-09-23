@@ -4,8 +4,7 @@ expression: screen.transcript_snapshot()
 ---
 === prompt suspended for the idle request ===
 
-⠋ Thinking
-
+· Thinking
 
 === the draft carries into the reopened prompt ===
 
@@ -14,4 +13,4 @@ expression: screen.transcript_snapshot()
 
 === final ===
 
-⠋ Thinking
+• Thinking (0s)

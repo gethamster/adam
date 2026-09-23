@@ -808,6 +808,7 @@ impl TerminalRenderer {
         result: AgentTUIStreamResult,
         options: AgentTUISessionOptions,
     ) -> AgentTUIStreamOutcome {
+        self.state.lock().stream_modes = (options.tools, options.reasoning);
         self.begin_turn(options.submitted_prompt.clone());
         let AgentTUIStreamResult {
             mut events,

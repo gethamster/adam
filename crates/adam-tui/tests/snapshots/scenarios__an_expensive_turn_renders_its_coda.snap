@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 1064
 expression: screen.transcript_snapshot()
 ---
 === expensive turn ===
@@ -9,9 +8,9 @@ expression: screen.transcript_snapshot()
 
 ▲ Done.
 
-└ Ready 1s ↑ 394.4K ↓ 4.3K
+└ Done in 1s ── ↑ 394.4K ↓ 4.3K
 
-⠋ Generating
+❯
 
 
 === final ===
@@ -20,6 +19,6 @@ expression: screen.transcript_snapshot()
 
 ▲ Done.
 
-└ Ready 1s ↑ 394.4K ↓ 4.3K
+└ Done in 1s ── ↑ 394.4K ↓ 4.3K
 
-⠋ Generating
+❯
