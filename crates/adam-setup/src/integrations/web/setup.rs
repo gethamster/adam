@@ -1,24 +1,24 @@
 //! Web Chat integration setup (eve `setup/integrations/web/setup.ts`).
 //!
-//! eve delegates entirely to `ensureChannel` (`setup/scaffold/update/channels.ts`), a
-//! Next.js-aware scaffolder: it writes Next.js pages, patches `package.json`, and warns about a
-//! Node engine override or a competing `next.config.*`. None of that applies to adam: an agent
-//! is a cargo crate, not a Next.js app, and the sibling Rust orchestrator that owns
-//! `agent/channels/web.rs` end to end (`crate::scaffold::update::channels::ensure_channel`) is
-//! outside this module group.
+//! eve delegates to `ensureChannel({ kind: "web" })`, which scaffolds a
+//! Next.js chat app next to the agent. adam's default effects delegate to the
+//! same orchestrator, [`crate::scaffold::update::channels::ensure_channel`]
+//! with [`ChannelKind::Adam`] (eve's `"web"`): it writes the Rust/WASM Web
+//! Chat client crate under `web/`, registers it as a member of the project's
+//! cargo `[workspace]`, and pins the toolchain the way eve pins the Node
+//! engine. No `agent/channels/*.rs` file is written, because adam's framework
+//! already defaults `channels/eve` (see that module's docs).
 //!
-//! [`WebSetupDeps`] keeps eve's own injection seam (`WebSetupDeps.ensureChannel`) so
-//! [`apply_web_setup`] can be pointed at that orchestrator once it lands. The default
-//! implementation here does the part that is this crate's own responsibility — idempotently
-//! writing `agent/channels/web.rs` through [`crate::codegen`] — and renders a minimal, working
-//! module built on the real `adam_channel_chat::channel::chat_channel` entry point.
+//! eve passes `skipDependencyMutation: true` because its `channel/web`
+//! registry item already installed the Next.js app's files and packages. adam
+//! has no registry item delivering `web/`, so this setup writes the client
+//! crate itself.
 
 use std::path::Path;
 
 use async_trait::async_trait;
 
 use crate::SetupResult;
-use crate::codegen::{WriteOutcome, write_rendered_file};
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::SetupIntegration;
 use crate::integrations::types::{
@@ -26,8 +26,12 @@ use crate::integrations::types::{
 };
 use crate::package_manager::{DetectedPackageManager, detect_package_manager};
 use crate::registry_setup::protocol::RegistrySetupCompletion;
-
-const WEB_CHANNEL_RELATIVE_PATH: &str = "agent/channels/web.rs";
+use crate::scaffold::update::channels::{
+    ChannelMutationAction, ChannelMutationResult, EnsureChannelOptions, SlackChannelRenderInput,
+    SlackCredentials, ensure_channel,
+};
+use crate::state::ChannelKind;
+use crate::toolchain::{RustToolchainOverride, format_rust_version_override_warning};
 
 /// Effects `prepare_web_setup`/`apply_web_setup` depend on (eve `WebSetupDeps`).
 #[async_trait]
@@ -41,8 +45,16 @@ pub trait WebSetupDeps: Send + Sync {
     ) -> SetupResult<EnsureWebChannelResult>;
 }
 
-/// The default effects: adam's own package-manager detection and channel writer.
+/// The default effects: adam's own package-manager detection and the shared
+/// channel scaffolder.
 pub struct DefaultWebSetupDeps;
+
+/// `ensure_channel` only calls its Slack renderer for a Slack channel.
+fn no_slack_render(_input: &SlackChannelRenderInput) -> SetupResult<String> {
+    Err(crate::SetupError::message(
+        "The Web Chat setup never renders a Slack channel.",
+    ))
+}
 
 #[async_trait]
 impl WebSetupDeps for DefaultWebSetupDeps {
@@ -55,40 +67,38 @@ impl WebSetupDeps for DefaultWebSetupDeps {
         project_root: &Path,
         force: bool,
     ) -> SetupResult<EnsureWebChannelResult> {
-        let contents = render_web_channel();
-        let written =
-            write_rendered_file(project_root, WEB_CHANNEL_RELATIVE_PATH, &contents, force)?;
+        let result = ensure_channel(EnsureChannelOptions {
+            project_root,
+            environment_root: None,
+            kind: ChannelKind::Adam,
+            workspace_probe_directory: None,
+            force,
+            slack_credentials: SlackCredentials::default(),
+            slack_connector_slug: None,
+            adam_version: None,
+            skip_dependency_mutation: false,
+            render_slack_channel: no_slack_render,
+        })
+        .await?;
+        let ChannelMutationResult::Adam(result) = result else {
+            return Err(crate::SetupError::message(
+                "ensure_channel returned a non-Web Chat result for the Web Chat channel.",
+            ));
+        };
         Ok(EnsureWebChannelResult {
-            action: match written.action {
-                WriteOutcome::Created => EnsureWebChannelAction::Created,
-                WriteOutcome::Overwritten => EnsureWebChannelAction::Overwritten,
-                WriteOutcome::Skipped => EnsureWebChannelAction::Skipped,
+            action: match result.action {
+                ChannelMutationAction::Created => EnsureWebChannelAction::Created,
+                ChannelMutationAction::Overwritten => EnsureWebChannelAction::Overwritten,
+                ChannelMutationAction::Skipped => EnsureWebChannelAction::Skipped,
             },
-            files_overwritten: match written.action {
-                WriteOutcome::Overwritten => vec![written.path.display().to_string()],
-                _ => Vec::new(),
-            },
+            files_overwritten: result
+                .files_overwritten
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+            rust_version_override: result.rust_version_override,
         })
     }
-}
-
-/// Renders `agent/channels/web.rs`'s minimal, working module: real entry point
-/// (`adam_channel_chat::channel::chat_channel`), state adapter left for the author to choose.
-fn render_web_channel() -> String {
-    "//! Channel: web.\n//!\n\
-     //! Generated by `adam-setup`'s Web Chat integration setup\n\
-     //! (`crates/adam-setup/src/integrations/web/setup.rs`, porting eve's\n\
-     //! `setup/integrations/web/setup.ts`). Edit freely; this file is only ever regenerated on\n\
-     //! request.\n//!\n\
-     //! Wire a state adapter for `adam_channel_chat::channel::ChatSdkChannelConfig::new(..)`,\n\
-     //! then export the channel:\n\
-     //!\n\
-     //! ```ignore\n\
-     //! adam::export!(adam_channel_chat::channel::chat_channel(\n\
-     //!     adam_channel_chat::channel::ChatSdkChannelConfig::new(\"Agent\", state),\n\
-     //! ));\n\
-     //! ```\n"
-        .to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +112,8 @@ pub enum EnsureWebChannelAction {
 pub struct EnsureWebChannelResult {
     pub action: EnsureWebChannelAction,
     pub files_overwritten: Vec<String>,
+    /// eve `nodeEngineOverride`: the toolchain pin the scaffold replaced.
+    pub rust_version_override: Option<RustToolchainOverride>,
 }
 
 /// What `prepare_web_setup` decided (eve `WebSetupPlan`).
@@ -142,14 +154,25 @@ pub async fn apply_web_setup(
         .ensure_web_channel(&context.app_root, context.force)
         .await?;
     report_overwritten_files(context.presenter.log(), &result.files_overwritten);
+    if result.action != EnsureWebChannelAction::Skipped
+        && let Some(override_value) = &result.rust_version_override
+    {
+        context
+            .presenter
+            .log()
+            .warning(&format_rust_version_override_warning(override_value));
+    }
     if result.action == EnsureWebChannelAction::Skipped {
         context
             .presenter
             .log()
-            .info("Web Chat channel already exists. Skipping Web Chat scaffolding.");
+            .info("Web Chat client detected (web/Cargo.toml). Skipping Web Chat scaffolding.");
         return Ok(RegistrySetupCompletion::default());
     }
     context.presenter.log().success("Scaffolded channel: web");
+    // The deploy target's services are configured by `adam deploy` itself;
+    // the plan only records whether one is available (eve's
+    // `configureVercelServices`).
     let _ = plan.package_manager;
     let _ = plan.configure_deploy_services;
     Ok(RegistrySetupCompletion {
@@ -212,6 +235,7 @@ mod tests {
                 .unwrap_or(Ok(EnsureWebChannelResult {
                     action: EnsureWebChannelAction::Created,
                     files_overwritten: Vec::new(),
+                    rust_version_override: None,
                 }))
         }
     }
@@ -278,6 +302,7 @@ mod tests {
             ensure_result: Mutex::new(Some(Ok(EnsureWebChannelResult {
                 action: EnsureWebChannelAction::Skipped,
                 files_overwritten: Vec::new(),
+                rust_version_override: None,
             }))),
             calls: Mutex::new(Vec::new()),
         };
@@ -303,6 +328,11 @@ mod tests {
     #[tokio::test]
     async fn runs_end_to_end_through_the_default_deps() {
         let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"my-agent\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write manifest");
         let integration = web_setup();
         let contexts = create_setup_contexts(CreateSetupContextsInput {
             app_root: dir.path().to_path_buf(),
@@ -318,7 +348,68 @@ mod tests {
             begin_external_action: None,
         });
         let result = integration.run(contexts).await.expect("runs");
-        assert!(matches!(result, IntegrationSetupResult::Done(_)));
-        assert!(dir.path().join("agent/channels/web.rs").exists());
+        let IntegrationSetupResult::Done(completion) = result else {
+            panic!("expected the setup to complete");
+        };
+        assert!(completion.deployment_required);
+        // The real Web Chat client, not a placeholder module.
+        assert!(dir.path().join("web/Cargo.toml").exists());
+        assert!(dir.path().join("web/src/lib.rs").exists());
+        assert!(!dir.path().join("agent/channels/web.rs").exists());
+        let manifest = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("manifest");
+        assert!(manifest.contains("[workspace]"), "{manifest}");
+        assert!(manifest.contains("\"web\""), "{manifest}");
+    }
+
+    #[tokio::test]
+    async fn warns_when_the_scaffold_overrides_the_toolchain_pin() {
+        struct OverridingDeps;
+        #[async_trait]
+        impl WebSetupDeps for OverridingDeps {
+            async fn detect_package_manager(&self, _app_root: &Path) -> DetectedPackageManager {
+                DetectedPackageManager {
+                    kind: PackageManagerKind::Cargo,
+                    source: PackageManagerSource::Default,
+                    root: None,
+                }
+            }
+            async fn ensure_web_channel(
+                &self,
+                _project_root: &Path,
+                _force: bool,
+            ) -> SetupResult<EnsureWebChannelResult> {
+                Ok(EnsureWebChannelResult {
+                    action: EnsureWebChannelAction::Created,
+                    files_overwritten: vec!["web/src/lib.rs".to_string()],
+                    rust_version_override: Some(RustToolchainOverride {
+                        previous: "1.70".to_string(),
+                        next: "1.88".to_string(),
+                    }),
+                })
+            }
+        }
+        let (plain, out) = PlainPrompter::scripted::<_, String>([]);
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root: "/project".into(),
+            project_root: None,
+            asker: headless_asker(),
+            environment: IntegrationSetupEnvironment::available(DeployResolution::Unresolved),
+            prompter: Arc::new(plain),
+            resolve_deploy_target: Arc::new(|_kind| {
+                Box::pin(async { Ok(DeployResolution::Unresolved) })
+            }),
+            signal: Signal::none(),
+            force: true,
+            begin_external_action: None,
+        });
+        let plan = prepare_web_setup(&contexts.prepare, &OverridingDeps)
+            .await
+            .expect("prepares");
+        apply_web_setup(plan, &contexts.apply, &OverridingDeps)
+            .await
+            .expect("applies");
+        let printed = out.contents();
+        assert!(printed.contains("Overwrote web/src/lib.rs"), "{printed}");
+        assert!(printed.contains("rust-version from \"1.70\""), "{printed}");
     }
 }
