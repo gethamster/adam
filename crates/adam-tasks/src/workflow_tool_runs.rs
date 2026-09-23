@@ -361,8 +361,9 @@ fn is_task_agent_dispatch_context(value: &JsonValue) -> bool {
             auth.as_object().is_some_and(|auth| {
                 auth.keys()
                     .all(|key| key == "current" || key == "initiator")
-                    && is_session_auth_context(auth.get("current").unwrap_or(&JsonValue::Null))
-                    && is_session_auth_context(auth.get("initiator").unwrap_or(&JsonValue::Null))
+                    // eve's `isSessionAuthContext(undefined)` is false: both keys are required.
+                    && auth.get("current").is_some_and(is_session_auth_context)
+                    && auth.get("initiator").is_some_and(is_session_auth_context)
             })
         })
         && object

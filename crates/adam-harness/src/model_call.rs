@@ -606,7 +606,22 @@ async fn drive(
         }
     };
 
-    while let Some(part) = stream.next().await {
+    loop {
+        // Like the pending call above, an open stream is abandoned as soon as its signal fires,
+        // even while the provider stalls between parts (`streamText` rejects on `abortSignal`).
+        let next = tokio::select! {
+            biased;
+            () = settings.abort.cancelled() => None,
+            part = stream.next() => Some(part),
+        };
+        let part = match next {
+            Some(Some(part)) => part,
+            Some(None) => break,
+            None => {
+                let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
+                return Err(HarnessError::from(adam_model::ModelError::Aborted));
+            }
+        };
         if settings.abort.is_cancelled() {
             let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
             return Err(HarnessError::from(adam_model::ModelError::Aborted));

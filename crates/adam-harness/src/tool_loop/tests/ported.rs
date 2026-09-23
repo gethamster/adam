@@ -9,6 +9,13 @@ use adam_model::{
     FinishReason, LanguageModel, ModelError, ModelStream, ModelStreamPart, ModelUsage,
 };
 
+mod approval_resume;
+mod compaction_accounting;
+mod dynamic_model;
+mod provider_search;
+mod recovery;
+mod steering;
+
 type Script =
     dyn Fn(&ModelRequest, usize) -> Result<Vec<ModelStreamPart>, ModelError> + Send + Sync;
 
