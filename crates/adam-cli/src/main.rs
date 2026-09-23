@@ -338,7 +338,8 @@ enum Command {
         #[arg(long)]
         reasoning: Option<String>,
     },
-    /// Build the agent and serve it in the foreground.
+    /// Build the agent and serve it in the foreground. At an agents/ workspace root without
+    /// --agent, serve every agent under /eve/<name> behind one listener.
     Start {
         /// Select an agent from an agents/ workspace
         #[arg(long, value_name = "name")]
@@ -801,6 +802,28 @@ fn main() {
             model,
             reasoning,
         }) => set::run(&agent_root(&root, agent.as_deref(), true), model, reasoning),
+        Some(Command::Start {
+            agent,
+            release,
+            host,
+            port,
+            bind,
+            no_build,
+        }) if agent.is_none()
+            && matches!(
+                adam_cli::agent_command::project_context(&root),
+                Some(adam_discover::project_context::ProjectContext::Workspace { .. })
+            ) =>
+        {
+            start::run_workspace(start::StartOptions {
+                root: root.clone(),
+                release,
+                port,
+                host,
+                bind,
+                no_build,
+            })
+        }
         Some(Command::Start {
             agent,
             release,
