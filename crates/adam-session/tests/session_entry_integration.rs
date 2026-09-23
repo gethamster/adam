@@ -363,7 +363,6 @@ async fn parks_in_conversation_mode_and_resumes_via_runtime_delivery() {
                     &session_id,
                     SessionCommand::Reset(ResetCommand {
                         reason: Some("Test step inventory".into()),
-                        ..Default::default()
                     }),
                 )
                 .await

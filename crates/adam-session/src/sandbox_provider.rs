@@ -662,6 +662,7 @@ mod tests {
             on_session: None,
             session: sandbox_session_info(),
             on_template_missing: None,
+            before_templated_create: None,
             run_on_session_step: None,
         });
         access_step_1.get().await.expect("step 1 opens the sandbox");
@@ -701,6 +702,7 @@ mod tests {
             on_session: None,
             session: sandbox_session_info(),
             on_template_missing: None,
+            before_templated_create: None,
             run_on_session_step: None,
         });
         access_step_2
