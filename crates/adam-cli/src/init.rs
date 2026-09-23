@@ -31,7 +31,102 @@ use adam_discover::module_grammar::ModuleGrammar;
 use adam_discover::project_source::DirectoryEntryType;
 use anyhow::anyhow;
 
+use crate::telemetry::{
+    SetupFailureCode, SetupFlow, SetupStep, SetupTerminalResult, track_setup_step,
+    track_setup_terminal,
+};
 use crate::ui::{Theme, Tone, render_tagged_line};
+
+/// eve's `InitTargetError` (`cli/commands/init-telemetry.ts`): a target-resolution failure with
+/// the bounded code telemetry reports for it.
+#[derive(Debug)]
+pub struct InitTargetError {
+    pub failure_code: SetupFailureCode,
+    message: String,
+}
+
+impl InitTargetError {
+    pub fn new(failure_code: SetupFailureCode, message: impl Into<String>) -> Self {
+        Self {
+            failure_code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for InitTargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for InitTargetError {}
+
+fn target_error(failure_code: SetupFailureCode, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(InitTargetError::new(failure_code, message))
+}
+
+/// The `init` flow's `trackStep` / `trackTerminal` callbacks, remembering the active stage of
+/// eve's `runInitSteps` (scaffold, install, git) so a failure there reports that stage.
+#[derive(Default)]
+struct InitTracker {
+    active_step: std::cell::Cell<Option<SetupStep>>,
+    install_failure_code: std::cell::Cell<Option<SetupFailureCode>>,
+}
+
+impl InitTracker {
+    fn step(&self, step: SetupStep) {
+        track_setup_step(SetupFlow::Init, step);
+    }
+
+    /// A `runInitSteps` stage: tracked, and the one a failure is attributed to.
+    fn init_step(&self, step: SetupStep) {
+        self.active_step.set(Some(step));
+        self.step(step);
+    }
+
+    /// Leaves `runInitSteps` and tracks the handoff.
+    fn handoff(&self) {
+        self.active_step.set(None);
+        self.step(SetupStep::Handoff);
+    }
+
+    fn terminal(
+        &self,
+        step: SetupStep,
+        result: SetupTerminalResult,
+        failure_code: Option<SetupFailureCode>,
+    ) {
+        track_setup_terminal(SetupFlow::Init, step, result, failure_code);
+    }
+
+    /// eve's `runInitSteps` / `runInitCommand` catch blocks.
+    fn failed(&self, error: &anyhow::Error) {
+        if let Some(step) = self.active_step.get() {
+            let code = (step == SetupStep::InstallDependencies)
+                .then(|| self.install_failure_code.get())
+                .flatten();
+            self.terminal(step, SetupTerminalResult::Error, code);
+            return;
+        }
+        if matches!(
+            error.downcast_ref::<adam_setup::SetupError>(),
+            Some(adam_setup::SetupError::Cancelled)
+        ) {
+            self.terminal(
+                SetupStep::ResolveTarget,
+                SetupTerminalResult::Cancelled,
+                None,
+            );
+        } else if let Some(target) = error.downcast_ref::<InitTargetError>() {
+            self.terminal(
+                SetupStep::ResolveTarget,
+                SetupTerminalResult::Error,
+                Some(target.failure_code),
+            );
+        }
+    }
+}
 
 pub struct InitOptions {
     pub root: String,
@@ -183,9 +278,12 @@ fn reject_existing_adam_project(project_path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     if is_existing_adam_project(project_path, &entries) {
-        return Err(anyhow!(
-            "An adam project already exists at \"{}\". Run `adam dev` from that directory, or use an existing-project command.",
-            project_path.display()
+        return Err(target_error(
+            SetupFailureCode::TargetConflict,
+            format!(
+                "An adam project already exists at \"{}\". Run `adam dev` from that directory, or use an existing-project command.",
+                project_path.display()
+            ),
         ));
     }
     Ok(())
@@ -320,7 +418,24 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
         eprintln!("{error}");
         return Ok(1);
     }
-    match run_init(options, answers) {
+    let tracker = InitTracker::default();
+    tracker.step(SetupStep::ResolveTarget);
+    let result = run_init(options, answers, &tracker);
+    match &result {
+        Err(error) => tracker.failed(error),
+        // A refusal reported through the exit code (an invalid `--model`) ends the flow in
+        // error, as eve's thrown refusal does.
+        Ok(code) if *code != 0 => tracker.terminal(
+            tracker
+                .active_step
+                .get()
+                .unwrap_or(SetupStep::ResolveTarget),
+            SetupTerminalResult::Error,
+            None,
+        ),
+        Ok(_) => {}
+    }
+    match result {
         Err(error) if non_interactive => match error
             .downcast_ref::<adam_setup::SetupError>()
             .and_then(adam_setup::setup_answers::blocked_event_for)
@@ -338,6 +453,7 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
 fn run_init(
     options: InitOptions,
     answers: adam_setup::setup_answers::SetupAnswerMap,
+    tracker: &InitTracker,
 ) -> anyhow::Result<i32> {
     let theme = Theme::detect();
     let reasoning = match options.reasoning.as_deref() {
@@ -383,7 +499,8 @@ fn run_init(
             options.model.as_deref(),
             can_ask_name.then_some(&ask_name as &dyn Fn() -> anyhow::Result<String>),
             &validate_model_slug,
-        )?
+        )
+        .map_err(workspace_input_error)?
     {
         let noun = if names.len() == 1 { "agent" } else { "agents" };
         let listed = names
@@ -401,14 +518,19 @@ fn run_init(
             )
         );
         println!("$ adam dev --agent <name>");
+        tracker.step(SetupStep::Handoff);
+        tracker.terminal(SetupStep::Handoff, SetupTerminalResult::Completed, None);
         return Ok(0);
     }
     if let Some(agents) = &options.agents {
         // eve `convertScaffoldToAgentWorkspace`'s refusals, checked before anything is written.
         crate::init_agent_workspace::validate_agent_names(agents)
-            .map_err(|message| anyhow!(message))?;
+            .map_err(|message| target_error(SetupFailureCode::WorkspaceInput, message))?;
         if options.with_web_chat {
-            return Err(anyhow!("--channel-web cannot be combined with --agents."));
+            return Err(target_error(
+                SetupFailureCode::WorkspaceInput,
+                "--channel-web cannot be combined with --agents.",
+            ));
         }
     }
     // eve `resolveInitTarget`: `resolve(parent, target ?? ".")`, so `.`/`./` name the current
@@ -434,7 +556,7 @@ fn run_init(
         && let Some(leaf) = target.file_name().map(|leaf| leaf.to_string_lossy())
         && let Some(message) = adam_setup::project_name::validate_project_name(&leaf)
     {
-        return Err(anyhow!(message));
+        return Err(target_error(SetupFailureCode::TargetInvalid, message));
     }
     // An explicit `.` is not asked about: a non-empty directory that is not a cargo package is a
     // target conflict.
@@ -442,10 +564,13 @@ fn run_init(
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
             let listed: Vec<String> = entries.iter().map(|entry| format!("  {entry}")).collect();
-            return Err(anyhow!(
-                "Cannot initialize an agent in the non-empty directory \"{}\". Move or remove these entries, or choose an empty target:\n{}",
-                target.display(),
-                listed.join("\n")
+            return Err(target_error(
+                SetupFailureCode::TargetConflict,
+                format!(
+                    "Cannot initialize an agent in the non-empty directory \"{}\". Move or remove these entries, or choose an empty target:\n{}",
+                    target.display(),
+                    listed.join("\n")
+                ),
             ));
         }
     }
@@ -501,6 +626,7 @@ fn run_init(
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
         // install with a `preserve` failure policy, no git init, then the same handoff (minus
         // `--onboard`).
+        tracker.init_step(SetupStep::Scaffold);
         let added = block_on(adam_setup::scaffold::add_agent_to_project(
             adam_setup::scaffold::AddAgentToProjectOptions {
                 project_root: &target,
@@ -514,7 +640,9 @@ fn run_init(
         ))
         .map_err(|error| anyhow!(error.to_string()))?;
         report_existing_project_changes(&target, &added);
-        if !install_dependencies(&target) {
+        tracker.init_step(SetupStep::InstallDependencies);
+        if let Err(code) = install_dependencies(&target) {
+            tracker.install_failure_code.set(Some(code));
             return Err(anyhow!(
                 "The adam agent was added, but dependency installation failed.\n\nResolve the cargo error above, then run `cargo fetch` in \"{}\".\n\nDo not rerun adam init; the agent is already configured.",
                 target.display()
@@ -532,6 +660,7 @@ fn run_init(
                 )
             )
         );
+        tracker.handoff();
         return hand_off(&options, &target, false);
     }
 
@@ -581,6 +710,7 @@ fn run_init(
     };
     let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
 
+    tracker.init_step(SetupStep::Scaffold);
     let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
         adam_setup::scaffold::ScaffoldBaseProjectOptions {
             project_name: &project_name,
@@ -626,7 +756,9 @@ fn run_init(
         }
     };
 
-    if !install_dependencies(&target) {
+    tracker.init_step(SetupStep::InstallDependencies);
+    if let Err(code) = install_dependencies(&target) {
+        tracker.install_failure_code.set(Some(code));
         return Err(scaffold_or_install_failure(
             "Failed to install dependencies.",
             &target,
@@ -637,6 +769,7 @@ fn run_init(
         ));
     }
 
+    tracker.init_step(SetupStep::InitializeGit);
     let git_result = adam_setup::scaffold::try_initialize_git(&target);
     println!(
         "{}",
@@ -653,6 +786,7 @@ fn run_init(
     );
     report_git_init_result(&theme, &git_result, &target);
 
+    tracker.handoff();
     hand_off(&options, &target, true)
 }
 
@@ -661,7 +795,7 @@ fn run_init(
 /// (`adam_setup::primitives::run_cargo_install`) with a bounded diagnostics tail
 /// (`init-install.ts`'s `createInstallDiagnostics`). On failure the diagnostics are printed to
 /// stderr and `false` is returned; the caller applies its own failure policy.
-fn install_dependencies(target: &Path) -> bool {
+fn install_dependencies(target: &Path) -> Result<(), SetupFailureCode> {
     let diagnostics = Arc::new(std::sync::Mutex::new(
         adam_setup::primitives::InstallDiagnostics::new(),
     ));
@@ -688,7 +822,7 @@ fn install_dependencies(target: &Path) -> bool {
         },
     ));
     if adam_setup::primitives::package_manager_install_succeeded(&install_result) {
-        return true;
+        return Ok(());
     }
     let result = diagnostics.lock().map(|d| d.result()).unwrap_or_else(|_| {
         adam_setup::primitives::InstallDiagnosticsResult {
@@ -708,7 +842,49 @@ fn install_dependencies(target: &Path) -> bool {
     {
         eprintln!("{message}");
     }
-    false
+    Err(install_failure_code(&install_result))
+}
+
+/// eve's `packageManagerInstallFailureCode` (`init-install.ts`).
+fn install_failure_code(
+    result: &adam_setup::primitives::PackageManagerInstallResult,
+) -> SetupFailureCode {
+    use adam_setup::primitives::{PackageManagerInstallResult, PackageManagerProcessTermination};
+    match result {
+        PackageManagerInstallResult::WorkspaceProbeFailed(_) => {
+            SetupFailureCode::WorkspaceProbeFailed
+        }
+        PackageManagerInstallResult::WorkspaceProbeUnrecognized(_) => {
+            SetupFailureCode::WorkspaceProbeUnrecognized
+        }
+        PackageManagerInstallResult::Installed(inner) => match &inner.termination {
+            // `ENOENT` is errno 2.
+            PackageManagerProcessTermination::SpawnError { code, .. }
+                if code.as_deref() == Some("2") =>
+            {
+                SetupFailureCode::PackageManagerNotFound
+            }
+            PackageManagerProcessTermination::SpawnError { .. } => {
+                SetupFailureCode::PackageManagerStartFailed
+            }
+            _ => SetupFailureCode::DependencyInstallation,
+        },
+    }
+}
+
+/// Classifies a workspace-addition failure the way eve's `addAgentsToWorkspace` does: an
+/// existing agent directory is a `target_conflict`, every other refusal is `workspace_input`.
+fn workspace_input_error(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<InitTargetError>().is_some() {
+        return error;
+    }
+    let message = error.to_string();
+    let code = if message.contains("already exists") {
+        SetupFailureCode::TargetConflict
+    } else {
+        SetupFailureCode::WorkspaceInput
+    };
+    target_error(code, message)
 }
 
 /// eve's `reportExistingProjectChanges` (`init-project.ts`): what adding an agent to an existing

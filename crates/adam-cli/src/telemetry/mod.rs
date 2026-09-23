@@ -55,6 +55,10 @@ macro_rules! wire_enum {
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $wire),+ }
             }
+            /// The value for a wire name.
+            pub fn parse(value: &str) -> Option<Self> {
+                match value { $($wire => Some(Self::$variant),)+ _ => None }
+            }
         }
     };
 }
@@ -132,6 +136,77 @@ pub struct SetupTerminalEvent {
     pub step: SetupStep,
     pub result: SetupTerminalResult,
     pub failure_code: Option<SetupFailureCode>,
+}
+
+/// A setup-flow stage reported by `init`, `extension init` or `dev --onboard` (eve passes
+/// `telemetry.trackSetupStep` / `trackSetupTerminal` into those flows as callbacks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupEvent {
+    Step(SetupStepEvent),
+    Terminal(SetupTerminalEvent),
+}
+
+/// Receives the setup stages of this run.
+pub type SetupSink = Arc<dyn Fn(SetupEvent) + Send + Sync>;
+
+static SETUP_SINK: parking_lot::RwLock<Option<SetupSink>> = parking_lot::const_rwlock(None);
+
+/// Installs (or, with `None`, removes) where this process's setup stages go. The `adam` binary
+/// installs its run's [`CliTelemetry`] batch; without a sink, stages are dropped.
+pub fn install_setup_sink(sink: Option<SetupSink>) {
+    *SETUP_SINK.write() = sink;
+}
+
+fn emit_setup(event: SetupEvent) {
+    let sink = SETUP_SINK.read().clone();
+    if let Some(sink) = sink {
+        sink(event);
+    }
+}
+
+/// `trackSetupStep({ flow, step })`.
+pub fn track_setup_step(flow: SetupFlow, step: SetupStep) {
+    emit_setup(SetupEvent::Step(SetupStepEvent {
+        flow,
+        step,
+        registry_selected_count: None,
+    }));
+}
+
+/// `trackSetupTerminal({ flow, step, result, failureCode })`.
+pub fn track_setup_terminal(
+    flow: SetupFlow,
+    step: SetupStep,
+    result: SetupTerminalResult,
+    failure_code: Option<SetupFailureCode>,
+) {
+    emit_setup(SetupEvent::Terminal(SetupTerminalEvent {
+        flow,
+        step,
+        result,
+        failure_code,
+    }));
+}
+
+/// The `adam dev --onboard` TUI's onboarding reporter (eve's `onOnboardingStep:
+/// telemetry.trackSetupStep` / `onOnboardingTerminal: telemetry.trackSetupTerminal`), routing
+/// its stages into the `onboarding` setup flow. Names outside the bounded vocabulary are
+/// dropped.
+pub fn onboarding_reporter() -> adam_tui::OnboardingReporter {
+    adam_tui::OnboardingReporter {
+        step: Arc::new(|step| {
+            if let Some(step) = SetupStep::parse(step) {
+                track_setup_step(SetupFlow::Onboarding, step);
+            }
+        }),
+        terminal: Arc::new(|step, result| {
+            if let (Some(step), Some(result)) =
+                (SetupStep::parse(step), SetupTerminalResult::parse(result))
+            {
+                track_setup_terminal(SetupFlow::Onboarding, step, result, None);
+            }
+        }),
+    }
 }
 
 fn setup_failure_code(step: SetupStep) -> SetupFailureCode {
@@ -431,6 +506,14 @@ impl CliTelemetry {
                 .unwrap_or_else(|| setup_failure_code(input.step));
             let code = self.event("setup_failure_code", code.as_str());
             self.setup_events.push(code);
+        }
+    }
+
+    /// Records one [`SetupEvent`].
+    pub fn track_setup(&mut self, event: SetupEvent) {
+        match event {
+            SetupEvent::Step(input) => self.track_setup_step(input),
+            SetupEvent::Terminal(input) => self.track_setup_terminal(input),
         }
     }
 
