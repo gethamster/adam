@@ -1206,7 +1206,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `eve/test/eve-run-stream-channel.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/file-tool-compaction.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/glob-tool.test.ts` | 20 | — | 0 | missing | no adam module cites this source |
-| `eve/test/grep-tool.test.ts` | 29 | — | 0 | missing | no adam module cites this source |
+| `eve/test/grep-tool.test.ts` | 29 | `adam-tools/tests/grep_tool.rs` | 29 | ported | this branch: all 29 cases ported by name against `execute_grep_on_sandbox` with the shared fake sandbox |
 | `eve/test/normalize-sandbox.test.ts` | 16 | `adam-sandbox/src/definition.rs` | 1 | partial | missing: "accepts an empty definition"; "accepts a definition that names a backend factory result"; "accepts the vercel factory result"; "accepts a custom inline backend"; "accepts bootstrap, onSession, and description fields"; +10 more |
 | `eve/test/package-identity.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/read-file-tool.test.ts` | 18 | — | 0 | missing | no adam module cites this source |
