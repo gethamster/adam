@@ -309,7 +309,7 @@ impl Executor {
                 let park_after = self.engine.config().park_after;
                 let now = tokio::time::Instant::now();
                 let idle_since = *self.idle_since.get_or_insert(now);
-                if now.duration_since(idle_since) >= park_after {
+                if now.duration_since(idle_since) >= park_after || self.engine.capacity_pressure() {
                     let wake_at = if has_timers { next_timer } else { None };
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
                     store
