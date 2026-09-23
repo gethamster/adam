@@ -271,10 +271,98 @@ pub fn strip_ansi(input: &str) -> String {
     strip_terminal_controls(&out)
 }
 
-/// eve's `visibleLength`, for plain text.
+/// eve's `visibleLength`: CSI and OSC sequences (including renderer-owned OSC-8 links) are
+/// zero-width terminal controls; everything else is measured one grapheme at a time.
 #[must_use]
 pub fn visible_length(input: &str) -> usize {
-    input.graphemes(true).map(grapheme_width).sum()
+    terminal_text_units(input)
+        .iter()
+        .map(|unit| unit.width)
+        .sum()
+}
+
+/// One unit of eve's `terminalTextUnits`: either a complete CSI/OSC sequence (`ansi`, zero
+/// cells) or one grapheme cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalTextUnit<'a> {
+    text: &'a str,
+    width: usize,
+    ansi: bool,
+}
+
+/// eve's `terminalControlPrefix`: the CSI (`ESC [ params intermediates final`) or OSC
+/// (`ESC ] ... BEL|ST`) sequence at the start of `input`, if one is complete.
+fn terminal_control_prefix(input: &str) -> Option<&str> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 2 || bytes[0] != 0x1b {
+        return None;
+    }
+    match bytes[1] {
+        b'[' => {
+            let mut index = 2;
+            while index < bytes.len() && (0x30..=0x3f).contains(&bytes[index]) {
+                index += 1;
+            }
+            while index < bytes.len() && (0x20..=0x2f).contains(&bytes[index]) {
+                index += 1;
+            }
+            (index < bytes.len() && (0x40..=0x7e).contains(&bytes[index]))
+                .then(|| &input[..=index])
+        }
+        b']' => {
+            let mut index = 2;
+            while index < bytes.len() {
+                match bytes[index] {
+                    0x07 => return Some(&input[..=index]),
+                    0x1b => {
+                        return (bytes.get(index + 1) == Some(&b'\\'))
+                            .then(|| &input[..index + 2]);
+                    }
+                    _ => index += 1,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// eve's `terminalTextUnits`.
+fn terminal_text_units(input: &str) -> Vec<TerminalTextUnit<'_>> {
+    let mut units = Vec::new();
+    let mut index = 0usize;
+    while index < input.len() {
+        let remaining = &input[index..];
+        if let Some(control) = terminal_control_prefix(remaining) {
+            units.push(TerminalTextUnit {
+                text: control,
+                width: 0,
+                ansi: true,
+            });
+            index += control.len();
+            continue;
+        }
+        // Plain text runs up to the next complete control sequence.
+        let mut plain_end = remaining.len();
+        let mut search = 1usize;
+        while let Some(offset) = remaining.get(search..).and_then(|rest| rest.find('\u{1b}')) {
+            let at = search + offset;
+            if terminal_control_prefix(&remaining[at..]).is_some() {
+                plain_end = at;
+                break;
+            }
+            search = at + 1;
+        }
+        for grapheme in remaining[..plain_end].graphemes(true) {
+            units.push(TerminalTextUnit {
+                text: grapheme,
+                width: grapheme_width(grapheme),
+                ansi: false,
+            });
+        }
+        index += plain_end;
+    }
+    units
 }
 
 /// eve's `visibleLength`, for a styled line.
@@ -331,24 +419,38 @@ pub fn slice_visible(line: &Line<'_>, from: usize, width: usize) -> Line<'static
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut consumed = 0usize;
     let mut taken = 0usize;
+    // `Some(false)` once the width is spent: eve's `sliceUnits` still keeps the control
+    // sequences directly after the cut (so a link opened inside the slice is closed);
+    // `Some(true)` once the next visible unit ends the slice.
+    let mut cut: Option<bool> = None;
     for span in &line.spans {
-        if taken >= width {
+        if cut == Some(true) {
             break;
         }
         let mut text = String::new();
-        for grapheme in span.content.as_ref().graphemes(true) {
-            let cells = grapheme_width(grapheme);
-            if consumed + cells <= from {
-                consumed += cells;
-                continue;
-            }
-            if cells > 0 && taken + cells > width {
-                taken = width;
+        for unit in terminal_text_units(span.content.as_ref()) {
+            if cut.is_some() {
+                if unit.ansi {
+                    text.push_str(unit.text);
+                    continue;
+                }
+                cut = Some(true);
                 break;
             }
-            text.push_str(grapheme);
-            consumed += cells;
-            taken += cells;
+            if unit.width > 0 && consumed + unit.width <= from {
+                consumed += unit.width;
+                continue;
+            }
+            if unit.width > 0 && taken + unit.width > width {
+                cut = Some(true);
+                break;
+            }
+            text.push_str(unit.text);
+            consumed += unit.width;
+            taken += unit.width;
+            if taken >= width {
+                cut = Some(false);
+            }
         }
         if !text.is_empty() {
             spans.push(Span::styled(text, span.style));
@@ -487,10 +589,10 @@ struct TextUnit {
 fn units_of(line: &Line<'_>) -> Vec<TextUnit> {
     let mut units = Vec::new();
     for span in &line.spans {
-        for grapheme in span.content.as_ref().graphemes(true) {
+        for unit in terminal_text_units(span.content.as_ref()) {
             units.push(TextUnit {
-                text: grapheme.to_string(),
-                width: grapheme_width(grapheme),
+                text: unit.text.to_string(),
+                width: unit.width,
                 style: span.style,
             });
         }
@@ -678,5 +780,156 @@ mod tests {
     #[test]
     fn render_input_text_expands_tabs() {
         assert_eq!(render_input_text("a\tb"), "a    b");
+    }
+
+    /// 1:1 ports of eve's `cli/ui/terminal-text.test.ts`.
+    mod eve_terminal_text {
+        use super::*;
+        use ratatui::style::Modifier;
+
+        fn texts(rows: &[Line<'static>]) -> Vec<String> {
+            rows.iter().map(ToString::to_string).collect()
+        }
+
+        /// "removes C0 and C1 controls while preserving tabs and newlines"
+        #[test]
+        fn removes_c0_and_c1_controls_while_preserving_tabs_and_newlines() {
+            let input = "a\tb\nc\rd\u{0}e\u{8}f\u{b}g\u{1b}h\u{7f}i\u{9d}j\u{9c}k";
+            assert_eq!(strip_terminal_controls(input), "a\tb\ncdefghijk");
+        }
+
+        /// "neutralizes OSC and DCS introducers"
+        #[test]
+        fn neutralizes_osc_and_dcs_introducers() {
+            let input =
+                "\u{1b}]52;c;cGFzdGU=\u{7}copy \u{1b}Pqpayload\u{1b}\\done \u{9d}0;title\u{9c}";
+            assert_eq!(
+                strip_terminal_controls(input),
+                "]52;c;cGFzdGU=copy Pqpayload\\done 0;title"
+            );
+        }
+
+        /// "strips CSI sequences and unsafe terminal controls"
+        #[test]
+        fn strips_csi_sequences_and_unsafe_terminal_controls() {
+            let input = "a\u{1b}[31mb\u{1b}[0mc\u{1b}]0;title\u{7}d";
+            assert_eq!(strip_ansi(input), "abcd");
+        }
+
+        /// "treats renderer-owned OSC-8 links as zero-width terminal controls"
+        #[test]
+        fn treats_renderer_owned_osc_8_links_as_zero_width_terminal_controls() {
+            let link = "\u{1b}]8;;https://example.com/a-long-path\u{1b}\\label\u{1b}]8;;\u{1b}\\";
+            assert_eq!(strip_ansi(link), "label");
+            assert_eq!(visible_length(link), 5);
+            assert_eq!(slice_visible(&Line::from(link), 0, 5).to_string(), link);
+            assert_eq!(
+                texts(&wrap_visible_line(&Line::from(link), 3)),
+                vec![
+                    "\u{1b}]8;;https://example.com/a-long-path\u{1b}\\lab".to_string(),
+                    "el\u{1b}]8;;\u{1b}\\".to_string(),
+                ]
+            );
+        }
+
+        /// "measures graphemes rather than summing their code points"
+        #[test]
+        fn measures_graphemes_rather_than_summing_their_code_points() {
+            assert_eq!(input_text_width("界x"), 3);
+            assert_eq!(input_text_width("e\u{301}"), 1);
+            assert_eq!(
+                input_text_width("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"),
+                2
+            );
+            assert_eq!(input_text_width("\u{1f1fa}\u{1f1f8}"), 2);
+            assert_eq!(input_text_width("1\u{fe0f}\u{20e3}"), 2);
+            assert_eq!(input_text_width("\u{a9}\u{fe0f}"), 2);
+            assert_eq!(input_text_width("A\u{fe0f}"), 1);
+            assert_eq!(input_text_width("\t"), 4);
+        }
+
+        /// "uses the same grapheme widths when clipping styled terminal text"
+        ///
+        /// eve styles with inline SGR and appends a reset when a clip truncates; adam carries the
+        /// style on the span, so the clipped span keeps the style and needs no reset.
+        #[test]
+        fn uses_the_same_grapheme_widths_when_clipping_styled_terminal_text() {
+            let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+            let reversed = Style::new().add_modifier(Modifier::REVERSED);
+            let styled = Line::from(Span::styled(format!("{family}X"), reversed));
+            assert_eq!(line_width(&styled), 3);
+            assert_eq!(slice_visible(&styled, 0, 2).to_string(), family);
+            let clipped = clip_visible(&styled, 2);
+            assert_eq!(clipped.spans.len(), 1);
+            assert_eq!(clipped.spans[0].content.as_ref(), family);
+            assert_eq!(clipped.spans[0].style, reversed);
+            assert_eq!(
+                clip_visible(&Line::from("A\u{fe0f}"), 1).to_string(),
+                "A\u{fe0f}"
+            );
+        }
+
+        /// "makes progress when a grapheme is wider than the requested wrap width"
+        #[test]
+        fn makes_progress_when_a_grapheme_is_wider_than_the_requested_wrap_width() {
+            let flag = "\u{1f1fa}\u{1f1f8}";
+            assert_eq!(texts(&wrap_visible_line(&Line::from(flag), 1)), vec![flag]);
+            let red = Line::from(Span::styled(flag, Style::new().fg(Color::Red)));
+            let rows = wrap_visible_line(&red, 1);
+            assert_eq!(texts(&rows), vec![flag]);
+            assert_eq!(rows[0].spans[0].style, Style::new().fg(Color::Red));
+        }
+
+        /// "keeps an empty line as one empty row"
+        #[test]
+        fn keeps_an_empty_line_as_one_empty_row() {
+            assert_eq!(texts(&wrap_visible_line(&Line::from(""), 10)), vec![""]);
+            assert_eq!(texts(&wrap_visible_line(&Line::from(""), 0)), vec![""]);
+        }
+
+        /// "word-wraps on the last space that fits and collapses the break whitespace"
+        #[test]
+        fn word_wraps_on_the_last_space_that_fits_and_collapses_the_break_whitespace() {
+            assert_eq!(
+                texts(&wrap_visible_line(&Line::from("alpha beta gamma"), 10)),
+                vec!["alpha beta", "gamma"]
+            );
+            assert_eq!(
+                texts(&wrap_visible_line(&Line::from("alpha  beta   gamma"), 6)),
+                vec!["alpha", "beta", "gamma"]
+            );
+            assert_eq!(
+                texts(&wrap_visible_line(&Line::from("abcdefghij"), 4)),
+                vec!["abcd", "efgh", "ij"]
+            );
+        }
+
+        /// "wraps a long unbreakable payload in linear time"
+        ///
+        /// eve bounds the wall clock at 500ms; the workspace bans wall-clock reads outside
+        /// injected seams, so this checks the row count and round trip on the same 64 KiB input.
+        #[test]
+        fn wraps_a_long_unbreakable_payload_in_linear_time() {
+            let line = format!("{{\"excerpts\":\"{}\"}}", "x".repeat(64 * 1024));
+            let rows = wrap_visible_line(&Line::from(line.as_str()), 120);
+            assert!(rows.len() > 500);
+            assert_eq!(texts(&rows).concat(), line);
+        }
+
+        /// "maps terminal columns to grapheme boundaries"
+        ///
+        /// eve returns UTF-16 offsets; adam returns byte offsets at the same grapheme boundaries.
+        #[test]
+        fn maps_terminal_columns_to_grapheme_boundaries() {
+            assert_eq!(offset_at_visible_column("界x", 2), "界".len());
+            assert_eq!(offset_at_visible_column("e\u{301}x", 1), "e\u{301}".len());
+        }
+
+        /// "renders tabs with the same fixed width used by input geometry"
+        #[test]
+        fn renders_tabs_with_the_same_fixed_width_used_by_input_geometry() {
+            assert_eq!(render_input_text("a\tb"), "a    b");
+            assert_eq!(visible_length(&render_input_text("a\tb")), input_text_width("a\tb"));
+        }
     }
 }
