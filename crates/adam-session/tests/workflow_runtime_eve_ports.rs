@@ -50,8 +50,6 @@ use adam_protocol::{
     CancelCommand, GetEventStreamOptions, ResetCommand, RunMode, SendCommand, SessionCommand,
     SessionCommandResult, UserContent,
 };
-use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
-use adam_runtime::runtime_session::BundledCompiledArtifacts;
 use adam_session::session_inbox::address::{
     SESSION_INBOX_SESSION_ID_METADATA_KEY, session_command_hook_token, session_inbox_hook_token,
 };
@@ -60,6 +58,7 @@ use adam_workflow::{Engine, EngineConfig, MemoryStore, StartOptions, WorkflowErr
 use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{Value as JsonValue, json};
+use support::bundle::{BUNDLED_SESSION_TIMEOUT_MS, install_bundle, model_reference};
 use support::observed_store::ObservedStore;
 
 // ---------------------------------------------------------------------------------------------
@@ -636,129 +635,6 @@ async fn rethrows_unexpected_lookup_failures() {
 // ---------------------------------------------------------------------------------------------
 // createWorkflowRuntime#createSession
 // ---------------------------------------------------------------------------------------------
-
-/// Installs one bundled root agent (`limits.sessionTimeoutMs: 86_400_000`) for the whole binary.
-async fn install_bundle() {
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(install_bundle_snapshot);
-    adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
-        &RuntimeCompiledArtifactsSource::bundled(),
-        None,
-    )
-    .await
-    .expect("the bundled agent resolves");
-}
-
-const BUNDLED_SESSION_TIMEOUT_MS: i64 = 86_400_000;
-
-fn model_reference(id: &str) -> adam_compiler::manifest::CompiledRuntimeModelReference {
-    adam_compiler::manifest::CompiledRuntimeModelReference {
-        id: id.into(),
-        routing: adam_definitions::agent::ModelRouting::Gateway {
-            target: id.split('/').next().unwrap_or_default().into(),
-            byok: None,
-        },
-        context_window_tokens: Some(200_000),
-        max_output_tokens: None,
-        provider_options: None,
-        source: None,
-    }
-}
-
-fn install_bundle_snapshot() {
-    use adam_compiler::manifest::{
-        CompiledAgentCompactionDefinition, CompiledAgentDefinition,
-        CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
-    };
-    let config = CompiledAgentDefinition {
-        build: None,
-        compaction: CompiledAgentCompactionDefinition::default(),
-        default_tools: Some(false),
-        description: None,
-        experimental: None,
-        name: "test-agent".into(),
-        output_schema: None,
-        reasoning: None,
-        limits: Some(
-            serde_json::from_value(json!({ "sessionTimeoutMs": BUNDLED_SESSION_TIMEOUT_MS }))
-                .unwrap(),
-        ),
-        source: adam_definitions::source_ref::ModuleSourceRef::new("agent", "agent.rs"),
-        tool: None,
-        model: Some(model_reference("openai/gpt-5.5")),
-        dynamic_model: None,
-    };
-    let binding = |logical_path: &str, runtime_entry: bool| {
-        adam_compiler::source_graph::CompiledModuleBinding {
-            backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
-                dependencies: None,
-                module_id: logical_path.into(),
-                parameters: None,
-                registry_id: "tests".into(),
-                revision: "1".into(),
-                semantic_revision: None,
-            },
-            logical_path: logical_path.into(),
-            owner: adam_compiler::source_graph::AgentSourceOwner::Application,
-            usage: adam_compiler::source_graph::CompiledModuleUsage {
-                compile: true,
-                runtime_entry,
-            },
-        }
-    };
-    let mut bindings = indexmap::IndexMap::new();
-    bindings.insert("agent".to_string(), binding("agent.rs", false));
-    bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
-    let manifest = create_compiled_agent_manifest(
-        CreateCompiledAgentResourcesInput {
-            agent_root: "/app/agent".into(),
-            app_root: "/app".into(),
-            bindings,
-            sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
-                backend_name: None,
-                description: None,
-                inherits_parent: None,
-                export_name: None,
-                logical_path: "sandbox.rs".into(),
-                revalidation_key: None,
-                source_hash: "test".into(),
-                source_id: "sandbox".into(),
-                source_kind: Default::default(),
-            }),
-            ..Default::default()
-        },
-        config,
-        Vec::new(),
-    )
-    .expect("manifest");
-    let mut modules = indexmap::IndexMap::new();
-    modules.insert(
-        "sandbox".to_string(),
-        adam_compiler::namespace::ModuleNamespace::default_export(
-            adam_definitions::Export::Sandbox(Arc::new(
-                adam_definitions::sandbox::SandboxDefinition::Own(
-                    adam_definitions::sandbox::OwnSandboxDefinition {
-                        backend: None,
-                        description: None,
-                        on_session: None,
-                        bootstrap: None,
-                        revalidation_key: None,
-                    },
-                ),
-            )),
-        ),
-    );
-    let mut nodes = indexmap::IndexMap::new();
-    nodes.insert(
-        adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
-        adam_compiler::module_map::CompiledModuleNodeScope { modules },
-    );
-    adam_runtime::runtime_session::install_bundled_compiled_artifacts(BundledCompiledArtifacts {
-        manifest: Arc::new(manifest),
-        metadata: None,
-        module_map: Arc::new(adam_compiler::module_map::CompiledModuleMap { nodes }),
-    });
-}
 
 fn run_input(message: &str, mode: RunMode) -> RunInput {
     RunInput::new(

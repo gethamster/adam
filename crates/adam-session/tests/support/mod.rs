@@ -13,6 +13,7 @@
 //! than on a mocked call log.
 #![allow(dead_code)]
 
+pub mod bundle;
 pub mod observed_store;
 
 use std::future::Future;
