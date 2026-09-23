@@ -1,5 +1,10 @@
 //! Discord Connect wiring (eve `setup/integrations/discord/connect.ts`).
 //!
+//! Note: the setup itself no longer authorizes through these deps. Its authorize step stores the
+//! channel credentials in the agent vault (`crate::integrations::shared::channel_credentials`)
+//! and the generated module reads them with `adam::channels::credential`. The broker deps below
+//! stay available to a caller that brokers the credential over OAuth instead.
+//!
 //! eve's version provisions and inspects a Vercel Connect connector via the `vercel` CLI. adam
 //! replaces that with the `adam-oauth` broker (brief rule 3):
 //! [`discord_connector_deps`] builds the [`crate::connection_connector::ConnectionConnectorDeps`]

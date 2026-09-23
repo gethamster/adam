@@ -1,5 +1,10 @@
 //! Photon Connect wiring (eve `setup/integrations/photon/connect.ts`).
 //!
+//! Note: the setup itself no longer authorizes through these deps. Its authorize step stores the
+//! channel credentials in the agent vault (`crate::integrations::shared::channel_credentials`)
+//! and the generated module reads them with `adam::channels::credential`. The broker deps below
+//! stay available to a caller that brokers the credential over OAuth instead.
+//!
 //! eve's version provisions a native Vercel Connect connector for a managed Photon project.
 //! adam's Photon flow ([`super::setup_flow`], [`super::management`]) provisions the Photon
 //! project itself through Photon's own device-code handshake and does not go through a
