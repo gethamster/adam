@@ -110,6 +110,8 @@ impl Harness {
             clock: &clock,
             env: &self.env,
             validate_gateway_key: Some(validator),
+            home: None,
+            chatgpt: None,
         })
         .await
     }

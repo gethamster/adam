@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::error::{ModelError, ModelResult};
 use crate::model::SharedModel;
+use crate::providers::gateway_evaluation::GatewayEvaluationModel;
 use crate::resolve::{ModelResolver, resolve_effective_model};
 use crate::types::{GeneratedPart, ModelRequest, ModelUsage, ResponseFormat, SystemMessage};
 
@@ -165,10 +166,28 @@ pub async fn evaluate(input: EvaluateInput) -> ModelResult<EvaluateResult> {
     }
     let model = match &input.model {
         EvaluationModel::Model(model) => Arc::clone(model),
-        EvaluationModel::Id(id) => ambient_resolver()?.resolve_id(id).await?,
+        EvaluationModel::Id(id) => {
+            // eve `evaluate`: an id goes through the local Gateway connection `/login` selected
+            // (`localGatewayEvaluationModel`) unless a test provider stands in for the gateway.
+            if !mock_models_requested()
+                && let Some(model) = GatewayEvaluationModel::local(id)
+            {
+                return model.evaluate(&input).await;
+            }
+            ambient_resolver()?.resolve_id(id).await?
+        }
         EvaluationModel::Default => resolve_effective_model(ambient_resolver()?.as_ref()).await?,
     };
     evaluate_with(model.as_ref(), &input).await
+}
+
+/// eve's `AI_SDK_DEFAULT_PROVIDER` check: authored models are mocked in this process.
+fn mock_models_requested() -> bool {
+    let env = crate::model_auth::ModelAuthEnv::process();
+    crate::mock_authored::should_mock_authored_runtime_models(
+        env.get("NODE_ENV").as_deref(),
+        env.get(crate::resolve::MOCK_AUTHORED_MODELS_ENV).as_deref(),
+    )
 }
 
 fn ambient_resolver() -> ModelResult<Arc<dyn ModelResolver>> {
@@ -332,7 +351,7 @@ fn parse_json_text(text: &str) -> ModelResult<JsonValue> {
     })
 }
 
-fn parse_answers(
+pub(crate) fn parse_answers(
     questions: &IndexMap<String, EvaluationQuestion>,
     raw: &JsonValue,
 ) -> ModelResult<IndexMap<String, EvaluationAnswer>> {

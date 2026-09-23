@@ -576,6 +576,7 @@ pub async fn build_deployment(
     install_workflow_tool_registrations(&source).await?;
     spawn_sandbox_prewarm(source.clone(), app_root.clone());
     let oauth = crate::connections::open_oauth_store(&app_root).await?;
+    crate::connections::install_chatgpt_token_broker(&oauth);
     let connection_routing =
         crate::connections::connection_framework_routing(engine.clone(), oauth.pending.clone());
     let framework_route_handlers = adam_channel_eve::framework_routes::FrameworkRouteHandlers {

@@ -130,6 +130,70 @@ pub async fn write_provider_selection(
         .map_err(|error| SetupError::io(format!("write {}", path.display()), error))
 }
 
+impl ProviderSelection {
+    /// The eve connection (`ModelConnectionSelection`) this rung stands for, as
+    /// `EVE_MODEL_CONNECTION` and `~/.adam/connection.json` name it. The Claude
+    /// subscription is adam's own rung and names none.
+    pub fn model_connection(self) -> Option<&'static str> {
+        match self {
+            Self::ChatGpt => Some("chatgpt"),
+            Self::GatewayKey => Some("ai-gateway-key"),
+            Self::Claude => None,
+        }
+    }
+
+    /// The rung a saved eve connection maps onto: `chatgpt` is unchanged and
+    /// every provider-key connection is [`Self::GatewayKey`]. Vercel account
+    /// connections have no adam rung.
+    pub fn from_model_connection(connection: &str) -> Option<Self> {
+        match connection {
+            "chatgpt" => Some(Self::ChatGpt),
+            "ai-gateway-key" | "openai" | "anthropic" => Some(Self::GatewayKey),
+            _ => None,
+        }
+    }
+}
+
+impl KeySource {
+    /// eve's `EVE_MODEL_KEY_SOURCE` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Environment => "environment",
+            Self::Secret => "secret",
+        }
+    }
+}
+
+/// The model-connection environment the saved selection implies (eve's
+/// development environment loader sets `EVE_MODEL_CONNECTION` and
+/// `EVE_MODEL_KEY_SOURCE` from the provider settings on every reload). Each
+/// name is paired with its value, or `None` when the variable must be unset;
+/// `None` overall when nothing is saved, so the process environment stands.
+/// Read synchronously so a supervisor can consult it per request.
+pub fn model_connection_environment(
+    app_root: &Path,
+) -> Option<[(&'static str, Option<String>); 2]> {
+    let settings = std::fs::read_to_string(provider_settings_path(app_root))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| parse_settings(&value))?;
+    let connection = settings.selected.model_connection().map(str::to_string);
+    let key_source = settings
+        .key_source
+        .filter(|_| connection.is_some())
+        .map(|source| source.as_str().to_string());
+    Some([
+        (
+            adam_model::model_auth::env::MODEL_CONNECTION_ENV,
+            connection,
+        ),
+        (
+            adam_model::model_auth::env::MODEL_KEY_SOURCE_ENV,
+            key_source,
+        ),
+    ])
+}
+
 /// The saved key source, or `None` (eve `readProviderKeySourceSync`).
 pub async fn read_provider_key_source(app_root: &Path) -> Option<KeySource> {
     read_provider_settings(app_root)
