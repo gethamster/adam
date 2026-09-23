@@ -56,6 +56,13 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             Some(super::slack::setup::SLACK_PROVIDER_CRATE),
         ),
         entry(
+            "slack",
+            "stored",
+            SLACK_CHANNEL_RELATIVE_PATH,
+            super::slack::setup::render_stored_slack_channel()?,
+            Some(super::slack::setup::SLACK_PROVIDER_CRATE),
+        ),
+        entry(
             "discord",
             "managed",
             DISCORD_CHANNEL_RELATIVE_PATH,
