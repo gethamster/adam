@@ -1,4 +1,11 @@
 //! Creating the first session checkpoint (`execution/create-session-step.ts`).
+//!
+//! Ports every case of eve's `execution/create-session-step.test.ts`. eve mocks
+//! `getCompiledRuntimeAgentBundle` to control `resolvedAgent.config.limits`/`turnAgent` and
+//! inspects the session `createSessionStep` returns; the tests here call the same two functions
+//! that seam replaces ([`resolve_authored_session_limits`] then [`create_session`]) directly, so
+//! no compiled-bundle/context plumbing is needed to exercise the identical resolution and
+//! session-creation logic. None are JS/npm/Vercel-only, so none are marked "adapted".
 
 use adam_context::deserialize_context;
 use adam_protocol::{JsonObject, RunSessionLimits};
@@ -120,15 +127,69 @@ fn resolve_authored_session_limits(
 
 #[cfg(test)]
 mod tests {
+    use adam_compiler::manifest::CompiledRuntimeModelReference;
+    use adam_definitions::agent::ModelRouting;
+    use adam_harness::types::SessionLimits;
     use adam_protocol::{False, Limit};
+    use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
+    use adam_runtime::workspace::WorkspaceRuntimeSpec;
 
     use super::*;
+    use crate::session::DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION;
 
     fn limits(input: Option<Limit<u64>>) -> RunSessionLimits {
         RunSessionLimits {
             max_input_tokens_per_session: input,
             ..Default::default()
         }
+    }
+
+    /// eve's `TestTurnAgent`.
+    fn test_turn_agent() -> RuntimeTurnAgent {
+        RuntimeTurnAgent {
+            available_skills: Vec::new(),
+            id: "test-agent".into(),
+            instructions: vec!["You are a test assistant.".into()],
+            initial_messages: Vec::new(),
+            compaction_model: None,
+            node_id: None,
+            output_schema: None,
+            reasoning: None,
+            tools: Vec::new(),
+            workspace_spec: WorkspaceRuntimeSpec::default(),
+            model: RuntimeTurnAgentModel::Static(CompiledRuntimeModelReference {
+                id: "test-model".into(),
+                routing: ModelRouting::Gateway {
+                    target: "test".into(),
+                    byok: None,
+                },
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options: None,
+                source: None,
+            }),
+        }
+    }
+
+    /// Resolves session limits the way [`create_session_state`] does: `resolve_authored_session_limits`
+    /// feeding [`create_session`].
+    fn resolved_limits(
+        configured: Option<&RunSessionLimits>,
+        inherited: Option<&RunSessionLimits>,
+        root_session_id: Option<&str>,
+    ) -> SessionLimits {
+        let session = create_session(
+            &CreateSessionInput {
+                continuation_token: "token".into(),
+                root_session_id: root_session_id.map(str::to_string),
+                session_id: "sess".into(),
+                limits: resolve_authored_session_limits(configured, inherited),
+                ..Default::default()
+            },
+            &test_turn_agent(),
+        )
+        .expect("a session");
+        session.limits.expect("resolved limits")
     }
 
     #[test]
@@ -155,5 +216,140 @@ mod tests {
     fn unconfigured_root_sessions_fall_back_to_the_defaults() {
         let resolved = resolve_authored_session_limits(None, None);
         assert_eq!(resolved, AuthoredSessionLimits::default());
+    }
+
+    #[test]
+    fn preserves_task_ownership_without_injecting_progress_reporting_instructions() {
+        let session = create_session(
+            &CreateSessionInput {
+                continuation_token: "subagent:test".into(),
+                session_id: "sess-child".into(),
+                limits: resolve_authored_session_limits(None, None),
+                task_id: Some("task-1".into()),
+                ..Default::default()
+            },
+            &test_turn_agent(),
+        )
+        .expect("a session");
+
+        assert!(!session.agent.system.contains("Background task updates"));
+        assert!(!session.agent.system.contains("task_update"));
+        assert_eq!(session.task_id, Some("task-1".to_string()));
+        assert!(session.state.is_none());
+    }
+
+    #[test]
+    fn defaults_root_sessions_to_the_root_input_token_budget() {
+        let resolved = resolved_limits(None, None, None);
+        assert_eq!(
+            resolved.max_input_tokens_per_session,
+            Some(DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION)
+        );
+    }
+
+    #[test]
+    fn limits_delegated_subagent_sessions_to_the_inherited_token_budget() {
+        let inherited = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(3_000_000)),
+            max_output_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(None, Some(&inherited), Some("sess-root"));
+        assert_eq!(
+            resolved,
+            SessionLimits {
+                max_input_tokens_per_session: Some(3_000_000),
+                max_output_tokens_per_session: None,
+                max_token_cost_usd_per_session: None,
+            }
+        );
+    }
+
+    #[test]
+    fn leaves_delegated_subagent_sessions_uncapped_with_uncapped_inherited_axes() {
+        let inherited = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Off(False)),
+            max_output_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(None, Some(&inherited), Some("sess-root"));
+        assert_eq!(resolved, SessionLimits::default());
+    }
+
+    #[test]
+    fn caps_configured_child_token_limits_at_the_inherited_token_budget() {
+        let configured = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(10_000_000)),
+            ..Default::default()
+        };
+        let inherited = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(2_000_000)),
+            max_output_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(Some(&configured), Some(&inherited), Some("sess-root"));
+        assert_eq!(resolved.max_input_tokens_per_session, Some(2_000_000));
+    }
+
+    #[test]
+    fn caps_a_configured_child_token_cost_limit_at_the_inherited_budget() {
+        let configured = RunSessionLimits {
+            max_token_cost_usd_per_session: Some(Limit::Value(2.0)),
+            ..Default::default()
+        };
+        let inherited = RunSessionLimits {
+            max_token_cost_usd_per_session: Some(Limit::Value(0.75)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(Some(&configured), Some(&inherited), Some("sess-root"));
+        assert_eq!(resolved.max_token_cost_usd_per_session, Some(0.75));
+    }
+
+    #[test]
+    fn keeps_tighter_configured_child_token_limits_under_inherited_token_budget() {
+        let configured = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(1_000_000)),
+            ..Default::default()
+        };
+        let inherited = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(2_000_000)),
+            max_output_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(Some(&configured), Some(&inherited), Some("sess-root"));
+        assert_eq!(resolved.max_input_tokens_per_session, Some(1_000_000));
+    }
+
+    #[test]
+    fn still_applies_inherited_token_budget_when_configured_child_limit_is_false() {
+        let configured = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let inherited = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(500_000)),
+            max_output_tokens_per_session: Some(Limit::Off(False)),
+            ..Default::default()
+        };
+        let resolved = resolved_limits(Some(&configured), Some(&inherited), Some("sess-root"));
+        assert_eq!(resolved.max_input_tokens_per_session, Some(500_000));
+    }
+
+    #[test]
+    fn seeds_session_token_limits_from_resolved_agent_config() {
+        let configured = RunSessionLimits {
+            max_input_tokens_per_session: Some(Limit::Value(200_000)),
+            max_output_tokens_per_session: Some(Limit::Value(20_000)),
+            max_token_cost_usd_per_session: Some(Limit::Value(1.5)),
+        };
+        let resolved = resolved_limits(Some(&configured), None, None);
+        assert_eq!(
+            resolved,
+            SessionLimits {
+                max_input_tokens_per_session: Some(200_000),
+                max_output_tokens_per_session: Some(20_000),
+                max_token_cost_usd_per_session: Some(1.5),
+            }
+        );
     }
 }
