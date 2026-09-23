@@ -81,7 +81,7 @@ fn setup_item(name: &str, kind: &str) -> Value {
         "type": "registry:item",
         "files": [],
         "meta": {"adam": {"setup": [
-            {"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", kind]}
+            {"package": "adam", "bin": "adam", "args": ["integration", "setup", kind]}
         ]}}
     })
 }

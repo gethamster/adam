@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
-repository = "https://github.com/andrewsomervell/adam"
+repository = "https://github.com/gethamster/adam"
 authors = ["Andrew Somervell <andrew@somervell.com>"]
 
 [workspace.dependencies]

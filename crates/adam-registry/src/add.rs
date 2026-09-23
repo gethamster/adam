@@ -36,6 +36,9 @@ pub struct AddOutcome {
     /// Setup hooks the item declares. The caller (a future `adam-cli`) decides whether and how to
     /// run them; this crate only surfaces them.
     pub declared_setups: Vec<RegistrySetupCommand>,
+    /// Environment variables the installed files read (every item's `envVars`, deduped in
+    /// declaration order), for the caller to remind the user to set.
+    pub env_vars: Vec<String>,
 }
 
 fn is_official_item_address(address: &str, official_base: &str) -> bool {
@@ -163,7 +166,13 @@ pub async fn add_item(
     let mut seen_targets: BTreeSet<String> = BTreeSet::new();
     let mut dependency_specs: Vec<DependencySpec> = Vec::new();
     let mut seen_dependency_names: BTreeSet<String> = BTreeSet::new();
+    let mut env_vars: Vec<String> = Vec::new();
     for (_, entry) in &items {
+        for name in entry.env_vars.keys() {
+            if !env_vars.contains(name) {
+                env_vars.push(name.clone());
+            }
+        }
         for file in &entry.files {
             if seen_targets.insert(file.target.clone()) {
                 merged_files.push(file.clone());
@@ -254,6 +263,7 @@ pub async fn add_item(
         installed_files,
         added_dependencies,
         declared_setups,
+        env_vars,
     })
 }
 
@@ -310,7 +320,7 @@ mod tests {
                 "type": "registry:channel",
                 "dependencies": ["adam-channel-slack@0.1"],
                 "files": [{"target": "channels/slack.rs", "content": "// slack channel"}],
-                "meta": {"adam": {"setup": [{"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "slack"]}]}}
+                "meta": {"adam": {"setup": [{"package": "adam", "bin": "adam", "args": ["integration", "setup", "slack"]}]}}
             }),
         );
         io.seed_file(

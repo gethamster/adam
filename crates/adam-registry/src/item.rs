@@ -49,6 +49,11 @@ pub struct RegistryItem {
     pub registry_dependencies: Vec<String>,
     #[serde(default)]
     pub files: Vec<RegistryItemFile>,
+    /// Environment variables the installed files read (shadcn `envVars`: name to example value;
+    /// eve's items leave every value empty). Surfaced as [`crate::add::AddOutcome::env_vars`] and
+    /// by the self-modification agent's registry search.
+    #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    pub env_vars: indexmap::IndexMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
     /// Raw passthrough of the `meta` object. `meta.adam` is adam-owned metadata parsed by

@@ -72,3 +72,97 @@ async fn installs_an_embedded_item_offline() {
         ["integration", "setup", "file-memory"]
     );
 }
+
+/// Every item in the embedded index parses as a manifest, its `meta.adam` parses, its files are
+/// embedded Rust sources installed under `agent/`, and every crate it depends on is an adam crate.
+#[test]
+fn every_embedded_item_parses_and_its_files_exist() {
+    use adam_registry::embedded::{REGISTRY_INDEX_FILE, embedded_file};
+    use adam_registry::metadata::adam_metadata_from_registry_item;
+
+    let index: serde_json::Value =
+        serde_json::from_str(embedded_file(REGISTRY_INDEX_FILE).expect("embedded index"))
+            .expect("index parses");
+    let items = index["items"].as_array().expect("items array");
+    assert!(items.len() >= 70, "only {} embedded items", items.len());
+
+    let mut names = std::collections::BTreeSet::new();
+    for raw in items {
+        let item: adam_registry::RegistryItem =
+            serde_json::from_value(raw.clone()).expect("item manifest parses");
+        assert!(
+            names.insert(item.name.clone()),
+            "duplicate item {}",
+            item.name
+        );
+        assert!(item.title.is_some(), "{} has no title", item.name);
+        assert!(
+            item.description.is_some(),
+            "{} has no description",
+            item.name
+        );
+
+        let metadata = adam_metadata_from_registry_item(&item)
+            .unwrap_or_else(|| panic!("{} has no parseable meta.adam", item.name));
+        let requires = metadata.requires.as_deref().expect("meta.adam.requires");
+        semver::VersionReq::parse(requires).expect("requires is a semver range");
+        for setup in metadata.setup.iter().flatten() {
+            assert_eq!(
+                (setup.package.as_str(), setup.bin.as_str()),
+                ("adam", "adam"),
+                "{}: setups run through the installed adam binary",
+                item.name
+            );
+        }
+
+        for dependency in &item.dependencies {
+            assert!(
+                dependency.starts_with("adam-"),
+                "{} depends on non-adam crate {dependency}",
+                item.name
+            );
+        }
+
+        for file in &item.files {
+            let path = file.path.as_deref().expect("files[].path");
+            let content = embedded_file(path)
+                .unwrap_or_else(|| panic!("{}: {path} is not embedded", item.name));
+            assert!(!content.trim().is_empty(), "{path} is empty");
+            assert!(path.ends_with(".rs"), "{path} is not a Rust source");
+            assert!(
+                file.target.starts_with("agent/") && file.target.ends_with(".rs"),
+                "{}: target {}",
+                item.name,
+                file.target
+            );
+            assert!(
+                !content.contains("export default") && !content.contains("import {"),
+                "{path} still contains TypeScript"
+            );
+        }
+        for name in item.env_vars.keys() {
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'),
+                "{}: env var {name}",
+                item.name
+            );
+        }
+    }
+}
+
+/// Serving an item inlines its source and carries its environment variables through.
+#[tokio::test]
+async fn serves_an_embedded_connection_with_its_source_inline() {
+    let item = show(
+        &offline_io(),
+        &RegistryConfig::default(),
+        "connection/browser-use",
+    )
+    .await
+    .expect("show");
+    let content = item.files[0].content.as_deref().expect("inlined content");
+    assert!(content.contains("adam::connection!"), "{content}");
+    assert_eq!(item.files[0].target, "agent/connections/browser-use.rs");
+    assert!(item.env_vars.contains_key("BROWSER_USE_API_KEY"));
+}

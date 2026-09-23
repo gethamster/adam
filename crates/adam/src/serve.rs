@@ -583,11 +583,13 @@ pub async fn build_deployment(
     let bind_addr = resolve_bind_addr(options)?;
     // The origin framework-owned callback URLs (interactive sign-in, workflow webhooks) are
     // minted against: the configured public URL, else this process's own loopback origin.
-    adam_session::workflow_callback_url::install_deployment_origin(
-        public_url
-            .clone()
-            .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr))),
-    );
+    let deployment_origin = public_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr)));
+    // `adam::connections::broker_authorization` connections build their brokers over these
+    // stores, with the OAuth redirect registered against the same origin.
+    crate::connections::install_oauth_runtime(&oauth, deployment_origin.clone());
+    adam_session::workflow_callback_url::install_deployment_origin(deployment_origin);
     let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
     let mut host = HostConfig::new(
         source,
