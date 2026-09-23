@@ -53,21 +53,23 @@ fn reduce_projection(
     session_id: &str,
     work_identity: Option<&ActivityWorkIdentityV1>,
 ) -> ActivitySnapshotV1 {
-    events.iter().fold(create_activity_snapshot(), |snapshot, event| {
-        reduce_activity_batch(
-            &snapshot,
-            &ActivityBatchV1 {
-                events: project_session_activity(ProjectSessionActivityInput {
-                    event,
-                    root_turn_id: None,
-                    session_id,
-                    suppress_root_settlement: false,
-                    work_identity,
-                }),
-                version: ActivityVersion1,
-            },
-        )
-    })
+    events
+        .iter()
+        .fold(create_activity_snapshot(), |snapshot, event| {
+            reduce_activity_batch(
+                &snapshot,
+                &ActivityBatchV1 {
+                    events: project_session_activity(ProjectSessionActivityInput {
+                        event,
+                        root_turn_id: None,
+                        session_id,
+                        suppress_root_settlement: false,
+                        work_identity,
+                    }),
+                    version: ActivityVersion1,
+                },
+            )
+        })
 }
 
 fn identity(value: Value) -> ActivityWorkIdentityV1 {
@@ -307,8 +309,9 @@ fn context(task_delivery: Option<TaskDeliveryPhase>) -> SharedContext {
             &ACTIVITY_OBSERVER_KEY,
             ActivityObserverConfig {
                 sink: ActivitySinkV1 {
-                    url: "https://agent.example.com/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456"
-                        .into(),
+                    url:
+                        "https://agent.example.com/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456"
+                            .into(),
                     version: ActivityVersion1,
                 },
                 work_identity: None,
@@ -329,7 +332,13 @@ async fn does_not_submit_events_with_no_activity_projection() {
         "meta": { "at": AT, "id": "message" },
         "type": "message.appended",
     }));
-    observe_session_activity(&context(None), &event, "session-1", Some(submitter.as_ref())).await;
+    observe_session_activity(
+        &context(None),
+        &event,
+        "session-1",
+        Some(submitter.as_ref()),
+    )
+    .await;
     assert!(submitter.batches.lock().is_empty());
 }
 

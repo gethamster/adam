@@ -17,8 +17,8 @@ use adam_context::keys::{
 use adam_context::{ContextReaderExt, SharedContext};
 use adam_harness::handles::operation_id::derive_agent_operation_id;
 use adam_harness::presentation_text::normalize_presentation_text;
-use adam_protocol::{ActivitySinkV1, StreamEvent};
 use adam_protocol::activity::{ActivityEventV1, ActivityWorkIdentityV1, ActivityWorkKind};
+use adam_protocol::{ActivitySinkV1, StreamEvent};
 use adam_tasks::delivery_policy::TaskDeliveryPhase;
 use serde_json::{Value, json};
 
@@ -124,7 +124,10 @@ pub fn project_session_activity(input: ProjectSessionActivityInput<'_>) -> Vec<A
     }
     if input.suppress_root_settlement
         && is_root
-        && matches!(event_type, "turn.completed" | "turn.failed" | "turn.cancelled")
+        && matches!(
+            event_type,
+            "turn.completed" | "turn.failed" | "turn.cancelled"
+        )
     {
         return events;
     }
@@ -137,7 +140,10 @@ pub fn project_session_activity(input: ProjectSessionActivityInput<'_>) -> Vec<A
     events
 }
 
-fn work_for(input: &ProjectSessionActivityInput<'_>, event: &Value) -> Option<ActivityWorkIdentityV1> {
+fn work_for(
+    input: &ProjectSessionActivityInput<'_>,
+    event: &Value,
+) -> Option<ActivityWorkIdentityV1> {
     let turn_id = event
         .get("data")
         .and_then(|data| data.get("turnId"))
@@ -182,7 +188,8 @@ pub fn project_activity_events(
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
     let null = Value::Null;
     let data = event.get("data").unwrap_or(&null);
-    let str_at = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let str_at =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
     let presentation_label = |call_id: &str| {
         activity_label(
             data.get("presentation")
@@ -268,7 +275,10 @@ pub fn project_activity_events(
             let result = data.get("result").unwrap_or(&null);
             let call_id = str_at(result, "callId").unwrap_or_default();
             if result.get("kind").and_then(Value::as_str) == Some("subagent-result") {
-                if result.get("backgroundTask").is_some_and(|task| !task.is_null()) {
+                if result
+                    .get("backgroundTask")
+                    .is_some_and(|task| !task.is_null())
+                {
                     return out;
                 }
                 let parent_session_id = lineage
@@ -413,8 +423,7 @@ pub fn project_activity_events(
                 .into_iter()
                 .flatten()
             {
-                let kind = if request.get("kind").and_then(Value::as_str) == Some("tool-approval")
-                {
+                let kind = if request.get("kind").and_then(Value::as_str) == Some("tool-approval") {
                     "approval"
                 } else {
                     "input"
@@ -432,9 +441,7 @@ pub fn project_activity_events(
                     "parentWorkId": lineage.id,
                     "rootTurnId": lineage.root_turn_id,
                 });
-                if let Some(label) =
-                    activity_label(request.get("prompt").and_then(Value::as_str))
-                {
+                if let Some(label) = activity_label(request.get("prompt").and_then(Value::as_str)) {
                     blocker["label"] = json!(label);
                 }
                 push(

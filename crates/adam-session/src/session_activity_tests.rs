@@ -99,7 +99,10 @@ fn retains_known_siblings_while_ignoring_additive_unknown_events() {
         ],
         "version": 1,
     }));
-    assert_eq!(parsed, Some(batch(vec![started("started", "2026-01-01", work())])));
+    assert_eq!(
+        parsed,
+        Some(batch(vec![started("started", "2026-01-01", work())]))
+    );
 }
 
 #[test]
@@ -231,7 +234,12 @@ fn recursively_cancels_active_descendant_work_and_its_owned_entities() {
             "3",
             child("work:grandchild", "work:child", None),
         ),
-        action_started("grandchild-action", "work:grandchild", "grandchild-action", "4"),
+        action_started(
+            "grandchild-action",
+            "work:grandchild",
+            "grandchild-action",
+            "4",
+        ),
         input_blocker("child-input", "work:child", "child-input", "5"),
         settled("root-settled", "failed", "6", WORK_ID),
     ]);

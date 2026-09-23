@@ -89,7 +89,10 @@ fn presentation_differs(left: &ActivitySnapshotV1, right: &ActivitySnapshotV1) -
 }
 
 /// One event; `None` when it changes nothing (eve's `next === state`).
-fn reduce_event(snapshot: &ActivitySnapshotV1, event: &ActivityEventV1) -> Option<ActivitySnapshotV1> {
+fn reduce_event(
+    snapshot: &ActivitySnapshotV1,
+    event: &ActivityEventV1,
+) -> Option<ActivitySnapshotV1> {
     match event {
         ActivityEventV1::WorkStarted {
             started_at, work, ..
@@ -130,11 +133,13 @@ fn reduce_event(snapshot: &ActivitySnapshotV1, event: &ActivityEventV1) -> Optio
                 }
                 None => ActivityActionPhase::Running,
             };
-            let settled_at = pending.map(|pending| pending.settled_at.clone()).or_else(|| {
-                (phase == ActivityActionPhase::Cancelled)
-                    .then(|| parent.and_then(|parent| parent.settled_at.clone()))
-                    .flatten()
-            });
+            let settled_at = pending
+                .map(|pending| pending.settled_at.clone())
+                .or_else(|| {
+                    (phase == ActivityActionPhase::Cancelled)
+                        .then(|| parent.and_then(|parent| parent.settled_at.clone()))
+                        .flatten()
+                });
             let mut identity = action.clone();
             identity.name = normalize_presentation_text(&identity.name);
             let mut next = snapshot.clone();
@@ -211,16 +216,15 @@ fn reduce_event(snapshot: &ActivitySnapshotV1, event: &ActivityEventV1) -> Optio
                 }
                 None => ActivityBlockerPhase::Blocked,
             };
-            let settled_at = pending.map(|pending| pending.settled_at.clone()).or_else(|| {
-                (phase == ActivityBlockerPhase::Cancelled)
-                    .then(|| parent.and_then(|parent| parent.settled_at.clone()))
-                    .flatten()
-            });
+            let settled_at = pending
+                .map(|pending| pending.settled_at.clone())
+                .or_else(|| {
+                    (phase == ActivityBlockerPhase::Cancelled)
+                        .then(|| parent.and_then(|parent| parent.settled_at.clone()))
+                        .flatten()
+                });
             let mut identity = blocker.clone();
-            identity.label = identity
-                .label
-                .as_deref()
-                .map(normalize_presentation_text);
+            identity.label = identity.label.as_deref().map(normalize_presentation_text);
             let mut next = snapshot.clone();
             next.pending_settlements
                 .remove(&pending_key(ActivityEntityKind::Blocker, &blocker.id));
@@ -289,11 +293,13 @@ fn start_work(
         }
         None => ActivityWorkPhase::Running,
     };
-    let settled_at = pending.map(|pending| pending.settled_at.clone()).or_else(|| {
-        (phase == ActivityWorkPhase::Cancelled)
-            .then(|| parent.and_then(|parent| parent.settled_at.clone()))
-            .flatten()
-    });
+    let settled_at = pending
+        .map(|pending| pending.settled_at.clone())
+        .or_else(|| {
+            (phase == ActivityWorkPhase::Cancelled)
+                .then(|| parent.and_then(|parent| parent.settled_at.clone()))
+                .flatten()
+        });
     let mut identity = work.clone();
     identity.label = identity.label.as_deref().map(normalize_presentation_text);
     identity.name = identity.name.as_deref().map(normalize_presentation_text);
@@ -306,7 +312,12 @@ fn start_work(
     let mut next = snapshot.clone();
     next.pending_settlements
         .remove(&pending_key(ActivityEntityKind::Work, &work.id));
-    replace_bounded(&mut next.work, work.id.clone(), state, MAX_ACTIVITY_ENTITIES);
+    replace_bounded(
+        &mut next.work,
+        work.id.clone(),
+        state,
+        MAX_ACTIVITY_ENTITIES,
+    );
     if phase == ActivityWorkPhase::Running {
         return Some(next);
     }
@@ -410,7 +421,10 @@ fn settle_work_tree(
 }
 
 /// `isBackgroundWorkBoundary`: task work, or work started by a still-known action call.
-fn is_background_work_boundary(snapshot: &ActivitySnapshotV1, work: &ActivityWorkIdentityV1) -> bool {
+fn is_background_work_boundary(
+    snapshot: &ActivitySnapshotV1,
+    work: &ActivityWorkIdentityV1,
+) -> bool {
     if work.kind == ActivityWorkKind::Task {
         return true;
     }
