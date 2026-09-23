@@ -238,6 +238,7 @@ mod tests {
         assert_eq!(file_memory_store_name("", ""), "adam-memory-project-memory");
     }
 
+    /// eve: "plans a fresh private store when no eve resource exists".
     #[tokio::test]
     async fn plans_a_create_when_nothing_is_configured() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -256,6 +257,7 @@ mod tests {
         );
     }
 
+    /// eve: "reuses one complete private eve connection".
     #[tokio::test]
     async fn reuses_a_matching_configured_store() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -279,6 +281,8 @@ mod tests {
         assert_eq!(plan.store_name, expected);
     }
 
+    /// eve: "repairs the deterministic private store left by a partial run"
+    /// (adam: a location recorded under a stale store name).
     #[tokio::test]
     async fn repairs_a_store_configured_under_a_stale_name() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -304,6 +308,8 @@ mod tests {
         assert_eq!(plan.store_name, file_memory_store_name("Acme", "prj_1"));
     }
 
+    /// eve: "creates, connects, pulls, and verifies a fresh store" (adam:
+    /// creates the location and records it in the env file).
     #[tokio::test]
     async fn apply_creates_the_local_directory_and_records_it() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -324,6 +330,8 @@ mod tests {
         );
     }
 
+    /// eve: "re-pulls and verifies a reused connection without reconnecting
+    /// it" (adam has no environment pull: a reuse writes nothing).
     #[tokio::test]
     async fn apply_is_a_no_op_for_reuse() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -342,5 +350,45 @@ mod tests {
             !dir.path().join(".adam/memory").exists(),
             "reuse must not touch the filesystem"
         );
+    }
+
+    /// eve: "preserves a connected store after project region drift".
+    #[tokio::test]
+    async fn preserves_a_configured_bucket_region_on_reuse() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let expected = file_memory_store_name("Acme", "prj_1");
+        append_env(
+            &dir.path().join(".env.local"),
+            &[
+                (FILE_MEMORY_STORE_NAME_ENV.to_string(), expected.clone()),
+                (FILE_MEMORY_BUCKET_ENV.to_string(), "memory".to_string()),
+                (FILE_MEMORY_REGION_ENV.to_string(), "eu-west-1".to_string()),
+            ],
+            AppendEnvOptions::default(),
+        )
+        .await
+        .expect("seeds env");
+
+        let plan = prepare_file_memory_store(dir.path(), "Acme", "prj_1", Some("other")).await;
+        assert_eq!(plan.action, FileMemoryStoreAction::Reuse);
+        assert!(matches!(
+            plan.location,
+            FileMemoryLocation::Bucket { ref bucket, ref region, .. }
+                if bucket == "memory" && region == "eu-west-1"
+        ));
+    }
+
+    /// eve: "reports environment-pull failure before success" (adam: a
+    /// location that cannot be created fails the apply before anything is
+    /// recorded).
+    #[tokio::test]
+    async fn reports_a_location_failure_before_recording_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(".adam"), "not a directory").expect("blocker");
+        let plan = prepare_file_memory_store(dir.path(), "Acme", "prj_1", None).await;
+        apply_file_memory_store(dir.path(), &plan)
+            .await
+            .expect_err("the directory cannot be created");
+        assert!(!dir.path().join(".env.local").exists());
     }
 }
