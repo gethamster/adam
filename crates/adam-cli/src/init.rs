@@ -45,6 +45,9 @@ pub struct InitOptions {
     pub non_interactive: bool,
     /// `--channel-web` (eve `--channel-web-nextjs`): also scaffold the Web Chat client.
     pub with_web_chat: bool,
+    /// `--agents <names>`: scaffold an `agents/` workspace with these agents, or add them to the
+    /// workspace `root` already is ([`crate::init_agent_workspace`]).
+    pub agents: Option<Vec<String>>,
     /// `--answer key=<JSON value>` for init's own questions ([`INIT_ANSWER_KEYS`]); requires
     /// `non_interactive`. An adam extension: eve's `init` has no `--answer`, so its
     /// non-empty-directory prompt can only be answered from a terminal.
@@ -322,6 +325,74 @@ fn run_init(
     answers: adam_setup::setup_answers::SetupAnswerMap,
 ) -> anyhow::Result<i32> {
     let theme = Theme::detect();
+    let reasoning = match options.reasoning.as_deref() {
+        None => None,
+        Some(value) => Some(Reasoning::parse(value).ok_or_else(|| {
+            anyhow!(
+                "invalid --reasoning {value:?}; expected provider-default|none|minimal|low|medium|high|xhigh"
+            )
+        })?),
+    };
+    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
+    // eve `addAgentsToWorkspace`: inside an `agents/` workspace, `adam init <name>` (or
+    // `--agents`) adds agents instead of scaffolding a project.
+    let workspace_model = options
+        .model
+        .clone()
+        .unwrap_or_else(|| DEFAULT_AGENT_MODEL_ID.to_string());
+    let workspace_options = crate::init_agent_workspace::WorkspaceAgentOptions {
+        model: &workspace_model,
+        reasoning: reasoning_str.as_deref(),
+        with_web_chat: options.with_web_chat,
+    };
+    let ask_name = || -> anyhow::Result<String> {
+        use adam_setup::Prompter as _;
+        block_on(
+            adam_setup::PlainPrompter::stdio().text(adam_setup::prompter::TextOptions {
+                message: "Name the new agent".to_string(),
+                ..Default::default()
+            }),
+        )
+        .map_err(|error| anyhow!(error.to_string()))
+    };
+    let can_ask_name = !options.non_interactive && has_interactive_terminal();
+    if let crate::init_agent_workspace::WorkspaceAddition::Added(names) =
+        crate::init_agent_workspace::add_agents_to_workspace(
+            Path::new(&options.root),
+            options.target.as_deref(),
+            options.agents.as_deref(),
+            &workspace_options,
+            options.model.as_deref(),
+            can_ask_name.then_some(&ask_name as &dyn Fn() -> anyhow::Result<String>),
+            &validate_model_slug,
+        )?
+    {
+        let noun = if names.len() == 1 { "agent" } else { "agents" };
+        let listed = names
+            .iter()
+            .map(|name| theme.bold(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "{}",
+            render_tagged_line(
+                &theme,
+                "init",
+                Tone::Success,
+                &format!("added {noun} {listed}")
+            )
+        );
+        println!("$ adam dev --agent <name>");
+        return Ok(0);
+    }
+    if let Some(agents) = &options.agents {
+        // eve `convertScaffoldToAgentWorkspace`'s refusals, checked before anything is written.
+        crate::init_agent_workspace::validate_agent_names(agents)
+            .map_err(|message| anyhow!(message))?;
+        if options.with_web_chat {
+            return Err(anyhow!("--channel-web cannot be combined with --agents."));
+        }
+    }
     let mut target = match &options.target {
         Some(target) => Path::new(&options.root).join(target),
         None => PathBuf::from(&options.root),
@@ -368,14 +439,6 @@ fn run_init(
         eprintln!("{rejection}");
         return Ok(1);
     }
-    let reasoning = match options.reasoning.as_deref() {
-        None => None,
-        Some(value) => Some(Reasoning::parse(value).ok_or_else(|| {
-            anyhow!(
-                "invalid --reasoning {value:?}; expected provider-default|none|minimal|low|medium|high|xhigh"
-            )
-        })?),
-    };
     // The non-empty-directory prompt may have moved `target` into a subdirectory; classify
     // whichever directory the scaffold will actually use.
     reject_existing_adam_project(&target)?;
@@ -392,7 +455,6 @@ fn run_init(
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
         // install with a `preserve` failure policy, no git init, then the same handoff (minus
         // `--onboard`).
-        let reasoning_str = reasoning.map(|value| value.as_str().to_string());
         let added = block_on(adam_setup::scaffold::add_agent_to_project(
             adam_setup::scaffold::AddAgentToProjectOptions {
                 project_root: &target,
@@ -472,7 +534,6 @@ fn run_init(
         adam_setup::InitFailurePolicy::Remove
     };
     let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
-    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
 
     let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
         adam_setup::scaffold::ScaffoldBaseProjectOptions {
@@ -490,11 +551,26 @@ fn run_init(
             with_web_chat: options.with_web_chat,
         },
     ));
+    // eve: `convertScaffoldToAgentWorkspace` runs on the staged scaffold, inside the same
+    // failure policy as the scaffold itself.
+    let scaffold_result =
+        scaffold_result
+            .map_err(|error| error.to_string())
+            .and_then(|project_path| match &options.agents {
+                Some(agents) => crate::init_agent_workspace::convert_scaffold_to_agent_workspace(
+                    &project_path,
+                    agents,
+                    &workspace_options,
+                )
+                .map(|()| project_path)
+                .map_err(|error| error.to_string()),
+                None => Ok(project_path),
+            });
     let target = match scaffold_result {
         Ok(project_path) => project_path,
         Err(error) => {
             return Err(scaffold_or_install_failure(
-                &error.to_string(),
+                &error,
                 &scaffold_destination,
                 failure_policy,
                 &preserved_entries,
@@ -645,7 +721,11 @@ fn hand_off(options: &InitOptions, target: &Path, fresh_scaffold: bool) -> anyho
     if agent_launched {
         println!(
             "{}",
-            adam_setup::init_agent_ready_summary(options.model.as_deref(), target, false)
+            adam_setup::init_agent_ready_summary(
+                options.model.as_deref(),
+                target,
+                options.agents.is_some()
+            )
         );
         println!(
             "{}",

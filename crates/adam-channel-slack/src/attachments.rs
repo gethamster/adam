@@ -1,6 +1,7 @@
 //! Inbound attachment shaping and Slack file download (`public/channels/slack/attachments.ts`).
 
 use adam_channel::adapter::{FetchFileContext, FetchFileResult};
+use adam_channel::attachment_error::EveAttachmentError;
 use adam_channel::upload_policy::{
     UploadPolicy, evaluate_file_part, format_upload_policy_violation, is_uploads_disabled,
 };
@@ -225,11 +226,10 @@ pub fn create_slack_fetch_file(
                 .send()
                 .await?;
             if !response.status().is_success() {
-                return Err(format!(
+                return Err(slack_attachment_error(format!(
                     "Slack file fetch returned HTTP {}.",
                     response.status().as_u16()
-                )
-                .into());
+                )));
             }
             let media_type = response
                 .headers()
@@ -241,7 +241,9 @@ pub fn create_slack_fetch_file(
                 .and_then(|value| value.split(';').next())
                 .map(|value| value.trim().to_lowercase());
             if normalized_media_type.as_deref() == Some("text/html") {
-                return Err("Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.".into());
+                return Err(slack_attachment_error(
+                    "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.".to_string(),
+                ));
             }
             let bytes: Bytes = response.bytes().await?;
             Ok(Some(FetchFileResult {
@@ -281,4 +283,9 @@ fn rewrite_slack_file_origin(url: &str, base: &str) -> Result<String, BoxError> 
     rewritten.set_path(original.path());
     rewritten.set_query(original.query());
     Ok(rewritten.to_string())
+}
+
+/// A model-safe `resolver-threw` failure tagged with the `slack` adapter kind.
+fn slack_attachment_error(message: String) -> BoxError {
+    Box::new(EveAttachmentError::resolver_threw(Some("slack"), message))
 }

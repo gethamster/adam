@@ -95,6 +95,15 @@ fn parse_context_size(raw: &str) -> Result<u64, String> {
     Ok(size as u64)
 }
 
+/// `adam init --agents` names (eve `parseAgentNamesOption`), wrapped so clap treats the list as
+/// one value.
+#[derive(Clone, Debug)]
+struct AgentNames(Vec<String>);
+
+fn parse_agent_names(raw: &str) -> Result<AgentNames, String> {
+    adam_cli::init_agent_workspace::parse_agent_names_option(raw).map(AgentNames)
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create a new adam agent, or add one to an existing project directory.
@@ -109,8 +118,8 @@ enum Command {
         /// Package name (defaults to the target directory name)
         #[arg(long)]
         name: Option<String>,
-        /// Use path dependencies on an adam checkout instead of published crates
-        #[arg(long, env = "ADAM_PATH")]
+        /// Use path dependencies on a local adam checkout instead of the release-tagged git crates
+        #[arg(long, env = "ADAM_LOCAL_PATH")]
         adam_path: Option<String>,
         /// Skip interactive prompts (refuses instead of guessing where a prompt is required)
         #[arg(short = 'y', long)]
@@ -118,6 +127,9 @@ enum Command {
         /// Add the Web Chat client (eve: --channel-web-nextjs)
         #[arg(long = "channel-web")]
         channel_web: bool,
+        /// Create an agents/ workspace with comma-separated agent names
+        #[arg(long, value_name = "names", value_parser = parse_agent_names)]
+        agents: Option<AgentNames>,
         /// Run without interactive prompts; answer them with --answer
         #[arg(long)]
         non_interactive: bool,
@@ -422,8 +434,8 @@ enum ExtensionAction {
         /// Accepted for compatibility; has no effect
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Use path dependencies on an adam checkout instead of published crates
-        #[arg(long, env = "ADAM_PATH")]
+        /// Use path dependencies on a local adam checkout instead of the release-tagged git crates
+        #[arg(long, env = "ADAM_LOCAL_PATH")]
         adam_path: Option<String>,
     },
     /// Build the current package as an adam extension.
@@ -544,6 +556,7 @@ fn main() {
                     adam_path: None,
                     non_interactive: false,
                     with_web_chat: false,
+                    agents: None,
                     answers: Default::default(),
                 })
             }
@@ -556,6 +569,7 @@ fn main() {
             adam_path,
             yes,
             channel_web,
+            agents,
             non_interactive,
             answer,
         }) => init::run(init::InitOptions {
@@ -564,9 +578,16 @@ fn main() {
             model,
             reasoning,
             name,
-            adam_path,
+            // Path dependencies are written into a manifest in another directory, so a relative
+            // checkout path must be resolved against this process's working directory first.
+            adam_path: adam_path.map(|path| {
+                std::path::absolute(&path)
+                    .map(|absolute| absolute.display().to_string())
+                    .unwrap_or(path)
+            }),
             non_interactive: yes || non_interactive,
             with_web_chat: channel_web,
+            agents: agents.map(|names| names.0),
             answers: answer,
         }),
         Some(Command::Dev {

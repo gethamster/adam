@@ -100,7 +100,7 @@ instructions instead.
 | `--model <model>` | string | `openai/gpt-5.6-luna-fast` | Set the root agent's model. |
 | `--reasoning <effort>` | enum | provider default | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored. |
 | `--name <name>` | string | target directory name | Package name. |
-| `--adam-path <dir>` | string (env `ADAM_PATH`) | none | Use path dependencies on an adam checkout instead of published crates, for fresh and existing crates. |
+| `--adam-path <dir>` | string (env `ADAM_LOCAL_PATH`) | none | Use path dependencies on a local adam checkout instead of the git dependencies pinned to this CLI's release tag, for fresh and existing crates. |
 | `-y`, `--yes` | flag | off | Skip interactive prompts; refuse instead of guessing where a prompt is required. |
 
 eve's `--channel-web-nextjs` has no adam counterpart; add a web channel with `adam add` instead.

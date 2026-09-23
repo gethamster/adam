@@ -2209,8 +2209,8 @@ impl<'a> ModelCallState<'a> {
         };
 
         let mut runtime_context = match &config.instrumentation {
-            Some(instrumentation) => {
-                instrumentation.resolve_runtime_context(&crate::types::RuntimeContextInput {
+            Some(instrumentation) => instrumentation
+                .resolve_runtime_context(&crate::types::RuntimeContextInput {
                     emission_state: self.emission_state.clone(),
                     instructions: instructions.as_ref().map(|i| i.content.clone()),
                     message_count: call_messages.len(),
@@ -2219,7 +2219,16 @@ impl<'a> ModelCallState<'a> {
                     }),
                     session_id: self.session.session_id.clone(),
                 })
-            }
+                .unwrap_or_else(|error| {
+                    // eve's runtime-context resolution is warning-only: a throwing resolver never
+                    // breaks the turn, the model call just runs without its contribution.
+                    tracing::warn!(
+                        error.message = %error,
+                        session_id = %self.session.session_id,
+                        "instrumentation runtime context resolver failed"
+                    );
+                    JsonObject::new()
+                }),
             None => JsonObject::new(),
         };
         if let Some(reason) = opts.retry_reason {

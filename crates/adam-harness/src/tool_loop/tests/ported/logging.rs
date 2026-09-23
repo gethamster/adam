@@ -6,7 +6,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::fmt;
 
-type Captured = StdArc<PlMutex<Vec<BTreeMap<String, String>>>>;
+pub(super) type Captured = StdArc<PlMutex<Vec<BTreeMap<String, String>>>>;
 
 struct CaptureSubscriber {
     events: Captured,
@@ -42,7 +42,7 @@ impl tracing::Subscriber for CaptureSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-fn capture_logs() -> (tracing::subscriber::DefaultGuard, Captured) {
+pub(super) fn capture_logs() -> (tracing::subscriber::DefaultGuard, Captured) {
     let events: Captured = StdArc::new(PlMutex::new(Vec::new()));
     let guard = tracing::subscriber::set_default(CaptureSubscriber {
         events: StdArc::clone(&events),
@@ -50,7 +50,7 @@ fn capture_logs() -> (tracing::subscriber::DefaultGuard, Captured) {
     (guard, events)
 }
 
-fn logged(events: &Captured, message: &str) -> Vec<BTreeMap<String, String>> {
+pub(super) fn logged(events: &Captured, message: &str) -> Vec<BTreeMap<String, String>> {
     events
         .lock()
         .iter()

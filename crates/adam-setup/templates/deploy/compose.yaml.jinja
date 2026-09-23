@@ -5,6 +5,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # A GitHub token with read access to adam's repository, for fetching its
+      # crates. Mounted only into the build step; never stored in the image.
+      secrets:
+        - github_token
     image: {{ image }}
     restart: unless-stopped
     ports:
@@ -16,3 +20,6 @@ services:
       - adam-state:/var/lib/adam/state
 volumes:
   adam-state:
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN

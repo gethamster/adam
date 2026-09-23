@@ -1,0 +1,875 @@
+//! Ports the `runAddCommand` / `installRegistryItem` cases of eve `cli/commands/registry.test.ts`
+//! (setup, headless events, flag refusals). eve's install-transaction rollback, pnpm build
+//! policy and suggestion cases are covered where adam implements them (`adam-registry`).
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use adam_setup::prompter::{
+    MultiSelectOptions, NoteTone, PasswordOptions, PrompterLog, TextOptions,
+};
+use adam_setup::registry_setup::{RegistrySetupBlocker, RegistrySetupError, RegistrySetupFact};
+use serde_json::{Value, json};
+
+use super::*;
+
+#[derive(Default)]
+struct Logger {
+    logs: Mutex<Vec<String>>,
+    errors: Mutex<Vec<String>>,
+}
+
+impl Logger {
+    fn logs(&self) -> Vec<String> {
+        self.logs.lock().unwrap().clone()
+    }
+    fn errors(&self) -> Vec<String> {
+        self.errors.lock().unwrap().clone()
+    }
+    fn json_logs(&self) -> Vec<Value> {
+        self.logs()
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("NDJSON"))
+            .collect()
+    }
+}
+
+impl AddLogger for Logger {
+    fn log(&self, message: &str) {
+        self.logs.lock().unwrap().push(message.to_string());
+    }
+    fn error(&self, message: &str) {
+        self.errors.lock().unwrap().push(message.to_string());
+    }
+}
+
+struct NullLog;
+impl PrompterLog for NullLog {
+    fn message(&self, _: &str) {}
+    fn info(&self, _: &str) {}
+    fn success(&self, _: &str) {}
+    fn warning(&self, _: &str) {}
+    fn error(&self, _: &str) {}
+    fn command_output(&self, _: &str) {}
+}
+
+/// eve `createFakePrompter`: answers every select with `single`, records the messages.
+struct FakePrompter {
+    single: Option<&'static str>,
+    select_messages: Mutex<Vec<String>>,
+    log: NullLog,
+}
+
+#[async_trait::async_trait]
+impl Prompter for FakePrompter {
+    async fn text(&self, _: TextOptions) -> SetupResult<String> {
+        Err(SetupError::Cancelled)
+    }
+    async fn password(&self, _: PasswordOptions) -> SetupResult<String> {
+        Err(SetupError::Cancelled)
+    }
+    async fn select(&self, opts: SingleSelectOptions) -> SetupResult<String> {
+        self.select_messages
+            .lock()
+            .unwrap()
+            .push(opts.common.message.clone());
+        self.single.map(str::to_string).ok_or(SetupError::Cancelled)
+    }
+    async fn select_many(&self, _: MultiSelectOptions) -> SetupResult<Vec<String>> {
+        Err(SetupError::Cancelled)
+    }
+    fn note(&self, _: &str, _: Option<&str>, _: NoteTone) {}
+    fn intro(&self, _: &str, _: Option<&str>) {}
+    fn outro(&self, _: &str) {}
+    fn log(&self) -> &dyn PrompterLog {
+        &self.log
+    }
+}
+
+const OFFICIAL: &str = "https://registry.test/r";
+
+type SetupResponse = fn() -> SetupResult<RegistrySetupOutcome>;
+
+fn completed() -> SetupResult<RegistrySetupOutcome> {
+    Ok(RegistrySetupOutcome::Completed {
+        completion: RegistrySetupCompletion::default(),
+    })
+}
+
+fn cancelled() -> SetupResult<RegistrySetupOutcome> {
+    Ok(RegistrySetupOutcome::Cancelled)
+}
+
+struct FakeDeps {
+    manifest: Value,
+    setup_response: SetupResponse,
+    interactive: bool,
+    prompter: Arc<FakePrompter>,
+    installs: Mutex<Vec<(String, bool)>>,
+    shows: Mutex<Vec<String>>,
+    setup_calls: Mutex<Vec<(RegistrySetupCommand, String)>>,
+    prompters: Mutex<Vec<usize>>,
+}
+
+impl FakeDeps {
+    fn new(manifest: Value) -> Self {
+        Self {
+            manifest,
+            setup_response: completed,
+            interactive: false,
+            prompter: Arc::new(FakePrompter {
+                single: None,
+                select_messages: Mutex::new(Vec::new()),
+                log: NullLog,
+            }),
+            installs: Mutex::new(Vec::new()),
+            shows: Mutex::new(Vec::new()),
+            setup_calls: Mutex::new(Vec::new()),
+            prompters: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn responding(mut self, response: SetupResponse) -> Self {
+        self.setup_response = response;
+        self
+    }
+
+    fn interactive_answering(mut self, single: &'static str) -> Self {
+        self.interactive = true;
+        self.prompter = Arc::new(FakePrompter {
+            single: Some(single),
+            select_messages: Mutex::new(Vec::new()),
+            log: NullLog,
+        });
+        self
+    }
+
+    fn setup_calls(&self) -> Vec<(RegistrySetupCommand, String)> {
+        self.setup_calls.lock().unwrap().clone()
+    }
+
+    fn installs(&self) -> usize {
+        self.installs.lock().unwrap().len()
+    }
+
+    fn item(&self) -> RegistryItem {
+        serde_json::from_value(self.manifest.clone()).expect("manifest")
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl AddCommandDependencies for FakeDeps {
+    fn official_registry_base(&self) -> Result<String, String> {
+        Ok(OFFICIAL.to_string())
+    }
+
+    async fn show(&self, item: &str) -> Result<RegistryItem, String> {
+        self.shows.lock().unwrap().push(item.to_string());
+        Ok(self.item())
+    }
+
+    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String> {
+        self.installs
+            .lock()
+            .unwrap()
+            .push((item.to_string(), overwrite));
+        let declared_setups = adam_metadata_from_registry_item(&self.item())
+            .and_then(|metadata| metadata.setup)
+            .unwrap_or_default();
+        Ok(AddOutcome {
+            installed_files: vec![PathBuf::from("/project/agent/file.rs")],
+            added_dependencies: Vec::new(),
+            declared_setups,
+        })
+    }
+
+    async fn run_setup(
+        &self,
+        setup: &RegistrySetupCommand,
+        item: &str,
+        prompter: Arc<dyn Prompter>,
+    ) -> SetupResult<RegistrySetupOutcome> {
+        self.setup_calls
+            .lock()
+            .unwrap()
+            .push((setup.clone(), item.to_string()));
+        self.prompters
+            .lock()
+            .unwrap()
+            .push(Arc::as_ptr(&prompter).cast::<()>() as usize);
+        (self.setup_response)()
+    }
+
+    fn has_interactive_terminal(&self) -> bool {
+        self.interactive
+    }
+
+    fn create_prompter(&self, _headless: bool) -> Arc<dyn Prompter> {
+        self.prompter.clone()
+    }
+}
+
+fn command(package: &str, bin: &str, args: &[&str]) -> RegistrySetupCommand {
+    RegistrySetupCommand {
+        package: package.to_string(),
+        bin: bin.to_string(),
+        args: args.iter().map(|arg| (*arg).to_string()).collect(),
+    }
+}
+
+fn with_setup(setup: Value) -> Value {
+    json!({"name": "item", "type": "registry:item", "meta": {"adam": {"setup": setup}}})
+}
+
+fn web_setup() -> Value {
+    with_setup(
+        json!([{"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "web"]}]),
+    )
+}
+
+fn slack_setup() -> Value {
+    with_setup(json!([{"package": "@acme/slack", "bin": "adam-slack", "args": ["setup"]}]))
+}
+
+fn options() -> AddCommandOptions {
+    AddCommandOptions::default()
+}
+
+async fn run(item: &str, options: AddCommandOptions, deps: &FakeDeps) -> (Logger, i32) {
+    let logger = Logger::default();
+    let code = run_add_command(&logger, item, &options, deps).await;
+    (logger, code)
+}
+
+#[tokio::test]
+async fn reports_completion_after_installing_an_item_without_setup_headlessly() {
+    let deps = FakeDeps::new(json!({"name": "extension/browser", "type": "registry:item"}));
+    let (logger, code) = run(
+        "extension/browser",
+        AddCommandOptions {
+            non_interactive: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.json_logs(),
+        vec![json!({
+            "version": 1,
+            "type": "completed",
+            "item": "extension/browser",
+            "completedItems": ["extension/browser"],
+        })]
+    );
+}
+
+#[tokio::test]
+async fn surfaces_required_deployment_in_non_interactive_completion() {
+    fn deploy_required() -> SetupResult<RegistrySetupOutcome> {
+        Ok(RegistrySetupOutcome::Completed {
+            completion: RegistrySetupCompletion {
+                facts: Vec::new(),
+                deployment_required: true,
+            },
+        })
+    }
+    let deps = FakeDeps::new(web_setup()).responding(deploy_required);
+    let (logger, code) = run(
+        "channel/web",
+        AddCommandOptions {
+            non_interactive: true,
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.json_logs().last().unwrap(),
+        &json!({
+            "version": 1,
+            "type": "completed",
+            "item": "channel/web",
+            "completedItems": ["channel/web"],
+            "deploymentRequired": true,
+            "next": {"command": "adam", "args": ["deploy"]},
+        })
+    );
+    // eve's effective arguments: declared args, then --yes, then --non-interactive.
+    assert_eq!(
+        deps.setup_calls()[0].0,
+        command(
+            "adam-cli",
+            "adam",
+            &["integration", "setup", "web", "--yes", "--non-interactive"]
+        )
+    );
+}
+
+#[tokio::test]
+async fn completes_the_resumed_setup_that_a_blocked_item_hands_back() {
+    let deps = FakeDeps::new(web_setup());
+    let (logger, code) = run(
+        "channel/web",
+        AddCommandOptions {
+            non_interactive: true,
+            skip_install: true,
+            answers: SetupAnswerMap::from([("phoneNumber".to_string(), json!("+15551234567"))]),
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(deps.installs(), 0);
+    assert_eq!(
+        logger.json_logs().last().unwrap(),
+        &json!({
+            "version": 1,
+            "type": "completed",
+            "item": "channel/web",
+            "completedItems": ["channel/web"],
+        })
+    );
+    assert_eq!(
+        deps.setup_calls()[0].0.args,
+        vec![
+            "integration",
+            "setup",
+            "web",
+            "--non-interactive",
+            "--answer",
+            "phoneNumber=\"+15551234567\""
+        ]
+    );
+}
+
+#[tokio::test]
+async fn accepts_a_legacy_singular_setup_command() {
+    let deps = FakeDeps::new(with_setup(
+        json!({"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "web"]}),
+    ));
+    let (_, code) = run(
+        "channel/web",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        deps.setup_calls(),
+        vec![(
+            command(
+                "adam-cli",
+                "adam",
+                &["integration", "setup", "web", "--yes"]
+            ),
+            "channel/web".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn runs_declared_setups_in_order_after_installation() {
+    let deps = FakeDeps::new(with_setup(json!([
+        {"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "linear-channel"]},
+        {"package": "adam-cli", "bin": "adam", "args": ["integration", "connect", "linear"]},
+    ])));
+    let (_, code) = run(
+        "integration/linear",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    let calls = deps.setup_calls();
+    assert_eq!(
+        calls[0].0,
+        command(
+            "adam-cli",
+            "adam",
+            &["integration", "setup", "linear-channel", "--yes"]
+        )
+    );
+    assert_eq!(
+        calls[1].0,
+        command(
+            "adam-cli",
+            "adam",
+            &["integration", "connect", "linear", "--yes"]
+        )
+    );
+    let prompters = deps.prompters.lock().unwrap().clone();
+    assert_eq!(prompters[0], prompters[1]);
+}
+
+#[tokio::test]
+async fn stops_declared_setups_when_one_is_cancelled() {
+    let deps = FakeDeps::new(with_setup(json!([
+        {"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "linear-channel"]},
+        {"package": "adam-cli", "bin": "adam", "args": ["integration", "connect", "linear"]},
+    ])))
+    .responding(cancelled);
+    let (logger, code) = run(
+        "integration/linear",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(deps.setup_calls().len(), 1);
+    assert_eq!(
+        logger.logs()[1..],
+        [
+            "Setup cancelled. Run `adam add integration/linear --skip-install` when you're ready."
+                .to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn skips_setup_in_non_interactive_use_and_prints_the_resume_command() {
+    let deps = FakeDeps::new(slack_setup());
+    let (logger, code) = run("channel/slack", options(), &deps).await;
+    assert_eq!(code, 0);
+    assert!(deps.setup_calls().is_empty());
+    assert_eq!(
+        logger.logs().last().unwrap(),
+        "Setup skipped. Run `adam add channel/slack --skip-install` when you're ready."
+    );
+}
+
+#[tokio::test]
+async fn reports_completion_when_non_interactive_setup_is_skipped() {
+    let deps = FakeDeps::new(slack_setup());
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            non_interactive: true,
+            skip_setup: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.json_logs(),
+        vec![
+            json!({"version": 1, "type": "progress", "message": "Installed channel/slack"}),
+            json!({
+                "version": 1,
+                "type": "completed",
+                "item": "channel/slack",
+                "completedItems": ["channel/slack"],
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn does_not_ask_again_after_the_tui_authorizes_installation() {
+    let deps = FakeDeps::new(slack_setup()).interactive_answering("no");
+    let (_, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            setup_authorized: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert!(deps.prompter.select_messages.lock().unwrap().is_empty());
+    assert_eq!(
+        deps.setup_calls(),
+        vec![(
+            command("@acme/slack", "adam-slack", &["setup"]),
+            "channel/slack".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn asks_before_setup_and_prints_the_resume_command_when_declined() {
+    let deps = FakeDeps::new(slack_setup()).interactive_answering("no");
+    let (logger, code) = run("channel/slack", options(), &deps).await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        *deps.prompter.select_messages.lock().unwrap(),
+        vec!["Set up channel/slack now?".to_string()]
+    );
+    assert!(deps.setup_calls().is_empty());
+    assert_eq!(
+        logger.logs().last().unwrap(),
+        "Setup skipped. Run `adam add channel/slack --skip-install` when you're ready."
+    );
+}
+
+#[tokio::test]
+async fn prints_the_resume_command_when_the_setup_cli_cancels() {
+    let deps = FakeDeps::new(slack_setup()).responding(cancelled);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.logs().last().unwrap(),
+        "Setup cancelled. Run `adam add channel/slack --skip-install` when you're ready."
+    );
+}
+
+#[tokio::test]
+async fn runs_setup_directly_without_installing_the_item() {
+    let deps = FakeDeps::new(slack_setup());
+    let (_, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            skip_install: true,
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(deps.installs(), 0);
+    assert_eq!(
+        deps.setup_calls(),
+        vec![(
+            command("@acme/slack", "adam-slack", &["setup", "--yes"]),
+            "channel/slack".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn rejects_overwrite_with_skip_install() {
+    let deps = FakeDeps::new(slack_setup());
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            skip_install: true,
+            overwrite: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert_eq!(
+        logger.errors(),
+        vec!["--overwrite cannot be used with --skip-install."]
+    );
+    assert!(deps.shows.lock().unwrap().is_empty());
+    assert_eq!(deps.installs(), 0);
+}
+
+#[tokio::test]
+async fn rejects_skip_setup_with_skip_install() {
+    let deps = FakeDeps::new(slack_setup());
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            skip_install: true,
+            skip_setup: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert_eq!(
+        logger.errors(),
+        vec!["--skip-install cannot be used with --skip-setup."]
+    );
+    assert!(deps.shows.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rejects_setup_for_third_party_items() {
+    let deps = FakeDeps::new(slack_setup());
+    let (logger, code) = run(
+        "@acme/slack",
+        AddCommandOptions {
+            skip_install: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert_eq!(
+        logger.errors(),
+        vec!["Setup flows are currently supported only for official adam registry items."]
+    );
+    assert!(deps.shows.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn does_not_infer_setup_from_the_item_address() {
+    let deps = FakeDeps::new(json!({"name": "channel/web", "type": "registry:item"}));
+    let (_, code) = run("channel/web", options(), &deps).await;
+    assert_eq!(code, 0);
+    assert!(deps.setup_calls().is_empty());
+    assert_eq!(deps.installs(), 1);
+}
+
+#[tokio::test]
+async fn does_not_execute_setup_metadata_from_a_url_item() {
+    let deps = FakeDeps::new(web_setup());
+    let (_, code) = run("https://example.com/channel/web.json", options(), &deps).await;
+    assert_eq!(code, 0);
+    assert!(deps.setup_calls().is_empty());
+    assert_eq!(deps.installs(), 1);
+}
+
+#[tokio::test]
+async fn accepts_any_declared_package_binary_from_trusted_official_metadata() {
+    let deps = FakeDeps::new(with_setup(
+        json!([{"package": "shell-package", "bin": "sh", "args": ["-c", "echo nope"]}]),
+    ));
+    let (logger, code) = run(
+        "channel/unknown",
+        AddCommandOptions {
+            skip_setup: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert!(logger.errors().is_empty());
+    assert_eq!(deps.installs(), 1);
+}
+
+// --- adam additions: the headless blocked/failed branches of `runDeclaredSetups`. ---
+
+#[tokio::test]
+async fn a_blocked_setup_reports_the_blocker_and_exits_2() {
+    fn blocked() -> SetupResult<RegistrySetupOutcome> {
+        Ok(RegistrySetupOutcome::Blocked {
+            blocker: RegistrySetupBlocker::InputRequired {
+                question: adam_setup::ask::SetupWireQuestion::Text {
+                    key: "botName".to_string(),
+                    message: "Bot name".to_string(),
+                    required: true,
+                    placeholder: None,
+                    sensitive: false,
+                },
+                issue: None,
+            },
+        })
+    }
+    let deps = FakeDeps::new(slack_setup()).responding(blocked);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            non_interactive: true,
+            answers: SetupAnswerMap::from([("mode".to_string(), json!("portable"))]),
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 2);
+    let event: Value = serde_json::from_str(&logger.errors()[0]).unwrap();
+    assert_eq!(event["type"], json!("blocked"));
+    assert_eq!(event["item"], json!("channel/slack"));
+    assert_eq!(event["installed"], json!(true));
+    assert_eq!(event["status"], json!("input_required"));
+    assert_eq!(
+        event["next"]["args"],
+        json!([
+            "add",
+            "channel/slack",
+            "--non-interactive",
+            "--skip-install",
+            "--answer",
+            "mode=\"portable\"",
+            "--answer",
+            "botName=<JSON value>"
+        ])
+    );
+    // The progress line was written, but no completion.
+    assert_eq!(logger.json_logs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_blocked_setup_in_a_terminal_is_a_failure_with_the_resume_command() {
+    fn blocked() -> SetupResult<RegistrySetupOutcome> {
+        Ok(RegistrySetupOutcome::Blocked {
+            blocker: RegistrySetupBlocker::PrerequisiteRequired {
+                prerequisite: adam_setup::SetupPrerequisite::Command {
+                    code: "gh_missing".to_string(),
+                    message: "Install gh.".to_string(),
+                    command: "gh".to_string(),
+                },
+            },
+        })
+    }
+    let deps = FakeDeps::new(slack_setup()).responding(blocked);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert_eq!(
+        logger.errors(),
+        vec!["Setup requires more input. Try again with `adam add channel/slack --skip-install`."]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_setup_reports_a_failed_event_headlessly() {
+    fn failed() -> SetupResult<RegistrySetupOutcome> {
+        Ok(RegistrySetupOutcome::Failed {
+            error: RegistrySetupError {
+                message: "Slack rejected the token.".to_string(),
+                details: Vec::new(),
+            },
+        })
+    }
+    let deps = FakeDeps::new(slack_setup()).responding(failed);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            non_interactive: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    let event: Value = serde_json::from_str(&logger.errors()[0]).unwrap();
+    assert_eq!(
+        event,
+        json!({
+            "version": 1,
+            "type": "failed",
+            "item": "channel/slack",
+            "completedItems": [],
+            "message": "Slack rejected the token.",
+            "next": {"command": "adam", "args": ["add", "channel/slack", "--non-interactive", "--skip-install"]},
+        })
+    );
+}
+
+#[tokio::test]
+async fn completed_setups_print_their_facts() {
+    fn with_facts() -> SetupResult<RegistrySetupOutcome> {
+        Ok(RegistrySetupOutcome::Completed {
+            completion: RegistrySetupCompletion {
+                facts: vec![RegistrySetupFact {
+                    label: "Bot".to_string(),
+                    value: "@support".to_string(),
+                    kind: None,
+                }],
+                deployment_required: false,
+            },
+        })
+    }
+    let deps = FakeDeps::new(slack_setup()).responding(with_facts);
+    let (logger, _) = run(
+        "channel/slack",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(logger.logs().last().unwrap(), "Bot: @support");
+}
+
+#[test]
+fn overwrite_forwards_force_only_to_adams_own_integration_setup() {
+    let answers = SetupAnswerMap::new();
+    assert_eq!(
+        effective_setup_command(
+            &command("adam-cli", "adam", &["integration", "setup", "web"]),
+            false,
+            true,
+            false,
+            &answers
+        )
+        .args,
+        vec!["integration", "setup", "web", "--force"]
+    );
+    assert_eq!(
+        effective_setup_command(
+            &command("@acme/slack", "adam-slack", &["setup"]),
+            false,
+            true,
+            false,
+            &answers
+        )
+        .args,
+        vec!["setup"]
+    );
+}
+
+#[test]
+fn quotes_items_that_are_not_shell_safe_in_the_resume_command() {
+    assert_eq!(
+        setup_resume_command("@acme/slack"),
+        "adam add @acme/slack --skip-install"
+    );
+    assert_eq!(
+        setup_resume_command("it's here"),
+        r"adam add 'it'\''s here' --skip-install"
+    );
+}
+
+#[test]
+fn parses_adams_own_integration_setup_arguments() {
+    let parsed = parse_adam_setup_args(
+        &[
+            "integration",
+            "setup",
+            "web",
+            "--yes",
+            "--force",
+            "--non-interactive",
+            "--answer",
+            "mode=\"portable\"",
+        ]
+        .map(str::to_string),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        AdamSetupArgs {
+            kind: "web".to_string(),
+            yes: true,
+            force: true,
+            non_interactive: true,
+            answers: SetupAnswerMap::from([("mode".to_string(), json!("portable"))]),
+        }
+    );
+    let error = parse_adam_setup_args(&["deploy".to_string()]).unwrap_err();
+    assert!(error.to_string().contains("Unsupported adam setup command"));
+}
