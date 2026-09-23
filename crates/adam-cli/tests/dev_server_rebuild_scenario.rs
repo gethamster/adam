@@ -216,7 +216,9 @@ async fn keeps_the_complete_prior_generation_active_when_a_structural_candidate_
 
     // A channel importing a missing module: the candidate never builds.
     supervisor.set_builder_for_test(broken_builder());
-    supervisor.handle_batch(std::slice::from_ref(&channel)).await;
+    supervisor
+        .handle_batch(std::slice::from_ref(&channel))
+        .await;
     assert_eq!(supervisor.current_generation(), 0);
     assert_eq!(worker(&supervisor).await, "0");
 
@@ -233,7 +235,9 @@ async fn keeps_the_complete_prior_generation_active_when_a_structural_candidate_
 
     // The fixed candidate is promoted.
     supervisor.set_builder_for_test(working_builder());
-    supervisor.handle_batch(std::slice::from_ref(&instrumentation)).await;
+    supervisor
+        .handle_batch(std::slice::from_ref(&instrumentation))
+        .await;
     assert_eq!(supervisor.current_generation(), 1);
     assert_eq!(worker(&supervisor).await, "1");
 
