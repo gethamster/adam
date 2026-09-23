@@ -197,6 +197,10 @@ impl MockModel {
     }
 }
 
+/// `TASK_DELIVERY_CONTEXT_LABEL` (`tasks/delivery-context.ts`, `adam_tasks`): the runtime-authored
+/// task-state context a background task wake carries.
+const TASK_DELIVERY_CONTEXT_LABEL: &str = "[Task state]";
+
 /// True when text is framework scaffolding rather than authored input.
 pub fn is_framework_scaffolding(message: &str) -> bool {
     let text = message.trim();
@@ -287,6 +291,9 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
+    // The runtime-authored `[Task state]` context rides a context kind but is task state a
+    // responder reads (eve's fixture-tasks mock keys its reports off it), so it stays a user
+    // message below.
     // `messages` is the whole prompt the provider would see, exactly as eve's `createRequest`
     // builds it: responders inspect framework messages too (the compaction checkpoint marker, the
     // `[Agents]` notice). Approval-response-only tool messages never reach a provider prompt.
@@ -308,10 +315,10 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
     // `createRequest`, where only `isFrameworkScaffolding` narrows `userMessages`.
     let is_authored_user = |message: &ModelMessage| {
         message.role() == "user"
-            && !matches!(
+            && (!matches!(
                 message.user_kind(),
                 Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-            )
+            ) || extract_message_text(message).starts_with(TASK_DELIVERY_CONTEXT_LABEL))
             && !is_framework_scaffolding(&extract_message_text(message))
     };
     let user_messages: Vec<String> = prompt

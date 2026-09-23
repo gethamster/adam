@@ -145,9 +145,15 @@ pub fn format_serialized_error(value: &JsonValue, error_id: &str) -> JsonObject 
 #[derive(Debug, Clone)]
 pub struct ThrownValue(pub JsonValue);
 
+/// Displays the thrown value as JSON, so a caller that only sees the error text (an authored
+/// tool body's `anyhow` chain) still reads both the code and the message eve's callers inspect
+/// structurally (`error.code === "SUBAGENT_EXECUTION_FAILED"`).
 impl std::fmt::Display for ThrownValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&serializable_error_message(&self.0))
+        match &self.0 {
+            JsonValue::String(text) => f.write_str(text),
+            other => f.write_str(&other.to_string()),
+        }
     }
 }
 

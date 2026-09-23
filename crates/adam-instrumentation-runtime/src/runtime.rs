@@ -928,10 +928,13 @@ impl InstrumentationStepScope {
         emission_state: &adam_context::emission_state::HarnessEmissionState,
         session_id: &str,
     ) -> JsonObject {
-        let _ = self.captures_runtime_context_input;
         crate::runtime_context::build_telemetry_runtime_context(
             crate::runtime_context::BuildTelemetryRuntimeContextInput {
                 agent_name: Some(&self.execution.bound.agent_name),
+                captures_content: self.captures_runtime_context_input,
+                // The harness hands this runtime only the instruction text and message count, so
+                // resolvers see eve's withheld `{ messages: [] }` shape for now.
+                model_input: None,
                 context: Some(&self.runtime_context_snapshot),
                 adam_version: &self.adam_version,
                 emission_state,

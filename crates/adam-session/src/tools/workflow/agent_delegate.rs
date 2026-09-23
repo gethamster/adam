@@ -23,6 +23,9 @@ pub struct WorkflowDelegateCall<'a> {
     pub owner_inbox: &'a str,
     /// The run's own reply hook token.
     pub reply_to: &'a str,
+    /// The body's abort signal (`ctx.abortSignal`): a cancelled task stops waiting on its
+    /// child instead of holding the owner until the cleanup deadline.
+    pub abort: &'a adam_definitions::context::CancelToken,
 }
 
 /// The owner-side implementation of `ctx.agent()` and `ctx.ask()` for workflow tool bodies.

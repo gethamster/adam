@@ -103,10 +103,19 @@ pub fn derive_run_facts(events: &[StreamEvent], options: &DeriveRunFactsOptions)
             StreamEventBody::ActionsRequested(data) => {
                 for action in &data.actions {
                     match action {
+                        // eve serializes a workflow tool call as a marked `tool-call`; adam
+                        // keeps the explicit `workflow-tool-call` kind on the wire, so both
+                        // project to the same model-visible tool call.
                         RuntimeActionRequest::ToolCall {
                             call_id,
                             input,
                             tool_name,
+                        }
+                        | RuntimeActionRequest::WorkflowToolCall {
+                            call_id,
+                            input,
+                            tool_name,
+                            ..
                         } => {
                             ensure_tool_call!(call_id, tool_name.clone(), input.clone());
                         }

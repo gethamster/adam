@@ -71,7 +71,9 @@ pub fn __adam_default() -> Export {
                     if action == "active" {
                         let active = lifecycle::gate_active(&body.key, &token);
                         return Ok(ChannelResponse::ok_json(&serde_json::json!({
-                            "status": if active { "active" } else { "released" },
+                            // eve answers with the gated run's own status
+                            // (`getRun(hook.runId).status`): a held gate's run is `running`.
+                            "status": if active { "running" } else { "completed" },
                         })));
                     }
                     if lifecycle::release_gate(&body.key, &token) {

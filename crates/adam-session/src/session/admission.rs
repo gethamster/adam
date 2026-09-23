@@ -30,6 +30,9 @@ pub enum SessionAdmission {
 
 /// Everything the admission boundary may touch.
 pub struct AdmissionInput<'a> {
+    /// The owning session run: indexed task cancellation sends task commands and journals its
+    /// notifications through it.
+    pub ctx: &'a adam_workflow::WorkflowCtx,
     pub cursor: &'a mut SessionStateCursor,
     pub queue: &'a mut SessionInputQueue,
     pub children: &'a dyn ChildSessionRuntime,
@@ -146,14 +149,12 @@ pub async fn apply_session_cancellation(
     input: &mut AdmissionInput<'_>,
 ) -> SessionResult<()> {
     if command.tasks == Some(true) {
-        let transition = input
-            .children
-            .cancel_indexed_session_tasks(
-                input.cursor.serialized_context(),
-                input.cursor.session_state(),
-            )
-            .await?;
-        input.cursor.apply(&transition).await?;
+        crate::cancel_indexed_session_tasks_step::cancel_all_indexed_session_tasks(
+            input.ctx,
+            input.cursor,
+            input.children,
+        )
+        .await?;
     }
     if let Some(task_id) = &command.task_id {
         input.queue.cancel_task(task_id);

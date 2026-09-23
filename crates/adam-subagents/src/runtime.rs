@@ -460,21 +460,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
-    fn cancel_indexed_session_tasks<'a>(
-        &'a self,
-        _serialized_context: &'a JsonObject,
-        session_state: &'a DurableSessionState,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        Box::pin(async move {
-            // Every nonterminal task's child turns are cancelled; the task index itself is owned
-            // by `adam-tasks` and settled by the session's own task tier.
-            let _ = self
-                .cancel_descendant_turns(&JsonObject::new(), session_state)
-                .await;
-            Ok(SessionStateTransition::default())
-        })
-    }
-
     fn resolve_initial_turn_caller<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
