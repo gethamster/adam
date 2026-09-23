@@ -45,11 +45,12 @@ use crate::errors::{
     FailureStreamEvent, TuiError, TuiResult, failure_key, format_failure_detail,
     format_failure_hint, format_failure_message, local_failure_hint,
 };
+use crate::remote_connection_probe::RemoteProbeError;
 use crate::runner::{
     AgentTUIEventStream, AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle,
     AgentTUIInputQuestion, AgentTUIInputResponse, AgentTUIStreamEvent, AgentTUIStreamResult,
     AgentTUIStreamUsage, AgentTUIToolApprovalRequest, PendingTurnInput, RendererFuture,
-    TurnBoundaryEvent, TurnSource,
+    SessionCommandStatus, TurnBoundaryEvent, TurnEndState, TurnSource,
 };
 use crate::steering_stream::{EventStream as SteeringEventStream, SteeringSession, SteeringStream};
 
@@ -74,6 +75,9 @@ pub struct TurnState {
     pub cancel_in_flight: bool,
     /// Tool approvals and questions the turn parked on.
     pub pending: PendingTurnInput,
+    /// Why the turn never dispatched (eve's `#streamTurn` catch), for the remote connection's
+    /// `reportFailure`.
+    pub dispatch_failure: Option<crate::remote_connection_probe::RemoteProbeError>,
 }
 
 /// Shared per-turn state (eve mutates one `turnState` object from the translator, the cancel
@@ -869,24 +873,8 @@ impl ClientTurnSource {
         self.state.lock().turn.lock().clone()
     }
 
-    /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
-    fn recover_failed_session(&self) {
-        let mut state = self.state.lock();
-        let Some(failed) = state.failed_session.take() else {
-            return;
-        };
-        if state
-            .session
-            .as_ref()
-            .is_some_and(|session| session.session_id() == failed)
-        {
-            state.session = None;
-        }
-    }
-
     /// eve's `#streamTurn` + `#createTUIStreamResult`.
     fn open(&self, input: TurnInput) -> AgentTUIStreamResult {
-        self.recover_failed_session();
         let turn_state: SharedTurnState = Arc::default();
         self.state.lock().turn = turn_state.clone();
         let abort_signal = CancelSignal::new();
@@ -917,20 +905,20 @@ impl ClientTurnSource {
                             state.lock().session = Some(created.session.clone());
                             (created.response.events(), created.session)
                         })
-                        .map_err(|error| error.to_string()),
-                    (None, TurnInput::Responses(_)) => {
-                        Err("Cannot answer an input request before the session starts.".to_string())
-                    }
-                    (None, TurnInput::Follow) => Err(
+                        .map_err(dispatch_error),
+                    (None, TurnInput::Responses(_)) => Err(RemoteProbeError::Other(
+                        "Cannot answer an input request before the session starts.".to_string(),
+                    )),
+                    (None, TurnInput::Follow) => Err(RemoteProbeError::Other(
                         "Cannot stream a session before its first turn is accepted.".to_string(),
-                    ),
+                    )),
                     (Some(session), TurnInput::Follow) => session
                         .stream(adam_client::types::StreamOptions {
                             signal: Some(signal.clone()),
                             ..adam_client::types::StreamOptions::default()
                         })
                         .map(|events| (events, session.clone()))
-                        .map_err(|error| error.to_string()),
+                        .map_err(|error| RemoteProbeError::Other(error.to_string())),
                     (Some(session), TurnInput::Prompt(prompt)) => session
                         .send(
                             UserContent::text(prompt),
@@ -941,7 +929,7 @@ impl ClientTurnSource {
                         )
                         .await
                         .map(|response| (response.events(), session.clone()))
-                        .map_err(|error| error.to_string()),
+                        .map_err(dispatch_error),
                     (Some(session), TurnInput::Responses(responses)) => session
                         .respond(
                             responses
@@ -956,15 +944,17 @@ impl ClientTurnSource {
                         )
                         .await
                         .map(|response| (response.events(), session.clone()))
-                        .map_err(|error| error.to_string()),
+                        .map_err(dispatch_error),
                 };
                 let (events, session) = match outcome {
                     Ok(accepted) => accepted,
-                    Err(error_text) => {
+                    Err(error) => {
                         // Dispatch failed before any stream opened: surface it inline, then
                         // recover onto a fresh session before the next prompt.
                         state.lock().failed_session =
                             source_session.map(|session| session.session_id().to_string());
+                        let error_text = error.message();
+                        turn_state.lock().dispatch_failure = Some(error);
                         yield AgentTUIStreamEvent::Error { error_text, hint: None, detail: None };
                         yield AgentTUIStreamEvent::Finish { usage: None };
                         return;
@@ -1032,6 +1022,28 @@ impl ClientTurnSource {
             })
         }));
         result
+    }
+}
+
+/// eve's `result.status === "accepted"` for `/clear` and `/compact`.
+fn maintenance_status(
+    result: &adam_protocol::command_results::SessionMaintenanceResult,
+) -> SessionCommandStatus {
+    match result {
+        adam_protocol::command_results::SessionMaintenanceResult::Accepted { .. } => {
+            SessionCommandStatus::Accepted
+        }
+        adam_protocol::command_results::SessionMaintenanceResult::NoActiveSession => {
+            SessionCommandStatus::NothingActive
+        }
+    }
+}
+
+/// Reduces a dispatch failure to what the remote connection classifies.
+fn dispatch_error(error: adam_client::session::SessionError) -> RemoteProbeError {
+    match error {
+        adam_client::session::SessionError::Client(error) => RemoteProbeError::Client(error),
+        other => RemoteProbeError::Other(other.to_string()),
     }
 }
 
@@ -1126,50 +1138,111 @@ impl TurnSource for ClientTurnSource {
         Box::pin(async move { Ok(collect(result).await) })
     }
 
-    fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
+    fn cancel_session(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
         let session = self.state.lock().session.clone();
         Box::pin(async move {
-            if let Some(session) = session {
-                session
-                    .clear()
-                    .await
-                    .map_err(|error| TuiError::Connection(error.to_string()))?;
+            let Some(session) = session else {
+                return Ok(SessionCommandStatus::NothingActive);
+            };
+            match session
+                .cancel(None)
+                .await
+                .map_err(|error| TuiError::Connection(error.to_string()))?
+            {
+                CancelTurnResult::Accepted { .. } => Ok(SessionCommandStatus::Accepted),
+                CancelTurnResult::NoActiveTurn => Ok(SessionCommandStatus::NothingActive),
             }
-            Ok(())
         })
     }
 
-    fn compact(&self) -> RendererFuture<'_, TuiResult<()>> {
+    fn clear(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
         let session = self.state.lock().session.clone();
         Box::pin(async move {
-            if let Some(session) = session {
-                session
-                    .compact()
-                    .await
-                    .map_err(|error| TuiError::Connection(error.to_string()))?;
-            }
-            Ok(())
+            let Some(session) = session else {
+                return Ok(SessionCommandStatus::NothingActive);
+            };
+            let result = session
+                .clear()
+                .await
+                .map_err(|error| TuiError::Connection(error.to_string()))?;
+            Ok(maintenance_status(&result))
         })
     }
 
-    /// eve's `#resetCurrentSession`: retires the durable session, then starts fresh; the next
-    /// prompt creates the new session.
-    fn reset(&self) -> RendererFuture<'_, TuiResult<Option<String>>> {
+    fn compact(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
+        let session = self.state.lock().session.clone();
+        Box::pin(async move {
+            let Some(session) = session else {
+                return Ok(SessionCommandStatus::NothingActive);
+            };
+            let result = session
+                .compact()
+                .await
+                .map_err(|error| TuiError::Connection(error.to_string()))?;
+            Ok(maintenance_status(&result))
+        })
+    }
+
+    /// eve's `#resetCurrentSession`: retires the durable session; the next prompt creates the
+    /// new one.
+    fn reset(&self) -> RendererFuture<'_, TuiResult<()>> {
         let session = self.state.lock().session.clone();
         Box::pin(async move {
             if let Some(session) = session {
-                // The run loop words the failure (eve's `Couldn't reset the session: …`).
+                // The run loop words the failure (eve's `Couldn't reset the session: ...`).
                 session
                     .reset(None)
                     .await
                     .map_err(|error| TuiError::Connection(error.to_string()))?;
             }
-            let mut state = self.state.lock();
-            state.session = None;
-            state.failed_session = None;
-            state.turn = Arc::default();
-            Ok(None)
+            self.start_new_session();
+            Ok(())
         })
+    }
+
+    fn start_new_session(&self) {
+        let mut state = self.state.lock();
+        state.session = None;
+        state.turn = Arc::default();
+    }
+
+    /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
+    fn recover_failed_session(&self) -> bool {
+        let mut state = self.state.lock();
+        let Some(failed) = state.failed_session.take() else {
+            return false;
+        };
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.session_id() == failed)
+        {
+            state.session = None;
+            return true;
+        }
+        false
+    }
+
+    fn turn_end(&self) -> Option<TurnEndState> {
+        let state = self.state.lock();
+        let turn = state.turn.lock();
+        // eve's `this.#failedSession === this.#session`, identity included: a first send that
+        // failed before any session existed leaves both unset, which compares equal.
+        let session_failed = match (&state.failed_session, &state.session) {
+            (Some(failed), Some(session)) => session.session_id() == failed,
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        Some(TurnEndState {
+            boundary: turn.boundary_event,
+            aborted: turn.aborted,
+            session_failed,
+            dispatch_failure: turn.dispatch_failure.clone(),
+        })
+    }
+
+    fn client(&self) -> Option<Arc<Client>> {
+        Some(self.sessions.client.clone())
     }
 
     fn session_id(&self) -> Option<String> {

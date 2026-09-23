@@ -611,6 +611,9 @@ async fn starts_a_fresh_session_after_session_failed() {
     let source = source(server.clone());
     let first = stream(&source, "hi").await;
     assert_eq!(errors(&first).len(), 1);
+    // The runner recovers between turns (eve's `#recoverFailedSession`), by identity.
+    assert!(source.recover_failed_session());
+    assert!(!source.recover_failed_session());
     let second = stream(&source, "hello again").await;
     assert_eq!(completed_texts(&second), vec!["Fresh."]);
     assert_eq!(source.session_id().as_deref(), Some("sess_2"));
@@ -695,7 +698,7 @@ async fn reset_retires_the_session_and_the_next_prompt_creates_a_new_one() {
     );
     let source = source(server.clone());
     stream(&source, "hi").await;
-    assert_eq!(source.reset().await.expect("reset"), None);
+    source.reset().await.expect("reset");
     assert_eq!(source.session_id(), None);
     let second = stream(&source, "hi").await;
     assert_eq!(completed_texts(&second), vec!["Two."]);

@@ -56,6 +56,7 @@ pub mod remote_connection_types;
 pub mod remote_startup;
 pub mod run_loop;
 pub mod runner;
+pub mod runtime_artifacts;
 pub mod screen;
 pub mod session_hooks;
 pub mod setup_bridge;

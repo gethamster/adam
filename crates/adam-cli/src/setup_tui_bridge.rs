@@ -829,7 +829,7 @@ impl SetupBridge for AdamSetupTuiBridge {
                 info: None,
                 path_exists: &exists,
             };
-            detect_setup_issues(&default_boot_detections(), &context)
+            detect_setup_issues(&default_boot_detections(), &context).await
         })
     }
 

@@ -57,6 +57,10 @@ impl Server {
             .lock()
             .push((request.method, request.url.clone(), body));
         let path = request.url.split('?').next().unwrap_or_default();
+        if !path.contains("/eve/v1/session") {
+            // `/eve/v1/info` and the rest: this server only speaks sessions.
+            return ScriptedResponse::text(404, "not found");
+        }
         let rest = path
             .split("/eve/v1/session")
             .nth(1)
@@ -331,6 +335,10 @@ impl AgentTUIRenderer for Recording {
 
     fn subagents(&self) -> Option<&dyn SubagentView> {
         Some(self.view.as_ref())
+    }
+
+    fn renders_idle_streams(&self) -> bool {
+        true
     }
 
     fn subagent_view(&self) -> Option<Arc<dyn SubagentView>> {

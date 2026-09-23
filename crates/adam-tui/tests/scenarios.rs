@@ -816,6 +816,10 @@ async fn a_queued_message_becomes_the_next_turn() {
     ]));
 
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(turns.clone());
     options.screen = Some(Box::new(scenario_screen()));
@@ -1127,6 +1131,10 @@ fn boot_traces_runner(
     }));
     renderer.open_input();
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.ambient = live_ambient();
@@ -1231,6 +1239,10 @@ async fn traces_is_local_only() {
         workspace_root: "/workspace/support-agent".into(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -1255,6 +1267,10 @@ async fn model_on_a_bridgeless_target_reports_unavailable() {
     let screen = scenario_screen();
     let renderer = Arc::new(renderer(screen.clone()));
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
@@ -2118,6 +2134,10 @@ async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
         workspace_root: root.display().to_string(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2206,6 +2226,10 @@ async fn bare_model_lists_the_gateway_catalog_and_switches_to_a_listed_model() {
         workspace_root: root.display().to_string(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2309,6 +2333,11 @@ impl GatedTurnSource {
 }
 
 impl adam_tui::runner::TurnSource for GatedTurnSource {
+    /// Canned turns settle on `session.waiting`, like eve's scripted sessions.
+    fn turn_end(&self) -> Option<adam_tui::runner::TurnEndState> {
+        Some(adam_tui::runner::TurnEndState::waiting())
+    }
+
     fn send<'a>(
         &'a self,
         prompt: &'a str,
@@ -2336,6 +2365,10 @@ fn live_runner(
 ) -> (KeySender, RunnerOptions) {
     let (keys, events) = futures::channel::mpsc::unbounded();
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(turns);
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2514,6 +2547,11 @@ struct SteerableTurnSource {
 }
 
 impl adam_tui::runner::TurnSource for SteerableTurnSource {
+    /// Canned turns settle on `session.waiting`, like eve's scripted sessions.
+    fn turn_end(&self) -> Option<adam_tui::runner::TurnEndState> {
+        Some(adam_tui::runner::TurnEndState::waiting())
+    }
+
     fn send<'a>(
         &'a self,
         _prompt: &'a str,

@@ -3708,6 +3708,14 @@ impl AgentTUIRenderer for TerminalRenderer {
         Some(self.prompter.as_ref())
     }
 
+    fn setup_flow_handle(&self) -> Option<Arc<dyn SetupFlowRenderer>> {
+        Some(self.prompter.clone())
+    }
+
+    fn renders_idle_streams(&self) -> bool {
+        true
+    }
+
     fn subagents(&self) -> Option<&dyn SubagentView> {
         Some(self.subagents.as_ref())
     }
@@ -3743,15 +3751,20 @@ impl AgentTUIRenderer for TerminalRenderer {
                 match self.handle_key(&key) {
                     PromptKeyOutcome::Submitted(draft) => {
                         // eve's turn indicator goes `waiting` the moment a prompt is submitted,
-                        // so the live turn bar shows before the stream's first event.
-                        // A command echoes as its own invocation line (the run loop's
-                        // `render_command_invocation`) and starts no turn.
-                        if !is_prompt_control_command(&draft) {
+                        // so the live turn bar shows before the stream's first event. A command
+                        // echoes as its own invocation line (eve pushes the `command` block on
+                        // Enter) so the elbow-connected outcome has an invocation to hang
+                        // under, and starts no turn.
+                        let command = is_prompt_control_command(&draft);
+                        if !command {
                             let mut state = self.state.lock();
                             state.start_working();
                             state.turn_clock.arm();
                         }
                         self.end_prompt();
+                        if command {
+                            self.render_command_invocation(draft.trim(), false);
+                        }
                         return Some(draft);
                     }
                     PromptKeyOutcome::Exit => {

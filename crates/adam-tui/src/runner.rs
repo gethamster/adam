@@ -505,6 +505,12 @@ pub trait AgentTUIRenderer: Send + Sync {
         None
     }
 
+    /// The renderer's setup-question surface as an owned handle, for flows that outlive one
+    /// borrow of the renderer (the remote deployment-access repair).
+    fn setup_flow_handle(&self) -> Option<Arc<dyn SetupFlowRenderer>> {
+        None
+    }
+
     /// The renderer's subagent surface — sections, nested steps and tools, ghost sweeps,
     /// completion. One optional capability with required members: a renderer either has a
     /// subagent view or it doesn't, and a type-legal partial implementation (which would ghost
@@ -584,6 +590,13 @@ pub trait AgentTUIRenderer: Send + Sync {
             self.render_stream(events, options).await;
             AgentTUIStreamOutcome::Completed
         })
+    }
+
+    /// Whether this renderer implements [`AgentTUIRenderer::render_idle_stream`] (eve's optional
+    /// `renderIdleStream`). The runner follows the session for server-initiated turns only when
+    /// it does.
+    fn renders_idle_streams(&self) -> bool {
+        false
     }
 
     /// Renders a server-initiated turn while `read_prompt` still owns input.
@@ -707,6 +720,190 @@ pub struct RunnerOptions {
     /// Where bare `/model` reads its model listing from. `None` fetches the live AI Gateway
     /// listing (eve's `fetchGatewayCatalog`).
     pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
+    /// The absolute local application root (eve's `appRoot`); `None` for a remote `--url`
+    /// session. Gates registry handoffs, boot setup detection, the Vercel status line, `/traces`
+    /// and `/info`. [`RunnerOptions::new`] fills it from a local target's workspace root.
+    pub app_root: Option<String>,
+    /// The server the startup header names and whose `/eve/v1/info` the runner probes (eve's
+    /// `serverUrl`). `None` skips the header. A local URL also enables the runtime-artifact
+    /// refresher (HMR revisions). [`RunnerOptions::new`] fills it from the target.
+    pub server_url: Option<String>,
+    /// The client used for agent inspection and runtime-artifact revisions (eve's `client`).
+    /// `None` falls back to [`TurnSource::client`].
+    pub client: Option<Arc<adam_client::Client>>,
+    /// Handles `/login`, `/model`, `/add` and `/deploy` (eve's `promptCommandHandler`). `None`
+    /// builds eve's `createPromptCommandHandler` over [`RunnerOptions::setup`].
+    pub prompt_command_handler:
+        Option<Arc<dyn crate::prompt_command_handler::PromptCommandHandler>>,
+    /// Editing-only startup state retained until the final agent header is ready to paint
+    /// (eve's `startup`).
+    pub startup: Option<Arc<dyn TuiStartup>>,
+    /// The status line's Vercel link probe (eve's `detectProjectIdentity`). `None` disables the
+    /// Vercel segment.
+    pub detect_project_identity: Option<Arc<dyn crate::vercel_status::ProjectIdentityDetector>>,
+    /// `/info`'s application inspector (eve's `inspectApplication` + `renderApplicationInfo`),
+    /// returning the rendered report.
+    pub inspect_application: Option<InspectApplicationFn>,
+    /// The off-critical-path boot login probe (eve's `getVercelAuthStatus`).
+    pub vercel_auth_status: Option<VercelAuthStatusFn>,
+    /// Reports phases from this runner's initial local-dev connection (eve's `onBootProgress`).
+    pub on_boot_progress: Option<BootProgressFn>,
+    /// The command lifecycle (eve's `lifecycle`): its signal interrupts the runner, and `/exit`
+    /// requests the stop.
+    pub lifecycle: Option<RunnerLifecycle>,
+    /// Remote target wiring for a `--url` session (eve's `remote`).
+    pub remote: Option<RemoteRunnerOptions>,
+    /// Gives setup subprocesses exclusive terminal ownership (eve's `withExclusiveTerminal`).
+    pub with_exclusive_terminal: Option<crate::setup_commands::WithExclusiveTerminal>,
+    /// Reloads the project's environment files after a model-access change (eve's
+    /// `loadDevelopmentEnvironmentFiles`). `None` does nothing.
+    pub reload_environment: Option<ReloadEnvironmentFn>,
+    /// Timestamped fresh-agent onboarding steps (eve's `onOnboardingStep` /
+    /// `onOnboardingTerminal`).
+    pub on_onboarding: Option<OnboardingReporter>,
+}
+
+/// `/info`'s application inspector: renders the local application report for `app_root`, or
+/// says why it could not.
+pub type InspectApplicationFn =
+    Arc<dyn Fn(String) -> RendererFuture<'static, Result<String, String>> + Send + Sync>;
+
+/// Reloads the project's environment files for `app_root`.
+pub type ReloadEnvironmentFn = Arc<dyn Fn(String) -> RendererFuture<'static, ()> + Send + Sync>;
+
+/// eve's `VercelAuthStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VercelAuthStatus {
+    /// Logged in.
+    Authenticated,
+    /// Logged out.
+    LoggedOut,
+    /// The `vercel` CLI is not installed.
+    CliMissing,
+    /// The probe could not tell.
+    Unknown,
+}
+
+/// eve's `getVercelAuthStatus(appRoot, { signal })`; `Err` is a failed probe.
+pub type VercelAuthStatusFn = Arc<
+    dyn Fn(
+            String,
+            adam_client::cancel::CancelSignal,
+        ) -> RendererFuture<'static, Result<VercelAuthStatus, String>>
+        + Send
+        + Sync,
+>;
+
+/// One event from the initial local-dev connection (eve's `DevBootProgressEvent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BootProgressEvent {
+    /// A named boot phase began.
+    PhaseStarted(String),
+    /// The named boot phase ended.
+    PhaseFinished {
+        /// The phase.
+        phase: String,
+        /// How long it took, per the runner's clock.
+        elapsed_ms: i64,
+    },
+    /// The runner is about to paint its first frame.
+    BeforeFirstPaint,
+}
+
+/// eve's `DevBootProgressReporter`.
+pub type BootProgressFn = Arc<dyn Fn(BootProgressEvent) + Send + Sync>;
+
+/// eve's fresh-agent onboarding telemetry (`onOnboardingStep` / `onOnboardingTerminal`).
+#[derive(Clone)]
+pub struct OnboardingReporter {
+    /// A step was reached (`model_provider`, `connection_ready`, `first_response`).
+    pub step: Arc<dyn Fn(&str) + Send + Sync>,
+    /// The onboarding ended: the step and `completed`, `cancelled` or `error`.
+    pub terminal: Arc<dyn Fn(&str, &str) + Send + Sync>,
+}
+
+impl std::fmt::Debug for OnboardingReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnboardingReporter").finish_non_exhaustive()
+    }
+}
+
+/// What the editable startup composer held when the agent became ready (eve's
+/// `TuiStartup.finish()` result).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartupDraft {
+    /// The unsent draft, restored into the first prompt.
+    pub draft: String,
+    /// Messages queued while the agent built, sent as the first turn.
+    pub queued_prompt: Option<String>,
+}
+
+/// eve's `TuiStartup`: editing-only startup state retained until the final agent header is
+/// ready to paint.
+pub trait TuiStartup: Send + Sync {
+    /// Ends the startup composer and hands back what it held.
+    fn finish(&self) -> StartupDraft;
+}
+
+/// eve's `CommandLifecycle`, narrowed to what the runner reads.
+#[derive(Clone)]
+pub struct RunnerLifecycle {
+    /// Aborted when the command is stopping.
+    pub signal: adam_client::cancel::CancelSignal,
+    /// Asks the command to stop (`/exit`).
+    pub request_stop: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for RunnerLifecycle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerLifecycle")
+            .field("aborted", &self.signal.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Remote target wiring for a `--url` session (eve's `EveTUIRunnerOptions.remote`).
+pub struct RemoteRunnerOptions {
+    /// The remote target.
+    pub target: crate::target::RemoteDevelopmentTarget,
+    /// The credential authority requests are signed with.
+    pub credentials: Arc<dyn crate::remote_connection_types::DevelopmentCredentialGate>,
+    /// Resolves an ambient token once the target origin is proven.
+    pub resolve_oidc_token: Option<
+        Arc<
+            dyn Fn(
+                    crate::remote_connection_types::ResolvedDeploymentIdentity,
+                ) -> crate::remote_connection_types::RemoteFuture<
+                    'static,
+                    crate::remote_connection_types::DevelopmentOidcTokenResolution,
+                > + Send
+                + Sync,
+        >,
+    >,
+    /// Resolves the target's deployment identity.
+    pub resolve_deployment: Option<
+        Arc<
+            dyn Fn(
+                    adam_client::cancel::CancelSignal,
+                ) -> crate::remote_connection_types::RemoteFuture<
+                    'static,
+                    crate::remote_connection_types::DeploymentResolution,
+                > + Send
+                + Sync,
+        >,
+    >,
+    /// Overrides the consented deployment-access repair flow (tests).
+    pub run_auth_flow: Option<crate::remote_startup::RemoteAuthFlow>,
+    /// The services the default repair flow needs.
+    pub auth_deps: Option<Arc<dyn crate::remote_auth::RemoteAuthDeps>>,
+}
+
+impl std::fmt::Debug for RemoteRunnerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteRunnerOptions")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for RunnerOptions {
@@ -729,7 +926,23 @@ impl RunnerOptions {
         } else {
             crate::prompt_commands::PromptCommandTarget::Local
         };
+        let app_root = (!target.is_remote()).then(|| target.base().workspace_root.clone());
+        let server_url = Some(target.server_url().to_string());
         Self {
+            app_root,
+            server_url,
+            client: None,
+            prompt_command_handler: None,
+            startup: None,
+            detect_project_identity: None,
+            inspect_application: None,
+            vercel_auth_status: None,
+            on_boot_progress: None,
+            lifecycle: None,
+            remote: None,
+            with_exclusive_terminal: None,
+            reload_environment: None,
+            on_onboarding: None,
             target,
             display: TuiDisplayOptions::default(),
             headers: Vec::new(),
@@ -747,6 +960,41 @@ impl RunnerOptions {
             renderer: None,
             turns: None,
             model_catalog: None,
+        }
+    }
+}
+
+/// How the server answered an idle session command (`/cancel`, `/clear`, `/compact`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionCommandStatus {
+    /// The command was admitted; the runner follows the session for its effects.
+    Accepted,
+    /// There was nothing to act on (`no_active_turn` / `no_active_session`).
+    NothingActive,
+}
+
+/// What one streamed turn observed (eve's `AgentTUITurnState`, minus the parked input, which
+/// [`TurnSource::pending_input`] reports).
+#[derive(Clone, Debug, Default)]
+pub struct TurnEndState {
+    /// The boundary event that closed the stream, if one did.
+    pub boundary: Option<TurnBoundaryEvent>,
+    /// Whether the user abandoned the stream.
+    pub aborted: bool,
+    /// Whether the session that ran the turn is the one that failed terminally (eve's
+    /// `this.#failedSession === this.#session`).
+    pub session_failed: bool,
+    /// The failure that stopped the turn from dispatching, for the remote connection state.
+    pub dispatch_failure: Option<crate::remote_connection_probe::RemoteProbeError>,
+}
+
+impl TurnEndState {
+    /// A turn that reached `session.waiting` normally.
+    #[must_use]
+    pub fn waiting() -> Self {
+        Self {
+            boundary: Some(TurnBoundaryEvent::SessionWaiting),
+            ..Self::default()
         }
     }
 }
@@ -804,19 +1052,50 @@ pub trait TurnSource: Send + Sync {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    /// Requests cooperative cancellation of the session's active turn from the idle prompt
+    /// (`/cancel`, eve's `session.cancel()`).
+    fn cancel_session(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
+        self.cancel();
+        Box::pin(std::future::ready(Ok(SessionCommandStatus::Accepted)))
+    }
+
     /// Clears the session's context (`/clear`).
-    fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
-        Box::pin(std::future::ready(Ok(())))
+    fn clear(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
+        Box::pin(std::future::ready(Ok(SessionCommandStatus::Accepted)))
     }
 
     /// Compacts the session's context (`/compact`).
-    fn compact(&self) -> RendererFuture<'_, TuiResult<()>> {
+    fn compact(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
+        Box::pin(std::future::ready(Ok(SessionCommandStatus::Accepted)))
+    }
+
+    /// Retires the durable session (`/reset`, eve's `session.reset()`) and forgets it, so the
+    /// next prompt creates a fresh one. A source with no session succeeds without a call.
+    fn reset(&self) -> RendererFuture<'_, TuiResult<()>> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    /// Starts a fresh session (`/reset`), returning its id.
-    fn reset(&self) -> RendererFuture<'_, TuiResult<Option<String>>> {
-        Box::pin(std::future::ready(Ok(None)))
+    /// Forgets the current session without retiring it (eve's `#startNewSession`, the session
+    /// half: `this.#session = undefined`).
+    fn start_new_session(&self) {}
+
+    /// eve's `#recoverFailedSession` identity check: clears the failure marker and, when the
+    /// failed session is still current, forgets it. Returns whether a session was replaced, so
+    /// the runner can say so.
+    fn recover_failed_session(&self) -> bool {
+        false
+    }
+
+    /// What the most recently streamed turn observed (eve's `result.turnState`), read once its
+    /// stream has ended. `None` when the source keeps no turn state.
+    fn turn_end(&self) -> Option<TurnEndState> {
+        None
+    }
+
+    /// The client the source talks through (eve's `client`), for agent inspection and
+    /// runtime-artifact revisions.
+    fn client(&self) -> Option<Arc<adam_client::Client>> {
+        None
     }
 
     /// The session id backing the conversation, once a send has been accepted.
@@ -985,6 +1264,11 @@ impl TurnSource for ScriptedTurnSource {
 
     fn pending_input(&self) -> PendingTurnInput {
         self.pending.lock().clone()
+    }
+
+    /// A canned turn is a complete turn: it always settles on `session.waiting`.
+    fn turn_end(&self) -> Option<TurnEndState> {
+        Some(TurnEndState::waiting())
     }
 
     fn respond<'a>(
