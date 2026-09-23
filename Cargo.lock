@@ -1103,6 +1103,7 @@ dependencies = [
  "adam-sandbox",
  "adam-tools",
  "base64 0.22.1",
+ "bytes",
  "futures",
  "hex",
  "hmac 0.12.1",

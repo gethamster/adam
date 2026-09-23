@@ -192,9 +192,20 @@ impl DockerBackend {
         template_tag_for(template_key, base_id, &self.options_hash)
     }
 
-    #[cfg(test)]
     fn template_image(&self, template_key: &str, base_id: &str) -> String {
         docker_template_image_reference_from_tag(&self.template_tag(template_key, base_id))
+    }
+
+    /// The template image `prewarm` commits (and `create` starts from) for `template_key` under
+    /// the current base image and options; `None` when the base image is absent.
+    pub async fn template_image_reference(
+        &self,
+        template_key: &str,
+    ) -> Result<Option<String>, BoxError> {
+        Ok(self
+            .image_id(&self.options.image)
+            .await?
+            .map(|base_id| self.template_image(template_key, &base_id)))
     }
 
     /// An image's content id, `None` when it does not exist.
