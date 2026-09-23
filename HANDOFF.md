@@ -1,4 +1,4 @@
-# adam handoff — status as of 2026-09-22 (main at `a2ddfbf`, PR #92)
+# adam handoff — status as of 2026-09-23 (main at `634891f`, PR #109)
 
 `adam` is a Rust reimplementation of Vercel's `eve` agent framework (https://github.com/vercel/eve), built in this
 cargo workspace to the plan in `docs/PLAN.md`. Non-negotiable constraints from the project owner: **full feature
@@ -19,21 +19,40 @@ The eve reference checkout used for porting is a scratchpad clone, not part of t
 
 ## Where things stand
 
-- **CI is green on main with an empty known-failures list.** The last completed main run, at `fda4809` (#87),
-  passed. Later main pushes cancelled each other's runs under the concurrency group, and the run for `a2ddfbf`
-  was still pending when this was written. `.github/e2e-known-failures.txt` has had no entries since #80, so every
-  one of the 43 `e2e/fixtures/*` passes on the SQLite world with the mock model. The only skipped
-  evals are ones eve also skips in a mock world (`real-model` tags, dev-only schedule dispatch, non-routable fixture
-  endpoints). The Postgres world was swept fixture by fixture in #7 and showed no Postgres-specific failure.
-- **Test parity:** 458 of 1056 eve test files are `ported`, 230 `partial`, 250 `missing`, and 118 `adapted`
-  (Vercel/bundler/React-family). That is 6289 of 9523 eve cases matched by name. The method under-reports: it
-  misses consolidated tests. See `docs/TEST-PARITY.md`.
+- **CI is green on main with an empty known-failures list.** Every one of the 43 `e2e/fixtures/*` passes on the
+  SQLite world with the mock model; the only skipped evals are ones eve also skips in a mock world (`real-model`
+  tags, dev-only schedule dispatch, non-routable fixture endpoints). A full local sweep on 2026-09-23 was clean, and
+  Postgres parity was re-checked on agent-basic-runtime, fixture-tasks, agent-workflow-tools and
+  agent-background-tools. #105's squash message quoted a skip-CI marker, so no push workflow ran on `9c55a52`; #109
+  fixed that and is the next main run.
+- **Test parity:** 477 of 1056 eve test files are `ported`, 220 `partial`, 241 `missing`, and 118 `adapted`
+  (Vercel/bundler/React-family). That is 6496 of 9523 eve cases matched by name (68%). The method under-reports: it
+  misses consolidated tests. See `docs/TEST-PARITY.md` and `docs/TEST-PARITY-SUMMARY.md`.
+- **A new user can go from nothing to a served agent**: `adam init` → `adam add` (tool, connection,
+  instrumentation, Web Chat) → `adam build` → `adam start` → create a session and read the reply. This is the
+  `#[ignore]`d `adam-cli/tests/new_user_smoke.rs`; run it with `ADAM_LOCAL_PATH` set.
 - **No release has been cut.** No `v*` tag exists, so `adam init` projects cannot yet resolve their default git-tag
   dependency (see "User-owned steps").
 
+## In flight (2026-09-23)
+
+Work is orchestrated as isolated-worktree agents, one PR each. At the time of writing:
+
+| PR | Branch | State |
+|---|---|---|
+| #106 | `claude/test-port-batch-d` | green; needs one more merge of `main` after #107 |
+| #108 | `claude/test-port-batch-c` | CI running; subagent invoke/terminate, write-file, trace retention, dev world server, workflow-runtime, file memory, source-change, ACP, compiler scenarios |
+
+To pick up an open PR: check it out, `git fetch origin main && git merge origin/main` (no rebase), keep both sides'
+per-file rows in `docs/TEST-PARITY.md`, run `cargo xtask ci lint` and the touched crates' tests, push, wait for
+`gh pr checks`, then squash-merge. Read each PR body's "not done" list and fold anything open into "Known gaps".
+
+After a push to `main`, confirm the `parity-summary` workflow ran (`gh run list --workflow parity-summary.yml`); it
+can also be started by hand with `gh workflow run parity-summary.yml --ref main`.
+
 ## Done, by area
 
-PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
+PRs #1–#105, #107 and #109 are merged. Grouped by area (PR numbers in parentheses):
 
 | Area | What landed |
 |---|---|
@@ -53,7 +72,19 @@ PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 | Distribution | Git-tag scaffold dependencies, `ADAM_LOCAL_PATH`, BuildKit token secret, embedded registry, `release.yml` (#60). See "Distribution setup". |
 | CI / infra | Split CI jobs, disk freeing, build economy (#4, #33). Known-failures list with XFAIL/XPASS reporting, now empty (#80). Flaky-test fixes (#91). `cargo xtask parity-summary --check` in the lint job (#95). |
 
-Also merged since `a2ddfbf`: #96 (TUI runner harness, remaining `runner.test.ts`, dev rebuild rendering, dev
+Security (#99): `web_fetch` ignores `HTTP(S)_PROXY`/`ALL_PROXY` and pins every connection to addresses that pass
+the public-address check (a proxy had bypassed DNS pinning), the fetch timeout covers the whole request including
+redirects, and session/turn/activity/task-input callbacks refuse redirects as eve's `redirect: "error"` does.
+Cancelled workflow runs get eve's 30 s cleanup window. CLI telemetry is ported (#94, #99) but sends nothing unless
+`EVE_TELEMETRY_ENDPOINT` is set.
+
+Also merged: #100 (workspace gateway proxies WebSocket upgrades; `adam dev` TUI targets the workspace root with the
+selected member; `multi-agent-callback-routing.scenario`), #101 (sandbox dev-run cleanup, see gap 5), #102
+(terminal-event instrumentation, step-mode hooks/attributes, serialized observability state), #103 (10 authored
+`turnStep` cases; redeploy refresh of session dynamic tools, projection failure fails the step), #104 (MCP SSE and
+stateless DELETE, `adam add` suggestions and `requires` with `--skip-install`, vault-backed credential rotation),
+#107 (11 CLI/TUI test files; `adam init ../x` is refused, escape-aware terminal width, eve's boot checks and invoke resume), #105 (12 shared/runtime/public test files, `toolResultFrom` registry, local-dev capability helpers, the separate
+generated parity summary), #96 (TUI runner harness, remaining `runner.test.ts`, dev rebuild rendering, dev
 supervisor capture wiring), #97 (`adam-test-runtime`: `workflow-tool-run.integration` and the remaining
 `entry.integration` cases), #93 (setup tests: provider, chatgpt-auth, connector, file-memory, slackbot, run-pnpm,
 run-vercel) and #94 (glob/read-file/attachments/json/web-fetch/normalize-sandbox/session-routes/workspace/CLI-telemetry
@@ -162,6 +193,35 @@ These need the repo owner's accounts or decisions:
    cannot resolve its adam dependency. Then verify: `gh release download`, check the sha256, run `adam init`
    without `ADAM_LOCAL_PATH`, and `cargo build` with the PAT configured.
 
+4. **Decide the telemetry default.** CLI telemetry is off unless `EVE_TELEMETRY_ENDPOINT` is set, because adam has
+   no collector and eve's default endpoint is Vercel's.
+5. **Decide on CI capacity.** Each PR runs 9 jobs of ~25–40 min on GitHub-hosted runners, and the org's concurrency
+   limit queues them; with several PRs open a full run takes ~1–2 h. The Blacksmith app is installed on the org
+   (faster runners, higher concurrency, paid) if that becomes the bottleneck.
+
+## Operating notes for agent sessions
+
+- **Disk.** Every worktree builds its own `target/` (5–10 GB each). About 40 finished agent worktrees filled the
+  disk (~240 GB) and stalled every agent; the Bash tool itself fails with ENOSPC because it cannot write its output
+  file. Delete a worktree's `target/` as soon as its PR merges. If Bash is already failing, the desktop app's
+  terminal panel (`run_in_terminal`) still works for cleanup.
+- **Concurrency.** Around 8 isolated-worktree agents is the practical ceiling on the development Mac (it struggles
+  past ~16 tasks); give each `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, one cargo build at a time, and fixture
+  evals one at a time. Load averages of 40–60 turn scheduling into eval timeouts that look like bugs; check CI
+  before chasing them.
+- **The CI queue, not the agents, is the throughput limit.** Don't let agents merge `main` into an open PR unless it
+  is `CONFLICTING`; each push restarts its run. Docs-only conflict resolutions on a PR whose code was already green
+  can be merged after `cargo xtask ci lint` passes locally.
+- **Scripted mock model.** Replies are picked by counting prior model calls; runtime-authored context messages such
+  as `[Task state]` must not count toward `prior_model_calls` (#65). A golden change should be checked event-type by
+  event-type before accepting it.
+- **Workflow engine.** A `ctx.step`, `ctx.sleep`, `create_hook` or `set_attributes` inside a running step runs
+  inline and is not journaled, as eve's step mode does (#77, #102). Journaling them caused replay-divergence hangs.
+- **Agent brief.** Each worker got: the build-economy env above, push after every commit, PR body in a
+  branch-named scratch file, the CI rules above, a fixture list to run before opening the PR, and "a failing
+  ported test is a real parity bug: fix it minimally and list it; mark a case adapted only when there is no
+  equivalent, listing the titles".
+
 ## Known gaps (priority order)
 
 Drawn from the "not done / still open" notes of PRs #50–#92, re-checked against main. Items later PRs closed are
@@ -170,32 +230,23 @@ left out: the dev TUI runner harness and setup/diagnostics wiring (#96), `workfl
 (#62, #70), `agent-otel-provider` (#72), MCP invocation, invocation run attributes and the facade export (#88,
 #92), channel template compile and
 symlinked roots (#75), the Teams lookalike-URL case (#67), the shell-backend egress note (the shell backend has
-no network at all), and, on `claude/handoff-small-gaps`, the MCP channel's SSE response mode and stateless `DELETE`,
-`adam add`'s not-found suggestions and `--skip-install` `requires` check, and managed channel credential rotation.
+no network at all),, the MCP channel's SSE response mode and stateless `DELETE`, `adam add`'s not-found suggestions and
+`--skip-install` `requires` check, managed channel credential rotation (#104), workspace WebSocket proxying and the
+callback-routing scenario (#100), and terminal-event instrumentation and step-mode hooks (#102).
 
 1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
    adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
    `adam dev` workers get `EVE_MODEL_CONNECTION` only through the supervisor broker, not their spawn env.
    `EvaluationModel::Default` is still the session's model rather than `typesafe-ai/jev`. The gateway
    evaluation request sends only the headers eve's test asserts.
-2. **Workspace serving (#86).** The workspace gateway does not proxy WebSocket upgrades, so `ws()` channel routes
-   are unreachable through `/eve/<name>`. `adam dev` at a workspace root runs only one member.
-   `multi-agent-callback-routing.scenario` (4 cases) is not ported.
+2. **Local-dev capability (#105).** `with_local_dev_request_scope` and `install_local_dev_capability_environment`
+   exist but nothing calls them: neither the HTTP ingress nor `adam dev` uses them, and no HTTP
+   `DevRuntimeArtifactsControl` is installed, so `get_local_dev_capability` never returns a value at runtime.
 3. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
    The Photon validation skip covers only adopting an existing project. Stored credentials now resolve on each use
    (the vault is re-read when its files change), except the two webhook secrets a channel takes only as a plain
    string (Slack's signing secret, Photon's webhook secret): those are still read when the module is constructed.
-4. **Terminal-event instrumentation (#52) — closed (#102).** Terminal `session.completed`/`session.failed` now go
-   through `SessionInstrumentationInstaller::bind_terminal_session_event` (eve's
-   `bindSessionInstrumentation(...).createHandleEvent({ handleEvent, turnId })`), so they get the terminal span and a
-   flush. (#88 closed the other half of #52's note: runs now carry `$eve.invocation_owner`/`$eve.invocation_token`.)
-5. **Task/step leftovers — closed (#102).** `emit_task_activity_step` already had its production caller
-   (`run_background_owner` → `emit_task_activity`, eve's `createBackgroundWorkflowOwner` call site); the note was
-   stale. `create_hook`/`set_attributes` inside a step now get step-mode semantics (the hook's reads fail with the
-   SDK error; attributes are a direct, unjournaled run write). `shared/serialized-observability-state` is ported in
-   `adam-protocol` and used by the turn-step result and the cancelled-batch epilogue; the #72 whole-context reload
-   in `agent_otel_provider_eve_ports.rs` is gone.
-6. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
+4. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
    `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
@@ -207,20 +258,21 @@ no network at all), and, on `claude/handoff-small-gaps`, the MCP channel's SSE r
      an explicit session delete.
    - The shell and process backends' directory templates are not pruned. eve's just-bash backend prunes its own.
    - The Linux deny-all (`unshare`) paths have only run in CI.
-7. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
+5. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
    never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
    equivalent.
-8. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
+6. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
-    - `workflow-runtime.test.ts` (16, #79).
+    - `workflow-runtime.test.ts` (16, #79; #108 ports part of it).
+    - `cli/commands/init.integration` (32, mostly npm/pnpm/yarn specifics) and `cli/run` (21, mostly Vercel/OIDC).
     - `execution/session/turn-step.test.ts`: 3 remaining `turnStep` cases. "keeps one task stream open while
       hiding a scheduled fallback from delivery hooks", "projects inherited task tool activity while routing HITL
       only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
-9. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+7. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
     **adapted** (self-host targets; `adam::connections::broker_authorization`).
