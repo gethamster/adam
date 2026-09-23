@@ -42,7 +42,7 @@ PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 | Harness / tool loop | JSON-Schema tool-input validation with AI SDK wording (#8, #10). Tool-loop ports: steering, compaction accounting, approval resume, recovery, dynamic model, telemetry/trace propagation, resumed tool results (#46, #50, #57, #61, #89). Workflow tool calls serialize as eve's plain tool-call (#89). Fallible `OnCompactionFn` and runtime context (#57, #61). |
 | Workflow tools | `createWebhook` and the public webhook route; `step`; agent-workflow-tools 15/15 (#16). `adam-workflow-program` (QuickJS) for dynamic workflow programs. |
 | Subagents / remote agents | Local and remote dispatch. Dynamic remote agents: runtime credential resolution, callback base URL fallback, and task-event callback forwarding (#66). Remote credentials survive a restart; agent-subagents remote evals (#77). Turn-step and subagent ports through a `harness_step` seam (#56). |
-| Channels | eve's channel suites ported: upload policy, auth, telegram, discord, photon, teams, linear, chat-sdk, linq, github, slack, mcp, `eve.test.ts`, channel-dispatch, `defineChannel`, attachments (#36, #39, #55, #74). Attachment resolvers raise `EveAttachmentError` (#61). MCP: a generic streamable-HTTP server (#67), eve's `WorkflowAgentInvocationExecution` (#88), and the full scenario over real HTTP (#92). Every channel is re-exported as `adam::channels::<name>` behind `channel-<name>` features, all on by default (#92). Host request spans (`agent.channel.request`) (#79). |
+| Channels | eve's channel suites ported: upload policy, auth, telegram, discord, photon, teams, linear, chat-sdk, linq, github, slack, mcp, `eve.test.ts`, channel-dispatch, `defineChannel`, attachments (#36, #39, #55, #74). Attachment resolvers raise `EveAttachmentError` (#61). MCP: a generic streamable-HTTP server (#67), eve's `WorkflowAgentInvocationExecution` (#88), and the full scenario over real HTTP (#92); 2025-era POSTs are answered over SSE and `DELETE` is the stateless 405, as in eve (claude/handoff-small-gaps). Every channel is re-exported as `adam::channels::<name>` behind `channel-<name>` features, all on by default (#92). Host request spans (`agent.channel.request`) (#79). |
 | Model / model auth | Dev broker in `adam dev`, Codex token broker, per-request provider credentials, ChatGPT endpoint state (#54). Broker-backed `/login`, cross-process ChatGPT refresh lock, `adam serve` reading the vaulted sign-in, Gateway evaluation model, `/login` connection selection (#98). Gateway `http-referer` and overloaded-stream retry (#46). Programmatic mock `adam::models::mock_fn` (#14). The mock model's context-only filter and default context window (#12, #65, #82). |
 | Tracing / instrumentation / evals | Trace store, OTel spans, `agent-otel-provider` 67/67, `RuntimeTraceContext.isRemote`, fail-closed malformed seeds (#40, #49, #53, #63, #72, #79). Eval timeouts as in eve (#26, #81). Authored instrumentation providers. |
 | Sandbox | Docker: domain allow-lists through the egress proxy, `docker(opts)`, pid-wrapper exec with tree kill, template pruning, app-wide boot prewarm (#51). Process-backend network enforcement, sandbox shutdown on server exit, prewarm.scenario 14/14 (#71). Templates keyed by build procedure and base image (#26). |
@@ -162,8 +162,9 @@ left out: the dev TUI runner harness and setup/diagnostics wiring (#96), `workfl
 `createTestRuntime` equivalent (#97), `init --agents` (#59), workspace compile and deploy (#69, #86), routeProxiedDeliverStep and activity cohort
 (#62, #70), `agent-otel-provider` (#72), MCP invocation, invocation run attributes and the facade export (#88,
 #92), channel template compile and
-symlinked roots (#75), the Teams lookalike-URL case (#67), and the shell-backend egress note (the shell backend has
-no network at all).
+symlinked roots (#75), the Teams lookalike-URL case (#67), the shell-backend egress note (the shell backend has
+no network at all), and, on `claude/handoff-small-gaps`, the MCP channel's SSE response mode and stateless `DELETE`,
+`adam add`'s not-found suggestions and `--skip-install` `requires` check, and managed channel credential rotation.
 
 1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
    adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
@@ -173,9 +174,10 @@ no network at all).
 2. **Workspace serving (#86).** The workspace gateway does not proxy WebSocket upgrades, so `ws()` channel routes
    are unreachable through `/eve/<name>`. `adam dev` at a workspace root runs only one member.
    `multi-agent-callback-routing.scenario` (4 cases) is not ported.
-3. **Managed channel credentials (#82, #75).** Credentials are resolved once, when the channel module is
-   constructed, so rotating a stored credential takes a restart. Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a
-   manual next step. The Photon validation skip covers only adopting an existing project.
+3. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
+   The Photon validation skip covers only adopting an existing project. Stored credentials now resolve on each use
+   (the vault is re-read when its files change), except the two webhook secrets a channel takes only as a plain
+   string (Slack's signing secret, Photon's webhook secret): those are still read when the module is constructed.
 4. **Terminal-event instrumentation (#52) — closed (#102).** Terminal `session.completed`/`session.failed` now go
    through `SessionInstrumentationInstaller::bind_terminal_session_event` (eve's
    `bindSessionInstrumentation(...).createHandleEvent({ handleEvent, turnId })`), so they get the terminal span and a
@@ -191,17 +193,15 @@ no network at all).
    artifacts source scopes sandbox keys by `hash("bundled")` (`adam-runtime/src/artifacts_source.rs`), so every adam
    binary on a host shares one template/session key scope, and apps with equal node/source ids could collide. The
    Linux deny-all (`unshare`) paths have only run in CI.
-7. **MCP channel (#67).** No SSE response mode: every response is a single JSON body. `DELETE` is a no-op 204.
-8. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
+7. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
-   never run against live vendor MCP servers. The CLI does not wire `add_suggestions` for not-found items. pnpm
-   build policy and install-rollback reporting have no cargo equivalent. `adam add --skip-install` skips the
-   `meta.adam.requires` check.
-9. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
+   never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
+   equivalent.
+8. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
     - `workflow-runtime.test.ts` (16, #79).
     - The package-level `eve/test` suite (64 files missing).
-10. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+9. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
     **adapted** (self-host targets; `adam::connections::broker_authorization`).
