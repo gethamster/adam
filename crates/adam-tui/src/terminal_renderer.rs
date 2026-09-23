@@ -643,6 +643,8 @@ struct RenderTurnState {
     generating: bool,
     /// Tool calls still executing (eve's `runningTools`).
     running_tools: BTreeSet<String>,
+    /// Calls announced by `tool-call-preparing` whose full call has not arrived yet.
+    preparing: BTreeSet<String>,
     /// Every native tool call this turn announced, in arrival order (eve's `tools` keys).
     tool_ids: Vec<String>,
     /// Whether the turn was cancelled.
@@ -1067,6 +1069,7 @@ impl TerminalRenderer {
         // resumed stream's update replaces the same block. An interrupted or cancelled turn gets
         // no further updates for its in-flight calls, so those settle as interrupted instead
         // (eve's `#settleCurrentTurnToolBlocks`), rather than wedging the settled prefix.
+        state.sweep_preparing_tool_blocks();
         state.finalize_blocks(interrupted || cancelled);
         state.streaming = false;
         state.turn_waiting_since = None;
@@ -1365,6 +1368,30 @@ impl RendererState {
     /// The stream's `reasoning` display mode (eve's `displayModes.reasoning`).
     fn reasoning_mode(&self) -> TerminalPartDisplayMode {
         self.stream_modes.1.unwrap_or(self.display.reasoning)
+    }
+
+    /// eve's `#startWorking`: the turn indicator goes `waiting` and the pulse restarts.
+    fn start_working(&mut self) {
+        let now = self.ambient.now_ms();
+        self.activity_pulse_started_at_ms = now;
+        self.turn_waiting_since = Some(now);
+    }
+
+    /// eve's `#sweepPreparingToolBlocks`: a call still `preparing` at a step boundary (or at
+    /// teardown) never parsed — the model retries under a fresh id — so its placeholder must
+    /// not commit as a `Search …` ghost.
+    fn sweep_preparing_tool_blocks(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let ghosts: Vec<String> = std::mem::take(&mut turn.preparing).into_iter().collect();
+        if ghosts.is_empty() {
+            return;
+        }
+        let ids: BTreeSet<String> = ghosts.iter().map(|id| format!("tool:{id}")).collect();
+        self.blocks
+            .retain(|block| block.id.as_ref().is_none_or(|id| !ids.contains(id)));
+        self.reindex();
     }
 
     /// eve's `#clearConversationState`: what dies with a server-side conversation context.
@@ -2194,8 +2221,12 @@ impl RendererState {
                 | Event::ReasoningDelta { .. } => {
                     turn.generating = false;
                 }
-                Event::AssistantDelta { .. } | Event::ToolCallPreparing { .. } => {
+                Event::AssistantDelta { .. } => {
                     turn.generating = true;
+                }
+                Event::ToolCallPreparing { tool_call_id, .. } => {
+                    turn.generating = true;
+                    turn.preparing.insert(tool_call_id.clone());
                 }
                 Event::AssistantComplete { text, .. } => {
                     if text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
@@ -2203,6 +2234,7 @@ impl RendererState {
                     }
                 }
                 Event::ToolCall { tool_call_id, .. } => {
+                    turn.preparing.remove(tool_call_id);
                     if !turn.tool_ids.contains(tool_call_id) {
                         turn.tool_ids.push(tool_call_id.clone());
                     }
@@ -2232,6 +2264,7 @@ impl RendererState {
                 });
             }
             Event::StepFinish { usage } => {
+                self.sweep_preparing_tool_blocks();
                 if let Some(usage) = usage {
                     self.turn_clock
                         .add_usage(usage.input_tokens, usage.output_tokens);
@@ -3185,7 +3218,12 @@ impl AgentTUIRenderer for TerminalRenderer {
         options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, Option<String>> {
         Box::pin(async move {
-            self.begin_prompt(options.initial_draft.clone());
+            self.begin_prompt(
+                options
+                    .initial_draft
+                    .as_deref()
+                    .map(crate::stream_format::strip_prompt_control_characters),
+            );
             loop {
                 if self.state.lock().exit_requested {
                     self.end_prompt();
@@ -3199,9 +3237,11 @@ impl AgentTUIRenderer for TerminalRenderer {
                     PromptKeyOutcome::Submitted(draft) => {
                         // eve's turn indicator goes `waiting` the moment a prompt is submitted,
                         // so the live turn bar shows before the stream's first event.
-                        {
+                        // A command echoes as its own invocation line (the run loop's
+                        // `render_command_invocation`) and starts no turn.
+                        if !is_prompt_control_command(&draft) {
                             let mut state = self.state.lock();
-                            state.turn_waiting_since = Some(state.ambient.now_ms());
+                            state.start_working();
                             state.turn_clock.arm();
                         }
                         self.end_prompt();
@@ -3255,7 +3295,17 @@ impl AgentTUIRenderer for TerminalRenderer {
         question: AgentTUIInputQuestion,
         _options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, Option<AgentTUIInputQuestionResponse>> {
-        Box::pin(self.read_question_keys(question))
+        Box::pin(async move {
+            let answer = self.read_question_keys(question).await;
+            // An answered question resumes the turn: the live turn bar shows until the resumed
+            // stream arrives (eve's `#startWorking` on resolve).
+            if answer.is_some() {
+                let mut state = self.state.lock();
+                state.start_working();
+                state.paint();
+            }
+            answer
+        })
     }
 
     fn render_stream<'a>(

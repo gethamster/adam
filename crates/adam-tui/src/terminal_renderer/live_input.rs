@@ -837,6 +837,13 @@ impl TerminalRenderer {
                 }
                 key = self.next_key(), if keys_open => {
                     let Some(key) = key else {
+                        // eve's `requestInterrupt` resolves the stream interrupt: a lifecycle
+                        // interruption abandons the stream (and fires `abort`) instead of
+                        // waiting on events that may never come.
+                        if self.state.lock().interrupted {
+                            interrupted = true;
+                            break;
+                        }
                         keys_open = false;
                         continue;
                     };
