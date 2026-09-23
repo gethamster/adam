@@ -547,30 +547,6 @@ fn crate_root_module_path_message(path: &str, line: usize, member_module: &str) 
     )
 }
 
-#[cfg(test)]
-mod module_path_tests {
-    use super::*;
-
-    #[test]
-    fn crate_root_module_paths_are_found_in_code_only() {
-        let text = "//! See `crate::__adam_modules::lib::shared`.\n\
-                    use crate::__adam_modules::channels::sink;\n\
-                    let x = 1; // crate::__adam_modules::a\n\
-                    let y = crate::__adam_modules_other::a;\n\
-                    let z = crate::__adam_modules::lib::shared::MARKER;\n";
-        assert_eq!(crate_root_module_path_lines(text), vec![2, 5]);
-    }
-
-    #[test]
-    fn the_message_names_the_file_line_and_the_members_module() {
-        let message =
-            crate_root_module_path_message("/ws/agents/a/agent/tools/x.rs", 7, "__adam_agent_0_a");
-        assert!(message.starts_with("/ws/agents/a/agent/tools/x.rs:7:"));
-        assert!(message.contains("`crate::__adam_agent_0_a::__adam_modules::...`"));
-        assert!(message.contains("`super::...`"));
-    }
-}
-
 /// Generates `adam_extension.rs` for an extension crate.
 pub fn generate_extension_source(
     manifest: &AgentSourceManifest,
@@ -596,4 +572,28 @@ pub fn generate_extension_source(
         nodes.join(",\n        ")
     ));
     Ok(generated)
+}
+
+#[cfg(test)]
+mod module_path_tests {
+    use super::*;
+
+    #[test]
+    fn crate_root_module_paths_are_found_in_code_only() {
+        let text = "//! See `crate::__adam_modules::lib::shared`.\n\
+                    use crate::__adam_modules::channels::sink;\n\
+                    let x = 1; // crate::__adam_modules::a\n\
+                    let y = crate::__adam_modules_other::a;\n\
+                    let z = crate::__adam_modules::lib::shared::MARKER;\n";
+        assert_eq!(crate_root_module_path_lines(text), vec![2, 5]);
+    }
+
+    #[test]
+    fn the_message_names_the_file_line_and_the_members_module() {
+        let message =
+            crate_root_module_path_message("/ws/agents/a/agent/tools/x.rs", 7, "__adam_agent_0_a");
+        assert!(message.starts_with("/ws/agents/a/agent/tools/x.rs:7:"));
+        assert!(message.contains("`crate::__adam_agent_0_a::__adam_modules::...`"));
+        assert!(message.contains("`super::...`"));
+    }
 }

@@ -65,7 +65,7 @@ const WATCH_ROOT_MARKER_NAMES: &[&str] = &[".git"];
 /// The paths `adam dev` watches for one agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WatchSet {
-    /// Directories watched recursively (minus [`IGNORED_DIR_NAMES`] below each one).
+    /// Directories watched recursively (minus the ignored build and tool directories below each one).
     pub recursive: Vec<PathBuf>,
     /// Single files, watched through their parent directory so editors' atomic rename-saves and
     /// files created later are still seen.
