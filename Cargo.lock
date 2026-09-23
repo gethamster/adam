@@ -9,6 +9,7 @@ dependencies = [
  "adam-channel",
  "adam-channel-auth",
  "adam-channel-eve",
+ "adam-channel-mcp",
  "adam-compiler",
  "adam-connections",
  "adam-context",
