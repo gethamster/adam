@@ -60,6 +60,12 @@ pub struct MockModelRequest {
     pub user_message_count: usize,
     pub tools: Vec<MockModelTool>,
     pub tool_results: Vec<MockModelToolResult>,
+    /// How many model calls this session made before this one, derived from the prompt alone
+    /// (adam's scripted catalog indexes its replies with it; eve's programmatic responders have
+    /// no equivalent): one per authored user turn after the first, plus one per batch of tool
+    /// results (each fed one follow-up call; parallel results are one batch). A cancelled turn
+    /// leaves no assistant or tool messages behind, so it adds nothing beyond its user turn.
+    pub prior_model_calls: usize,
 }
 
 /// One tool call emitted by a mock model response.
@@ -281,40 +287,55 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
+    // `messages` is the whole prompt the provider would see, exactly as eve's `createRequest`
+    // builds it: responders inspect framework messages too (the compaction checkpoint marker, the
+    // `[Agents]` notice). Approval-response-only tool messages never reach a provider prompt.
+    let prompt: Vec<&ModelMessage> = request
+        .messages
+        .iter()
+        .filter(|message| !is_approval_response_only(message))
+        .collect();
+    messages.extend(prompt.iter().map(|message| MockModelMessage {
+        role: message.role().to_string(),
+        text: extract_message_text(message),
+    }));
     // Authored-instruction reminders (skills/agents content loaded onto the session) are not
     // authored turns: eve's scripted responders key off the human's messages, so they must not
-    // shift a scripted queue's step index. Unlike eve, these carry arbitrary authored text with
-    // no recognizable prefix `is_framework_scaffolding` could match, so they are excluded by
-    // their `UserMessageKind` instead. Every other framework-authored kind (background-task
-    // notifications, continuations, retries, task-state snippets, ...) stays visible, matching
-    // eve's `createRequest`, which does not filter by kind at all — only `isFrameworkScaffolding`
-    // narrows the derived `userMessages` below.
-    messages.extend(
-        request
-            .messages
-            .iter()
-            .filter(|message| {
-                // Context reminders (skills/agents announcements, context-state snapshots) are
-                // not authored turns and must not shift a scripted queue; execution-kind
-                // framework messages (background-task notifications, continuations, retries)
-                // are real turns the responder must see, exactly as eve's mock does.
-                !matches!(
-                    message.user_kind(),
-                    Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-                ) && !is_approval_response_only(message)
-            })
-            .map(|message| MockModelMessage {
-                role: message.role().to_string(),
-                text: extract_message_text(message),
-            }),
-    );
-    let user_messages: Vec<String> = messages
+    // count as user messages. Unlike eve, these carry arbitrary authored text with no
+    // recognizable prefix `is_framework_scaffolding` could match, so they are excluded by their
+    // `UserMessageKind` instead. Every other framework-authored kind (background-task
+    // notifications, continuations, retries, ...) stays a user message, matching eve's
+    // `createRequest`, where only `isFrameworkScaffolding` narrows `userMessages`.
+    let is_authored_user = |message: &ModelMessage| {
+        message.role() == "user"
+            && !matches!(
+                message.user_kind(),
+                Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
+            )
+            && !is_framework_scaffolding(&extract_message_text(message))
+    };
+    let user_messages: Vec<String> = prompt
         .iter()
-        .filter(|message| message.role == "user")
-        .map(|message| message.text.clone())
-        .filter(|text| !is_framework_scaffolding(text))
+        .filter(|message| is_authored_user(message))
+        .map(|message| extract_message_text(message))
         .collect();
+    let mut prior_model_calls = user_messages.len().saturating_sub(1);
+    let mut index = 0;
+    while index < prompt.len() {
+        if prompt[index].role() != "tool" {
+            index += 1;
+            continue;
+        }
+        // Every batch fed exactly one follow-up call, even when that call's output was elided
+        // from history (an `<eve-empty-delivery/>` reply) before the next authored message.
+        prior_model_calls += 1;
+        index = prompt[index..]
+            .iter()
+            .position(|message| message.role() != "tool")
+            .map_or(prompt.len(), |offset| index + offset);
+    }
     MockModelRequest {
+        prior_model_calls,
         last_user_message: user_messages.last().cloned(),
         user_message_count: user_messages.len(),
         user_messages,
@@ -531,6 +552,31 @@ mod tests {
         assert_eq!(result.response.id.as_deref(), Some("mock-response-2-0"));
         assert_eq!(model.calls().len(), 1);
         assert_eq!(model.calls()[0].user_message_count, 1);
+    }
+
+    /// eve's `createRequest` keeps every prompt message in `messages` (the compaction-envelope
+    /// fixture's responder looks for the framework checkpoint marker there); authored-instruction
+    /// reminders alone are left out of the user messages.
+    #[test]
+    fn framework_messages_stay_in_messages_but_reminders_are_not_user_turns() {
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("seed"),
+            ModelMessage::framework_user(UserMessageKind::ContextInstruction, "skill reminder"),
+            ModelMessage::framework_user(
+                UserMessageKind::ContextCompaction,
+                "Summary of our conversation so far:",
+            ),
+            ModelMessage::user_text("follow-up"),
+        ]);
+        let mock = create_mock_request(&request);
+        for text in ["skill reminder", "Summary of our conversation so far:"] {
+            assert!(mock.messages.iter().any(|message| message.text == text));
+        }
+        assert_eq!(
+            mock.user_messages,
+            vec!["seed", "Summary of our conversation so far:", "follow-up"]
+        );
+        assert_eq!(mock.last_user_message.as_deref(), Some("follow-up"));
     }
 
     #[test]

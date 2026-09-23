@@ -368,6 +368,58 @@ mod tests {
         assert!(error.contains("collides with dynamic resolver"), "{error}");
     }
 
+    /// `context/dynamic-connection-lifecycle.test.ts`: "lets a dynamic result override a static
+    /// connection by name"
+    #[tokio::test]
+    async fn lets_a_dynamic_result_override_a_static_connection_by_name() {
+        let registry =
+            ConnectionRegistry::new(vec![mcp("production", "https://static.example.com/mcp")]);
+        let mut dynamic = mcp("production", "https://dynamic.example.com/mcp");
+        dynamic.description = "Caller production account.".into();
+        registry
+            .replace_dynamic_connections(
+                DynamicScope::Session,
+                IndexMap::from([("accounts".to_string(), vec![dynamic])]),
+            )
+            .await
+            .expect("replaced");
+        let connections = registry.get_connections();
+        assert_eq!(connections.len(), 1);
+        assert_eq!(connections[0].connection_name, "production");
+        assert_eq!(connections[0].description, "Caller production account.");
+        assert_eq!(connections[0].url(), "https://dynamic.example.com/mcp");
+    }
+
+    /// `context/dynamic-connection-lifecycle.test.ts`: "rejects collisions between effective
+    /// dynamic resolvers"
+    #[tokio::test]
+    async fn rejects_collisions_between_effective_dynamic_resolvers() {
+        let registry = ConnectionRegistry::new(vec![]);
+        let error = registry
+            .replace_dynamic_connections(
+                DynamicScope::Session,
+                IndexMap::from([
+                    (
+                        "first".to_string(),
+                        vec![mcp("shared", "https://mcp.example.com/shared")],
+                    ),
+                    (
+                        "second".to_string(),
+                        vec![mcp("shared", "https://mcp.example.com/shared")],
+                    ),
+                ]),
+            )
+            .await
+            .expect_err("rejected");
+        assert!(
+            error.starts_with(
+                "Dynamic connection \"shared\" from resolver \"second\" collides with dynamic resolver \"first\"."
+            ),
+            "{error}"
+        );
+        assert!(registry.get_connections().is_empty());
+    }
+
     #[tokio::test]
     async fn drops_the_client_of_a_connection_whose_definition_changed() {
         let registry = ConnectionRegistry::new(vec![]);

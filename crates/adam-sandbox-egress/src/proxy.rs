@@ -54,6 +54,23 @@ struct SharedState {
     tls_config: Arc<rustls::ServerConfig>,
     outbound: OutboundClient,
     log: Option<LogFn>,
+    /// When set, every accepted connection must open with `ADAM-EGRESS <token>\n` before any
+    /// HTTP bytes; connections that do not are dropped unanswered.
+    connection_token: Option<String>,
+}
+
+/// The preamble a relay sends ahead of the proxied bytes when the proxy requires a
+/// [connection token](EgressProxyOptions::connection_token).
+pub const CONNECTION_TOKEN_PREAMBLE: &str = "ADAM-EGRESS ";
+
+/// Extra knobs for [`EgressProxy::spawn_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct EgressProxyOptions {
+    /// Requires every accepted connection to open with `ADAM-EGRESS <token>\n`. A backend that
+    /// exposes the proxy to more than one sandbox (every container that can reach the host can
+    /// reach its listener) sets this so only its own relay — which knows the token — can use the
+    /// session's policy and the credentials it injects.
+    pub connection_token: Option<String>,
 }
 
 /// A running egress proxy. Dropping this stops accepting new connections (the accept loop holds
@@ -82,6 +99,26 @@ impl EgressProxy {
         ca: Arc<CertificateAuthority>,
         log: Option<LogFn>,
         extra_trusted_ca_pem: Option<&str>,
+    ) -> Result<Self, BoxError> {
+        Self::spawn_with_options(
+            bind_addr,
+            initial_policy,
+            ca,
+            log,
+            extra_trusted_ca_pem,
+            EgressProxyOptions::default(),
+        )
+        .await
+    }
+
+    /// [`EgressProxy::spawn`] with [`EgressProxyOptions`].
+    pub async fn spawn_with_options(
+        bind_addr: SocketAddr,
+        initial_policy: SandboxNetworkPolicy,
+        ca: Arc<CertificateAuthority>,
+        log: Option<LogFn>,
+        extra_trusted_ca_pem: Option<&str>,
+        options: EgressProxyOptions,
     ) -> Result<Self, BoxError> {
         crate::ensure_crypto_provider();
 
@@ -119,6 +156,7 @@ impl EgressProxy {
             tls_config,
             outbound,
             log,
+            connection_token: options.connection_token,
         });
 
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
@@ -185,7 +223,12 @@ impl EgressProxy {
     }
 }
 
-async fn serve_connection(stream: TcpStream, state: Arc<SharedState>) -> Result<(), BoxError> {
+async fn serve_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Result<(), BoxError> {
+    if let Some(token) = &state.connection_token
+        && !read_connection_token(&mut stream, token).await
+    {
+        return Err("egress proxy connection did not present the connection token".into());
+    }
     let io = TokioIo::new(stream);
     let service = hyper::service::service_fn(move |req| handle_request(req, state.clone()));
     hyper::server::conn::http1::Builder::new()
@@ -203,6 +246,37 @@ async fn handle_request(
         return Ok(handle_connect(req, state).await);
     }
     Ok(handle_plain(req, state).await)
+}
+
+/// Reads the `ADAM-EGRESS <token>\n` preamble byte by byte (so no HTTP bytes after it are
+/// consumed) and reports whether it matched. Bounded in length and time.
+async fn read_connection_token(stream: &mut TcpStream, token: &str) -> bool {
+    use tokio::io::AsyncReadExt;
+    let expected = format!("{CONNECTION_TOKEN_PREAMBLE}{token}\n");
+    let read = async {
+        let mut line = Vec::with_capacity(expected.len());
+        while line.len() < expected.len() {
+            let byte = stream.read_u8().await.ok()?;
+            line.push(byte);
+            if byte == b'\n' {
+                break;
+            }
+        }
+        Some(line)
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(10), read).await {
+        Ok(Some(line)) => constant_time_eq(&line, expected.as_bytes()),
+        _ => false,
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 /// Handles a `CONNECT host:port` request: policy-checks `host`, answers
@@ -703,6 +777,62 @@ mod tests {
 
         let allowed = client.get(mock_server.uri()).send().await.unwrap();
         assert!(allowed.status().is_success());
+
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_token_gates_every_connection() {
+        ensure_crypto_provider();
+        let mock_server = MockServer::start().await;
+        Mock::given(http_method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&mock_server)
+            .await;
+
+        let token = crate::random_token().unwrap();
+        assert_eq!(token.len(), 64);
+        let proxy = EgressProxy::spawn_with_options(
+            "127.0.0.1:0".parse().unwrap(),
+            SandboxNetworkPolicy::ALLOW_ALL,
+            Arc::new(CertificateAuthority::generate().unwrap()),
+            None,
+            None,
+            EgressProxyOptions {
+                connection_token: Some(token.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let request = format!(
+            "GET {}/ HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            mock_server.uri(),
+            mock_server.address()
+        );
+        let exchange = |preamble: String| {
+            let request = request.clone();
+            let addr = proxy.local_addr();
+            async move {
+                let mut stream = TcpStream::connect(addr).await.unwrap();
+                stream.write_all(preamble.as_bytes()).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                let _ = stream.read_to_end(&mut response).await;
+                String::from_utf8_lossy(&response).into_owned()
+            }
+        };
+
+        // Without the token (a plain proxy client) the connection is dropped unanswered.
+        assert_eq!(exchange(String::new()).await, "");
+        assert_eq!(
+            exchange(format!("{CONNECTION_TOKEN_PREAMBLE}wrong\n")).await,
+            ""
+        );
+        // With it, the request behind the preamble is proxied as usual.
+        let allowed = exchange(format!("{CONNECTION_TOKEN_PREAMBLE}{token}\n")).await;
+        assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
+        assert!(allowed.ends_with("ok"), "{allowed}");
 
         proxy.shutdown().await;
     }

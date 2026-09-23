@@ -802,6 +802,7 @@ fn derive_background_task_activity_observer(
         .work_identity
         .clone()
         .unwrap_or_else(|| ActivityWorkIdentityV1 {
+            extra: Default::default(),
             call_id: None,
             id: derive_root_turn_activity_work_id(input.parent_session_id, input.parent_turn_id),
             kind: ActivityWorkKind::RootTurn,
@@ -817,6 +818,7 @@ fn derive_background_task_activity_observer(
         sink: observer.sink.clone(),
         // `deriveChildWorkIdentity({ kind: "task", .. })`.
         work_identity: Some(ActivityWorkIdentityV1 {
+            extra: Default::default(),
             call_id: Some(input.call_id.to_string()),
             id: format!(
                 "work:{}",

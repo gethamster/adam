@@ -77,6 +77,10 @@ pub struct ActivityWorkIdentityV1 {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Additive fields a newer writer recorded; eve's parser spreads the input (`...value`), so
+    /// they survive parsing, persistence and routing verbatim.
+    #[serde(flatten)]
+    pub extra: crate::JsonObject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,8 +326,27 @@ pub fn parse_activity_work_identity_v1(value: &V) -> Option<ActivityWorkIdentity
         root_turn_id: is_identity(object.get("rootTurnId"))?.to_string(),
         session_id: optional_identity(object.get("sessionId"))?,
         turn_id: optional_identity(object.get("turnId"))?,
+        extra: object
+            .iter()
+            .filter(|(key, _)| !ACTIVITY_WORK_IDENTITY_KEYS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
     })
 }
+
+/// Fields [`ActivityWorkIdentityV1`] models; every other key is carried in `extra`.
+const ACTIVITY_WORK_IDENTITY_KEYS: [&str; 10] = [
+    "callId",
+    "id",
+    "kind",
+    "label",
+    "name",
+    "parentId",
+    "rootSessionId",
+    "rootTurnId",
+    "sessionId",
+    "turnId",
+];
 
 /// Parses known lifecycle events while ignoring additive unknown event kinds.
 pub fn parse_activity_batch_v1(value: &V) -> Option<ActivityBatchV1> {
@@ -543,6 +566,35 @@ fn parse_blocker_identity(value: &V) -> Option<ActivityBlockerIdentityV1> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn work_identity_keeps_additive_fields_verbatim_through_parse_and_serde() {
+        let activity = json!({
+            "id": "work",
+            "kind": "task",
+            "rootSessionId": "root",
+            "rootTurnId": "turn",
+            "futureActivity": { "label": "Alice's research" },
+        });
+        let parsed = parse_activity_work_identity_v1(&activity).expect("parses");
+        assert_eq!(
+            parsed.extra["futureActivity"],
+            json!({ "label": "Alice's research" })
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), activity);
+        let decoded: ActivityWorkIdentityV1 = serde_json::from_value(activity.clone()).unwrap();
+        assert_eq!(decoded, parsed);
+
+        let batch = json!({
+            "version": 1,
+            "events": [{"eventId": "e1", "kind": "work.started", "startedAt": "t", "work": activity}],
+        });
+        let routed = parse_activity_batch_v1(&batch).expect("batch parses");
+        assert_eq!(
+            serde_json::to_value(&routed).unwrap()["events"][0]["work"]["futureActivity"],
+            json!({ "label": "Alice's research" })
+        );
+    }
 
     #[test]
     fn parses_known_events_and_skips_unknown_kinds() {

@@ -123,3 +123,71 @@ mod tests {
         assert_eq!(keys.len(), 13);
     }
 }
+
+/// 1:1 ports of eve's `evals/define-eval.test.ts`.
+///
+/// Hand-checked, not portable at runtime: the authored `id`/`name`, the removed legacy keys
+/// (`input`, `run`, `checks`, `scores`, `expected`, `thresholds`, `parseOutput`, `model`,
+/// `modelOptions`, `cases`, `requires`) and a missing `test` are not fields of [`EvalInput`], so
+/// `#[adam::eval]` rejects them at compile time with eve's "no longer supported" guidance
+/// (`adam-macros/src/eval.rs` `rejects_every_removed_legacy_key`); an invalid `timeoutMs`
+/// (negative or non-finite) is a `u64` type error.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::types::EvalJudgeConfig;
+    use adam_model::evaluate::EvaluationModel;
+    use std::sync::Arc;
+
+    const TEST_MODEL: &str = "openai/gpt-5.4-mini";
+
+    fn input() -> EvalInput {
+        EvalInput::new(Arc::new(|t| {
+            Box::pin(async move {
+                t.send_text("hello").await?;
+                Ok(())
+            })
+        }))
+    }
+
+    #[test]
+    fn returns_a_tagged_eval_from_a_valid_test_function() {
+        // eve's `_tag: "EveEval"` brand is the `EvalDefinition` type itself.
+        let evaluation: EvalDefinition = define_eval(input()).expect("valid");
+        assert!(evaluation.input.judge.is_none());
+    }
+
+    #[test]
+    fn accepts_an_optional_judge_override() {
+        let mut input = input();
+        input.judge = Some(EvalJudgeConfig {
+            model: Some(EvaluationModel::Id(TEST_MODEL.into())),
+            model_options: None,
+        });
+        let evaluation = define_eval(input).unwrap();
+        match evaluation.input.judge.and_then(|judge| judge.model) {
+            Some(EvaluationModel::Id(id)) => assert_eq!(id, TEST_MODEL),
+            other => panic!("unexpected judge model {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepts_valid_optional_fields() {
+        let mut input = input();
+        input.description = Some("A test eval".into());
+        input.timeout_ms = Some(30_000);
+        input.tags = vec!["tag1".into()];
+        input.metadata = serde_json::json!({ "suite": "smoke" })
+            .as_object()
+            .cloned()
+            .unwrap();
+        let evaluation = define_eval(input).unwrap();
+        assert_eq!(evaluation.input.description.as_deref(), Some("A test eval"));
+        assert_eq!(evaluation.input.timeout_ms, Some(30_000));
+        assert_eq!(evaluation.input.tags, vec!["tag1"]);
+        assert_eq!(
+            serde_json::Value::Object(evaluation.input.metadata),
+            serde_json::json!({ "suite": "smoke" })
+        );
+    }
+}

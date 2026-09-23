@@ -8,7 +8,10 @@ use adam_evals::{EventMatch, expect};
 /// `turn.cancelled` followed by `session.waiting` with zero failure events. Then prove the same
 /// thread resumes the same session normally and that an unknown thread reports the benign
 /// `no_active_turn` outcome.
-#[adam::eval(description: "Cancel an in-flight turn from a custom channel stop route.")]
+#[adam::eval(
+    description: "Cancel an in-flight turn from a custom channel stop route.",
+    timeout_ms: 240_000
+)]
 async fn cancel_channel_route(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let target = t.target().clone();
     let thread_id = crate::helpers::new_id();

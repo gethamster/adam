@@ -54,6 +54,7 @@ struct ReadStreamParams {
     signal: Option<CancelSignal>,
     on_caught_up: Option<CaughtUpCallback>,
     resolve_reconnect_policy: Option<ReconnectPolicyResolver>,
+    resolve_headers: Option<crate::types::PerRequestHeadersResolver>,
     keep_alive: bool,
 }
 
@@ -298,6 +299,7 @@ impl ClientSession {
             signal: options.signal,
             on_caught_up: options.on_caught_up,
             resolve_reconnect_policy: options.resolve_reconnect_policy,
+            resolve_headers: options.resolve_headers,
             keep_alive: true,
         })
     }
@@ -327,9 +329,13 @@ impl ClientSession {
         let context = self.context.clone();
         let route_path = create_eve_session_stream_route_path(&self.session_id);
         let headers = params.headers;
+        let per_request = params.resolve_headers;
         let resolve_headers: HeaderResolver = Arc::new(move || {
             let context = context.clone();
-            let headers = headers.clone();
+            let headers = per_request
+                .as_ref()
+                .and_then(|resolve| resolve())
+                .unwrap_or_else(|| headers.clone());
             Box::pin(async move { context.resolve_headers(Some(headers)).await })
         });
         follow_stream_iterable(

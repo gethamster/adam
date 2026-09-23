@@ -121,10 +121,12 @@ fn entry_with_outcome(outcome: Option<JsonValue>) -> BackgroundWorkflowToolRun {
         call_id: "task-1".to_string(),
         tool_name: "export".to_string(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: "turn-1".to_string(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: "task-token".to_string(),
             run_id: "task-run".to_string(),
         },

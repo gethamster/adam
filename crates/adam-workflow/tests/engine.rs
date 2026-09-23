@@ -1040,12 +1040,33 @@ async fn crash_injection_at_every_append_yields_exactly_one_terminal_outcome() {
                     fixture.name,
                     event_types(&events)
                 );
-                assert_eq!(
-                    chaos.failures(),
-                    1,
-                    "{} fail_at={fail_at} {mode:?}",
-                    fixture.name
+                // The armed append was always reached, and it failed at most once. An
+                // `AfterCommit` failure can go unobserved: when the armed append is a step task's
+                // `step_completed`, the store notice for the committed event can reach the
+                // executor before the task resumes, and the executor then (correctly) aborts the
+                // settled step's task, dropping the chaos wrapper before it records the lost ack.
+                // Whether that happens depends on scheduling (it shows up under CPU contention),
+                // so the count is only pinned where it is deterministic: a `BeforeCommit` failure
+                // is recorded before the inner store is touched.
+                assert!(
+                    chaos.calls() >= fail_at,
+                    "{} fail_at={fail_at} {mode:?}: armed append never reached ({} calls)",
+                    fixture.name,
+                    chaos.calls()
                 );
+                match mode {
+                    ChaosMode::BeforeCommit => assert_eq!(
+                        chaos.failures(),
+                        1,
+                        "{} fail_at={fail_at} {mode:?}",
+                        fixture.name
+                    ),
+                    ChaosMode::AfterCommit => assert!(
+                        chaos.failures() <= 1,
+                        "{} fail_at={fail_at} {mode:?}",
+                        fixture.name
+                    ),
+                }
                 // Slots stay dense.
                 assert_eq!(
                     events.iter().map(|e| e.slot).collect::<Vec<_>>(),

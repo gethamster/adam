@@ -476,6 +476,100 @@ mod tests {
         assert!(tool_names(&ctx).is_empty());
     }
 
+    /// "exposes the active agent model to a resolver"
+    #[tokio::test]
+    async fn exposes_the_active_agent_model_to_a_resolver() {
+        let ctx = test_context();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let resolver = subagent_resolver(
+            "helper",
+            &[DynamicEvent::SessionStarted],
+            move |_, resolve| {
+                recorded.lock().push(resolve.model.map(|model| model.id));
+                Ok(local_agent("Helps with things"))
+            },
+        );
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock(), vec![Some("test/model".to_string())]);
+    }
+
+    /// The `execution` and `nodeId` of the prepared tool behind `node_id`'s selection.
+    fn prepared_execution(ctx: &SharedContext, node_id: &str) -> (JsonValue, JsonValue) {
+        let selection = get_dynamic_subagent_selection(&*ctx.lock(), node_id).expect("a selection");
+        let prepared = match selection {
+            DurableDynamicSubagentSelectionValue::Subagent { prepared, .. }
+            | DurableDynamicSubagentSelectionValue::Remote { prepared, .. } => prepared,
+        };
+        (prepared["execution"].clone(), prepared["nodeId"].clone())
+    }
+
+    /// "runs every dynamic local and remote selection in the background"
+    #[tokio::test]
+    async fn runs_every_dynamic_local_and_remote_selection_in_the_background() {
+        let ctx = test_context();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resolver = subagent_resolver(
+            "research",
+            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
+            move |_, _| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Ok(local_agent("Research in the background."))
+                } else {
+                    Ok(remote_agent("Review remotely."))
+                }
+            },
+        );
+        dispatch(&ctx, std::slice::from_ref(&resolver), &session_started())
+            .await
+            .unwrap();
+        let background = (
+            serde_json::json!("background"),
+            serde_json::json!("node:research"),
+        );
+        assert_eq!(prepared_execution(&ctx, "node:research"), background);
+        dispatch(&ctx, &[resolver], &turn_started(0)).await.unwrap();
+        assert!(matches!(
+            get_dynamic_subagent_selection(&*ctx.lock(), "node:research"),
+            Some(DurableDynamicSubagentSelectionValue::Remote { .. })
+        ));
+        assert_eq!(prepared_execution(&ctx, "node:research"), background);
+    }
+
+    /// "exposes a dynamic selection without root configuration", "runs dynamic local selections
+    /// in the background", "runs dynamic remote selections in the background": a selection needs
+    /// no authored root subagent entry, and both kinds lower to a background task tool whose
+    /// description tells the model it returns a receipt.
+    #[tokio::test]
+    async fn runs_dynamic_local_and_remote_selections_in_the_background_without_root_configuration()
+    {
+        for (name, remote) in [("local", false), ("remote", true)] {
+            let ctx = test_context();
+            let resolver = subagent_resolver(name, &[DynamicEvent::SessionStarted], move |_, _| {
+                Ok(if remote {
+                    remote_agent("Review remotely.")
+                } else {
+                    local_agent("Research in the background.")
+                })
+            });
+            dispatch(&ctx, &[resolver], &session_started())
+                .await
+                .unwrap();
+            assert_eq!(tool_names(&ctx), [name]);
+            let (execution, _) = prepared_execution(&ctx, &format!("node:{name}"));
+            assert_eq!(execution, serde_json::json!("background"), "{name}");
+            let tools = build_dynamic_subagent_tools(&ctx.lock(), &lowering()).unwrap();
+            assert!(
+                tools[0].description.ends_with(
+                    "This call starts a background task and returns a task receipt immediately."
+                ),
+                "{name}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn exposes_a_subagent_with_the_returned_agent_config() {
         let ctx = test_context();
