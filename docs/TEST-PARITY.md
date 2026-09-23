@@ -52,7 +52,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
 | eve/context | 19 | 6 | 10 | 3 | 0 | 193 | 116 |
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
-| eve/evals | 30 | 25 | 5 | 0 | 0 | 224 | 185 |
+| eve/evals | 30 | 26 | 4 | 0 | 0 | 224 | 195 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 30 | 54 | 50 | 10 | 1086 | 215 |
 | eve/harness | 56 | 45 | 2 | 9 | 0 | 871 | 685 |
@@ -75,7 +75,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 15 | 3 | 5 | 3 | 250 | 112 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 362 | 281 | 296 | 117 | 9523 | 4068 |
+| **all** | 1056 | 363 | 280 | 296 | 117 | 9523 | 4078 |
 
 
 ## Cheapest next ports
@@ -382,7 +382,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `evals/runner/reporters/assertion-diagnostics.test.ts` | 1 | `adam-evals/src/runner/reporters/eve_ports.rs` | 1 | ported | this branch: ported by name |
 | `evals/runner/reporters/braintrust.test.ts` | 6 | `adam-evals/src/runner/reporters/eve_ports.rs` | 6 | ported | this branch: all 6 cases ported by name over a recording `BraintrustApi`. Porting found: both SaaS reporters wrote adam-prefixed metadata keys, metric labels and tags; they now use eve's `eve*`/`eve_*`/`eve` names |
 | `evals/runner/reporters/console.test.ts` | 3 | `adam-evals/src/runner/reporters/eve_ports.rs` | 3 | ported | this branch: all 3 cases ported by name |
-| `evals/runner/reporters/datadog.test.ts` | 11 | `adam-evals/src/runner/reporters/datadog.rs` | 0 | partial | no case maps by name; cited adam files hold 8 tests of their own. missing: "creates an experiment, submits one span, and attaches assertion metrics"; "redacts target URL secrets and execution errors by default"; "records execution errors only when enabled"; "redacts failing assertion details by default"; "records assertion name tags and failure messages only when enabled"; +6 more |
+| `evals/runner/reporters/datadog.test.ts` | 11 | `adam-evals/src/runner/reporters/datadog_eve_ports.rs` | 10 | ported | this branch: 10 cases ported by name over a recording `DatadogExperimentsClient`; "uses the dd-trace project environment variable by default" stubs `DD_LLMOBS_PROJECT_NAME`, a process-env write a parallel test cannot make safely |
 | `evals/runner/reporters/junit.test.ts` | 3 | `adam-evals/src/runner/reporters/junit.rs` | 3 | ported | hand-checked: suite name/escaping, skipped, and failure headline cases covered by `junit.rs` tests (adam's classname/suite default is `adam.eval`/`adam evals`) |
 | `evals/runner/resolve-git-metadata.integration.test.ts` | 2 | `adam-evals/tests/discover_integration.rs` | 2 | ported | this branch: both cases ported by name |
 | `evals/runner/run-evals.test.ts` | 14 | `adam-evals/src/runner/run_evals_eve_ports.rs` | 14 | ported | this branch: all 14 cases ported by name, with eval bodies standing in for the mocked `executeTask`; the negative/`NaN`/fractional `maxConcurrency` values are `usize` type errors (the `0` case is ported) |
