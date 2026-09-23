@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{Question, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, render_channel, write_rendered_file,
+    ChannelCodegen, WriteOutcome, ensure_provider_dependency, render_channel, write_rendered_file,
 };
 use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
 use crate::integrations::connector::{
@@ -25,6 +25,8 @@ use crate::registry_setup::protocol::RegistrySetupCompletion;
 
 /// The generated module's path inside the agent crate.
 pub const TEAMS_CHANNEL_RELATIVE_PATH: &str = "agent/channels/teams.rs";
+/// The provider crate the scaffolded channel module names.
+pub const TEAMS_PROVIDER_CRATE: &str = "adam-channel-teams";
 
 /// eve's bot-name question, detected default included.
 pub fn teams_bot_name_question() -> Question {
@@ -46,11 +48,12 @@ pub fn render_teams_channel(uid: &str) -> SetupResult<String> {
         provider_crate: "adam_channel_teams".to_string(),
         constructor: "teams_channel".to_string(),
         config_type: "adam_channel_teams::TeamsChannelConfig".to_string(),
-        fields: vec![ChannelField::new(
-            "credentials",
-            format!("adam_channel_teams::connect_teams_credentials({uid:?})"),
-        )],
+        fields: Vec::new(),
+        struct_update: true,
         imports: Vec::new(),
+        notes: vec![format!(
+            "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
+        )],
     })
     .map_err(|error| crate::SetupError::message(format!("rendering teams channel: {error}")))
 }
@@ -110,6 +113,7 @@ pub async fn apply_teams_setup(
         &contents,
         context.force,
     )?;
+    ensure_provider_dependency(&context.app_root, TEAMS_PROVIDER_CRATE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -168,7 +172,8 @@ mod tests {
         let rendered = render_teams_channel("teams").expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("adam_channel_teams::teams_channel"));
-        assert!(rendered.contains("connect_teams_credentials(\"teams\")"));
+        assert!(rendered.contains("broker scope \"teams\""));
+        assert!(rendered.contains("TeamsChannelConfig::default()"));
         assert!(!rendered.contains("import "));
     }
 

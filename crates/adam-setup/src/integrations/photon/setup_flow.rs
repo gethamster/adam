@@ -12,7 +12,8 @@ use std::sync::Arc;
 use crate::SetupResult;
 use crate::ask::{EditableSelectQuestion, EditableSpec, Question, SelectOption, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, render_channel, write_rendered_file,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    write_rendered_file,
 };
 use crate::connection_connector::ConnectPrincipalType;
 use crate::env_file::{AppendEnvOptions, append_env};
@@ -34,6 +35,8 @@ use super::management::{
 
 /// The generated module's path inside the agent crate.
 pub const PHOTON_CHANNEL_RELATIVE_PATH: &str = "agent/channels/photon.rs";
+/// The provider crate the scaffolded channel module names.
+pub const PHOTON_PROVIDER_CRATE: &str = "adam-channel-photon";
 
 /// Photon project environment variables.
 pub const IMESSAGE_PROJECT_ID_ENV: &str = "IMESSAGE_PROJECT_ID";
@@ -154,23 +157,21 @@ pub fn photon_phone_number_question() -> Question {
 }
 
 /// Renders the brokered `agent/channels/photon.rs` (eve `connectTemplate`).
+///
+/// adam has no connector-backed Photon credential, so the module reads the same environment
+/// variables as the portable one and names the broker scope the setup authorized.
 pub fn render_photon_managed_channel(uid: &str) -> SetupResult<String> {
-    render_channel(&ChannelCodegen {
-        slug: "photon".to_string(),
-        provider_crate: "adam_channel_photon".to_string(),
-        constructor: "photon_imessage_channel".to_string(),
-        config_type: "adam_channel_photon::PhotonIMessageChannelConfig".to_string(),
-        fields: vec![ChannelField::new(
-            "credentials",
-            format!("adam_channel_photon::connect_photon_credentials({uid:?})"),
-        )],
-        imports: Vec::new(),
-    })
-    .map_err(|error| crate::SetupError::message(format!("rendering photon channel: {error}")))
+    render_photon_channel(vec![format!(
+        "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
+    )])
 }
 
 /// Renders the portable `agent/channels/photon.rs` (eve `PORTABLE_TEMPLATE`).
 pub fn render_photon_portable_channel() -> SetupResult<String> {
+    render_photon_channel(Vec::new())
+}
+
+fn render_photon_channel(notes: Vec<String>) -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "photon".to_string(),
         provider_crate: "adam_channel_photon".to_string(),
@@ -180,15 +181,26 @@ pub fn render_photon_portable_channel() -> SetupResult<String> {
             ChannelField::new(
                 "credentials",
                 format!(
-                    "adam_channel_photon::PhotonCredentials {{ project_id: std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default(), project_secret: std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default() }}"
+                    "adam_channel_photon::photon_static_credentials(
+        std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default(),
+        std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default(),
+    )"
                 ),
             ),
+            ChannelField::new("on_message", "None"),
+            ChannelField::new("route", "None"),
+            ChannelField::new("turn_policy", "None"),
+            ChannelField::new("user_name", "None"),
             ChannelField::new(
                 "webhook_secret",
                 format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
             ),
+            ChannelField::new("webhook_verifier", "None"),
+            ChannelField::new("base_url", "None"),
         ],
+        struct_update: false,
         imports: Vec::new(),
+        notes,
     })
     .map_err(|error| crate::SetupError::message(format!("rendering photon channel: {error}")))
 }
@@ -358,6 +370,7 @@ async fn apply_with_project(
         &contents,
         context.force,
     )?;
+    ensure_provider_dependency(&context.app_root, PHOTON_PROVIDER_CRATE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -450,7 +463,7 @@ mod tests {
         let rendered = render_photon_managed_channel("photon").expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("photon_imessage_channel"));
-        assert!(rendered.contains("connect_photon_credentials(\"photon\")"));
+        assert!(rendered.contains("broker scope \"photon\""));
         assert!(!rendered.contains("import "));
     }
 
