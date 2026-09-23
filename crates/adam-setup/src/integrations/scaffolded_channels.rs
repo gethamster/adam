@@ -100,7 +100,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "photon",
             "managed",
             PHOTON_CHANNEL_RELATIVE_PATH,
-            render_photon_managed_channel(UID)?,
+            render_photon_managed_channel()?,
             Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
         ),
         entry(
