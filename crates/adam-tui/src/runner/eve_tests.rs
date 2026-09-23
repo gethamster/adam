@@ -3,6 +3,7 @@
 
 use serde_json::json;
 
+mod commands;
 mod session;
 
 use crate::client_turns::registry_handoff_address;

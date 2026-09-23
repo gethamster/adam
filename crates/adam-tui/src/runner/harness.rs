@@ -228,6 +228,8 @@ pub(crate) struct Recorded {
     pub query: String,
     /// The JSON body, when there was one.
     pub body: Option<Value>,
+    /// The request's abort signal (eve's `init.signal`).
+    pub signal: Option<CancelSignal>,
 }
 
 impl Recorded {
@@ -710,6 +712,7 @@ impl HttpTransport for FakeTransport {
                 .body
                 .as_ref()
                 .and_then(|body| serde_json::from_slice(body).ok()),
+            signal: request.signal.clone(),
         };
         self.0.requests.lock().push(recorded.clone());
         let signal = request.signal.clone().unwrap_or_default();
