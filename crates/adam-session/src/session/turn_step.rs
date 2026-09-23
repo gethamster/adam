@@ -58,7 +58,22 @@ pub struct TurnStepDependencies {
     /// Replaces [`run_session_step`] inside the durable `turnStep` boundary. `None` in
     /// production; tests of the turn loop (`turn.test.ts` mocks `turnStep`) script it here.
     pub step_runner: Option<TurnStepRunner>,
+    /// Replaces the harness node step (`createExecutionNodeStep`'s returned step function) inside
+    /// an otherwise real [`run_session_step`]. `None` in production; `turn-step.test.ts` mocks
+    /// `createExecutionNodeStep` and scripts the model call here. It runs inside the step's
+    /// context scope, exactly where the real harness step would.
+    pub harness_step: Option<HarnessStepRunner>,
 }
+
+/// A scripted stand-in for one harness model call; see [`TurnStepDependencies::harness_step`].
+pub type HarnessStepRunner = Arc<
+    dyn Fn(
+            HarnessSession,
+            Option<StepInput>,
+        ) -> futures::future::BoxFuture<'static, Result<StepResult, adam_channel::BoxError>>
+        + Send
+        + Sync,
+>;
 
 /// A scripted stand-in for [`run_session_step`]; see [`TurnStepDependencies::step_runner`].
 pub type TurnStepRunner = Arc<
@@ -74,6 +89,7 @@ impl TurnStepDependencies {
             extensions: Arc::new(NoSessionEventSinkExtensions),
             session_writable,
             step_runner: None,
+            harness_step: None,
         }
     }
 }
@@ -485,6 +501,7 @@ pub async fn run_session_step(
                     }
                     let step_input = batch.step_input;
                     let harness_for_step = harness.clone();
+                    let scripted_step = deps.harness_step.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
                         adam_runtime::lifecycles::run_step::run_harness_step(
@@ -503,10 +520,13 @@ pub async fn run_session_step(
                             ],
                             move |session| {
                                 Box::pin(async move {
-                                    harness_for_step
-                                        .run_step(session, step_input)
-                                        .await
-                                        .map_err(adam_channel::BoxError::from)
+                                    match scripted_step {
+                                        Some(scripted) => scripted(session, step_input).await,
+                                        None => harness_for_step
+                                            .run_step(session, step_input)
+                                            .await
+                                            .map_err(adam_channel::BoxError::from),
+                                    }
                                 })
                             },
                         ),
@@ -520,6 +540,7 @@ pub async fn run_session_step(
                         throw_if_turn_aborted(input.abort.as_ref())?;
                     }
                     *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
+                        result: result.clone(),
                         serialized_context: serialize_context(&ctx.lock())?,
                     });
                     Ok(result)
