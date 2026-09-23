@@ -7,6 +7,13 @@
 //! starts the session through the runtime, and reads its live stream the same way. The fixture
 //! bodies are ported as Rust workflow bodies: a `"use step"` helper is a [`WorkflowToolContext::step`],
 //! a `yield` is one item of the body's output stream.
+//!
+//! Not ported: "fails workflow-context misuse in a step with actionable guidance". eve serializes
+//! the tool context into a `"use step"` function, so reading the live `ctx.agents` there must
+//! fail with guidance. A Rust step body ([`adam_definitions::tool::WorkflowStepFn`]) receives only
+//! its journaled JSON input; the context can reach it only as an explicit capture of plain data,
+//! and a durable operation called from inside a step runs inline (`WorkflowCtx::step_with`'s
+//! composition rule), so there is no misuse left to report.
 
 // The cases observe a live worker: bounded wall-clock waits are the only way to do so.
 #![allow(clippy::disallowed_methods)]
@@ -878,5 +885,485 @@ async fn lets_a_background_workflow_tool_ask_now_and_act_when_answered() {
     session.cancel().await;
 }
 
-#[allow(dead_code)]
-fn unused(_: BTreeMap<String, String>) {}
+// ---------------------------------------------------------------------------------------------
+// describe("workflow step authorization")
+//
+// eve's `authorizedDeployWorkflow` resolves the requester's token inside a nested `"use step"`
+// (`authorizedDeployStep`) and loops on the authorization from the workflow side. adam folds
+// that loop into the workflow tool body (`crates/adam-session/src/tools/workflow/step_auth.rs`):
+// `ctx.get_token` signs in and retries inside the call, and a body ending in `ctx.require_auth`
+// is re-run after the sign-in. The `retry` service's "transient failure after sign-in" is the
+// durable step that runs once the token is in hand: it fails its first attempt and the engine
+// retries it, which must not sign in again.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct AuthCounters {
+    complete_calls: std::sync::atomic::AtomicUsize,
+    authorized_step_attempts: std::sync::atomic::AtomicUsize,
+}
+
+fn deploy_authorization(
+    service: String,
+    counters: Arc<AuthCounters>,
+) -> adam_definitions::connection::ToolAuthProvider {
+    use adam_definitions::connection::{
+        ConnectionAuthError, ConnectionPrincipal, InteractiveAuthorizationDefinition,
+        StartedAuthorization, TokenResult, define_interactive_authorization,
+    };
+    let principal_id = |principal: &ConnectionPrincipal| match principal {
+        ConnectionPrincipal::User { id, .. } => id.clone(),
+        ConnectionPrincipal::App => "app".to_string(),
+    };
+    let get_token_service = service.clone();
+    define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: None,
+        connector: None,
+        get_token: Arc::new(move |request| {
+            let service = get_token_service.clone();
+            Box::pin(async move {
+                if service != "preauthorized" {
+                    return Err(ConnectionAuthError::required("deploy"));
+                }
+                Ok(TokenResult {
+                    token: format!("secret:{}", principal_id(&request.principal)),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+        evict: None,
+        start_authorization: Arc::new(move |request, callback_url| {
+            Box::pin(async move {
+                Ok(StartedAuthorization {
+                    challenge: adam_protocol::ConnectionAuthorizationChallenge {
+                        url: Some(format!(
+                            "https://idp.example/authorize?redirect_uri={}",
+                            url::form_urlencoded::byte_serialize(callback_url.as_bytes())
+                                .collect::<String>()
+                        )),
+                        ..Default::default()
+                    },
+                    resume: Some(json!({ "user": principal_id(&request.principal) })),
+                })
+            })
+        }),
+        complete_authorization: Arc::new(move |request| {
+            let counters = counters.clone();
+            Box::pin(async move {
+                let previous = counters
+                    .complete_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if previous > 0 {
+                    return Err(ConnectionAuthError::failed(
+                        "deploy",
+                        Some("Authorization code was already exchanged.".into()),
+                        Some(false),
+                    ));
+                }
+                let user = principal_id(&request.principal);
+                let resumed_user = request
+                    .resume
+                    .as_ref()
+                    .and_then(|resume| resume["user"].as_str())
+                    .map(str::to_string);
+                if request.callback.params.get("code").map(String::as_str) != Some("approved")
+                    || !matches!(request.principal, ConnectionPrincipal::User { .. })
+                    || resumed_user.as_deref() != Some(user.as_str())
+                {
+                    return Err(ConnectionAuthError::failed(
+                        "deploy",
+                        Some("Authorization denied or principal changed.".into()),
+                        Some(false),
+                    ));
+                }
+                Ok(TokenResult {
+                    token: format!("secret:{user}"),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+    })
+}
+
+/// `authorizedDeployWorkflow`: plans, resolves the requester's token, and returns who it
+/// authenticated as (never the secret itself).
+fn authorized_deploy_workflow(counters: Arc<AuthCounters>) -> WorkflowToolExecuteFn {
+    Arc::new(move |input, ctx| {
+        let counters = counters.clone();
+        Box::pin(async move {
+            let service = service_of(&input);
+            let plan = plan_deploy_step(&ctx, &service).await?;
+            let provider = deploy_authorization(service.clone(), counters.clone());
+            let token = ctx.get_token(provider.clone(), None).await?;
+            if service == "rejected" {
+                return Err(ctx.require_auth(provider, None));
+            }
+            let token = token.token;
+            let authenticated_as = ctx
+                .step(
+                    "authorizedDeployStep",
+                    json!(token),
+                    step_fn(move |token| {
+                        let attempt = counters
+                            .authorized_step_attempts
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if service == "retry" && attempt == 0 {
+                            return Err(ToolError::message(
+                                "Transient service failure after sign-in.",
+                            ));
+                        }
+                        let token = token.as_str().unwrap_or_default();
+                        Ok(json!(token.strip_prefix("secret:").unwrap_or(token)))
+                    }),
+                )
+                .await?;
+            Ok(ToolOutcome::Value(
+                json!({ "plan": plan, "authenticatedAs": authenticated_as }),
+            ))
+        })
+    })
+}
+
+async fn authorized_deploy_runtime(
+    agent_name: &str,
+    background: bool,
+) -> (TestRuntime, Arc<AuthCounters>) {
+    let counters = Arc::new(AuthCounters::default());
+    let runtime = workflow_tool_runtime(
+        &format!("{agent_name}-{background}"),
+        "deploy_service",
+        background,
+        authorized_deploy_workflow(counters.clone()),
+        None,
+    )
+    .await;
+    (runtime, counters)
+}
+
+/// Reads up to `turns` turns until `done` holds over everything read so far.
+async fn read_turns_until(
+    session: &mut TestSession,
+    turns: usize,
+    done: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let mut events = Vec::new();
+    for _ in 0..turns {
+        if done(&events) {
+            break;
+        }
+        events.extend(session.next_turn().await);
+    }
+    events
+}
+
+/// The callback route parameters of one `authorization.required` event: the URL's
+/// `/connections/:name/callback/:attemptId/:token` path, as the host would match it.
+fn callback_params(required: &Value) -> (String, BTreeMap<String, String>) {
+    let url = required["data"]["webhookUrl"]
+        .as_str()
+        .expect("authorization.required carries its callback URL")
+        .to_string();
+    let parsed = url::Url::parse(&url).expect("callback url");
+    let segments: Vec<String> = parsed
+        .path_segments()
+        .expect("path")
+        .map(|segment| {
+            url::form_urlencoded::parse(format!("x={segment}").as_bytes())
+                .next()
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let token = segments.last().cloned().unwrap_or_default();
+    let params = BTreeMap::from([
+        ("token".to_string(), token),
+        (
+            "attemptId".to_string(),
+            required["data"]["attemptId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        (
+            "name".to_string(),
+            required["data"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ),
+    ]);
+    (url, params)
+}
+
+fn with_code(url: &str, code: &str) -> String {
+    let mut parsed = url::Url::parse(url).expect("callback url");
+    parsed.query_pairs_mut().append_pair("code", code);
+    parsed.to_string()
+}
+
+async fn resolves_a_user_token_inside_a_step(background: bool) {
+    let (runtime, _counters) = authorized_deploy_runtime("workflow-step-token", background).await;
+    let mut session = start(
+        &runtime,
+        Start::conversation(
+            "Run deploy_service with service \"preauthorized\"",
+            "http:step-token",
+        )
+        .as_user_1(),
+    )
+    .await;
+    let events = read_turns_until(&mut session, 5, |events| {
+        Value::Array(events.to_vec())
+            .to_string()
+            .contains("authenticatedAs")
+    })
+    .await;
+    let text = Value::Array(events).to_string();
+    assert!(text.contains("authenticatedAs"), "{text}");
+    assert!(text.contains("user-1"), "{text}");
+    assert!(!text.contains("secret:"), "{text}");
+    assert!(!text.contains("authorization.required"), "{text}");
+    session.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolves_a_user_token_inside_a_step_background_false() {
+    resolves_a_user_token_inside_a_step(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolves_a_user_token_inside_a_step_background_true() {
+    resolves_a_user_token_inside_a_step(true).await;
+}
+
+async fn parks_on_its_own_callback_and_resumes_the_step(background: bool, service: &str) {
+    let (runtime, counters) = authorized_deploy_runtime("workflow-step-auth", background).await;
+    let mut session = start(
+        &runtime,
+        Start::conversation(
+            &format!("Run deploy_service with service \"{service}\""),
+            "http:step-auth",
+        )
+        .requesting_input()
+        .as_user_1(),
+    )
+    .await;
+    let mut events = read_turns_until(&mut session, 5, |events| {
+        !events_of(events, "authorization.required").is_empty()
+    })
+    .await;
+    let required = events_of(&events, "authorization.required")
+        .first()
+        .map(|event| (*event).clone())
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    let (url, params) = callback_params(&required);
+    let token = params["token"].clone();
+    assert_ne!(token, format!("{}:auth", session.session_id));
+    let executor_run_id = runtime
+        .engine
+        .get_hook_by_token(&token)
+        .await
+        .expect("the callback hook belongs to the executor run")
+        .run_id;
+    let approved = with_code(&url, "approved");
+    let mut wrong_attempt = params.clone();
+    wrong_attempt.insert("attemptId".into(), "another-attempt".into());
+    runtime.connection_callback(&approved, wrong_attempt).await;
+    let mut wrong_name = params.clone();
+    wrong_name.insert("name".into(), "another-provider".into());
+    runtime.connection_callback(&approved, wrong_name).await;
+    let response = runtime.connection_callback(&approved, params.clone()).await;
+    assert_eq!(response.status.as_u16(), 200);
+
+    for _ in 0..6 {
+        if Value::Array(events.clone())
+            .to_string()
+            .contains("authenticatedAs")
+        {
+            break;
+        }
+        events.extend(session.next_turn().await);
+    }
+    let outcomes: Vec<&Value> = events_of(&events, "authorization.completed")
+        .into_iter()
+        .map(|event| &event["data"]["outcome"])
+        .collect();
+    assert_eq!(outcomes, vec!["authorized"], "{events:#?}");
+    let text = Value::Array(events).to_string();
+    assert!(text.contains("authenticatedAs"), "{text}");
+    assert!(text.contains("user-1"), "{text}");
+    assert!(!text.contains("secret:"), "{text}");
+
+    let steps = runtime.steps(&executor_run_id).await;
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|step| step.step_name.ends_with("planDeployStep"))
+            .count(),
+        1,
+        "the plan step ran once across the sign-in"
+    );
+    // The sign-in completed exactly once, including across the retried step.
+    assert_eq!(
+        counters
+            .complete_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let authorized: Vec<&adam_workflow::Step> = steps
+        .iter()
+        .filter(|step| step.step_name.ends_with("authorizedDeployStep"))
+        .collect();
+    assert_eq!(authorized.len(), 1);
+    if service == "retry" {
+        assert_eq!(authorized[0].attempt, 2, "{authorized:?}");
+    }
+    for step in &steps {
+        assert!(
+            !step
+                .output
+                .as_ref()
+                .is_some_and(|output| output.to_string().contains("secret:")),
+            "{step:?}"
+        );
+    }
+    let duplicate = runtime.connection_callback(&approved, params).await;
+    assert_eq!(duplicate.status.as_u16(), 404);
+    session.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_on_its_own_callback_and_resumes_the_step_background_false_interactive() {
+    parks_on_its_own_callback_and_resumes_the_step(false, "interactive").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_on_its_own_callback_and_resumes_the_step_background_true_interactive() {
+    parks_on_its_own_callback_and_resumes_the_step(true, "interactive").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_on_its_own_callback_and_resumes_the_step_background_false_retry() {
+    parks_on_its_own_callback_and_resumes_the_step(false, "retry").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_on_its_own_callback_and_resumes_the_step_background_true_retry() {
+    parks_on_its_own_callback_and_resumes_the_step(true, "retry").await;
+}
+
+async fn closes_authorization_on(disposition: &str, background: bool) {
+    let (runtime, _counters) =
+        authorized_deploy_runtime("workflow-step-auth-failure", background).await;
+    let mut session = start(
+        &runtime,
+        Start::conversation(
+            &format!("Run deploy_service with service \"{disposition}\""),
+            "http:step-auth-failure",
+        )
+        .requesting_input()
+        .as_user_1(),
+    )
+    .await;
+    let mut events = read_turns_until(&mut session, 5, |events| {
+        !events_of(events, "authorization.required").is_empty()
+    })
+    .await;
+    let required = events_of(&events, "authorization.required")
+        .first()
+        .map(|event| (*event).clone())
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    let (url, params) = callback_params(&required);
+    let executor_run_id = runtime
+        .engine
+        .get_hook_by_token(&params["token"])
+        .await
+        .expect("the callback hook belongs to the executor run")
+        .run_id;
+    let code = if disposition == "denied" {
+        "denied"
+    } else {
+        "approved"
+    };
+    let callback_url = with_code(&url, code);
+    if disposition == "cancel" {
+        runtime
+            .resume_session_inbox(
+                &session.command_token(),
+                if background {
+                    json!({ "kind": "cancel", "tasks": true })
+                } else {
+                    json!({ "kind": "cancel", "turnId": "turn_0" })
+                },
+            )
+            .await;
+        if !background {
+            events.extend(session.next_turn().await);
+            assert_eq!(events_of(&events, "turn.cancelled").len(), 1, "{events:#?}");
+        }
+    } else {
+        let response = runtime
+            .connection_callback(&callback_url, params.clone())
+            .await;
+        assert_eq!(response.status.as_u16(), 200);
+        for _ in 0..6 {
+            if !events_of(&events, "authorization.completed").is_empty() {
+                break;
+            }
+            events.extend(session.next_turn().await);
+        }
+        let outcomes: Vec<&Value> = events_of(&events, "authorization.completed")
+            .into_iter()
+            .map(|event| &event["data"]["outcome"])
+            .collect();
+        assert_eq!(outcomes, vec!["failed"], "{events:#?}");
+    }
+    assert_eq!(
+        events_of(&events, "authorization.required").len(),
+        1,
+        "{events:#?}"
+    );
+    runtime.wait_for_terminal(&executor_run_id).await;
+    assert_eq!(
+        runtime
+            .connection_callback(&callback_url, params)
+            .await
+            .status
+            .as_u16(),
+        404
+    );
+    assert!(!Value::Array(events).to_string().contains("secret:"));
+    session.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_denied_background_false() {
+    closes_authorization_on("denied", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_denied_background_true() {
+    closes_authorization_on("denied", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_rejected_background_false() {
+    closes_authorization_on("rejected", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_rejected_background_true() {
+    closes_authorization_on("rejected", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_cancel_background_false() {
+    closes_authorization_on("cancel", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_authorization_on_cancel_background_true() {
+    closes_authorization_on("cancel", true).await;
+}
