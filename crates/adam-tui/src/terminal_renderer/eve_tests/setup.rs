@@ -22,12 +22,15 @@ use crate::setup_panel::SetupPanelOption;
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// A setup question raced against the renderer's key pump.
-struct Drive<'a, T> {
+pub(super) struct Drive<'a, T> {
     future: Boxed<'a, T>,
 }
 
 impl<'a, T: 'a> Drive<'a, T> {
-    fn new(renderer: &'a TerminalRenderer, question: impl Future<Output = T> + 'a) -> Self {
+    pub(super) fn new(
+        renderer: &'a TerminalRenderer,
+        question: impl Future<Output = T> + 'a,
+    ) -> Self {
         let future = Box::pin(async move {
             let pump = renderer.pump_setup_input();
             futures::pin_mut!(question);
@@ -40,7 +43,7 @@ impl<'a, T: 'a> Drive<'a, T> {
     }
 
     /// Processes every queued key; the answer, once the question settled.
-    fn step(&mut self) -> Option<T> {
+    pub(super) fn step(&mut self) -> Option<T> {
         // An answer lands on the question's channel while the pump runs, after the race already
         // polled the question: a few extra polls let every self-wake settle.
         for _ in 0..16 {
@@ -53,20 +56,20 @@ impl<'a, T: 'a> Drive<'a, T> {
         None
     }
 
-    fn settled(mut self) -> T {
+    pub(super) fn settled(mut self) -> T {
         self.step().expect("the question settled")
     }
 }
 
-fn flow(harness: &Harness) -> &dyn SetupFlowRenderer {
+pub(super) fn flow(harness: &Harness) -> &dyn SetupFlowRenderer {
     harness.renderer.setup_flow().expect("a setup flow surface")
 }
 
-fn opt(value: &str, label: &str) -> SetupPanelOption {
+pub(super) fn opt(value: &str, label: &str) -> SetupPanelOption {
     SetupPanelOption::new(value, label)
 }
 
-fn base(message: &str, options: Vec<SetupPanelOption>) -> SetupSelectRequestBase {
+pub(super) fn base(message: &str, options: Vec<SetupPanelOption>) -> SetupSelectRequestBase {
     SetupSelectRequestBase {
         message: message.into(),
         options,

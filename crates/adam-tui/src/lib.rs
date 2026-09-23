@@ -28,6 +28,7 @@ pub mod clipboard;
 pub mod command_typeahead;
 pub mod dev_rebuild_status;
 pub mod diagnostic_presentation;
+pub mod diagnostics;
 pub mod env;
 pub mod errors;
 pub mod file_content_cache;

@@ -262,6 +262,12 @@ impl TuiPrompter {
         state.lines.clone()
     }
 
+    /// Whether a question is parked on the panel.
+    #[must_use]
+    pub fn has_open_question(&self) -> bool {
+        !matches!(self.state.lock().open, Open::None)
+    }
+
     /// The transient subprocess preview (eve's `flow.preview`).
     #[must_use]
     pub fn preview(&self) -> Option<String> {

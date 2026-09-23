@@ -133,7 +133,8 @@ fn loglevel_switches_apply_retroactively() {
     );
     renderer.begin_prompt(None);
 
-    renderer.render_sandbox_log(VISIBLE_STDOUT);
+    // eve's `renderSandboxLog` keeps only `eve: …` sandbox lifecycle lines.
+    renderer.render_sandbox_log(&format!("eve: sandbox {VISIBLE_STDOUT}"));
     renderer.push_block(Block {
         kind: BlockKind::Log,
         title: Some("stderr".into()),
@@ -155,7 +156,7 @@ fn loglevel_switches_apply_retroactively() {
     assert!(!screen.contains(VISIBLE_STDERR));
 
     // Captured while hidden: buffered, never rendered.
-    renderer.render_sandbox_log(HIDDEN_STDOUT);
+    renderer.render_sandbox_log(&format!("eve: sandbox {HIDDEN_STDOUT}"));
     assert!(
         !screen.contains(HIDDEN_STDOUT),
         "logs captured while hidden should not render:\n{}",
@@ -192,7 +193,7 @@ fn each_log_mode_filters_its_own_sources() {
         },
     );
     renderer.begin_prompt(None);
-    renderer.render_sandbox_log("SANDBOX_MARK: template \"root\" ready");
+    renderer.render_sandbox_log("eve: SANDBOX_MARK: sandbox template \"root\" ready");
     renderer.push_block(Block {
         kind: BlockKind::Log,
         title: Some("stderr".into()),
