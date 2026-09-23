@@ -69,6 +69,19 @@ impl Theme {
     }
 }
 
+/// The wordmark the CLI banner carries — the same one the TUI header shows (`adam_tui::agent_header`).
+pub const CLI_WORDMARK: &str = "eve";
+
+/// eve's `eveCliBanner`: the boot banner shared by every CLI command that announces itself (the
+/// wordmark badge plus the installed version). `info` and `init` print it before their output.
+pub fn cli_banner(theme: &Theme) -> String {
+    format!(
+        "{} {}",
+        theme.bold(&format!("☰{CLI_WORDMARK} ")),
+        theme.muted(&format!("v{}", env!("CARGO_PKG_VERSION")))
+    )
+}
+
 /// Strips terminal escape sequences and unsafe control characters.
 pub fn sanitize_for_terminal(input: &str) -> String {
     let mut out = String::new();

@@ -658,13 +658,6 @@ const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// eve's 3-second grace between the `cancel` message and `SIGTERM`, in [`CANCEL_POLL`] ticks.
 const CANCEL_GRACE_TICKS: u32 = 60;
 
-/// One step of the driver loop: a child message (or the end of its output), or a cancellation
-/// poll.
-enum DriverStep {
-    Message(SetupResult<Option<RegistrySetupChildMessage>>),
-    Tick,
-}
-
 /// Renders one presentation message (eve's `handlePresentation`). A prompter that replaces
 /// transient content (the TUI) keeps a child's successful logs and notes transient: only
 /// warnings, errors and command output persist.
@@ -767,13 +760,14 @@ pub async fn run_registry_setup_child(
             cancel_ticks = Some(0);
             transport.send(&RegistrySetupParentMessage::Cancel).await?;
         }
+        // `None` is a cancellation poll tick; `Some` a child message (or the end of its output).
         let step = tokio::select! {
             biased;
-            message = transport.recv() => DriverStep::Message(message),
-            () = cancel_poll() => DriverStep::Tick,
+            message = transport.recv() => Some(message),
+            () = cancel_poll() => None,
         };
         let message = match step {
-            DriverStep::Tick => {
+            None => {
                 if let Some(ticks) = cancel_ticks.as_mut() {
                     *ticks += 1;
                     if *ticks == CANCEL_GRACE_TICKS {
@@ -782,7 +776,7 @@ pub async fn run_registry_setup_child(
                 }
                 continue;
             }
-            DriverStep::Message(message) => message,
+            Some(message) => message,
         };
         let message = match message {
             Ok(Some(message)) => message,

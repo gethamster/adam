@@ -340,6 +340,10 @@ fn run_init(
     answers: adam_setup::setup_answers::SetupAnswerMap,
 ) -> anyhow::Result<i32> {
     let theme = Theme::detect();
+    // eve `runInitCommand`: the CLI banner, then one progress line per step, then the elapsed
+    // outcome line.
+    let started = std::time::Instant::now();
+    println!("{}", crate::ui::cli_banner(&theme));
     let reasoning = match options.reasoning.as_deref() {
         None => None,
         Some(value) => Some(Reasoning::parse(value).ok_or_else(|| {
@@ -418,6 +422,14 @@ fn run_init(
         .as_deref()
         .map(|target| lexically_normalize(&Path::new(&options.root).join(target)))
         .filter(|target| *target != lexically_normalize(Path::new(&options.root)));
+    // eve `assertTargetStaysWithinParent`: a relative target may not climb out of the current
+    // directory (`../name`); only an absolute path may point elsewhere.
+    if let (Some(raw), Some(resolved)) = (options.target.as_deref(), explicit_target.as_ref())
+        && !Path::new(raw).is_absolute()
+        && !resolved.starts_with(lexically_normalize(Path::new(&options.root)))
+    {
+        return Err(anyhow!(adam_setup::project_name::PROJECT_NAME_ERROR));
+    }
     let explicit_current = options.target.is_some() && explicit_target.is_none();
     let mut target = explicit_target
         .clone()
@@ -501,6 +513,7 @@ fn run_init(
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
         // install with a `preserve` failure policy, no git init, then the same handoff (minus
         // `--onboard`).
+        println!("Adding agent...");
         let added = block_on(adam_setup::scaffold::add_agent_to_project(
             adam_setup::scaffold::AddAgentToProjectOptions {
                 project_root: &target,
@@ -514,6 +527,7 @@ fn run_init(
         ))
         .map_err(|error| anyhow!(error.to_string()))?;
         report_existing_project_changes(&target, &added);
+        println!("Installing dependencies...");
         if !install_dependencies(&target) {
             return Err(anyhow!(
                 "The adam agent was added, but dependency installation failed.\n\nResolve the cargo error above, then run `cargo fetch` in \"{}\".\n\nDo not rerun adam init; the agent is already configured.",
@@ -521,16 +535,13 @@ fn run_init(
             ));
         }
         println!(
-            "{}",
-            render_tagged_line(
-                &theme,
-                "init",
-                Tone::Success,
-                &format!(
-                    "added an adam agent to {}",
-                    theme.bold(&target.display().to_string())
-                )
-            )
+            "{} Added an adam agent to {} {}",
+            theme.success("✓"),
+            theme.bold(&target.display().to_string()),
+            theme.muted(&format!(
+                "in {}",
+                crate::traces::format_elapsed(started.elapsed().as_secs_f64() * 1000.0)
+            ))
         );
         return hand_off(&options, &target, false);
     }
@@ -581,6 +592,7 @@ fn run_init(
     };
     let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
 
+    println!("Creating agent...");
     let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
         adam_setup::scaffold::ScaffoldBaseProjectOptions {
             project_name: &project_name,
@@ -626,6 +638,7 @@ fn run_init(
         }
     };
 
+    println!("Installing dependencies...");
     if !install_dependencies(&target) {
         return Err(scaffold_or_install_failure(
             "Failed to install dependencies.",
@@ -637,19 +650,16 @@ fn run_init(
         ));
     }
 
+    println!("Initializing Git...");
     let git_result = adam_setup::scaffold::try_initialize_git(&target);
     println!(
-        "{}",
-        render_tagged_line(
-            &theme,
-            "init",
-            Tone::Success,
-            &format!(
-                "created {} agent in {}",
-                theme.bold(&package),
-                target.display()
-            )
-        )
+        "{} Created an adam agent in {} {}",
+        theme.success("✓"),
+        theme.bold(&target.display().to_string()),
+        theme.muted(&format!(
+            "in {}",
+            crate::traces::format_elapsed(started.elapsed().as_secs_f64() * 1000.0)
+        ))
     );
     report_git_init_result(&theme, &git_result, &target);
 

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use adam_discover::project_context::{AgentWorkspace, ProjectContext};
 
 use crate::agent_command::{project_context, resolve_agent_root};
-use crate::project::{adam_compile, cargo_build, resolve_project};
+use crate::dev_environment::process_development_environment;
+use crate::project::{adam_compile_with_env, cargo_build_with_env, resolve_project};
 use crate::ui::{Theme, Tone, render_tagged_line};
 
 /// eve `VERCEL_EVE_MULTI_AGENT_SUMMARY_KIND`.
@@ -104,11 +105,13 @@ pub fn run(root: &str, release: bool, agent: Option<&str>) -> anyhow::Result<i32
     for (index, app_root) in app_roots.iter().enumerate() {
         let project = resolve_project(app_root)?;
         let app_root = Path::new(&project.app_root);
+        // eve `build`: load the development env files before building.
+        let environment = process_development_environment(app_root);
         let built = match &executable {
             Some(built) => std::path::PathBuf::clone(built),
-            None => cargo_build(app_root, release, false)?,
+            None => cargo_build_with_env(app_root, release, false, &environment)?,
         };
-        let manifest = adam_compile(&built, app_root)?;
+        let manifest = adam_compile_with_env(&built, app_root, &environment)?;
         if executable.is_none() {
             println!(
                 "{}",

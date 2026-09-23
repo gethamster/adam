@@ -11,6 +11,7 @@ pub mod build;
 pub mod channels;
 pub mod deploy;
 pub mod dev;
+pub mod dev_environment;
 pub mod eval;
 pub mod extension_cmd;
 pub mod info;
