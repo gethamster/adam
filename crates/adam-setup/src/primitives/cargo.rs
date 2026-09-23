@@ -146,15 +146,13 @@ impl PackageManagerStrategy for CargoStrategy {
     }
 
     fn install_arguments(&self, options: PackageManagerInstallOptions) -> Vec<String> {
+        // Never `--locked`: a setup-owned install must update an existing
+        // lockfile after scaffolded dependencies change (eve installs with
+        // `--no-frozen-lockfile`). cargo has no release-age policy or prompts,
+        // so `bypass_minimum_release_age` and `auto_approve` add nothing.
         let mut args = vec!["fetch".to_string()];
         if options.progress_details {
             args.push("--verbose".to_string());
-        }
-        if options.bypass_minimum_release_age {
-            // The lockfile is regenerated rather than honoured.
-            args.retain(|arg| arg != "--locked");
-        } else {
-            args.push("--locked".to_string());
         }
         args
     }
@@ -248,21 +246,24 @@ mod tests {
     use super::*;
     use crate::env::MapEnv;
 
+    /// eve: "updates an existing lockfile after scaffolded dependencies change".
     #[test]
-    fn install_arguments_lock_by_default() {
+    fn install_arguments_update_an_existing_lockfile() {
         let args = CargoStrategy.install_arguments(PackageManagerInstallOptions::default());
-        assert_eq!(args, vec!["fetch".to_string(), "--locked".to_string()]);
+        assert_eq!(args, vec!["fetch".to_string()]);
     }
 
     #[test]
-    fn install_arguments_drop_the_lock_when_bypassing_release_age() {
+    fn install_arguments_ignore_the_release_age_and_prompt_knobs() {
         let args = CargoStrategy.install_arguments(PackageManagerInstallOptions {
+            auto_approve: true,
             bypass_minimum_release_age: true,
             ..PackageManagerInstallOptions::default()
         });
         assert_eq!(args, vec!["fetch".to_string()]);
     }
 
+    /// eve: "requests npm output before registry operations complete".
     #[test]
     fn install_arguments_ask_for_detail_when_a_progress_display_is_live() {
         let args = CargoStrategy.install_arguments(PackageManagerInstallOptions {
@@ -272,6 +273,9 @@ mod tests {
         assert!(args.contains(&"--verbose".to_string()));
     }
 
+    /// eve: "prefers the active pnpm npm_execpath over PNPM_HOME" and "uses
+    /// PATH pnpm under pnpm when npm_execpath is not available" (cargo's
+    /// `CARGO`, then `cargo` on PATH).
     #[test]
     fn resolve_invocation_prefers_the_launching_cargo() {
         let invocation =

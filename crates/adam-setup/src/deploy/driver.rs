@@ -210,7 +210,40 @@ pub fn render_template(name: &str, source: &str, context: Value) -> SetupResult<
         .map_err(|error| SetupError::message(format!("template {name}: {error}")))
 }
 
+/// The directory a tool runs in: the project root, or its nearest existing
+/// ancestor before scaffold creates it (eve `spawnVercel`'s cwd fallback), so
+/// a missing directory is never misreported as a missing tool.
+async fn tool_cwd(project_root: &Path) -> std::path::PathBuf {
+    for candidate in project_root.ancestors() {
+        if tokio::fs::metadata(candidate)
+            .await
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return candidate.to_path_buf();
+        }
+    }
+    project_root.to_path_buf()
+}
+
+/// `program args...` as the diagnostics name it.
+fn command_label(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// eve's exit diagnostic: the code, or an abort when a signal killed it.
+fn exit_diagnostic(label: &str, status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("{label} exited with code {code}."),
+        None => format!("{label} was aborted."),
+    }
+}
+
 /// Runs one deploy-tool command, streaming its output, and reports success.
+/// A failed exit is reported through the output handler after the tool's own
+/// output (eve `runVercel`).
 pub async fn run_tool(
     program: &str,
     args: &[String],
@@ -220,7 +253,7 @@ pub async fn run_tool(
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
-        .current_dir(request.project_root)
+        .current_dir(tool_cwd(request.project_root).await)
         .stdin(if request.headless {
             Stdio::null()
         } else {
@@ -234,15 +267,44 @@ pub async fn run_tool(
         Err(error) => return Err(SetupError::io(format!("spawn {program}"), error)),
     };
     let mut buffer = request.on_output.clone().map(ProcessOutputBuffer::new);
-    pump(&mut child, buffer.as_mut(), None).await;
-    let exit = wait_with_abort(&mut child, request.signal)
-        .await
-        .map_err(|error| SetupError::io(format!("wait for {program}"), error))?;
+    // The output is drained while the exit is awaited, so a cancellation
+    // reaches the child even while it holds its pipes open (eve passes the
+    // signal to `spawn`); an aborted run drops the rest of its output rather
+    // than reporting a stale failure line.
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let exit = {
+        let output = pump(stdout, stderr, buffer.as_mut(), None);
+        tokio::pin!(output);
+        let wait = wait_with_abort(&mut child, request.signal);
+        tokio::pin!(wait);
+        let mut drained = false;
+        let exit = loop {
+            tokio::select! {
+                () = &mut output, if !drained => drained = true,
+                exit = &mut wait => break exit,
+            }
+        };
+        if !drained && matches!(exit, Ok(AbortableExit::Exited(_))) {
+            output.await;
+        }
+        exit
+    }
+    .map_err(|error| SetupError::io(format!("wait for {program}"), error))?;
     if let Some(buffer) = buffer.as_mut() {
         buffer.flush();
     }
     match exit {
-        AbortableExit::Exited(status) => Ok(status.success()),
+        AbortableExit::Exited(status) => {
+            if !status.success()
+                && let Some(on_output) = &request.on_output
+            {
+                on_output(&crate::primitives::process_output::ProcessOutputLine {
+                    stream: ProcessOutputStream::Stderr,
+                    text: exit_diagnostic(&command_label(program, args), &status),
+                });
+            }
+            Ok(status.success())
+        }
         AbortableExit::Aborted => Err(SetupError::Cancelled),
     }
 }
@@ -257,7 +319,7 @@ pub async fn capture_tool(
     request.signal.throw_if_aborted()?;
     let output = tokio::process::Command::new(program)
         .args(args)
-        .current_dir(request.project_root)
+        .current_dir(tool_cwd(request.project_root).await)
         .stdin(Stdio::null())
         .output()
         .await;
@@ -281,7 +343,7 @@ pub async fn capture_tool(
     } else {
         CaptureResult::Failed {
             failure: CaptureFailure {
-                message: format!("`{program} {}` failed.", args.join(" ")),
+                message: exit_diagnostic(&command_label(program, args), &output.status),
                 stdout,
                 stderr,
             },
@@ -307,13 +369,12 @@ pub async fn tool_available(program: &str) -> bool {
 /// only to stderr while holding stdout open would otherwise block the reader
 /// forever on stdout.
 async fn pump(
-    child: &mut tokio::process::Child,
+    mut stdout: Option<tokio::process::ChildStdout>,
+    mut stderr: Option<tokio::process::ChildStderr>,
     mut buffer: Option<&mut ProcessOutputBuffer>,
     mut collected: Option<&mut String>,
 ) {
     use tokio::io::AsyncReadExt;
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
     let mut stdout_chunk = [0_u8; 4096];
     let mut stderr_chunk = [0_u8; 4096];
     loop {
@@ -471,5 +532,274 @@ mod tests {
             .await
             .expect("capture");
         assert!(!captured.is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // Ports of eve `setup/primitives/run-vercel.test.ts` onto `run_tool` /
+    // `capture_tool`, with `sh` standing in for the `vercel` CLI.
+    // -----------------------------------------------------------------------
+
+    use crate::primitives::process_output::ProcessOutputLine;
+    use std::sync::{Arc, Mutex};
+
+    type Lines = Arc<Mutex<Vec<(ProcessOutputStream, String)>>>;
+
+    fn recording_handler() -> (ProcessOutputHandler, Lines) {
+        let lines: Lines = Arc::default();
+        let sink = Arc::clone(&lines);
+        let handler: ProcessOutputHandler = Arc::new(move |line: &ProcessOutputLine| {
+            sink.lock()
+                .expect("lock")
+                .push((line.stream, line.text.clone()));
+        });
+        (handler, lines)
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["-c".to_string(), script.to_string()]
+    }
+
+    /// eve: "streams command output through a supplied handler".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_command_output_through_a_supplied_handler() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handler, lines) = recording_handler();
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: Some(handler),
+            signal: &signal,
+        };
+        let script = "printf 'Production dep'; printf 'loyment ready\\n'; printf 'Inspect: https://example.test/deployment\\n' >&2";
+        assert!(run_tool("sh", &sh(script), &request).await.expect("run"));
+        let lines = lines.lock().expect("lock").clone();
+        assert!(lines.contains(&(
+            ProcessOutputStream::Stdout,
+            "Production deployment ready".to_string()
+        )));
+        assert!(lines.contains(&(
+            ProcessOutputStream::Stderr,
+            "Inspect: https://example.test/deployment".to_string()
+        )));
+        assert_eq!(lines.len(), 2);
+    }
+
+    /// eve: "routes an exit diagnostic through the output handler after a failure".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn routes_an_exit_diagnostic_through_the_output_handler_after_a_failure() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handler, lines) = recording_handler();
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: Some(handler),
+            signal: &signal,
+        };
+        let args = sh("echo 'Build failed' >&2; exit 1");
+        assert!(!run_tool("sh", &args, &request).await.expect("run"));
+        assert_eq!(
+            *lines.lock().expect("lock"),
+            vec![
+                (ProcessOutputStream::Stderr, "Build failed".to_string()),
+                (
+                    ProcessOutputStream::Stderr,
+                    format!("sh -c {} exited with code 1.", args[1])
+                ),
+            ]
+        );
+    }
+
+    /// eve: "passes the CLI flag and closes stdin in non-interactive mode"
+    /// (the stdin half: adam's tools take no non-interactive flag of eve's).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closes_stdin_in_non_interactive_mode() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        // `cat` returns at once only when stdin is closed.
+        assert!(
+            run_tool("sh", &sh("cat; true"), &request)
+                .await
+                .expect("run")
+        );
+    }
+
+    /// eve: "passes cancellation to the child and settles without a stale failure line".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn passes_cancellation_to_the_child_and_settles_without_a_stale_failure_line() {
+        let link = link();
+        let (signal, aborter) = Signal::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handler, lines) = recording_handler();
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: Some(handler),
+            signal: &signal,
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            aborter.abort();
+        });
+        let error = run_tool("sh", &sh("sleep 30 & wait"), &request)
+            .await
+            .expect_err("cancelled");
+        assert!(error.is_cancellation(), "{error}");
+        assert!(lines.lock().expect("lock").is_empty());
+    }
+
+    /// eve: "resolves with stdout on a clean exit".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolves_with_stdout_on_a_clean_exit() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let captured = capture_tool("sh", &sh("echo rconti"), &request)
+            .await
+            .expect("capture");
+        assert_eq!(
+            captured,
+            CaptureResult::Ok {
+                stdout: "rconti\n".to_string()
+            }
+        );
+    }
+
+    /// eve: "spawns from the nearest existing ancestor when cwd does not exist yet".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawns_from_the_nearest_existing_ancestor_when_cwd_does_not_exist_yet() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing-parent/my-agent");
+        let request = DeployRequest {
+            project_root: &missing,
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let captured = capture_tool("sh", &sh("pwd -P"), &request)
+            .await
+            .expect("capture");
+        let CaptureResult::Ok { stdout } = captured else {
+            panic!("expected a clean exit, got {captured:?}");
+        };
+        assert_eq!(
+            std::path::PathBuf::from(stdout.trim()),
+            dir.path().canonicalize().expect("canonical")
+        );
+        assert!(run_tool("sh", &sh("true"), &request).await.expect("run"));
+    }
+
+    /// eve: "preserves the failure diagnostic even with no output handler".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preserves_the_failure_diagnostic_even_with_no_output_handler() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let args = sh("echo 'Error: not authorized' >&2; exit 1");
+        let captured = capture_tool("sh", &args, &request).await.expect("capture");
+        assert_eq!(
+            captured,
+            CaptureResult::Failed {
+                failure: CaptureFailure {
+                    stdout: String::new(),
+                    stderr: "Error: not authorized\n".to_string(),
+                    message: format!("sh -c {} exited with code 1.", args[1]),
+                },
+            }
+        );
+    }
+
+    /// eve: "treats a signal-killed exit as a failure rather than an empty success".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn treats_a_signal_killed_exit_as_a_failure_rather_than_an_empty_success() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let args = sh("kill -9 $$");
+        let captured = capture_tool("sh", &args, &request).await.expect("capture");
+        assert_eq!(
+            captured,
+            CaptureResult::Failed {
+                failure: CaptureFailure {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    message: format!("sh -c {} was aborted.", args[1]),
+                },
+            }
+        );
+    }
+
+    /// eve: "reports a missing CLI as a spawn error".
+    #[tokio::test]
+    async fn reports_a_missing_cli_as_a_spawn_error() {
+        let link = link();
+        let signal = Signal::none();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let captured = capture_tool("adam-no-such-tool", &[], &request)
+            .await
+            .expect("capture");
+        assert_eq!(
+            captured,
+            CaptureResult::Failed {
+                failure: CaptureFailure {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    message: "adam-no-such-tool was not found on this host.".to_string(),
+                },
+            }
+        );
     }
 }

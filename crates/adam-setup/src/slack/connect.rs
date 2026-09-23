@@ -195,6 +195,7 @@ mod tests {
         assert_eq!(slack_message_deep_link("not a url"), "not a url");
     }
 
+    /// eve: "reads uid and id from `vercel connect create slack -F json` stdout".
     #[test]
     fn parses_a_created_app_response() {
         let body = json!({"ok": true, "app_id": "A0123", "credentials": {"client_id": "c"}});
@@ -210,12 +211,16 @@ mod tests {
         assert_eq!(parse_created_slack_app(&body, 10), None);
     }
 
+    /// eve: "returns undefined for empty, non-JSON, or shape-mismatched stdout".
     #[test]
     fn refuses_a_manifest_create_response_missing_the_app_id() {
         let body = json!({"ok": true});
         assert_eq!(parse_created_slack_app(&body, 10), None);
+        assert_eq!(parse_created_slack_app(&Value::Null, 10), None);
+        assert_eq!(parse_created_slack_app(&json!("adam 0.1"), 10), None);
     }
 
+    /// eve: "derives workspace metadata from the live connector detail payload".
     #[test]
     fn parses_an_oauth_access_response_with_a_team() {
         let body = json!({
@@ -246,19 +251,28 @@ mod tests {
         assert_eq!(workspace.workspace_name, None);
     }
 
+    /// eve: "keeps a valid connector ref while workspace metadata is incomplete".
     #[test]
     fn parses_an_oauth_access_response_without_a_team_yet() {
         let body = json!({"ok": true, "app_id": "A0123"});
         let details = parse_slack_app_details(&body, 10).expect("parsed");
         assert_eq!(details.workspace, None);
+        let body = json!({"ok": true, "app_id": "A0123", "team": null});
+        let details = parse_slack_app_details(&body, 10).expect("parsed");
+        assert_eq!(details.app, SlackAppRef::new("A0123", 10));
+        assert_eq!(details.workspace, None);
     }
 
+    /// eve: "rejects malformed connector references".
     #[test]
     fn refuses_a_failed_oauth_access_response() {
         let body = json!({"ok": false, "error": "invalid_code"});
         assert_eq!(parse_slack_app_details(&body, 10), None);
+        assert_eq!(parse_slack_app_details(&json!({"ok": true}), 10), None);
+        assert_eq!(parse_slack_app_details(&Value::Null, 10), None);
     }
 
+    /// eve: "prefers the expected Slack connector UID attached to the project".
     #[test]
     fn picks_the_app_matching_the_expected_id() {
         let candidates = vec![SlackAppRef::new("A1", 1), SlackAppRef::new("A2", 2)];
@@ -268,6 +282,7 @@ mod tests {
         );
     }
 
+    /// eve: "returns the newest Slack connector attached to the project".
     #[test]
     fn falls_back_to_the_newest_candidate_without_a_match() {
         let candidates = vec![SlackAppRef::new("A1", 1), SlackAppRef::new("A2", 5)];

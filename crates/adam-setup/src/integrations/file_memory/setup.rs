@@ -102,9 +102,18 @@ mod tests {
     use crate::step::Signal;
     use std::sync::Arc;
 
-    fn contexts(dir: &std::path::Path) -> crate::integrations::types::SetupContexts {
-        let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
-        create_setup_contexts(CreateSetupContextsInput {
+    struct Contexts {
+        prepare: crate::integrations::types::SetupPrepareContext,
+        apply: crate::integrations::types::SetupApplyContext,
+        requested: Arc<std::sync::Mutex<Vec<String>>>,
+        out: Arc<crate::prompter::plain::RecordingOut>,
+    }
+
+    fn contexts(dir: &std::path::Path) -> Contexts {
+        let (plain, out) = PlainPrompter::scripted::<_, String>([]);
+        let requested = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requested.clone();
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
             app_root: dir.to_path_buf(),
             project_root: None,
             asker: headless_asker(),
@@ -113,7 +122,8 @@ mod tests {
                 name: "acme-agent".to_string(),
             }),
             prompter: Arc::new(plain),
-            resolve_deploy_target: Arc::new(|_kind| {
+            resolve_deploy_target: Arc::new(move |kind| {
+                seen.lock().expect("lock").push(kind);
                 Box::pin(async {
                     Ok(DeployResolution::Linked {
                         target: crate::deploy::DeployTargetKind::Docker,
@@ -124,9 +134,17 @@ mod tests {
             signal: Signal::none(),
             force: false,
             begin_external_action: None,
-        })
+        });
+        Contexts {
+            prepare: contexts.prepare,
+            apply: contexts.apply,
+            requested,
+            out,
+        }
     }
 
+    /// eve: "resolves the Vercel project and remains read-only during
+    /// prepare" (adam: the deploy target).
     #[tokio::test]
     async fn prepares_a_plan_named_after_the_deploy_target() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -138,8 +156,18 @@ mod tests {
             plan.store_name,
             file_memory_store_name("acme-agent", "acme-agent")
         );
+        assert_eq!(
+            contexts.requested.lock().expect("lock").as_slice(),
+            ["file memory"]
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("read dir").count(),
+            0,
+            "prepare must not write"
+        );
     }
 
+    /// eve: "prints the mutation details and returns completion facts".
     #[tokio::test]
     async fn applies_and_reports_facts() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -147,12 +175,27 @@ mod tests {
         let plan = prepare_file_memory_setup(&contexts.prepare)
             .await
             .expect("prepares");
+        let store_name = plan.store_name.clone();
         let completion = apply_file_memory_setup(plan, &contexts.apply)
             .await
             .expect("applies");
         assert!(completion.deployment_required);
-        assert_eq!(completion.facts.len(), 3);
-        assert_eq!(completion.facts[2].value, "Created");
+        let facts: Vec<(&str, &str)> = completion
+            .facts
+            .iter()
+            .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+            .collect();
+        assert_eq!(
+            facts,
+            vec![
+                ("Store", store_name.as_str()),
+                ("Location", "Local directory: .adam/memory"),
+                ("Setup result", "Created"),
+            ]
+        );
+        let output = contexts.out.contents();
+        assert!(output.contains("File-memory storage"), "{output}");
+        assert!(output.contains(&format!("Store: {store_name}")), "{output}");
     }
 
     #[test]

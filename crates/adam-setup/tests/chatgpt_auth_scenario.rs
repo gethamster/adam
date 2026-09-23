@@ -162,3 +162,297 @@ fn oauth_error_display_never_leaks_a_raw_token() {
     let error = OAuthError::Token("boom".to_string());
     assert!(!error.to_string().contains("at-scenario"));
 }
+
+/// Ports of eve `setup/flows/chatgpt-auth.scenario.test.ts` ("native ChatGPT
+/// browser login"): `ensure_chatgpt_auth` itself, with a real loopback
+/// listener on port 1455 and a `wiremock` token endpoint behind
+/// `ChatGptAuthOptions::api_base`.
+mod native_browser_login {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use adam_definitions::BoxFuture;
+    use adam_model::model_auth::chatgpt::app_server::CodexAppServer;
+    use adam_model::model_auth::chatgpt::credential_store::{
+        ChatGptCredentialStore, ChatGptStoredCredentials,
+    };
+    use adam_model::model_auth::chatgpt::oauth::ChatGptCredentials;
+    use adam_model::model_auth::chatgpt::{ChatGptToken, CodexTokenBroker};
+    use adam_model::model_auth::{ModelAuthError, ModelAuthResult};
+    use adam_oauth::vault::{TokenVault, VaultKey};
+    use adam_setup::env::FixedClock;
+    use adam_setup::flows::chatgpt_auth::{
+        ChatGptAuthOptions, ChatGptBrokerAuth, ensure_chatgpt_auth,
+    };
+    use adam_setup::step::Signal;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// The loopback port is process-wide; the browser cases take turns.
+    static PORT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[derive(Default)]
+    struct Store {
+        credentials: Mutex<Option<ChatGptCredentials>>,
+        replace_calls: AtomicUsize,
+    }
+
+    impl ChatGptCredentialStore for Store {
+        fn read(&self) -> BoxFuture<'_, ModelAuthResult<Option<ChatGptStoredCredentials>>> {
+            Box::pin(async move {
+                Ok(self
+                    .credentials
+                    .lock()
+                    .expect("lock")
+                    .clone()
+                    .map(ChatGptStoredCredentials::Live))
+            })
+        }
+
+        fn resolve_token(
+            &self,
+            force_refresh: bool,
+            _: u64,
+        ) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
+            Box::pin(async move {
+                match self.credentials.lock().expect("lock").clone() {
+                    Some(credentials) => Ok(ChatGptToken {
+                        token: credentials.access_token,
+                        account_id: None,
+                        account_label: None,
+                        expires_at: Some(credentials.expires_at),
+                    }),
+                    None if force_refresh => Err(ModelAuthError::ChatGptSignInRequired),
+                    None => Err(ModelAuthError::ChatGptSignedOut("signed out".into())),
+                }
+            })
+        }
+
+        fn replace<'a>(
+            &'a self,
+            credentials: &'a ChatGptCredentials,
+        ) -> BoxFuture<'a, ModelAuthResult<()>> {
+            Box::pin(async move {
+                self.replace_calls.fetch_add(1, Ordering::SeqCst);
+                *self.credentials.lock().expect("lock") = Some(credentials.clone());
+                Ok(())
+            })
+        }
+    }
+
+    struct MissingCodex;
+
+    impl CodexAppServer for MissingCodex {
+        fn resolve_token(&self, _: bool, _: u64) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
+            Box::pin(async { Err(ModelAuthError::CodexBinaryNotFound) })
+        }
+    }
+
+    struct Harness {
+        vault: TokenVault,
+        clock: FixedClock,
+        store: Arc<Store>,
+        server: MockServer,
+        logged: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Harness {
+        async fn new() -> Self {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/oauth/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "access",
+                    "refresh_token": "refresh",
+                    "expires_in": 3600,
+                })))
+                .mount(&server)
+                .await;
+            let pool = adam_oauth::db::open_in_memory().await.expect("pool");
+            Self {
+                vault: TokenVault::new(pool, VaultKey::derive("scenario-secret")),
+                clock: FixedClock(chrono::Utc::now()),
+                store: Arc::new(Store::default()),
+                server,
+                logged: Arc::default(),
+            }
+        }
+
+        fn options<'a>(&'a self, signal: &'a Signal) -> ChatGptAuthOptions<'a> {
+            let mut options = ChatGptAuthOptions::new(&self.vault, &self.clock, signal);
+            options.broker = Some(ChatGptBrokerAuth {
+                broker: CodexTokenBroker::new(
+                    Arc::new(MissingCodex),
+                    self.store.clone(),
+                    Arc::new(|| 0),
+                ),
+                store: self.store.clone(),
+            });
+            options.api_base = self.server.uri();
+            let logged = self.logged.clone();
+            options.log =
+                Arc::new(move |line: &str| logged.lock().expect("lock").push(line.into()));
+            options.open = Arc::new(|_: &str| panic!("unexpected browser open"));
+            options
+        }
+
+        fn log(&self) -> String {
+            self.logged.lock().expect("lock").join("\n")
+        }
+    }
+
+    fn query(url: &str, key: &str) -> Option<String> {
+        let parsed = url::Url::parse(url).expect("url");
+        parsed
+            .query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    }
+
+    type Browser = Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>;
+
+    /// eve: "signs in from an empty eve session with PKCE and ignores
+    /// unrelated callbacks"
+    #[tokio::test]
+    async fn signs_in_from_an_empty_session_with_pkce_and_ignores_unrelated_callbacks() {
+        let _port = PORT.lock().await;
+        let harness = Harness::new().await;
+        let signal = Signal::none();
+        let mut options = harness.options(&signal);
+        let browser: Browser = Arc::default();
+        let challenge = Arc::new(Mutex::new(None::<String>));
+        let (task, seen) = (browser.clone(), challenge.clone());
+        options.open = Arc::new(move |url: &str| {
+            assert_eq!(query(url, "code_challenge_method").as_deref(), Some("S256"));
+            let state = query(url, "state").expect("state");
+            assert!(state.len() >= 32);
+            *seen.lock().expect("lock") = query(url, "code_challenge");
+            *task.lock().expect("lock") = Some(tokio::spawn(async move {
+                let http = reqwest::Client::new();
+                let wrong = http
+                    .get("http://127.0.0.1:1455/auth/callback?state=wrong&error=denied")
+                    .send()
+                    .await
+                    .expect("wrong callback");
+                assert_eq!(wrong.status().as_u16(), 400);
+                let valid = http
+                    .get(format!(
+                        "http://127.0.0.1:1455/auth/callback?state={state}&code=authorization-code"
+                    ))
+                    .send()
+                    .await
+                    .expect("valid callback");
+                assert_eq!(valid.status().as_u16(), 200);
+            }));
+        });
+
+        ensure_chatgpt_auth(&options).await.expect("signed in");
+        let handle = browser.lock().expect("lock").take().expect("browser ran");
+        handle.await.expect("browser");
+
+        let requests = harness.server.received_requests().await.expect("requests");
+        let form: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(&requests[0].body)
+                .into_owned()
+                .collect();
+        assert_eq!(
+            form.get("code").map(String::as_str),
+            Some("authorization-code")
+        );
+        let verifier = form.get("code_verifier").expect("verifier");
+        assert_eq!(
+            Some(adam_oauth::pkce::code_challenge(verifier)),
+            *challenge.lock().expect("lock")
+        );
+        let stored = harness.store.credentials.lock().expect("lock").clone();
+        let stored = stored.expect("stored");
+        assert_eq!(stored.access_token, "access");
+        assert_eq!(stored.refresh_token, "refresh");
+        assert!(!harness.log().contains("ChatGPT subscription connected."));
+        assert!(!harness.log().contains("refresh"));
+    }
+
+    /// eve: "cancels the listener without storing credentials, allowing the
+    /// next login"
+    #[tokio::test]
+    async fn cancels_the_listener_without_storing_credentials_allowing_the_next_login() {
+        let _port = PORT.lock().await;
+        let harness = Harness::new().await;
+        let (signal, aborter) = Signal::new();
+        let mut options = harness.options(&signal);
+        options.open = Arc::new(move |_: &str| aborter.abort());
+        let error = ensure_chatgpt_auth(&options).await.expect_err("cancelled");
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert_eq!(harness.store.replace_calls.load(Ordering::SeqCst), 0);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 1455))
+            .await
+            .expect("the port is released");
+        drop(listener);
+    }
+
+    /// eve: "rejects a declined sign-in without leaking the provider error"
+    #[tokio::test]
+    async fn rejects_a_declined_sign_in_without_leaking_the_provider_error() {
+        let _port = PORT.lock().await;
+        let harness = Harness::new().await;
+        let signal = Signal::none();
+        let mut options = harness.options(&signal);
+        let browser: Browser = Arc::default();
+        let task = browser.clone();
+        options.open = Arc::new(move |url: &str| {
+            let state = query(url, "state").expect("state");
+            *task.lock().expect("lock") = Some(tokio::spawn(async move {
+                let _ = reqwest::get(format!(
+                    "http://127.0.0.1:1455/auth/callback?state={state}&error=denied&error_description=secret"
+                ))
+                .await;
+            }));
+        });
+        let error = ensure_chatgpt_auth(&options).await.expect_err("declined");
+        assert!(error.to_string().contains("declined"), "{error}");
+        assert!(!error.to_string().contains("secret"));
+        let handle = browser.lock().expect("lock").take().expect("browser ran");
+        handle.await.expect("browser");
+        assert_eq!(harness.store.replace_calls.load(Ordering::SeqCst), 0);
+        assert!(!harness.log().contains("secret"));
+    }
+
+    /// eve: "preserves the cancellation reason while a real device timer is
+    /// pending" (a 31-second poll wait that never elapses).
+    #[tokio::test]
+    async fn preserves_the_cancellation_reason_while_a_device_timer_is_pending() {
+        let harness = Harness::new().await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/usercode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_auth_id": "device",
+                "user_code": "ABCD-EFGH",
+                "interval": "30",
+            })))
+            .mount(&harness.server)
+            .await;
+        let (signal, aborter) = Signal::new();
+        let mut options = harness.options(&signal);
+        options.headless = true;
+        let waited = Arc::new(Mutex::new(None));
+        let recorded = waited.clone();
+        options.sleep = Arc::new(move |duration| {
+            *recorded.lock().expect("lock") = Some(duration);
+            Box::pin(futures::future::pending())
+        });
+        options.open = Arc::new(move |_: &str| {
+            let aborter = aborter.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                aborter.abort();
+            });
+        });
+        let error = ensure_chatgpt_auth(&options).await.expect_err("cancelled");
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert_eq!(
+            *waited.lock().expect("lock"),
+            Some(std::time::Duration::from_secs(31))
+        );
+        assert_eq!(harness.store.replace_calls.load(Ordering::SeqCst), 0);
+    }
+}

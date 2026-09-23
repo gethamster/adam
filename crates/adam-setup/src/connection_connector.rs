@@ -276,6 +276,9 @@ mod tests {
         }
     }
 
+    /// eve: "attaches the canonical connector only after confirming user
+    /// authorization" (adam: the scope's stored credential is the canonical
+    /// connector; it is reused without a new authorization).
     #[tokio::test]
     async fn reuses_an_existing_credential_without_authorizing() {
         let (plain, out) = PlainPrompter::scripted::<_, String>([]);
@@ -309,6 +312,9 @@ mod tests {
         assert!(out.contents().contains("Authorized Linear"));
     }
 
+    /// eve: "removes a created connector when attach fails" and "recovers a
+    /// partially created connector id from CLI progress and removes it" (adam:
+    /// a failed authorization evicts whatever the attempt left behind).
     #[tokio::test]
     async fn evicts_a_half_finished_attempt_on_failure() {
         let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
@@ -323,6 +329,47 @@ mod tests {
             .expect_err("authorization failed");
         assert!(error.to_string().contains("denied"));
         assert!(*deps.evicted.lock().unwrap());
+    }
+
+    /// eve: "surfaces the Vercel error when connector creation fails" (adam:
+    /// the authorization error surfaces unchanged even when cleanup fails).
+    #[tokio::test]
+    async fn surfaces_the_authorization_error_when_cleanup_also_fails() {
+        struct FailingCleanup;
+
+        #[async_trait]
+        impl ConnectionConnectorDeps for FailingCleanup {
+            async fn existing_credential(
+                &self,
+                _options: &SetupConnectionConnectorOptions,
+            ) -> SetupResult<bool> {
+                Ok(false)
+            }
+
+            async fn authorize(
+                &self,
+                _options: &SetupConnectionConnectorOptions,
+            ) -> SetupResult<()> {
+                Err(crate::error::SetupError::message(
+                    "Connect is not enabled for this account.",
+                ))
+            }
+
+            async fn evict(&self, _options: &SetupConnectionConnectorOptions) -> SetupResult<()> {
+                Err(crate::error::SetupError::message("cleanup failed"))
+            }
+        }
+
+        let (plain, out) = PlainPrompter::scripted::<_, String>([]);
+        let presenter = create_setup_presenter(Arc::new(plain), None);
+        let error = setup_connection_connector(&options(presenter), &FailingCleanup)
+            .await
+            .expect_err("authorization failed");
+        assert_eq!(
+            error.to_string(),
+            "Connect is not enabled for this account."
+        );
+        assert!(!out.contents().contains("Authorized Linear"));
     }
 
     #[tokio::test]
