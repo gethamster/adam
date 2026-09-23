@@ -21,7 +21,10 @@ pub mod search;
 pub mod show;
 pub mod transaction;
 
-pub use add::{AddOptions, AddOutcome, add_item, add_suggestions};
+pub use add::{
+    ADD_SUGGESTION_LIMIT, AddOptions, AddOutcome, add_item, add_suggestion_query, add_suggestions,
+    assert_compatible_adam_version,
+};
 pub use config::{RegistryConfig, RegistrySource, add_registry_mappings, read_registry_config};
 pub use error::RegistryError;
 pub use io::{Io, RealIo};

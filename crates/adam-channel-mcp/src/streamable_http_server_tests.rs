@@ -1,8 +1,11 @@
 //! Cases ported 1:1 from eve `internal/mcp/streamable-http-server.test.ts`.
 //!
 //! eve's echo tool uses `z.strictObject({ value: z.number() })`; here it is the equivalent JSON
-//! Schema. eve's `vi.fn` call spy is a recorded argument list. adam's server always answers with
-//! a single JSON body, so eve's `jsonRpcResponse` SSE branch has no counterpart.
+//! Schema. eve's `vi.fn` call spy is a recorded argument list. eve's `jsonRpcResponse` reads a
+//! JSON body or the first SSE `data:` event, as here: 2025-era request-bearing POSTs are
+//! answered over SSE, modern ones with JSON. The three trailing cases are adam-only: they pin
+//! the SDK behavior eve inherits from `createMcpHandler({ legacy: "stateless" })` (SSE framing
+//! and the `405` for DELETE), which eve's own suite exercises only through `jsonRpcResponse`.
 
 use std::sync::{Arc, Mutex};
 
@@ -80,8 +83,41 @@ fn modern_request(body: JsonValue, headers: &[(&'static str, &str)]) -> ChannelR
     request(&body, &standard)
 }
 
+/// Runs the handler and buffers a streamed (SSE) body, keeping status and headers, so the cases
+/// can read a response the way eve's tests read a Fetch `Response`.
+trait HandleBuffered {
+    async fn handle_buffered(&self, request: ChannelRequest) -> ChannelResponse;
+}
+
+impl HandleBuffered for McpStreamableHttpServer {
+    async fn handle_buffered(&self, request: ChannelRequest) -> ChannelResponse {
+        buffered(self.handle(request).await).await
+    }
+}
+
+async fn buffered(response: ChannelResponse) -> ChannelResponse {
+    let status = response.status;
+    let headers = response.headers.clone();
+    let body = response.collect_body().await.expect("response body");
+    let mut buffered = ChannelResponse::new(status).with_body(body);
+    buffered.headers = headers;
+    buffered
+}
+
+/// eve's `jsonRpcResponse`: a JSON body, or the first `data:` event of an SSE body.
 fn json_rpc_response(response: &ChannelResponse) -> JsonValue {
-    response.body_json().expect("JSON-RPC body")
+    let event_stream = response
+        .header("content-type")
+        .is_some_and(|value| value.contains("text/event-stream"));
+    if !event_stream {
+        return response.body_json().expect("JSON-RPC body");
+    }
+    let text = String::from_utf8(response.body_bytes().to_vec()).expect("UTF-8 SSE body");
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("MCP SSE response did not contain a data event.");
+    serde_json::from_str(data).expect("JSON-RPC SSE event")
 }
 
 /// Asserts every key in `expected` is present in `actual` with a matching value, recursively
@@ -201,7 +237,7 @@ fn initialize_body(protocol_version: &str) -> JsonValue {
 async fn serves_mcp_2026_07_28_discovery_and_tools_without_initialize() {
     let TestServer { handle, .. } = server();
     let discovered = handle
-        .handle(modern_request(
+        .handle_buffered(modern_request(
             json!({ "id": 1, "jsonrpc": "2.0", "method": "server/discover" }),
             &[],
         ))
@@ -212,7 +248,7 @@ async fn serves_mcp_2026_07_28_discovery_and_tools_without_initialize() {
     );
 
     let listed = handle
-        .handle(modern_request(
+        .handle_buffered(modern_request(
             json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
             &[],
         ))
@@ -227,7 +263,7 @@ async fn serves_mcp_2026_07_28_discovery_and_tools_without_initialize() {
 async fn rejects_a_modern_post_without_mcp_protocol_version_as_header_mismatch() {
     let TestServer { handle, .. } = server();
     let response = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({
                 "id": "missing-version",
                 "jsonrpc": "2.0",
@@ -262,7 +298,7 @@ async fn rejects_a_modern_post_without_mcp_protocol_version_as_header_mismatch()
 async fn leaves_malformed_and_unsupported_modern_envelopes_to_earlier_sdk_validation_rungs() {
     let TestServer { handle, .. } = server();
     let malformed = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({
                 "id": "malformed-envelope",
                 "jsonrpc": "2.0",
@@ -279,7 +315,7 @@ async fn leaves_malformed_and_unsupported_modern_envelopes_to_earlier_sdk_valida
     );
 
     let unsupported = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({
                 "id": "unsupported-version",
                 "jsonrpc": "2.0",
@@ -306,7 +342,7 @@ async fn leaves_malformed_and_unsupported_modern_envelopes_to_earlier_sdk_valida
 async fn keeps_stateless_compatibility_with_2025_clients() {
     let TestServer { handle, .. } = server();
     let initialized = handle
-        .handle(request(&initialize_body(MCP_LEGACY_PROTOCOL_VERSION), &[]))
+        .handle_buffered(request(&initialize_body(MCP_LEGACY_PROTOCOL_VERSION), &[]))
         .await;
     assert_match(
         &json_rpc_response(&initialized),
@@ -322,7 +358,7 @@ async fn keeps_stateless_compatibility_with_2025_clients() {
     assert_eq!(initialized.header("mcp-session-id"), None);
 
     let listed = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
             &[],
         ))
@@ -337,7 +373,7 @@ async fn keeps_stateless_compatibility_with_2025_clients() {
 async fn calls_modern_tools_with_authenticated_context_and_sdk_cancellation() {
     let TestServer { calls, handle } = server();
     let response = handle
-        .handle(modern_request(
+        .handle_buffered(modern_request(
             json!({
                 "id": "call-1",
                 "jsonrpc": "2.0",
@@ -366,7 +402,7 @@ async fn calls_modern_tools_with_authenticated_context_and_sdk_cancellation() {
 async fn enforces_the_advertised_tool_input_schema_before_dispatch() {
     let TestServer { calls, handle } = server();
     let response = handle
-        .handle(modern_request(
+        .handle_buffered(modern_request(
             json!({
                 "id": "invalid-call",
                 "jsonrpc": "2.0",
@@ -418,7 +454,7 @@ async fn returns_structured_operation_errors_for_expected_tool_failures() {
         ),
     ] {
         assert_match(
-            &json_rpc_response(&handle.handle(request_).await),
+            &json_rpc_response(&handle.handle_buffered(request_).await),
             &json!({
                 "result": {
                     "content": [{ "text": "Invocation is not waiting for input.", "type": "text" }],
@@ -444,7 +480,7 @@ async fn sanitizes_unexpected_tool_failures_behind_an_error_id() {
 
     let body = json_rpc_response(
         &handle
-            .handle(modern_request(
+            .handle_buffered(modern_request(
                 json!({
                     "id": "boom",
                     "jsonrpc": "2.0",
@@ -479,7 +515,7 @@ async fn sanitizes_unexpected_tool_failures_behind_an_error_id() {
 async fn returns_json_rpc_errors_and_acknowledges_notifications() {
     let TestServer { handle, .. } = server();
     let unknown = handle
-        .handle(modern_request(
+        .handle_buffered(modern_request(
             json!({ "id": 3, "jsonrpc": "2.0", "method": "unknown" }),
             &[],
         ))
@@ -494,7 +530,7 @@ async fn returns_json_rpc_errors_and_acknowledges_notifications() {
     );
 
     let notification = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             &[
                 ("mcp-method", "notifications/initialized"),
@@ -524,7 +560,9 @@ async fn authenticates_before_transport_handling() {
     })
     .unwrap();
 
-    let unauthorized = handle.handle(request(&json!("not relevant"), &[])).await;
+    let unauthorized = handle
+        .handle_buffered(request(&json!("not relevant"), &[]))
+        .await;
     assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
     assert!(
         unauthorized
@@ -534,7 +572,7 @@ async fn authenticates_before_transport_handling() {
     );
 
     let streamed = handle
-        .handle(ChannelRequest::new(
+        .handle_buffered(ChannelRequest::new(
             Method::GET,
             Url::parse("https://agent.example/mcp").unwrap(),
         ))
@@ -542,7 +580,7 @@ async fn authenticates_before_transport_handling() {
     assert_eq!(streamed.status, StatusCode::UNAUTHORIZED);
 
     let deleted = handle
-        .handle(ChannelRequest::new(
+        .handle_buffered(ChannelRequest::new(
             Method::DELETE,
             Url::parse("https://agent.example/mcp").unwrap(),
         ))
@@ -554,7 +592,7 @@ async fn authenticates_before_transport_handling() {
 async fn does_not_open_a_process_local_session_for_authenticated_get() {
     let response = server()
         .handle
-        .handle(
+        .handle_buffered(
             ChannelRequest::new(
                 Method::GET,
                 Url::parse("https://agent.example/mcp").unwrap(),
@@ -570,7 +608,7 @@ async fn does_not_open_a_process_local_session_for_authenticated_get() {
 async fn enforces_streamable_http_media_types() {
     let response = server()
         .handle
-        .handle(request(
+        .handle_buffered(request(
             &initialize_body(MCP_LEGACY_PROTOCOL_VERSION),
             &[("accept", "application/json")],
         ))
@@ -611,7 +649,7 @@ async fn bounds_every_post_body_before_the_transport_reads_it() {
     ];
 
     for oversized_request in oversized {
-        let response = handle.handle(oversized_request).await;
+        let response = handle.handle_buffered(oversized_request).await;
         assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_match(
             &json_rpc_response(&response),
@@ -630,7 +668,7 @@ async fn fails_fast_on_an_oversized_declared_content_length() {
     let TestServer { handle, .. } = server();
     let declared = (MCP_REQUEST_BODY_MAX_BYTES + 1).to_string();
     let response = handle
-        .handle(request(
+        .handle_buffered(request(
             &json!({ "id": 1, "jsonrpc": "2.0", "method": "tools/list" }),
             &[
                 ("content-length", declared.as_str()),
@@ -645,7 +683,7 @@ async fn fails_fast_on_an_oversized_declared_content_length() {
 async fn rejects_malformed_json_on_every_post_path_with_a_parse_error() {
     let TestServer { handle, .. } = server();
     let response = handle
-        .handle(request_with(
+        .handle_buffered(request_with(
             b"{not json".to_vec(),
             &[("mcp-protocol-version", MCP_PROTOCOL_VERSION)],
         ))
@@ -673,4 +711,79 @@ fn rejects_duplicate_tool_names_at_construction() {
     .err()
     .expect("duplicate names are rejected");
     assert!(error.to_string().contains("MCP tool names must be unique"));
+}
+
+#[tokio::test]
+async fn answers_request_bearing_2025_posts_over_a_single_sse_message_event() {
+    let TestServer { handle, .. } = server();
+    let listed = handle
+        .handle_buffered(request(
+            &json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
+            &[],
+        ))
+        .await;
+
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.header("content-type"), Some("text/event-stream"));
+    assert_eq!(
+        listed.header("cache-control"),
+        Some("no-cache, no-transform")
+    );
+    assert_eq!(listed.header("mcp-session-id"), None);
+    let body = String::from_utf8(listed.body_bytes().to_vec()).unwrap();
+    let data = body
+        .strip_prefix("event: message\ndata: ")
+        .and_then(|rest| rest.strip_suffix("\n\n"))
+        .unwrap_or_else(|| panic!("one SSE message frame: {body:?}"));
+    assert_match(
+        &serde_json::from_str(data).unwrap(),
+        &json!({ "id": 2, "jsonrpc": "2.0", "result": { "tools": [{ "name": "echo" }] } }),
+    );
+
+    // Validation-rung rejections keep their JSON status on the 2025 path.
+    let rejected = handle
+        .handle_buffered(request(&json!({ "id": 3, "jsonrpc": "2.0" }), &[]))
+        .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.header("content-type"), Some("application/json"));
+}
+
+#[tokio::test]
+async fn answers_modern_posts_with_a_single_json_body() {
+    let TestServer { handle, .. } = server();
+    let listed = handle
+        .handle_buffered(modern_request(
+            json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
+            &[],
+        ))
+        .await;
+
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.header("content-type"), Some("application/json"));
+    assert_match(
+        &listed.body_json().unwrap(),
+        &json!({ "id": 2, "result": { "tools": [{ "name": "echo" }] } }),
+    );
+}
+
+#[tokio::test]
+async fn answers_authenticated_delete_as_a_stateless_method_not_allowed() {
+    let response = server()
+        .handle
+        .handle_buffered(ChannelRequest::new(
+            Method::DELETE,
+            Url::parse("https://agent.example/mcp").unwrap(),
+        ))
+        .await;
+
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.header("allow"), None);
+    assert_eq!(
+        response.body_json::<JsonValue>().unwrap(),
+        json!({
+            "error": { "code": -32_000, "message": "Method not allowed." },
+            "id": null,
+            "jsonrpc": "2.0",
+        })
+    );
 }

@@ -175,10 +175,19 @@ type StoredCredentials = adam_oauth::channel_credentials::ChannelCredentials;
 /// directory is used.
 static CREDENTIAL_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Each provider's credentials, read from the vault once per process.
-static CREDENTIAL_CACHE: std::sync::Mutex<
-    Option<std::collections::BTreeMap<String, StoredCredentials>>,
-> = std::sync::Mutex::new(None);
+/// The vault state a cached read came from: each vault file's length and modification time
+/// (`None` when the file does not exist). SQLite in WAL mode lands a write in `oauth.db-wal`
+/// before checkpointing it into `oauth.db`, so both count.
+type VaultFingerprint = [Option<(u64, Option<std::time::SystemTime>)>; 2];
+
+/// The last read of each (agent root, provider), with the vault state it was read from.
+type CredentialCache =
+    std::collections::BTreeMap<(std::path::PathBuf, String), (VaultFingerprint, StoredCredentials)>;
+
+/// Each provider's credentials, re-read whenever the vault files change (a rotated credential
+/// applies on the next use, without a restart) and served from memory otherwise, so a request
+/// costs two `stat` calls rather than a vault open and decrypt.
+static CREDENTIAL_CACHE: std::sync::Mutex<Option<CredentialCache>> = std::sync::Mutex::new(None);
 
 /// Records the agent root [`credential`] reads the vault under. The first call wins.
 pub fn set_credential_root(app_root: impl Into<std::path::PathBuf>) {
@@ -191,6 +200,44 @@ fn credential_root() -> std::path::PathBuf {
         .cloned()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default()
+}
+
+fn vault_fingerprint(app_root: &std::path::Path) -> VaultFingerprint {
+    use adam_oauth::channel_credentials::{VAULT_DB_FILE, VAULT_DIR};
+    let dir = app_root.join(VAULT_DIR);
+    let stat = |name: &str| {
+        std::fs::metadata(dir.join(name))
+            .ok()
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+    };
+    [stat(VAULT_DB_FILE), stat(&format!("{VAULT_DB_FILE}-wal"))]
+}
+
+fn cached_credentials(
+    key: &(std::path::PathBuf, String),
+    fingerprint: &VaultFingerprint,
+) -> Option<StoredCredentials> {
+    let cache = CREDENTIAL_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache
+        .as_ref()?
+        .get(key)
+        .filter(|(cached, _)| cached == fingerprint)
+        .map(|(_, stored)| stored.clone())
+}
+
+fn remember_credentials(
+    key: (std::path::PathBuf, String),
+    fingerprint: VaultFingerprint,
+    stored: &StoredCredentials,
+) {
+    let mut cache = CREDENTIAL_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache
+        .get_or_insert_with(Default::default)
+        .insert(key, (fingerprint, stored.clone()));
 }
 
 /// Reads `provider`'s stored credentials from the vault under `app_root`, without creating one.
@@ -232,16 +279,25 @@ fn load_vault_credentials(app_root: std::path::PathBuf, provider: &str) -> Store
     })
 }
 
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
 /// A channel provider's credentials, as `adam integration setup <provider>` stored them.
 ///
 /// eve's managed channel setups write `credentials: connect<Provider>Credentials("<uid>")`, which
-/// resolves the credentials from the Vercel Connect connector the setup provisioned. adam's setups
-/// store them in the agent's encrypted vault (`.adam/oauth.db`, keyed by `ADAM_OAUTH_SECRET` or
-/// `.adam/oauth.secret`) instead, and the generated module reads each value through this handle:
+/// resolves the credentials from the Vercel Connect connector the setup provisioned, at call
+/// time. adam's setups store them in the agent's encrypted vault (`.adam/oauth.db`, keyed by
+/// `ADAM_OAUTH_SECRET` or `.adam/oauth.secret`) instead, and the generated module passes the
+/// channel a lazy [`CredentialSecret`] for each value the channel resolves per use:
 ///
 /// ```ignore
-/// bot_token: adam::channels::credential("discord").value("DISCORD_BOT_TOKEN").map(Into::into),
+/// bot_token: adam::channels::credential("discord").secret("DISCORD_BOT_TOKEN").map(Into::into),
 /// ```
+///
+/// Every read goes back to the vault when its files changed since the last read, so a credential
+/// stored again by `adam integration setup` (or any other vault write) applies on the next
+/// request without a restart.
 ///
 /// Keys are environment variable names. A key the vault does not hold is read from the
 /// environment variable of the same name, so an agent deployed with plain environment variables
@@ -273,40 +329,172 @@ impl ChannelCredential {
         &self.provider
     }
 
+    fn cache_key(&self) -> (std::path::PathBuf, String) {
+        let root = self.app_root.clone().unwrap_or_else(credential_root);
+        (root, self.provider.clone())
+    }
+
+    /// The stored credentials, re-read when the vault changed since the cached read. The
+    /// fingerprint is taken before the read, so a write racing the read makes the next call
+    /// read again rather than pinning a stale value.
     fn stored(&self) -> StoredCredentials {
-        if let Some(app_root) = &self.app_root {
-            return load_vault_credentials(app_root.clone(), &self.provider);
+        let key = self.cache_key();
+        let fingerprint = vault_fingerprint(&key.0);
+        if let Some(stored) = cached_credentials(&key, &fingerprint) {
+            return stored;
         }
-        let mut cache = CREDENTIAL_CACHE
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let cache = cache.get_or_insert_with(Default::default);
-        if let Some(stored) = cache.get(&self.provider) {
-            return stored.clone();
+        let stored = load_vault_credentials(key.0.clone(), &self.provider);
+        remember_credentials(key, fingerprint, &stored);
+        stored
+    }
+
+    /// [`Self::stored`] for async callers: a changed vault is read on the caller's runtime.
+    async fn stored_async(&self) -> StoredCredentials {
+        let key = self.cache_key();
+        let fingerprint = vault_fingerprint(&key.0);
+        if let Some(stored) = cached_credentials(&key, &fingerprint) {
+            return stored;
         }
-        let stored = load_vault_credentials(credential_root(), &self.provider);
-        cache.insert(self.provider.clone(), stored.clone());
+        let stored = read_vault_credentials(key.0.clone(), self.provider.clone()).await;
+        remember_credentials(key, fingerprint, &stored);
         stored
     }
 
     /// The value stored under `key`, else the `key` environment variable, else `None` (the
     /// channel then applies its own default, usually the same environment variable).
     pub fn value(&self, key: &str) -> Option<String> {
-        self.stored()
-            .get(key)
-            .cloned()
-            .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        non_empty(self.stored().get(key).cloned()).or_else(|| non_empty(std::env::var(key).ok()))
+    }
+
+    /// [`Self::value`] for async callers.
+    pub async fn value_async(&self, key: &str) -> Option<String> {
+        non_empty(self.stored_async().await.get(key).cloned())
+            .or_else(|| non_empty(std::env::var(key).ok()))
+    }
+
+    /// A lazy handle on `key` that the channel resolves on each use, or `None` when neither the
+    /// vault nor the environment holds `key` now (the channel then applies its own default).
+    pub fn secret(&self, key: &str) -> Option<CredentialSecret> {
+        self.value(key).map(|_| CredentialSecret {
+            credential: self.clone(),
+            key: key.to_string(),
+        })
     }
 
     /// [`Self::value`], failing with a message that names both places it looked.
     pub fn require(&self, key: &str) -> Result<String, adam_definitions::BoxError> {
-        self.value(key).ok_or_else(|| {
-            format!(
-                "{key} is not set: run `adam integration setup {}` to store it, or set the {key} environment variable.",
-                self.provider
-            )
-            .into()
+        self.value(key).ok_or_else(|| self.missing(key))
+    }
+
+    fn missing(&self, key: &str) -> adam_definitions::BoxError {
+        format!(
+            "{key} is not set: run `adam integration setup {}` to store it, or set the {key} environment variable.",
+            self.provider
+        )
+        .into()
+    }
+
+    /// Photon project credentials (`IMESSAGE_PROJECT_ID`/`IMESSAGE_PROJECT_SECRET` style keys),
+    /// resolved on each use (eve `connectPhotonCredentials(uid)`). A missing key resolves to an
+    /// empty value, as the construction-time read did.
+    #[cfg(feature = "channel-photon")]
+    pub fn photon_credentials(
+        &self,
+        project_id_key: &str,
+        project_secret_key: &str,
+    ) -> adam_channel_photon::IMessageCredentialProvider {
+        let credential = self.clone();
+        let project_id_key = project_id_key.to_string();
+        let project_secret_key = project_secret_key.to_string();
+        adam_channel_photon::photon_lazy_credentials(move || {
+            let credential = credential.clone();
+            let project_id_key = project_id_key.clone();
+            let project_secret_key = project_secret_key.clone();
+            async move {
+                let project_id = credential.value_async(&project_id_key).await;
+                let project_secret = credential.value_async(&project_secret_key).await;
+                Ok((
+                    project_id.unwrap_or_default(),
+                    project_secret.unwrap_or_default(),
+                ))
+            }
+        })
+    }
+}
+
+/// One stored credential, resolved from the vault (else the environment) each time a channel
+/// uses it. Built by [`ChannelCredential::secret`]; converts into each channel's lazy credential
+/// type (`DiscordSecret`, `TeamsSecret`, GitHub's `LazyString`, `LinqCredentialValue`,
+/// `SlackBotToken`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialSecret {
+    credential: ChannelCredential,
+    key: String,
+}
+
+impl CredentialSecret {
+    /// The environment variable name the value is stored under.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The current value, failing when neither the vault nor the environment holds it any more.
+    pub async fn resolve(&self) -> Result<String, adam_definitions::BoxError> {
+        self.credential
+            .value_async(&self.key)
+            .await
+            .ok_or_else(|| self.credential.missing(&self.key))
+    }
+}
+
+#[cfg(feature = "channel-discord")]
+impl From<CredentialSecret> for adam_channel_discord::DiscordSecret {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::provider(move || {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
+        })
+    }
+}
+
+#[cfg(feature = "channel-teams")]
+impl From<CredentialSecret> for adam_channel_teams::api::TeamsSecret {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::resolver(move || {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
+        })
+    }
+}
+
+#[cfg(feature = "channel-github")]
+impl From<CredentialSecret> for adam_channel_github::LazyString {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::lazy(move || {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
+        })
+    }
+}
+
+#[cfg(feature = "channel-linq")]
+impl From<CredentialSecret> for adam_channel_linq::LinqCredentialValue {
+    /// Linq resolvers cannot fail; a value that disappeared resolves empty, which the channel
+    /// then rejects the same way it rejects an unset credential.
+    fn from(secret: CredentialSecret) -> Self {
+        Self::Resolver(std::sync::Arc::new(move || {
+            let secret = secret.clone();
+            Box::pin(async move { secret.resolve().await.unwrap_or_default() })
+        }))
+    }
+}
+
+#[cfg(feature = "channel-slack")]
+impl From<CredentialSecret> for adam_channel_slack::api::SlackBotToken {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::async_provider(move |_context| {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
         })
     }
 }
@@ -356,6 +544,117 @@ mod credential_tests {
         assert!(discord.value("ADAM_TEST_CHANNEL_UNSET_KEY").is_none());
         let error = discord.require("ADAM_TEST_CHANNEL_UNSET_KEY").unwrap_err();
         assert!(error.to_string().contains("adam integration setup discord"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn store(root: &std::path::Path, provider: &str, key: &str, value: &str) {
+        let vault = adam_oauth::channel_credentials::open_app_vault(root, None, true)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = [(key.to_string(), value.to_string())].into_iter().collect();
+        adam_oauth::channel_credentials::put_channel_credentials(&vault, provider, &stored, 1)
+            .await
+            .unwrap();
+    }
+
+    /// eve resolves connector credentials at call time; a credential stored again is read on the
+    /// next use, by the same handle and by a lazy secret handed to a channel at construction.
+    #[test]
+    #[cfg(feature = "channels")]
+    fn a_rotated_credential_applies_without_a_restart() {
+        let root = temp_root();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(store(&root, "discord", "ADAM_TEST_ROTATED_TOKEN", "first"));
+        let discord = credential("discord").at(&root);
+        assert_eq!(
+            discord.value("ADAM_TEST_ROTATED_TOKEN").as_deref(),
+            Some("first")
+        );
+        let secret = discord.secret("ADAM_TEST_ROTATED_TOKEN").unwrap();
+        let bot_token: adam_channel_discord::DiscordSecret = secret.clone().into();
+        let app_slug: adam_channel_github::LazyString = secret.clone().into();
+        // The other channels' lazy types accept the same handle.
+        let _: adam_channel_teams::api::TeamsSecret = secret.clone().into();
+        let _: adam_channel_linq::LinqCredentialValue = secret.clone().into();
+        let _: adam_channel_slack::api::SlackBotToken = secret.clone().into();
+        assert_eq!(runtime.block_on(bot_token.resolve()).unwrap(), "first");
+
+        runtime.block_on(store(&root, "discord", "ADAM_TEST_ROTATED_TOKEN", "second"));
+        assert_eq!(
+            discord.value("ADAM_TEST_ROTATED_TOKEN").as_deref(),
+            Some("second")
+        );
+        assert_eq!(runtime.block_on(bot_token.resolve()).unwrap(), "second");
+        assert_eq!(runtime.block_on(app_slug.resolve()).unwrap(), "second");
+        assert_eq!(runtime.block_on(secret.resolve()).unwrap(), "second");
+
+        let photon = credential("discord")
+            .at(&root)
+            .photon_credentials("ADAM_TEST_ROTATED_TOKEN", "ADAM_TEST_CHANNEL_UNSET_KEY");
+        let resolved = runtime.block_on(photon()).unwrap();
+        assert_eq!(resolved.project_id, "second");
+        assert_eq!(resolved.project_secret, "");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The credential fields `adam integration setup` generates, verbatim, type-check against
+    /// each channel's config (the setup crate renders them as text and cannot compile them).
+    #[test]
+    #[cfg(feature = "channels")]
+    fn generated_credential_fields_type_check() {
+        let _ = adam_channel_discord::DiscordChannelCredentials {
+            application_id: crate::channels::credential("discord")
+                .secret("DISCORD_APPLICATION_ID")
+                .map(Into::into),
+            bot_token: crate::channels::credential("discord")
+                .secret("DISCORD_BOT_TOKEN")
+                .map(Into::into),
+            public_key: crate::channels::credential("discord")
+                .secret("DISCORD_PUBLIC_KEY")
+                .map(Into::into),
+            webhook_verifier: None,
+        };
+        let _ = adam_channel_teams::TeamsChannelCredentials {
+            app_id: crate::channels::credential("teams")
+                .secret("TEAMS_APP_ID")
+                .map(Into::into),
+            ..Default::default()
+        };
+        let _ = adam_channel_github::GitHubChannelCredentials {
+            app_slug: crate::channels::credential("github")
+                .secret("GITHUB_APP_SLUG")
+                .map(Into::into),
+            ..Default::default()
+        };
+        let _ = adam_channel_linq::LinqChannelCredentials {
+            api_key: crate::channels::credential("linq")
+                .secret("LINQ_API_KEY")
+                .map(Into::into),
+            signing_secret: None,
+            webhook_verifier: None,
+        };
+        let _ = adam_channel_slack::slack_channel::SlackChannelCredentials {
+            bot_token: crate::channels::credential("slack")
+                .secret("SLACK_BOT_TOKEN")
+                .map(Into::into),
+            signing_secret: crate::channels::credential("slack").value("SLACK_SIGNING_SECRET"),
+            webhook_verifier: None,
+        };
+        let _: adam_channel_photon::IMessageCredentialProvider =
+            crate::channels::credential("photon")
+                .photon_credentials("IMESSAGE_PROJECT_ID", "IMESSAGE_PROJECT_SECRET");
+    }
+
+    #[test]
+    fn a_key_held_nowhere_has_no_secret() {
+        let root = temp_root();
+        assert!(
+            credential("teams")
+                .at(&root)
+                .secret("ADAM_TEST_CHANNEL_UNSET_KEY")
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
