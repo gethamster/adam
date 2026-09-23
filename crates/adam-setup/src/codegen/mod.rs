@@ -89,6 +89,38 @@ pub fn report_overwritten(log: &dyn crate::prompter::PrompterLog, results: &[Wri
     crate::integrations::shared::scaffold::report_overwritten_files(log, &overwritten);
 }
 
+/// Adds `crate_name` to `app_root/Cargo.toml`'s `[dependencies]` when it is missing, from the same
+/// source as the crate's `adam` dependency (a git tag, or a sibling path in a local checkout). A
+/// scaffolded channel module names its provider crate (`adam_channel_slack::..`), so the agent
+/// crate has to depend on it for the module to compile. Returns whether the manifest changed; a
+/// missing manifest is left alone.
+pub fn ensure_provider_dependency(app_root: &Path, crate_name: &str) -> SetupResult<bool> {
+    let manifest = app_root.join("Cargo.toml");
+    let source = match std::fs::read_to_string(&manifest) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(SetupError::io(
+                format!("reading {}", manifest.display()),
+                error,
+            ));
+        }
+    };
+    let updated = adam_registry::dependency_edit::add_dependencies(
+        &source,
+        &[adam_registry::dependency_edit::DependencySpec::parse(
+            crate_name,
+        )],
+    )
+    .map_err(|error| SetupError::message(format!("editing {}: {error}", manifest.display())))?;
+    if updated == source {
+        return Ok(false);
+    }
+    std::fs::write(&manifest, updated)
+        .map_err(|error| SetupError::io(format!("writing {}", manifest.display()), error))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +201,31 @@ mod tests {
         let warnings = log.0.lock().unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("agent/channels/slack.rs"));
+    }
+
+    #[test]
+    fn adds_a_provider_dependency_from_the_adam_source_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"a\"\n\n[dependencies]\nadam = { path = \"/checkout/crates/adam\" }\n",
+        )
+        .expect("write");
+        assert!(ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("adds"));
+        let written = std::fs::read_to_string(&manifest).expect("read");
+        assert!(
+            written.contains(
+                "adam-channel-slack = { path = \"/checkout/crates/adam-channel-slack\" }"
+            ),
+            "{written}"
+        );
+        assert!(!ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("no-op"));
+    }
+
+    #[test]
+    fn a_missing_manifest_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("no-op"));
     }
 }

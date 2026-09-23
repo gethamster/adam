@@ -13,7 +13,8 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{MultiSelectQuestion, Question, SelectOption, ask_as, ask_many_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, render_channel, write_rendered_file,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    write_rendered_file,
 };
 use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
 use crate::env_file::{AppendEnvOptions, append_env};
@@ -33,6 +34,8 @@ use crate::step::Signal;
 
 /// The generated module's path inside the agent crate.
 pub const LINQ_CHANNEL_RELATIVE_PATH: &str = "agent/channels/linq.rs";
+/// The provider crate the scaffolded channel module names.
+pub const LINQ_PROVIDER_CRATE: &str = "adam-channel-linq";
 
 /// The API-key environment variable.
 pub const LINQ_API_KEY_ENV: &str = "LINQ_API_KEY";
@@ -140,23 +143,21 @@ pub fn linq_signing_secret_question() -> Question {
 }
 
 /// Renders the managed `agent/channels/linq.rs` (eve `connectTemplate`).
+///
+/// adam has no connector-backed Linq credential, so the module reads the same environment
+/// variables as the portable one and names the broker scope the setup authorized.
 pub fn render_linq_managed_channel(uid: &str) -> SetupResult<String> {
-    render_channel(&ChannelCodegen {
-        slug: "linq".to_string(),
-        provider_crate: "adam_channel_linq".to_string(),
-        constructor: "linq_channel".to_string(),
-        config_type: "adam_channel_linq::LinqChannelConfig".to_string(),
-        fields: vec![ChannelField::new(
-            "credentials",
-            format!("adam_channel_linq::connect_linq_credentials({uid:?})"),
-        )],
-        imports: Vec::new(),
-    })
-    .map_err(|error| crate::SetupError::message(format!("rendering linq channel: {error}")))
+    render_linq_channel(vec![format!(
+        "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
+    )])
 }
 
 /// Renders the portable `agent/channels/linq.rs` (eve `portableTemplate`).
 pub fn render_linq_portable_channel() -> SetupResult<String> {
+    render_linq_channel(Vec::new())
+}
+
+fn render_linq_channel(notes: Vec<String>) -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "linq".to_string(),
         provider_crate: "adam_channel_linq".to_string(),
@@ -165,10 +166,16 @@ pub fn render_linq_portable_channel() -> SetupResult<String> {
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "adam_channel_linq::LinqCredentials {{ api_key: std::env::var({LINQ_API_KEY_ENV:?}).unwrap_or_default(), signing_secret: std::env::var({LINQ_WEBHOOK_SECRET_ENV:?}).unwrap_or_default() }}"
+                "Some(adam_channel_linq::LinqChannelCredentials {{
+        api_key: std::env::var({LINQ_API_KEY_ENV:?}).ok().map(Into::into),
+        signing_secret: std::env::var({LINQ_WEBHOOK_SECRET_ENV:?}).ok().map(Into::into),
+        webhook_verifier: None,
+    }})"
             ),
         )],
+        struct_update: true,
         imports: Vec::new(),
+        notes,
     })
     .map_err(|error| crate::SetupError::message(format!("rendering linq channel: {error}")))
 }
@@ -356,6 +363,7 @@ pub async fn apply_linq_setup(
         &contents,
         context.force,
     )?;
+    ensure_provider_dependency(&context.app_root, LINQ_PROVIDER_CRATE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -437,7 +445,8 @@ mod tests {
     fn the_managed_module_names_the_broker_scope() {
         let rendered = render_linq_managed_channel("linq").expect("render");
         assert!(rendered.contains("adam::export!"));
-        assert!(rendered.contains("connect_linq_credentials(\"linq\")"));
+        assert!(rendered.contains("broker scope \"linq\""));
+        assert!(rendered.contains("LINQ_API_KEY"));
         assert!(!rendered.contains("import "));
     }
 

@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{Question, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, render_channel, write_rendered_file,
+    ChannelCodegen, WriteOutcome, ensure_provider_dependency, render_channel, write_rendered_file,
 };
 use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
 use crate::integrations::connector::{
@@ -30,6 +30,8 @@ use crate::registry_setup::protocol::{
 
 /// The generated module's path inside the agent crate.
 pub const DISCORD_CHANNEL_RELATIVE_PATH: &str = "agent/channels/discord.rs";
+/// The provider crate the scaffolded channel module names.
+pub const DISCORD_PROVIDER_CRATE: &str = "adam-channel-discord";
 
 /// Where the user creates or opens a Discord application.
 pub const DISCORD_APPLICATIONS_URL: &str = "https://discord.com/developers/applications";
@@ -95,11 +97,12 @@ pub fn render_discord_channel(uid: &str) -> SetupResult<String> {
         provider_crate: "adam_channel_discord".to_string(),
         constructor: "discord_channel".to_string(),
         config_type: "adam_channel_discord::DiscordChannelConfig".to_string(),
-        fields: vec![ChannelField::new(
-            "credentials",
-            format!("adam_channel_discord::connect_discord_credentials({uid:?})"),
-        )],
+        fields: Vec::new(),
+        struct_update: true,
         imports: Vec::new(),
+        notes: vec![format!(
+            "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
+        )],
     })
     .map_err(|error| crate::SetupError::message(format!("rendering discord channel: {error}")))
 }
@@ -270,6 +273,7 @@ pub async fn apply_discord_setup(
         &contents,
         context.force,
     )?;
+    ensure_provider_dependency(&context.app_root, DISCORD_PROVIDER_CRATE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -340,7 +344,8 @@ mod tests {
         let rendered = render_discord_channel("discord").expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("adam_channel_discord::discord_channel"));
-        assert!(rendered.contains("connect_discord_credentials(\"discord\")"));
+        assert!(rendered.contains("broker scope \"discord\""));
+        assert!(rendered.contains("DiscordChannelConfig::default()"));
         assert!(!rendered.contains("import "));
     }
 

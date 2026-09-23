@@ -11,6 +11,7 @@ pub mod linq;
 pub mod photon;
 pub mod registry;
 pub mod runner;
+pub mod scaffolded_channels;
 pub mod self_modification;
 pub mod shared;
 pub mod shopify;
