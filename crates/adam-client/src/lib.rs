@@ -21,6 +21,7 @@ pub mod cancel;
 pub mod client;
 pub mod client_error;
 pub mod clock;
+pub mod dev_request_headers;
 pub mod dev_routes;
 pub mod eve_agent_projection;
 pub mod eve_agent_store;
