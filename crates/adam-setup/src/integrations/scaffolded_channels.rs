@@ -115,7 +115,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "teams",
             "managed",
             TEAMS_CHANNEL_RELATIVE_PATH,
-            render_teams_channel(UID)?,
+            render_teams_channel()?,
             Some(super::teams::setup::TEAMS_PROVIDER_CRATE),
         ),
         entry(
