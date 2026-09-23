@@ -265,10 +265,6 @@ uses its own value, unlike `experimental.workflow.world`, which is root-only.
 
 > ⚠️ **At `0`, a finished session's output is usually gone before you can read it.** Since data is deleted immediately before it can be read back, results and transcripts become unreadable and a client polling for a finished session's output can see it disappear.
 
-## Experimental: background subagent tasks
-
-`experimental.tasks: true` runs delegated subagent calls as durable background tasks instead of inline. Root agents only.
-
 ## Other `agent!` fields
 
 The `agent!` macro takes a few more fields, all optional. For the exact struct, see the [Rust API Reference](./reference/rust-api.md).
@@ -279,7 +275,7 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
 | `model_options`    | provider option overrides                 | none              | Provider option overrides forwarded to the model call.                                                                                                                                                                                                    |
 | `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
-| `experimental`     | `{ tasks?, workflow? }`                   | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data; `tasks` runs delegated subagent calls in the background. |
+| `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
 | `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
 | `build`            | `{ external_dependencies?: [String] }`    | none              | Kept for manifest shape parity with eve's hosted-build packaging controls; adam links everything statically, so this has no build-time effect today.                                                                                                     |
 | `tool`             | `bool`                                    | `true`            | Exposes this agent to its parent model as a tool. On the root agent, controls the built-in `agent` tool. A subagent with `tool: false` remains callable from authored workflow tools through `ctx.agent()`.                                              |

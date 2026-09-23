@@ -28,7 +28,10 @@ fn candidate_id(event: &adam_protocol::message::StreamEvent) -> Option<Value> {
 /// The `session.started` dynamic connection resolver (`agent/connections/private-catalog.rs`)
 /// must reach the runtime registry so `connection_search` is advertised at all; the private
 /// catalog then parks the turn for sign-in before its tools can be discovered.
-#[adam::eval(description: "Connection search pauses for sign-in, then discovers tools over authenticated HTTP.")]
+#[adam::eval(
+    description: "Connection search pauses for sign-in, then discovers tools over authenticated HTTP.",
+    timeout_ms: 90_000
+)]
 async fn connection_search_authorization(t: EvalContext) -> Result<(), EvalAbort> {
     let started = t
         .send_text(

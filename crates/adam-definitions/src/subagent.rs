@@ -264,23 +264,33 @@ fn default_workspace_transport(name: &str) -> WorkspaceAgentTransport {
         url: RemoteAgentUrl::Resolver(Arc::new(move || {
             let name = name.clone();
             Box::pin(async move {
-                let base = std::env::var(PUBLIC_URL_ENV).ok().filter(|v| !v.is_empty()).ok_or_else(|| -> BoxError {
-                    format!("No default workspace-agent transport is available in this environment. Set {PUBLIC_URL_ENV} or provide transport to define_workspace_agent().").into()
-                })?;
-                let prefix = std::env::var(PUBLIC_ROUTE_PREFIX_ENV)
-                    .ok()
-                    .filter(|v| !v.is_empty());
-                let namespace = match prefix {
-                    Some(prefix) => prefix
-                        .rsplit_once('/')
-                        .map(|(head, _)| head.to_string())
-                        .unwrap_or_default(),
-                    None => "/eve".to_string(),
-                };
-                Ok(format!("{}{namespace}/{name}", base.trim_end_matches('/')))
+                let base = std::env::var(PUBLIC_URL_ENV).ok();
+                let prefix = std::env::var(PUBLIC_ROUTE_PREFIX_ENV).ok();
+                resolve_workspace_agent_url(&name, base.as_deref(), prefix.as_deref())
             })
         })),
     }
+}
+
+/// The default workspace transport's URL for peer `name`, from this deployment's public base URL
+/// and its own public route prefix: the peer shares the caller's route namespace (the prefix
+/// minus its last segment), `/eve` by default.
+pub fn resolve_workspace_agent_url(
+    name: &str,
+    public_url: Option<&str>,
+    public_route_prefix: Option<&str>,
+) -> Result<String, BoxError> {
+    let base = public_url.filter(|v| !v.is_empty()).ok_or_else(|| -> BoxError {
+        format!("No default workspace-agent transport is available in this environment. Set {PUBLIC_URL_ENV} or provide transport to define_workspace_agent().").into()
+    })?;
+    let namespace = match public_route_prefix.filter(|v| !v.is_empty()) {
+        Some(prefix) => prefix
+            .rsplit_once('/')
+            .map(|(head, _)| head.to_string())
+            .unwrap_or_default(),
+        None => "/eve".to_string(),
+    };
+    Ok(format!("{}{namespace}/{name}", base.trim_end_matches('/')))
 }
 
 /// Defines one workspace peer as a remote subagent.
@@ -435,3 +445,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_agent_eve_tests.rs"]
+mod workspace_agent_eve_tests;

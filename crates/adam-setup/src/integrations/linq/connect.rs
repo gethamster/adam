@@ -1,5 +1,10 @@
 //! Linq Connect wiring (eve `setup/integrations/linq/connect.ts`).
 //!
+//! Note: the setup itself no longer authorizes through these deps. Its authorize step stores the
+//! channel credentials in the agent vault (`crate::integrations::shared::channel_credentials`)
+//! and the generated module reads them with `adam::channels::credential`. The broker deps below
+//! stay available to a caller that brokers the credential over OAuth instead.
+//!
 //! Same replacement as `discord/connect.rs`'s module doc: no Vercel Connect connector directory,
 //! so [`linq_connector_deps`] builds the broker-backed
 //! [`crate::connection_connector::ConnectionConnectorDeps`] `linq/setup.rs`'s

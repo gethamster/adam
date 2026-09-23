@@ -15,6 +15,7 @@ use parking_lot::RwLock;
 use crate::bootstrap::{BOOTSTRAP_RUNTIME_MODEL_ID, BootstrapModel};
 use crate::error::{ModelError, ModelResult};
 use crate::mock::{MOCK_DEFAULT_PROVIDER, MockModel};
+use crate::mock_authored::{MockAuthoredModel, should_mock_authored_runtime_models};
 use crate::model::SharedModel;
 use crate::model_auth::ModelAuthEnv;
 use crate::model_auth::chatgpt::CodexModel;
@@ -133,8 +134,10 @@ impl EnvCredentials {
             anthropic_api_key: read(ANTHROPIC_API_KEY_ENV),
             gateway_api_key: read(AI_GATEWAY_API_KEY_ENV),
             gateway_base_url: read(GATEWAY_BASE_URL_ENV),
-            mock_authored_models: read(MOCK_AUTHORED_MODELS_ENV).as_deref() == Some("1")
-                || read("NODE_ENV").as_deref() == Some("test"),
+            mock_authored_models: should_mock_authored_runtime_models(
+                read("NODE_ENV").as_deref(),
+                read(MOCK_AUTHORED_MODELS_ENV).as_deref(),
+            ),
             development: ModelAuthEnv::process().is_dev(),
             local_gateway: local_gateway_enabled(&ModelAuthEnv::process()),
             extra: std::env::vars().collect(),
@@ -352,19 +355,9 @@ impl DefaultModelResolver {
     }
 }
 
-/// The deterministic stand-in for authored models under the test seam. The full heuristic
-/// adapter (`mock-model-adapter.ts`) ships with the eval tier; until then it echoes input.
-fn mock_authored_model(id: &str) -> MockModel {
-    MockModel::respond(|request| {
-        format!(
-            "Mock reply: {}",
-            request
-                .last_user_message
-                .unwrap_or_else(|| "Hello from eve".to_string())
-        )
-    })
-    .with_model_id(id)
-    .with_provider("eve-runtime-mock")
+/// The deterministic stand-in for authored models under the test seam (`mock-model-adapter.ts`).
+fn mock_authored_model(id: &str) -> MockAuthoredModel {
+    MockAuthoredModel::new(id)
 }
 
 impl ModelResolver for DefaultModelResolver {

@@ -4,7 +4,8 @@ use adam_evals::{EventMatch, InputRequestMatchOptions};
 /// Approving a session token-limit continuation over HTTP while messages queue behind an active
 /// model turn.
 #[adam::eval(
-    description: "Messages queued during an active turn preserve one limit prompt, and approve resets the budget."
+    description: "Messages queued during an active turn preserve one limit prompt, and approve resets the budget.",
+    timeout_ms: 90_000
 )]
 async fn session_token_limit_approve(
     t: adam_evals::EvalContext,

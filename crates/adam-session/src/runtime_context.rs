@@ -1,11 +1,11 @@
 //! The bootstrap context of one run (`execution/runtime-context.ts`).
 
 use adam_channel::runtime::RunInput;
-use adam_context::ContextContainer;
 use adam_context::keys::*;
+use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CompiledBundle};
 
-use crate::channel_context::set_channel_context;
+use crate::channel_context::set_channel_context_named;
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 
@@ -19,7 +19,14 @@ pub fn build_run_context(
 ) -> SessionResult<ContextContainer> {
     let mut ctx = ContextContainer::new();
     ctx.set(&BUNDLE_KEY, bundle);
-    set_channel_context(&mut ctx, run.adapter.clone());
+    set_channel_context_named(&mut ctx, run.adapter.clone(), run.channel_name.as_deref());
+    ctx.set(
+        &CONVERSATION_CONTEXT_KEY,
+        adam_channel::conversation_context::build_conversation_context(
+            run,
+            resolve_instrumentation_environment(),
+        ),
+    );
     if let Some(conversation_id) = &run.conversation_id {
         ctx.set(&CONVERSATION_ID_KEY, conversation_id.clone());
     }
@@ -34,7 +41,21 @@ pub fn build_run_context(
         }
     }
     if let Some(metadata) = &run.channel_metadata {
-        ctx.set(&CHANNEL_INSTRUMENTATION_KEY, metadata.clone());
+        // The run's own projection (kind, channel type) wins; the parent contributes metadata.
+        let existing = ctx.get(&CHANNEL_INSTRUMENTATION_KEY).cloned();
+        ctx.set(
+            &CHANNEL_INSTRUMENTATION_KEY,
+            ChannelInstrumentationProjection {
+                channel_type: existing
+                    .as_ref()
+                    .and_then(|existing| existing.channel_type.clone())
+                    .or_else(|| metadata.channel_type.clone()),
+                kind: existing
+                    .map(|existing| existing.kind)
+                    .unwrap_or_else(|| metadata.kind.clone()),
+                metadata: metadata.metadata.clone(),
+            },
+        );
     }
     if let Some(continuation_token) = &run.continuation_token {
         ctx.set(&CONTINUATION_TOKEN_KEY, continuation_token.clone());
@@ -76,8 +97,24 @@ pub fn build_run_context(
     if let Some(trace) = &run.parent_trace_context {
         ctx.set(&PARENT_TRACE_CONTEXT_KEY, trace.clone());
     }
-    if let Some(conversation) = &run.inherited_conversation {
-        ctx.set(&CONVERSATION_CONTEXT_KEY, conversation.clone());
-    }
     Ok(ctx)
+}
+
+/// `resolveInstrumentationEnvironment` (`internal/application/dev-environment.ts`): the
+/// deployment environment the conversation is classified under. `adam-instrumentation-runtime`
+/// ports the same reads, but sits above this crate.
+fn resolve_instrumentation_environment() -> adam_protocol::ConversationEnvironment {
+    let flag = |name: &str| std::env::var(name).is_ok_and(|value| value == "1");
+    let deployment_env = std::env::var("ADAM_ENV")
+        .ok()
+        .or_else(|| std::env::var("VERCEL_ENV").ok())
+        .filter(|value| !value.is_empty());
+    if flag("EVE_DEV") || flag("ADAM_DEV") || deployment_env.as_deref() == Some("development") {
+        return adam_protocol::ConversationEnvironment::Development;
+    }
+    if deployment_env.as_deref() == Some("preview") {
+        adam_protocol::ConversationEnvironment::Preview
+    } else {
+        adam_protocol::ConversationEnvironment::Production
+    }
 }

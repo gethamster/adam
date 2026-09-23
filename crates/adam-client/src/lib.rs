@@ -60,3 +60,8 @@ pub use sessions::{ClientSessions, CreatedClientSession};
 // Re-export adam-protocol's normalized wire event type under the name eve's client uses, so
 // downstream code can write `adam_client::MessageStreamEvent` without a separate import.
 pub use adam_protocol::message::StreamEvent as MessageStreamEvent;
+/// eve keeps `HandleMessageStreamEvent` as an alias for `MessageStreamEvent`.
+pub use adam_protocol::message::StreamEvent as HandleMessageStreamEvent;
+
+#[cfg(test)]
+mod client_test_eve_ports;

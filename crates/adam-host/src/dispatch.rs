@@ -14,6 +14,7 @@ use std::sync::Arc;
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::channel_address::ChannelAddressInput;
 use adam_channel::channel_operations::create_channel_operations;
+use adam_channel::compiled_channel::get_channel_instrumentation_kind;
 use adam_channel::delivery_metadata::ChannelDeliverySource;
 use adam_channel::http::{ChannelResponse, json_error, json_error_with_id};
 use adam_channel::http_adapter::http_adapter;
@@ -23,6 +24,7 @@ use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator, R
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
 use adam_channel::session::{SessionHandleMetadata, create_attach_session_fn};
 use adam_definitions::channel::ChannelRouteMethod;
+use adam_protocol::SessionTraceContext;
 use axum::Router;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Request};
 use axum::response::Response;
@@ -31,6 +33,7 @@ use http::{Method, StatusCode, header};
 
 use crate::bridge::{to_axum_response, to_channel_request};
 use crate::path_pattern::to_axum_path;
+use crate::request_tracing::{ChannelRequestSpan, current_request_trace_context};
 use crate::state::AppState;
 use crate::websocket::handle_websocket_upgrade;
 use crate::{agent_info, cors, cron, dev_routes, home};
@@ -245,13 +248,39 @@ async fn dispatch_group(
             Ok(channel_request) => channel_request,
             Err(response) => return to_axum_response(response),
         };
-        let args = build_route_handler_args(&state, entry, params, request_ip);
+        let args =
+            build_route_handler_args(&state, entry, params, request_ip, channel_kind(entry), None);
         return match handle_websocket_upgrade(handler, channel_request, args, upgrade).await {
             Ok(response) => response,
             Err(response) => to_axum_response(response),
         };
     }
 
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+    let route_key = format!(
+        "{} {}",
+        method.as_str().to_ascii_uppercase(),
+        group.first().map_or("", |entry| entry.url_path.as_str())
+    );
+    crate::request_tracing::trace_channel_request(&method, &headers, &route_key, |span| {
+        dispatch_http(state, group, params, request, request_ip, span)
+    })
+    .await
+}
+
+/// The HTTP half of [`dispatch_group`], run inside the (optional) request span
+/// (`dispatchChannelRequest`'s `traceChannelRequest` callback).
+async fn dispatch_http(
+    state: Arc<AppState>,
+    group: Arc<Vec<ResolvedChannelDefinition>>,
+    params: BTreeMap<String, String>,
+    request: Request,
+    request_ip: Option<String>,
+    span: Option<ChannelRequestSpan>,
+) -> Response {
+    // Correlation does not require an eve-owned request span: preserve any active platform span.
+    let request_trace_context = current_request_trace_context(span.as_ref());
     let method = request.method().clone();
     let matched = group.iter().find(|entry| {
         entry.method != ChannelRouteMethod::Websocket && matches_method(entry.method, &method)
@@ -273,24 +302,47 @@ async fn dispatch_group(
             "No matching route handler.",
         ));
     };
+    // Channel identity is known only after resolution; a 404/405 span carries just the route.
+    // The stamped instrumentation kind (`channel:<name>`) wins over the raw adapter kind, since
+    // behaviorless authored channels keep adapter kind `"http"`.
+    let channel_kind = channel_kind(entry);
+    if let Some(span) = &span {
+        span.set_attribute("eve.channel.name", entry.name.clone());
+        span.set_attribute("eve.channel.kind", channel_kind.clone());
+    }
     let channel_request = match to_channel_request(request, state.config.max_body_bytes).await {
         Ok(channel_request) => channel_request,
         Err(response) => return to_axum_response(response),
     };
     let cors = entry.cors.clone();
-    let args = build_route_handler_args(&state, entry, params, request_ip);
+    let args = build_route_handler_args(
+        &state,
+        entry,
+        params,
+        request_ip,
+        channel_kind,
+        request_trace_context,
+    );
     let response = match handler(channel_request.clone(), args).await {
         Ok(response) => response,
         Err(error) => {
             // eve's `logError(log, "channel handler threw", …)`: the details stay in the log,
             // the client only gets an opaque error id to correlate with it.
-            let error_id = adam_protocol::ulid::create_ulid();
-            tracing::error!(
-                %error,
-                error_id,
-                channel = %entry.name,
-                route_key = %format!("{} {}", entry.method.as_str(), entry.url_path),
-                "channel handler threw"
+            // `logError` also marks the active request span failed, under its error-content
+            // policy (request spans never record exception content).
+            let error_id = adam_tracing::logging::log_error(
+                &adam_tracing::logging::create_logger("channel.dispatch"),
+                "channel handler threw",
+                adam_tracing::logging::Throwable::from_error(&*error),
+                Some(vec![
+                    (
+                        "routeKey".into(),
+                        format!("{} {}", entry.method.as_str(), entry.url_path)
+                            .as_str()
+                            .into(),
+                    ),
+                    ("channel".into(), entry.name.as_str().into()),
+                ]),
             );
             json_error_with_id(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -312,6 +364,17 @@ async fn dispatch_group(
     to_axum_response(response)
 }
 
+/// The channel kind stamped on spans and delivery metadata: the instrumentation kind, else the
+/// adapter kind (`getChannelInstrumentationKind(definition) ?? adapter?.kind ?? "channel"`).
+fn channel_kind(channel: &ResolvedChannelDefinition) -> String {
+    channel
+        .definition
+        .as_deref()
+        .and_then(get_channel_instrumentation_kind)
+        .or_else(|| channel.adapter.as_ref().map(|adapter| adapter.kind.clone()))
+        .unwrap_or_else(|| http_adapter().kind)
+}
+
 fn matches_method(entry: ChannelRouteMethod, method: &Method) -> bool {
     entry.as_str().eq_ignore_ascii_case(method.as_str())
 }
@@ -321,6 +384,8 @@ fn build_route_handler_args(
     channel: &ResolvedChannelDefinition,
     params: BTreeMap<String, String>,
     request_ip: Option<String>,
+    channel_kind: String,
+    request_trace_context: Option<SessionTraceContext>,
 ) -> RouteHandlerArgs {
     let adapter: ChannelAdapter = channel.adapter.clone().unwrap_or_else(http_adapter);
     // The channel's own delivery identity (`createChannelDeliveryMetadata`'s source half): every
@@ -330,10 +395,10 @@ fn build_route_handler_args(
     // `SessionHandleMetadata::default()` (no channel kind/name) silently mints none.
     let delivery_source = ChannelDeliverySource {
         accepted_deployment_id: None,
-        channel_kind: adapter.kind.clone(),
+        channel_kind,
         channel_name: channel.name.clone(),
         request_id: None,
-        request_trace_context: None,
+        request_trace_context,
     };
     let ops = create_channel_operations(ChannelAddressInput {
         adapter: adapter.clone(),

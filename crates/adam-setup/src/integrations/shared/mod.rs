@@ -2,6 +2,7 @@
 //! setup (eve `setup/integrations/shared/*`). See each submodule for the eve
 //! file it ports.
 
+pub mod channel_credentials;
 pub mod environment;
 pub mod prerequisite;
 pub mod project;

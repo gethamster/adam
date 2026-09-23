@@ -46,6 +46,12 @@ pub struct RegistryCatalogResult {
     pub items: Vec<RegistryCatalogItem>,
     pub total: usize,
     pub errors: Vec<RegistryCatalogError>,
+    /// Every source that answered, in query order, with its total match count before `limit`
+    /// (eve's per-source `pagination.total`, which search presentation sections report).
+    pub source_totals: Vec<(String, usize)>,
+    /// Official-registry search metadata (`docs`/`implementation`) by item address, merged into
+    /// eve's search JSON output.
+    pub metadata: BTreeMap<String, RegistrySearchMetadata>,
 }
 
 /// The catalog listing URL for one source: the official base's `registry.json`, or a configured
@@ -57,6 +63,11 @@ fn catalog_url(
 ) -> Result<String, RegistryError> {
     if source == official_base {
         return Ok(format!("{official_base}/registry.json"));
+    }
+    if is_url_source(source) {
+        // An explicit `--registry <url>` source: a `{name}` item template lists `registry`,
+        // anything else is the catalog document itself.
+        return Ok(source.replace("{name}", "registry"));
     }
     let template = config
         .registries
@@ -71,10 +82,19 @@ fn address_for(source: &str, official_base: &str, name: &str) -> String {
         name.to_string()
     } else if source.starts_with('@') {
         format!("{source}/{name}")
-    } else {
-        // An explicit `--registry <url>` source: the item-fetch URL itself is the address.
+    } else if source.contains("{name}") {
+        // An explicit `--registry <url>` item template: the item-fetch URL is the address.
         source.replace("{name}", name)
+    } else {
+        // An explicit catalog URL (`.../registry.json`): items sit beside it as `<name>.json`.
+        url::Url::parse(source)
+            .and_then(|base| base.join(&format!("{name}.json")))
+            .map_or_else(|_| format!("{source}/{name}.json"), |url| url.to_string())
     }
+}
+
+fn is_url_source(source: &str) -> bool {
+    source.starts_with("http://") || source.starts_with("https://")
 }
 
 fn parse_catalog_entries(
@@ -151,8 +171,14 @@ pub async fn search(
         Some(source) => vec![source.to_string()],
         None => {
             let mut sources = vec![official_base.clone()];
+            // eve's `withBuiltInRegistries` puts the built-in `@skills` ahead of configured
+            // namespaces.
+            let skills = crate::address::SKILLS_REGISTRY;
+            if query.is_some() && config.registries.contains_key(skills) {
+                sources.push(skills.to_string());
+            }
             for namespace in config.registries.keys() {
-                if query.is_some() || namespace != crate::address::SKILLS_REGISTRY {
+                if namespace != skills {
                     sources.push(namespace.clone());
                 }
             }
@@ -225,9 +251,11 @@ pub async fn search(
 
     let mut items: Vec<RegistryCatalogItem> = Vec::new();
     let mut total = 0usize;
+    let mut source_totals = Vec::new();
     for source in &sources {
         if let Some(entries) = items_by_source.get(source) {
             total += entries.len();
+            source_totals.push((source.clone(), entries.len()));
             items.extend(entries.iter().take(limit).cloned());
         }
     }
@@ -236,6 +264,8 @@ pub async fn search(
         items,
         total,
         errors,
+        source_totals,
+        metadata: metadata_by_address,
     })
 }
 

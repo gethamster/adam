@@ -45,6 +45,7 @@ pub mod local_trace_reader;
 pub mod local_trace_retention;
 pub mod local_trace_span_processor;
 pub mod local_traces;
+pub mod logging;
 pub mod otel_declaration;
 pub mod otel_registration;
 pub mod public_otel;

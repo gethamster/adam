@@ -3,14 +3,14 @@
 
 use std::path::Path;
 
+use adam_registry::presentation::{SearchSection, format_search_results, registry_view_text};
 use adam_registry::{
-    RealIo, RegistryConfig, add_registry_mappings, list, read_registry_config, search, show,
+    Io, RealIo, RegistryConfig, add_registry_mappings, read_registry_config, search, show,
 };
-use anyhow::Context;
 use serde_json::json;
 
 use crate::project::resolve_project;
-use crate::ui::{Theme, Tone, render_tagged_line};
+use crate::registry_add::{AddLogger, StdioLogger};
 
 async fn config_for(
     app_root: &Path,
@@ -88,35 +88,37 @@ pub async fn add(root: &str, item: String, options: AddCliOptions) -> anyhow::Re
 }
 
 pub async fn registry_add_mapping(root: &str, mappings: Vec<String>) -> anyhow::Result<i32> {
-    let theme = Theme::detect();
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let io = RealIo::new();
     let cargo_toml = app_root.join("Cargo.toml");
-    match add_registry_mappings(&io, &cargo_toml, &mappings).await {
+    Ok(run_registry_add_command(&StdioLogger, &io, &cargo_toml, &mappings).await)
+}
+
+/// `runRegistryAddCommand`: adds namespace mappings to the project's `Cargo.toml`
+/// (`[package.metadata.adam.registries]`, eve's `package.json` `registries`).
+pub async fn run_registry_add_command(
+    logger: &dyn AddLogger,
+    io: &dyn Io,
+    cargo_toml: &Path,
+    mappings: &[String],
+) -> i32 {
+    match add_registry_mappings(io, cargo_toml, mappings).await {
         Ok(result) => {
             for namespace in &result.added {
-                println!(
-                    "{}",
-                    render_tagged_line(
-                        &theme,
-                        "registry",
-                        Tone::Success,
-                        &format!("added {namespace}")
-                    )
-                );
+                logger.log(&format!("Added {namespace} to Cargo.toml."));
             }
             for namespace in &result.skipped_existing {
-                println!("  {namespace} already mapped; skipped.");
+                logger.log(&format!("{namespace} is already mapped; skipped."));
             }
             for namespace in &result.skipped_built_in {
-                println!("  {namespace} is built in; skipped.");
+                logger.log(&format!("{namespace} is built in; skipped."));
             }
-            Ok(0)
+            0
         }
         Err(error) => {
-            eprintln!("{error}");
-            Ok(1)
+            logger.error(&error.to_string());
+            1
         }
     }
 }
@@ -125,10 +127,7 @@ pub async fn registry_list(root: &str, source: Option<String>, json: bool) -> an
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let (io, config, _) = config_for(app_root).await?;
-    let result = list(&io, &config, source.as_deref())
-        .await
-        .context("registry list failed")?;
-    print_catalog(&result.items, json)
+    Ok(run_registry_list_command(&StdioLogger, &io, &config, source.as_deref(), json).await)
 }
 
 pub async fn registry_search(
@@ -141,66 +140,190 @@ pub async fn registry_search(
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let (io, config, _) = config_for(app_root).await?;
-    let result = search(&io, &config, Some(&query), source.as_deref(), Some(limit))
-        .await
-        .context("registry search failed")?;
-    print_catalog(&result.items, json)
+    Ok(run_registry_search_command(
+        &StdioLogger,
+        &io,
+        &config,
+        &query,
+        source.as_deref(),
+        Some(limit),
+        json,
+    )
+    .await)
 }
 
-fn print_catalog(items: &[adam_registry::RegistryCatalogItem], json: bool) -> anyhow::Result<i32> {
+/// eve `CATALOG_PAGE_SIZE`: `registry list` reads up to this many items per source.
+pub const CATALOG_PAGE_SIZE: usize = 100;
+/// eve `DEFAULT_SEARCH_LIMIT`.
+pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+
+/// `runRegistryListCommand`: every configured source (or one), up to [`CATALOG_PAGE_SIZE`] items
+/// each. Returns the exit code.
+pub async fn run_registry_list_command(
+    logger: &dyn AddLogger,
+    io: &dyn Io,
+    config: &RegistryConfig,
+    source: Option<&str>,
+    json: bool,
+) -> i32 {
+    browse_registry_items(logger, io, config, None, source, CATALOG_PAGE_SIZE, json).await
+}
+
+/// `runRegistrySearchCommand`: like [`run_registry_list_command`] with a query and a
+/// [`DEFAULT_SEARCH_LIMIT`] per-source limit.
+pub async fn run_registry_search_command(
+    logger: &dyn AddLogger,
+    io: &dyn Io,
+    config: &RegistryConfig,
+    query: &str,
+    source: Option<&str>,
+    limit: Option<usize>,
+    json: bool,
+) -> i32 {
+    let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+    browse_registry_items(logger, io, config, Some(query), source, limit, json).await
+}
+
+/// `registrySourceLabel`: the official catalog is `adam`, `@skills` is `skills.sh`.
+fn registry_source_label(source: &str, official_base: &str) -> String {
+    if source == official_base {
+        "adam".to_string()
+    } else if source == adam_registry::address::SKILLS_REGISTRY {
+        "skills.sh".to_string()
+    } else {
+        source.to_string()
+    }
+}
+
+/// One search item in eve's search JSON shape (`RegistrySearchItem` plus official metadata).
+fn search_item_json(
+    item: &adam_registry::RegistryCatalogItem,
+    result: &adam_registry::RegistryCatalogResult,
+    official_base: &str,
+) -> serde_json::Value {
+    let registry = if item.source == official_base {
+        format!("{official_base}/registry.json")
+    } else {
+        item.source.clone()
+    };
+    let mut object = serde_json::Map::new();
+    object.insert("registry".into(), json!(registry));
+    object.insert("name".into(), json!(item.name));
+    if let Some(title) = &item.title {
+        object.insert("title".into(), json!(title));
+    }
+    if let Some(description) = &item.description {
+        object.insert("description".into(), json!(description));
+    }
+    if let Some(item_type) = &item.item_type {
+        object.insert("type".into(), json!(item_type));
+    }
+    let add_argument = adam_registry::address::item_address(&item.address, official_base);
+    object.insert("addCommandArgument".into(), json!(add_argument));
+    if let Some(metadata) = result.metadata.get(&item.address)
+        && let Ok(serde_json::Value::Object(metadata)) = serde_json::to_value(metadata)
+    {
+        object.extend(metadata);
+    }
+    serde_json::Value::Object(object)
+}
+
+/// `browseRegistryItems`: prints the sectioned search presentation (or eve's search JSON), then
+/// one `source: message` line per failed source, which also fails the exit code.
+async fn browse_registry_items(
+    logger: &dyn AddLogger,
+    io: &dyn Io,
+    config: &RegistryConfig,
+    query: Option<&str>,
+    source: Option<&str>,
+    limit: usize,
+    json: bool,
+) -> i32 {
+    let result = match search(io, config, query, source, Some(limit)).await {
+        Ok(result) => result,
+        Err(error) => {
+            logger.error(&error.to_string());
+            return 1;
+        }
+    };
+    let official_base = adam_registry::address::official_registry_base().unwrap_or_default();
     if json {
-        let value: Vec<_> = items
+        let items: Vec<serde_json::Value> = result
+            .items
             .iter()
-            .map(|item| {
-                json!({
-                    "address": item.address,
-                    "name": item.name,
-                    "title": item.title,
-                    "type": item.item_type,
-                    "description": item.description,
-                    "source": item.source,
-                })
+            .map(|item| search_item_json(item, &result, &official_base))
+            .collect();
+        let mut output = json!({
+            "items": items,
+            "pagination": {
+                "hasMore": result.items.len() < result.total,
+                "limit": limit,
+                "offset": 0,
+                "total": result.total,
+            },
+        });
+        if !result.errors.is_empty() {
+            let errors: Vec<serde_json::Value> = result
+                .errors
+                .iter()
+                .map(|error| json!({ "registry": error.registry, "message": error.message }))
+                .collect();
+            output["errors"] = json!(errors);
+        }
+        logger.log(&serde_json::to_string_pretty(&output).unwrap_or_default());
+    } else if !result.source_totals.is_empty() {
+        let sections: Vec<SearchSection> = result
+            .source_totals
+            .iter()
+            .map(|(source, total)| SearchSection {
+                label: registry_source_label(source, &official_base),
+                items: result
+                    .items
+                    .iter()
+                    .filter(|item| &item.source == source)
+                    .cloned()
+                    .collect(),
+                total: *total,
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&value)?);
-        return Ok(0);
+        logger.log(&format_search_results(query, &sections));
     }
-    let theme = Theme::detect();
-    if items.is_empty() {
-        println!("No registry items found.");
-        return Ok(0);
+    for error in &result.errors {
+        logger.error(&format!("{}: {}", error.registry, error.message));
     }
-    for item in items {
-        println!(
-            "{}",
-            render_tagged_line(
-                &theme,
-                "registry",
-                Tone::Info,
-                &format!(
-                    "{} — {}",
-                    item.name,
-                    item.description.clone().unwrap_or_default()
-                )
-            )
-        );
-    }
-    Ok(0)
+    if result.errors.is_empty() { 0 } else { 1 }
 }
 
 pub async fn registry_show(root: &str, item: String, json: bool) -> anyhow::Result<i32> {
-    let _ = json; // The item manifest is inherently structured; always printed as JSON.
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let (io, config, _) = config_for(app_root).await?;
-    match show(&io, &config, &item).await {
+    Ok(run_registry_view_command(&StdioLogger, &io, &config, &item, json).await)
+}
+
+/// `runRegistryViewCommand`: the planning-oriented item view, or the raw item with `--json`.
+pub async fn run_registry_view_command(
+    logger: &dyn AddLogger,
+    io: &dyn Io,
+    config: &RegistryConfig,
+    item: &str,
+    json: bool,
+) -> i32 {
+    match show(io, config, item).await {
         Ok(manifest) => {
-            println!("{}", serde_json::to_string_pretty(&manifest)?);
-            Ok(0)
+            if json {
+                logger.log(&serde_json::to_string_pretty(&manifest).unwrap_or_default());
+            } else {
+                logger.log(&registry_view_text(item, &manifest));
+            }
+            0
         }
         Err(error) => {
-            eprintln!("{error}");
-            Ok(1)
+            logger.error(&error.to_string());
+            1
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
