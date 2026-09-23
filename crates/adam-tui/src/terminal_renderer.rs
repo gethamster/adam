@@ -625,6 +625,21 @@ struct RendererState {
     /// A local dev build error held back until the next prompt dispatch (eve's
     /// `#delayedDevBuildError`).
     delayed_dev_build_error: Option<String>,
+    /// The in-place dev rebuild status block still cycling, by id and summary (eve's
+    /// `#devRebuild`).
+    dev_rebuild: Option<(String, String)>,
+    /// Numbers each rebuild cycle's block id (eve's `#devRebuildSequence`).
+    dev_rebuild_sequence: u64,
+    /// The status line's transient build segment (eve's `#devBuildStatus`), with the clock
+    /// time it appears (a building status after a short delay) and the time it clears (a
+    /// completed one after a few seconds) — eve's `#devBuildStatusVisible` + timer.
+    dev_build_status: Option<DevBuildStatusState>,
+    /// Until when the `logs: <mode>` hint shows on the status line (eve's `#logLevelHintActive`
+    /// + `#logLevelHintTimer`).
+    log_level_hint_until_ms: Option<i64>,
+    /// Repaints owed after these delays (eve's `setTimeout(() => this.#paint(), ms)`), drained by
+    /// the renderer handle, which owns the sleeper-driven wake-ups.
+    pending_wakeups: Vec<i64>,
     /// The workspace-scoped project segment of the status line (eve's `#vercelStatus`).
     vercel_status: Option<VercelStatusSnapshot>,
     /// The remote deployment badge (eve's `#remoteConnection`).
@@ -841,6 +856,11 @@ impl TerminalRenderer {
             file_contents: crate::file_content_cache::FileContentCache::new(),
             parent_tool_block_ids: HashMap::new(),
             delayed_dev_build_error: None,
+            dev_rebuild: None,
+            dev_rebuild_sequence: 0,
+            dev_build_status: None,
+            log_level_hint_until_ms: None,
+            pending_wakeups: Vec::new(),
             vercel_status: None,
             remote_connection: None,
             interrupted: false,
@@ -1074,6 +1094,25 @@ impl TerminalRenderer {
             CapturedOutputSource::Stderr => &mut state.stderr_log_buffer,
         };
         let combined = format!("{buffer}{text}");
+        // A rebuild lifecycle line updates the in-place status before the watcher writes its
+        // newline (eve's `parseDevRebuildLogLine(combined.trimEnd())` fast path).
+        if source == CapturedOutputSource::Stdout
+            && crate::dev_watcher_log::parse_dev_rebuild_log_line(combined.trim_end()).is_some()
+        {
+            buffer.clear();
+            let content = combined.trim_end().to_string();
+            if let Some(diagnostics) = &state.diagnostics {
+                diagnostics.append(crate::diagnostics::DevDiagnosticEntry::new(
+                    "stdout",
+                    content.clone(),
+                ));
+            }
+            state.handle_captured_stdout(&content);
+            state.paint();
+            drop(state);
+            self.schedule_wakeups();
+            return;
+        }
         let Some(last_newline) = combined.rfind('\n') else {
             *buffer = combined;
             return;
@@ -1100,6 +1139,8 @@ impl TerminalRenderer {
             CapturedOutputSource::Stderr => state.handle_captured_stderr(&content),
         }
         state.paint();
+        drop(state);
+        self.schedule_wakeups();
     }
 
     /// Closes the prompt, as `read_prompt` does once a draft is submitted.
@@ -1318,7 +1359,42 @@ impl TerminalRenderer {
         let mut state = self.state.lock();
         let outcome = state.handle_key(key);
         state.paint();
+        drop(state);
+        self.schedule_wakeups();
         outcome
+    }
+
+    /// Repaints now, as eve's timers do when a transient status-line segment (the Ctrl+L hint,
+    /// a dev build status) appears or expires.
+    pub fn repaint(&self) {
+        self.state.lock().paint();
+    }
+
+    /// Arms the repaints the state owes (eve's `setTimeout(() => this.#paint(), ms)`): each wakes
+    /// on the injected sleeper and repaints, so a clock-deadline segment shows or clears on time.
+    /// Outside a tokio runtime there is nothing to arm; the next paint catches up.
+    fn schedule_wakeups(&self) {
+        let (delays, sleeper) = {
+            let mut state = self.state.lock();
+            (
+                std::mem::take(&mut state.pending_wakeups),
+                state.ambient.sleeper.clone(),
+            )
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for delay in delays {
+            let state = Arc::downgrade(&self.state);
+            let sleeper = sleeper.clone();
+            runtime.spawn(async move {
+                let delay = std::time::Duration::from_millis(u64::try_from(delay).unwrap_or(0));
+                sleeper.sleep(delay).await;
+                if let Some(state) = state.upgrade() {
+                    state.lock().paint();
+                }
+            });
+        }
     }
 
     /// Paints (or clears) the active setup-flow question in the footer.
@@ -1546,6 +1622,22 @@ pub enum PromptKeyOutcome {
     Ignored,
 }
 
+/// eve's `devBuildProgressDelayMs`: a rebuild shows on the status line only once it has run
+/// this long.
+const DEV_BUILD_PROGRESS_DELAY_MS: i64 = 250;
+/// eve's `devBuildLoadedStatusMs`: how long a completed rebuild stays on the status line.
+const DEV_BUILD_LOADED_STATUS_MS: i64 = 4_000;
+
+/// A dev build status segment and its timing on the renderer's clock.
+#[derive(Clone, Debug)]
+struct DevBuildStatusState {
+    status: crate::status_line::DevBuildStatus,
+    /// When it starts showing.
+    visible_from_ms: i64,
+    /// When it clears, for a completed build.
+    clears_at_ms: Option<i64>,
+}
+
 impl RendererState {
     fn width(&self) -> usize {
         usize::from(self.screen.size().0.max(1))
@@ -1555,12 +1647,16 @@ impl RendererState {
         usize::from(self.screen.size().1.max(1))
     }
 
-    /// eve's `#pushBlock`.
+    /// eve's `#pushBlock`: any block other than the active dev rebuild status settles that
+    /// status first — the in-place cycle only runs while rebuild updates are the newest content.
     fn push_block(&mut self, mut block: Block) {
         if let Some(id) = &block.id
             && self.committed_ids.contains(id)
         {
             return;
+        }
+        if block.id.as_deref() != self.dev_rebuild.as_ref().map(|(id, _)| id.as_str()) {
+            self.settle_dev_rebuild_status();
         }
         self.update_sequence += 1;
         block.update_seq = Some(self.update_sequence);
@@ -1832,8 +1928,10 @@ impl RendererState {
         }
     }
 
-    /// eve's `#handleCapturedStdout`: sandbox lifecycle lines become sandbox blocks; the rest of
-    /// one write stays one log block.
+    /// eve's `#handleCapturedStdout`: sandbox lifecycle lines become sandbox blocks, rebuild
+    /// lifecycle lines update the in-place status block, and every other line lands as an
+    /// ordinary log write. Contiguous ordinary lines within one write stay one block. Writes stay
+    /// live so one source's stream coalesces into a single section (eve's window coalescing).
     fn handle_captured_stdout(&mut self, content: &str) {
         let mut pending: Vec<&str> = Vec::new();
         let flush = |state: &mut Self, pending: &mut Vec<&str>| {
@@ -1846,7 +1944,7 @@ impl RendererState {
                 kind: BlockKind::Log,
                 title: Some("stdout".to_string()),
                 body: Some(body),
-                live: Some(false),
+                live: Some(true),
                 ..Block::default()
             });
         };
@@ -1861,12 +1959,19 @@ impl RendererState {
                 });
                 continue;
             }
-            pending.push(line);
+            let Some(update) = crate::dev_watcher_log::parse_dev_rebuild_log_line(line.trim_end())
+            else {
+                pending.push(line);
+                continue;
+            };
+            flush(self, &mut pending);
+            self.apply_dev_rebuild_update(update, line.trim_end());
         }
         flush(self, &mut pending);
     }
 
-    /// eve's `#handleCapturedStderr`: with a recorder attached, long diagnostics show a concise
+    /// eve's `#handleCapturedStderr`: a rebuild-failure line (and everything after it) is held
+    /// back as a delayed build error; with a recorder attached, long diagnostics show a concise
     /// stored copy under `stderr` and the full text under `all`.
     fn handle_captured_stderr(&mut self, content: &str) {
         let log = |body: String, visibility: Option<LogVisibility>| Block {
@@ -1874,9 +1979,25 @@ impl RendererState {
             title: Some("stderr".to_string()),
             body: Some(body),
             log_visibility: visibility,
-            live: Some(false),
+            live: Some(true),
             ..Block::default()
         };
+        let lines: Vec<&str> = content.split('\n').collect();
+        let failed_index = lines.iter().position(|line| {
+            matches!(
+                crate::dev_watcher_log::parse_dev_rebuild_log_line(line.trim_end()),
+                Some(crate::dev_watcher_log::DevRebuildLogUpdate::Failed { .. })
+            )
+        });
+        if let Some(failed_index) = failed_index {
+            let previous = lines[..failed_index].join("\n");
+            if !previous.trim().is_empty() {
+                self.push_block(log(previous, None));
+            }
+            let failed_body = lines[failed_index..].join("\n");
+            self.handle_dev_rebuild_failure(failed_body);
+            return;
+        }
         let Some(diagnostics) = self.diagnostics.clone() else {
             self.push_block(log(content.to_string(), None));
             return;
@@ -1896,6 +2017,197 @@ impl RendererState {
                 self.push_block(log(content.to_string(), Some(LogVisibility::AllOnly)));
             }
         }
+    }
+
+    /// eve's `#handleDevRebuildFailure`: shown at once under `all`, otherwise held back until
+    /// the next prompt dispatch flushes it.
+    fn handle_dev_rebuild_failure(&mut self, body: String) {
+        self.dev_build_status = None;
+        if self.logs == LogDisplayMode::All {
+            if body.trim().is_empty() {
+                return;
+            }
+            self.push_block(Block {
+                kind: BlockKind::Log,
+                title: Some("stderr".to_string()),
+                body: Some(body),
+                live: Some(true),
+                ..Block::default()
+            });
+            return;
+        }
+        self.delayed_dev_build_error = Some(body);
+    }
+
+    /// eve's `#applyDevRebuildUpdate`: a "change detected" line opens (or rewrites) the cycle
+    /// as `<files> changed · rebuilding…`, and an outcome line flips the same block to
+    /// `· rebuilt` / `· reloading server…`. When no cycle is live — interleaved output settled
+    /// it — an outcome line falls back to an ordinary log block so it isn't lost.
+    fn apply_dev_rebuild_update(
+        &mut self,
+        update: crate::dev_watcher_log::DevRebuildLogUpdate,
+        line: &str,
+    ) {
+        use crate::dev_rebuild_status::{
+            DevRebuildPhase, format_dev_rebuild_status, summarize_changed_files,
+        };
+        use crate::dev_watcher_log::DevRebuildLogUpdate;
+        let cycle = self.active_dev_rebuild_cycle();
+        match update {
+            DevRebuildLogUpdate::Failed { .. } => {
+                self.handle_dev_rebuild_failure(line.to_string());
+            }
+            DevRebuildLogUpdate::Rebuilding { events, more } => {
+                let summary = summarize_changed_files(&events, more);
+                self.set_dev_build_status(crate::status_line::DevBuildPhase::Building, &summary);
+                let body = format_dev_rebuild_status(&summary, DevRebuildPhase::Rebuilding);
+                if let Some((id, index)) = cycle {
+                    self.dev_rebuild = Some((id, summary));
+                    self.blocks[index].body = Some(body);
+                    return;
+                }
+                let id = format!("dev-rebuild:{}", self.dev_rebuild_sequence);
+                self.dev_rebuild_sequence += 1;
+                self.dev_rebuild = Some((id.clone(), summary));
+                self.push_block(Block {
+                    kind: BlockKind::Log,
+                    id: Some(id),
+                    title: Some("stdout".to_string()),
+                    body: Some(body),
+                    live: Some(true),
+                    ..Block::default()
+                });
+            }
+            DevRebuildLogUpdate::Rebuilt | DevRebuildLogUpdate::Reloading => {
+                let rebuilt = matches!(update, DevRebuildLogUpdate::Rebuilt);
+                let summary = cycle
+                    .as_ref()
+                    .and_then(|_| {
+                        self.dev_rebuild
+                            .as_ref()
+                            .map(|(_, summary)| summary.clone())
+                    })
+                    .or_else(|| {
+                        self.dev_build_status
+                            .as_ref()
+                            .map(|state| state.status.summary.clone())
+                    });
+                if let Some(summary) = &summary {
+                    self.set_dev_build_status(crate::status_line::DevBuildPhase::Complete, summary);
+                }
+                if rebuilt {
+                    self.delayed_dev_build_error = None;
+                }
+                if let Some((_, index)) = cycle {
+                    let summary = self
+                        .dev_rebuild
+                        .as_ref()
+                        .map(|(_, summary)| summary.clone())
+                        .unwrap_or_default();
+                    let phase = if rebuilt {
+                        DevRebuildPhase::Rebuilt
+                    } else {
+                        DevRebuildPhase::Reloading
+                    };
+                    self.blocks[index].body = Some(format_dev_rebuild_status(&summary, phase));
+                    return;
+                }
+                self.push_block(Block {
+                    kind: BlockKind::Log,
+                    title: Some("stdout".to_string()),
+                    body: Some(line.to_string()),
+                    live: Some(true),
+                    ..Block::default()
+                });
+            }
+        }
+    }
+
+    /// eve's `#setDevBuildStatus`: a building status shows after a short delay, a completed
+    /// one at once and only for a few seconds.
+    fn set_dev_build_status(&mut self, phase: crate::status_line::DevBuildPhase, summary: &str) {
+        let now = self.ambient.now_ms();
+        let building = phase == crate::status_line::DevBuildPhase::Building;
+        self.dev_build_status = Some(DevBuildStatusState {
+            status: crate::status_line::DevBuildStatus {
+                phase,
+                summary: summary.to_string(),
+            },
+            visible_from_ms: if building {
+                now + DEV_BUILD_PROGRESS_DELAY_MS
+            } else {
+                now
+            },
+            clears_at_ms: (!building).then_some(now + DEV_BUILD_LOADED_STATUS_MS),
+        });
+        self.pending_wakeups.push(if building {
+            DEV_BUILD_PROGRESS_DELAY_MS
+        } else {
+            DEV_BUILD_LOADED_STATUS_MS
+        });
+    }
+
+    /// The dev build segment the status line shows now, if any.
+    fn visible_dev_build_status(&self) -> Option<&crate::status_line::DevBuildStatus> {
+        let state = self.dev_build_status.as_ref()?;
+        let now = self.ambient.now_ms();
+        if now < state.visible_from_ms {
+            return None;
+        }
+        if state.clears_at_ms.is_some_and(|clears_at| now >= clears_at) {
+            return None;
+        }
+        Some(&state.status)
+    }
+
+    /// eve's `#activeDevRebuildCycle`: the rebuild status block still cycling in place, as its id
+    /// and index.
+    fn active_dev_rebuild_cycle(&self) -> Option<(String, usize)> {
+        let (id, _) = self.dev_rebuild.as_ref()?;
+        let index = self.block_index.get(id).copied()?;
+        let block = self.blocks.get(index)?;
+        (block.live == Some(true)).then(|| (id.clone(), index))
+    }
+
+    /// eve's `#settleDevRebuildStatus`: the live status block finalizes so it commits to
+    /// scrollback, and the next rebuild line opens a fresh cycle.
+    fn settle_dev_rebuild_status(&mut self) {
+        let Some((id, _)) = self.dev_rebuild.take() else {
+            return;
+        };
+        if let Some(index) = self.block_index.get(&id).copied()
+            && let Some(block) = self.blocks.get_mut(index)
+        {
+            block.live = Some(false);
+        }
+    }
+
+    /// eve's `setLogDisplayMode`: switching to `all` shows held-back build errors, and the
+    /// committed transcript is replayed under the new filter.
+    fn apply_log_display_mode(&mut self, mode: LogDisplayMode) {
+        if mode == self.logs {
+            return;
+        }
+        self.logs = mode;
+        self.display.logs = mode;
+        if mode == LogDisplayMode::All {
+            self.flush_delayed_dev_build_error();
+        }
+        self.replay_transcript();
+    }
+
+    /// eve's `flushDelayedDevBuildErrors`.
+    fn flush_delayed_dev_build_error(&mut self) {
+        let Some(body) = self.delayed_dev_build_error.take() else {
+            return;
+        };
+        self.push_block(Block {
+            kind: BlockKind::Log,
+            title: Some("stderr".to_string()),
+            body: Some(body),
+            live: Some(true),
+            ..Block::default()
+        });
     }
 
     /// eve's `#isHiddenLog`: whether the current `/loglevel` filters this block out.
@@ -2486,12 +2798,17 @@ impl RendererState {
         let endpoint = model
             .and_then(|model| model.endpoint.as_ref())
             .and_then(parse_model_endpoint);
+        let now = self.ambient.now_ms();
+        let log_level = self
+            .log_level_hint_until_ms
+            .is_some_and(|until| now < until)
+            .then_some(self.logs);
         let line = crate::status_line::build_status_line(&crate::status_line::StatusLineInput {
-            dev_build: None,
+            dev_build: self.visible_dev_build_status(),
             model: model_label.as_deref(),
             reasoning,
             fast_mode,
-            log_level: None,
+            log_level,
             endpoint: endpoint.as_ref(),
             vercel: self.vercel_status.as_ref(),
             remote: self.remote_connection.as_ref(),
@@ -2633,9 +2950,14 @@ impl RendererState {
                 PromptKeyOutcome::Consumed
             }
             TerminalKey::CtrlL => {
-                self.logs = crate::log_display_mode::next_log_display_mode(self.logs);
-                self.display.logs = self.logs;
-                self.replay_transcript();
+                // eve's `#cycleLogDisplayMode`: the new mode shows as a transient `logs: <mode>`
+                // status-line hint that clears after a few seconds of no further cycling.
+                self.log_level_hint_until_ms = Some(self.ambient.now_ms() + LOG_LEVEL_HINT_MS);
+                self.pending_wakeups.push(LOG_LEVEL_HINT_MS);
+                self.apply_log_display_mode(crate::log_display_mode::next_log_display_mode(
+                    self.logs,
+                ));
+                self.paint();
                 PromptKeyOutcome::Consumed
             }
             other => {
@@ -3932,30 +4254,18 @@ impl AgentTUIRenderer for TerminalRenderer {
     }
 
     fn set_log_display_mode(&self, mode: LogDisplayMode) {
-        let mut state = self.state.lock();
-        if mode == state.logs {
-            return;
-        }
-        state.logs = mode;
-        state.display.logs = mode;
         // Captured output is buffered in the block history regardless of mode, so the committed
         // transcript is re-rendered under the new filter and replayed: hiding removes past log
         // lines, showing restores them at their original positions.
-        state.replay_transcript();
+        self.state.lock().apply_log_display_mode(mode);
     }
 
     fn flush_delayed_dev_build_errors(&self) {
         let mut state = self.state.lock();
-        let Some(body) = state.delayed_dev_build_error.take() else {
+        if state.delayed_dev_build_error.is_none() {
             return;
-        };
-        state.push_block(Block {
-            kind: BlockKind::Log,
-            title: Some("stderr".to_string()),
-            body: Some(body),
-            live: Some(true),
-            ..Block::default()
-        });
+        }
+        state.flush_delayed_dev_build_error();
         state.paint();
     }
 
@@ -4007,6 +4317,21 @@ impl AgentTUIRenderer for TerminalRenderer {
         if state.shut_down {
             return;
         }
+        // eve's `#stop`: the transient status-line hints clear, and the in-place rebuild status
+        // and any open log run settle first so their last state lands in scrollback instead of
+        // vanishing with the live region.
+        state.log_level_hint_until_ms = None;
+        state.dev_build_status = None;
+        state.settle_dev_rebuild_status();
+        for block in &mut state.blocks {
+            if block.kind == BlockKind::Log && block.id.is_none() {
+                block.live = Some(false);
+            }
+        }
+        // This settling paint is teardown, not the session going live.
+        let ever_live = state.ever_live;
+        state.paint();
+        state.ever_live = ever_live;
         state.shut_down = true;
         // eve's `#removeLogCapture`: release the record subscription and keep any partial line.
         if let Some(diagnostics) = state.diagnostics.clone() {
