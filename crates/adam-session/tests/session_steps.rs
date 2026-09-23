@@ -847,10 +847,9 @@ mod inbox {
     //!
     //! eve feeds scripted reads into mocked hooks; here each case is a real owner run whose body
     //! claims real hooks, parks on the inbox, and reads what the test resumes onto those hooks
-    //! through the engine. Not ported (adam's inbox has no background pump, so payloads are only
-    //! accepted while the owner reads or runs under `with_pump`, and `release()` has no caller):
-    //! the observer/interrupt-timing cases, the 1500-message burst, and the release/restore
-    //! accounting cases.
+    //! through the engine. eve's always-running per-hook pump is `SessionInbox::with_pump` here
+    //! (the session program runs its whole loop under it), so the observer and interrupt cases
+    //! run their waits under the pump instead of on a bare promise.
 
     use super::*;
     use adam_protocol::JsonValue;
@@ -986,8 +985,8 @@ mod inbox {
             for _ in 0..3 {
                 read_back.push(read(&inbox).await?);
             }
-            let drained = inbox.drain();
-            let released = inbox.release();
+            let drained = inbox.drain().map_err(session_error)?;
+            let released = inbox.release().await.map_err(session_error)?;
             Ok(json!({
                 "read": read_back,
                 "drained": drained,
@@ -1248,5 +1247,367 @@ mod inbox {
         assert_eq!(finish(&world, &owner).await, json!([]));
         assert!(!is_claimed(&world, "stable").await);
         assert!(!is_claimed(&world, "alias").await);
+    }
+
+    /// Resolves once `condition` holds. Run under `with_pump`, it is re-polled after every
+    /// payload the pump accepts — the Rust shape of eve awaiting a hook read it resolved.
+    fn until(condition: impl Fn() -> bool) -> impl std::future::Future<Output = ()> {
+        futures::future::poll_fn(move |_| {
+            if condition() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+    }
+
+    type Seen = Arc<parking_lot::Mutex<Vec<JsonValue>>>;
+
+    fn recorder() -> (Seen, adam_session::session_inbox::inbox::InboxObserver) {
+        let seen: Seen = Arc::default();
+        let sink = seen.clone();
+        (
+            seen,
+            Arc::new(move |payload| sink.lock().push(payload.clone())),
+        )
+    }
+
+    /// A gate hook outside the inbox: the owner parks on it without pumping its session hooks.
+    async fn park_on_gate(ctx: &WorkflowCtx, token: &str) -> Result<(), WorkflowError> {
+        let gate = ctx.create_hook(adam_workflow::HookOptions {
+            token: Some(token.to_string()),
+            ..Default::default()
+        });
+        gate.next().await?;
+        gate.dispose();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notifies_delivery_observers_promptly_and_replays_unread_deliveries_on_subscription() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            let (observed, observer) = recorder();
+            let subscription = inbox.on_delivery(observer);
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            // No consumer read: the pump alone notifies the observer.
+            let seen = observed.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            drop(subscription);
+            let (late, late_observer) = recorder();
+            let _late = inbox.on_delivery(late_observer);
+            let drained = inbox.drain().map_err(session_error)?;
+            inbox.dispose();
+            let observed = observed.lock().clone();
+            let late = late.lock().clone();
+            Ok(json!({ "observed": observed, "late": late, "drained": drained }))
+        })
+        .await;
+        deliver(&world, "stable", send("correction")).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(result["observed"], json!([send("correction")]));
+        assert_eq!(result["late"], json!([send("correction")]));
+        assert_eq!(result["drained"], json!([send("correction")]));
+    }
+
+    #[tokio::test]
+    async fn pushes_cancellation_to_interrupt_handlers_without_consuming_messages_awaiting_a_committed_boundary()
+     {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            let (interrupts, handler) = recorder();
+            let _subscription = inbox.on_interrupt(handler);
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let seen = interrupts.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            let drained = inbox.drain().map_err(session_error)?;
+            inbox.dispose();
+            let interrupt = interrupts.lock()[0].clone();
+            Ok(json!({ "interrupt": interrupt, "drained": drained }))
+        })
+        .await;
+        deliver(&world, "stable", send("steer me")).await;
+        deliver(
+            &world,
+            "stable",
+            json!({ "kind": "cancel", "turnId": "turn-1" }),
+        )
+        .await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(
+            result["interrupt"],
+            json!({ "kind": "cancel", "turnId": "turn-1" })
+        );
+        assert_eq!(
+            result["drained"],
+            json!([send("steer me"), { "kind": "cancel", "turnId": "turn-1" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_pushed_cancellation_queued_for_the_consumer() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let (interrupts, handler) = recorder();
+            let _subscription = inbox.on_interrupt(handler);
+            let seen = interrupts.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            let drained = inbox.drain().map_err(session_error)?;
+            let released = inbox.release().await.map_err(session_error)?;
+            let interrupt = interrupts.lock()[0].clone();
+            Ok(json!({ "interrupt": interrupt, "drained": drained, "released": released }))
+        })
+        .await;
+        deliver(&world, "stable", json!({ "kind": "cancel" })).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(result["interrupt"], json!({ "kind": "cancel" }));
+        assert_eq!(result["drained"], json!([{ "kind": "cancel" }]));
+        assert_eq!(result["released"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn stops_notifying_an_unsubscribed_interrupt_handler() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let (handled, handler) = recorder();
+            let subscription = inbox.on_interrupt(handler);
+            let seen = handled.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            drop(subscription);
+            // Stands in for eve's `await second.promise`: tells the body the reset was read.
+            let (probe, probe_handler) = recorder();
+            let _probe = inbox.on_interrupt(probe_handler);
+            let seen = probe.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            let drained = inbox.drain().map_err(session_error)?;
+            inbox.dispose();
+            let handled = handled.lock().clone();
+            Ok(json!({ "handled": handled, "drained": drained }))
+        })
+        .await;
+        deliver(
+            &world,
+            "stable",
+            json!({ "kind": "cancel", "turnId": "turn-1" }),
+        )
+        .await;
+        support::pump(&world.engine, "owner-1").await;
+        deliver(&world, "stable", json!({ "kind": "reset" })).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(
+            result["handled"],
+            json!([{ "kind": "cancel", "turnId": "turn-1" }])
+        );
+        assert_eq!(
+            result["drained"],
+            json!([{ "kind": "cancel", "turnId": "turn-1" }, { "kind": "reset" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn pumps_several_messages_before_the_owner_reads_and_drains_them_exactly_once() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("alias")
+                .await
+                .map_err(session_error)?;
+            let (observed, observer) = recorder();
+            let _subscription = inbox.on_delivery(observer);
+            let seen = observed.clone();
+            inbox.with_pump(until(move || seen.lock().len() == 3)).await;
+            let first = inbox.drain().map_err(session_error)?;
+            let second = inbox.drain().map_err(session_error)?;
+            let released = inbox.release().await.map_err(session_error)?;
+            Ok(json!({ "first": first, "second": second, "released": released }))
+        })
+        .await;
+        // Arrival order interleaves the two addresses; the queue keeps journal order.
+        deliver(&world, "stable", send("first")).await;
+        deliver(&world, "alias", send("second")).await;
+        deliver(&world, "stable", send("third")).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(
+            result["first"],
+            json!([send("first"), send("second"), send("third")])
+        );
+        assert_eq!(result["second"], json!([]));
+        assert_eq!(result["released"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn keeps_pumping_so_a_cancel_behind_a_burst_of_unread_messages_still_interrupts() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            let (interrupts, handler) = recorder();
+            let _subscription = inbox.on_interrupt(handler);
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let seen = interrupts.clone();
+            inbox
+                .with_pump(until(move || !seen.lock().is_empty()))
+                .await;
+            let drained = inbox.drain().map_err(session_error)?;
+            inbox.dispose();
+            let interrupt = interrupts.lock()[0].clone();
+            Ok(json!({ "interrupt": interrupt, "drained": drained.len() }))
+        })
+        .await;
+        for index in 0..1500 {
+            deliver(&world, "stable", send(&format!("message {index}"))).await;
+        }
+        deliver(&world, "stable", json!({ "kind": "cancel" })).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(result["interrupt"], json!({ "kind": "cancel" }));
+        assert_eq!(result["drained"], json!(1501));
+    }
+
+    #[tokio::test]
+    async fn surfaces_a_failed_reader_instead_of_silently_leaving_the_owner_asleep() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let outcome = match inbox.next().await {
+                Ok(payload) => json!({ "read": payload }),
+                Err(error) => json!({ "error": error.to_string() }),
+            };
+            // The failure stays latched for every later read.
+            let latched = inbox.has_pending().is_err() && inbox.drain().is_err();
+            inbox.dispose();
+            Ok(json!({ "outcome": outcome, "latched": latched }))
+        })
+        .await;
+        // The engine reports the claimed hook as lost: the reader fails rather than hanging.
+        world.store.rewrite_listed(|mut event| {
+            if let adam_workflow::EventData::HookReceived { payload, .. } = &event.data
+                && payload["kind"] == "reader-failure"
+            {
+                event.data = adam_workflow::EventData::HookConflict {
+                    token: session_inbox_hook_token("stable"),
+                    conflicting_run_id: Some("reader failed".into()),
+                };
+            }
+            event
+        });
+        deliver(&world, "stable", json!({ "kind": "reader-failure" })).await;
+        let result = finish(&world, &owner).await;
+        let error = result["outcome"]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("reader failed"), "{result}");
+        assert_eq!(result["latched"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn accounts_for_an_accepted_unread_command_before_releasing_ownership() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, ctx| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            // The owner is busy elsewhere: nothing pumps the session hook.
+            park_on_gate(&ctx, "gate").await?;
+            let released = inbox.release().await.map_err(session_error)?;
+            Ok(json!(released))
+        })
+        .await;
+        deliver(&world, "stable", send("during release")).await;
+        world
+            .engine
+            .resume_hook("gate", json!({}))
+            .await
+            .expect("open the gate");
+        assert_eq!(
+            finish(&world, &owner).await,
+            json!([send("during release")])
+        );
+        assert!(!is_claimed(&world, "stable").await);
+        let disposals = world
+            .store
+            .log()
+            .into_iter()
+            .filter(|entry| entry.kind == "hook_disposed")
+            .count();
+        assert!(disposals >= 1, "release commits disposal durably");
+    }
+
+    #[tokio::test]
+    async fn restores_released_payloads_ahead_of_commands_accepted_after_reclaiming() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, ctx| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            park_on_gate(&ctx, "gate").await?;
+            let released = inbox.release().await.map_err(session_error)?;
+            let released_json = json!(released.clone());
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            let pending = inbox.clone();
+            inbox
+                .with_pump(until(move || pending.has_pending().unwrap_or(true)))
+                .await;
+            let mut restored = released;
+            restored.push(send("second released"));
+            inbox.restore(restored).map_err(session_error)?;
+            let drained = inbox.drain().map_err(session_error)?;
+            inbox.dispose();
+            Ok(json!({ "released": released_json, "drained": drained }))
+        })
+        .await;
+        deliver(&world, "stable", send("released")).await;
+        world
+            .engine
+            .resume_hook("gate", json!({}))
+            .await
+            .expect("open the gate");
+        support::pump(&world.engine, "owner-1").await;
+        assert!(is_claimed(&world, "stable").await, "reclaimed");
+        deliver(&world, "stable", send("after reclaim")).await;
+        let result = finish(&world, &owner).await;
+        assert_eq!(result["released"], json!([send("released")]));
+        assert_eq!(
+            result["drained"],
+            json!([
+                send("released"),
+                send("second released"),
+                send("after reclaim"),
+            ])
+        );
     }
 }

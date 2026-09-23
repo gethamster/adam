@@ -9,7 +9,11 @@
 //! [`SessionInbox::with_pump`] is the Rust shape of eve's background pump: it races the work the
 //! owner is doing against the inbox readers, so an interrupt or a steering delivery is observed
 //! by its handlers the moment the engine journals it — while the payload itself stays queued for
-//! the next committed boundary.
+//! the next committed boundary. The session program runs its whole loop under `with_pump`, so,
+//! like eve's per-hook readers, the pump runs for the lifetime of every registered claim: the
+//! executor delivers one journal event at a time and polls the body to quiescence in between,
+//! so payloads land in the queue in journal order across every claimed address. A reader
+//! failure is latched and surfaced by every later read, as eve's `failure` is.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -17,7 +21,6 @@ use std::sync::Arc;
 use adam_protocol::JsonValue;
 use adam_workflow::{HookHandle, HookOptions, WorkflowCtx};
 use futures::FutureExt;
-use futures::future::select_all;
 use parking_lot::Mutex;
 
 use crate::error::{SessionError, SessionResult};
@@ -60,6 +63,9 @@ pub fn is_workflow_message(payload: &SessionInboxPayload) -> bool {
 struct Source {
     token: String,
     hook: HookHandle,
+    /// Readers start only once registration is confirmed (eve: `void pump(source)` after
+    /// `await source.registered`), so a losing claim never fails the pump.
+    registered: bool,
 }
 
 #[derive(Default)]
@@ -69,6 +75,8 @@ struct InboxState {
     delivery_handlers: Vec<(u64, InboxObserver)>,
     next_handler_id: u64,
     released: bool,
+    /// The first reader failure; every later read surfaces it.
+    failure: Option<String>,
 }
 
 /// Handle to the claimed addresses of one session.
@@ -160,9 +168,20 @@ impl SessionInbox {
         self.sources.lock().push(Source {
             token: token.to_string(),
             hook: hook.clone(),
+            registered: false,
         });
         match hook.get_conflict().await {
-            Ok(None) => Ok(()),
+            Ok(None) => {
+                if let Some(source) = self
+                    .sources
+                    .lock()
+                    .iter_mut()
+                    .find(|source| source.token == token)
+                {
+                    source.registered = true;
+                }
+                Ok(())
+            }
             Ok(Some(conflicting_run_id)) => {
                 self.remove_source(token);
                 hook.dispose();
@@ -199,23 +218,29 @@ impl SessionInbox {
     /// hook is released.
     pub async fn next(&self) -> SessionResult<Option<SessionInboxPayload>> {
         loop {
+            self.check_failure()?;
             if let Some(payload) = self.state.lock().queue.pop_front() {
                 return Ok(Some(payload));
             }
             if self.sources.lock().is_empty() || self.state.lock().released {
                 return Ok(None);
             }
-            self.pump_once().await?;
+            if let Err(error) = self.pump_once().await {
+                self.latch_failure(&error);
+            }
         }
     }
 
     /// Removes every payload accepted so far, in arrival order.
-    pub fn drain(&self) -> Vec<SessionInboxPayload> {
-        self.state.lock().queue.drain(..).collect()
+    pub fn drain(&self) -> SessionResult<Vec<SessionInboxPayload>> {
+        self.check_failure()?;
+        Ok(self.state.lock().queue.drain(..).collect())
     }
 
-    pub fn has_pending(&self) -> bool {
-        !self.state.lock().queue.is_empty()
+    /// Whether an accepted payload is waiting; a latched reader failure surfaces here too.
+    pub fn has_pending(&self) -> SessionResult<bool> {
+        self.check_failure()?;
+        Ok(!self.state.lock().queue.is_empty())
     }
 
     /// Observes interrupts the moment they are accepted, ahead of any consumer read. The payload
@@ -264,9 +289,10 @@ impl SessionInbox {
             futures::select_biased! {
                 value = future => return value,
                 outcome = pump => {
-                    if outcome.is_err() {
-                        // A hook read failure is surfaced by the next `next()`; the work in
-                        // flight keeps running so its result is still committed.
+                    if let Err(error) = outcome {
+                        // A reader failure is latched and surfaced by the next read; the work
+                        // in flight keeps running so its result is still committed.
+                        self.latch_failure(&error);
                         return future.await;
                     }
                 }
@@ -285,13 +311,52 @@ impl SessionInbox {
     }
 
     /// Disposes every hook and returns each payload the hooks accepted but the owner never read.
-    pub fn release(&self) -> Vec<SessionInboxPayload> {
-        for source in self.sources.lock().drain(..) {
+    ///
+    /// Disposal is committed durably first (`releaseSessionHooksStep`): the engine delivers every
+    /// hook event journaled before that commit to its hook ahead of the step result, so sweeping
+    /// the readers afterwards accounts for each accepted payload, including those no pump had
+    /// moved into the queue yet.
+    pub async fn release(&self) -> SessionResult<Vec<SessionInboxPayload>> {
+        let tokens: Vec<String> = self
+            .sources
+            .lock()
+            .iter()
+            .map(|source| source.hook.token().to_string())
+            .collect();
+        if !tokens.is_empty() {
+            let owner_run_id = self.ctx.run_id().to_string();
+            self.ctx
+                .step(
+                    "releaseSessionHooksStep",
+                    serde_json::json!({ "ownerRunId": owner_run_id, "tokens": tokens }),
+                    |step, input| async move {
+                        let owner_run_id = input["ownerRunId"].as_str().unwrap_or_default();
+                        let tokens: Vec<String> = serde_json::from_value(input["tokens"].clone())
+                            .map_err(|error| {
+                            adam_workflow::StepError::fatal(error.to_string())
+                        })?;
+                        crate::session_inbox::release_step::release_session_hooks(
+                            step.engine(),
+                            owner_run_id,
+                            &tokens,
+                        )
+                        .await
+                        .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                        Ok(JsonValue::Null)
+                    },
+                )
+                .await?;
+        }
+        let sources: Vec<Source> = self.sources.lock().drain(..).collect();
+        for source in &sources {
+            while let Some(Ok(payload)) = source.hook.next().now_or_never() {
+                self.state.lock().queue.push_back(payload);
+            }
             source.hook.dispose();
         }
         let mut state = self.state.lock();
         state.released = true;
-        state.queue.drain(..).collect()
+        Ok(state.queue.drain(..).collect())
     }
 
     fn subscribe(&self, handler: InboxObserver, interrupt: bool) -> InboxSubscription {
@@ -310,27 +375,49 @@ impl SessionInbox {
         }
     }
 
+    fn check_failure(&self) -> SessionResult<()> {
+        match &self.state.lock().failure {
+            Some(message) => Err(SessionError::message(message.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn latch_failure(&self, error: &SessionError) {
+        self.state
+            .lock()
+            .failure
+            .get_or_insert_with(|| error.to_string());
+    }
+
     fn remove_source(&self, token: &str) {
         self.sources.lock().retain(|source| source.token != token);
     }
 
-    /// Reads one payload from whichever claimed hook produces it first and enqueues it.
+    /// Reads one payload from whichever registered hook has one and enqueues it.
+    ///
+    /// The claimed set is re-read on every poll, so an address claimed while the pump waits is
+    /// read from the moment its registration is confirmed. After a latched failure the pump
+    /// stops, as eve's failed reader does.
     async fn pump_once(&self) -> SessionResult<()> {
-        let hooks: Vec<HookHandle> = self
-            .sources
-            .lock()
-            .iter()
-            .map(|source| source.hook.clone())
-            .collect();
-        if hooks.is_empty() {
-            return Ok(());
-        }
-        let reads = hooks
-            .iter()
-            .map(|hook| hook.next().boxed())
-            .collect::<Vec<_>>();
-        let (outcome, _, _) = select_all(reads).await;
-        let payload = outcome?;
+        let payload = futures::future::poll_fn(|cx| {
+            if self.state.lock().failure.is_some() {
+                return std::task::Poll::Pending;
+            }
+            let hooks: Vec<HookHandle> = self
+                .sources
+                .lock()
+                .iter()
+                .filter(|source| source.registered)
+                .map(|source| source.hook.clone())
+                .collect();
+            for hook in hooks {
+                if let std::task::Poll::Ready(outcome) = hook.next().poll_unpin(cx) {
+                    return std::task::Poll::Ready(outcome);
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await?;
         self.accept(payload);
         Ok(())
     }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 #[adam::eval(
     description: "An adam tool receives structured output from a recursive client call.",
+    timeout_ms: 180_000
 )]
 async fn recursive_client_result(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let turn = t
