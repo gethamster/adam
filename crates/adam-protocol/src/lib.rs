@@ -21,6 +21,7 @@ pub mod command_results;
 pub mod connection;
 pub mod continuation_token;
 pub mod conversation;
+pub mod errors;
 pub mod event_dedupe;
 pub mod event_id;
 pub mod inbox;

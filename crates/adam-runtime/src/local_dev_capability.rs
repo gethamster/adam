@@ -99,6 +99,74 @@ pub fn local_dev_request_provenance(
     })
 }
 
+/// Runs `callback` with durable local-dev provenance seeded on a fresh context, but only when the
+/// parent host signed a loopback peer address (`withLocalDevRequestScope`). Public address
+/// headers cannot grant access; without trusted provenance `callback` runs in the caller's scope.
+///
+/// `header` reads one request header by (lower-case) name.
+pub async fn with_local_dev_request_scope<F: std::future::Future>(
+    header: impl Fn(&str) -> Option<String>,
+    secret: Option<&str>,
+    callback: F,
+) -> F::Output {
+    let address = header(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
+    let signature = header(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
+    let interactive = header(LOCAL_DEV_INTERACTIVE_CLIENT_HEADER);
+    match local_dev_request_provenance(
+        address.as_deref(),
+        signature.as_deref(),
+        interactive.as_deref(),
+        secret,
+    ) {
+        None => callback.await,
+        Some(provenance) => {
+            let ctx = adam_context::share(adam_context::ContextContainer::with_local_dev_request(
+                Some(provenance),
+            ));
+            adam_context::scoped(ctx, callback).await
+        }
+    }
+}
+
+/// Publishes the authored app root and the dev host's control origin to this process
+/// (`installLocalDevCapabilityEnvironment`), returning a function that restores the previous
+/// values. The dev host calls it once while starting, before the runtime serves requests.
+pub fn install_local_dev_capability_environment(
+    app_root: &str,
+    server_url: &str,
+) -> impl FnOnce() + use<> {
+    let previous_app_root = std::env::var(LOCAL_DEV_APP_ROOT_ENV).ok();
+    let previous_control_url = std::env::var(LOCAL_DEV_CONTROL_URL_ENV).ok();
+    set_process_env(LOCAL_DEV_APP_ROOT_ENV, Some(app_root));
+    set_process_env(LOCAL_DEV_CONTROL_URL_ENV, Some(&url_origin(server_url)));
+    move || {
+        set_process_env(LOCAL_DEV_APP_ROOT_ENV, previous_app_root.as_deref());
+        set_process_env(LOCAL_DEV_CONTROL_URL_ENV, previous_control_url.as_deref());
+    }
+}
+
+fn set_process_env(name: &str, value: Option<&str>) {
+    // SAFETY: the dev host publishes these while it starts, as eve does with `process.env`; the
+    // variables are only read afterwards through `LocalDevEnvironment::from_process_env`.
+    unsafe {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+/// `new URL(url).origin`: scheme, host and port, without path, query or fragment.
+fn url_origin(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            format!("{}://{}", scheme.to_ascii_lowercase(), authority)
+        }
+        None => url.trim_end_matches('/').to_string(),
+    }
+}
+
 /// Suspends and resumes the dev host's authored-source watcher.
 pub trait DevRuntimeArtifactsControl: Send + Sync {
     /// `true` when the watcher was paused for `lease_id`.
@@ -249,3 +317,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "local_dev_capability_eve_tests.rs"]
+mod eve_tests;

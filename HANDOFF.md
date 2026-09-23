@@ -9,8 +9,8 @@ workflow ids `workflow//eve//…`), self-hosted single binary with SQLite or Pos
 quick start. Status documents:
 
 - `docs/PARITY.md`: feature parity, one row per eve feature with evidence and a verify command.
-- `docs/TEST-PARITY.md`: every eve `*.test.ts` mapped to the adam test that ports it. Its Summary table is generated
-  (`cargo xtask parity-summary`) and checked in CI.
+- `docs/TEST-PARITY.md`: every eve `*.test.ts` mapped to the adam test that ports it. Its per-area totals are in
+  `docs/TEST-PARITY-SUMMARY.md`, generated on `main` by the `parity-summary` workflow; CI validates the rows.
 - This file: what's done, how to run the gates, the rules, and what's left.
 
 The eve reference checkout used for porting is a scratchpad clone, not part of this repo. Re-clone it with
@@ -66,7 +66,7 @@ tests with parity fixes).
 
 ```bash
 cargo xtask ci lint     # fmt --check, clippy -D warnings, cargo deny check, xtask check-deps,
-                        # xtask parity-summary --check, cargo doc -D warnings
+                        # xtask parity-summary --check (validates TEST-PARITY.md rows), cargo doc -D warnings
 cargo xtask ci test     # cargo test --workspace --no-fail-fast
 cargo xtask ci e2e      # every fixture's cargo test + sqlite/mock evals; CI shards it with --shard K/6.
                         # Evals listed in .github/e2e-known-failures.txt report XFAIL; a listed one that
@@ -82,7 +82,7 @@ Other entry points:
 
 ```bash
 cargo xtask check-deps                         # crate DAG / import-direction rules (PLAN.md decision 14)
-cargo xtask parity-summary [--check]           # regenerate docs/TEST-PARITY.md's Summary from its rows
+cargo xtask parity-summary [--check]           # --check: validate TEST-PARITY.md rows; bare: write TEST-PARITY-SUMMARY.md
 cargo xtask e2e [--fixture <f>] [--world postgres] [--model <id>]
 cargo xtask conformance --fixture <f>          # re-record / compare e2e/goldens
 cargo xtask soak --minutes 5
@@ -104,8 +104,11 @@ For a per-crate change, run `cargo fmt -p <c> -- --check`, `cargo clippy -p <c> 
   GitHub reports it as `CONFLICTING`. Every merge restarts the ~2-hour CI run.
 - Once a PR is open, never rebase or force-push it. To resolve a conflict, `git fetch origin main && git merge
   origin/main`, keep both sides' intent, and re-run the gates.
-- When a PR touches a `docs/TEST-PARITY.md` row, run `cargo xtask parity-summary` and commit the result. The lint
-  job fails otherwise. Remove rows from "Cheapest next ports" once they are ported; the check rejects stale ones.
+- A PR edits only the per-file rows of `docs/TEST-PARITY.md`. Never commit `docs/TEST-PARITY-SUMMARY.md`: the
+  `parity-summary` workflow regenerates it after each push to `main` and commits it with `[skip ci]`. The lint job
+  runs `cargo xtask parity-summary --check`, which validates the rows (six columns, `matched` <= `cases`, a known
+  status) but not the summary. Remove rows from "Cheapest next ports" once they are ported; the check rejects
+  stale ones.
 - A fixture eval that starts failing on main goes into `.github/e2e-known-failures.txt` with a gap below, never a
   silent skip.
 - Agents: one worker per crate and **no nested fan-out**. Run fixture evals one at a time, since concurrent runs

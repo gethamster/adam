@@ -6,6 +6,7 @@ use adam_compiler::manifest::CompiledToolDefinition;
 use adam_compiler::module_map::CompiledModuleMap;
 use adam_compiler::source_graph::AgentSourceOwner;
 use adam_definitions::Export;
+use adam_definitions::tool_result::{DefinitionSourceEntry, register_definition_source};
 
 use crate::error::ResolveAgentError;
 use crate::resolve_helpers::{
@@ -28,6 +29,7 @@ pub fn resolve_tool_definition(
         definition.export_name.as_deref(),
     );
     if !definition.has_execute {
+        register_tool_definition_source(definition, &format!("tool:{}", definition.description));
         return Ok(ResolvedToolDefinition {
             name: definition.name.clone(),
             description: definition.description.clone(),
@@ -67,6 +69,7 @@ pub fn resolve_tool_definition(
             &definition.source_id,
         ));
     }
+    register_tool_definition_source(definition, &tool.definition_key.0);
     Ok(ResolvedToolDefinition {
         name: definition.name.clone(),
         description: definition.description.clone(),
@@ -75,4 +78,21 @@ pub fn resolve_tool_definition(
         owner,
         source,
     })
+}
+
+/// Registers the tool's source-derived and fallback identities for `toolResultFrom`
+/// (`registerDefinitionSource` in `runtime/resolve-tool.ts`).
+fn register_tool_definition_source(definition: &CompiledToolDefinition, fallback_key: &str) {
+    let entry = DefinitionSourceEntry::tool(
+        definition.name.clone(),
+        Some(definition.logical_path.clone()),
+    );
+    for key in [
+        format!("tool-source:{}", definition.source_id),
+        fallback_key.to_string(),
+    ] {
+        if let Some(warning) = register_definition_source(&key, entry.clone()) {
+            tracing::warn!("{warning}");
+        }
+    }
 }
