@@ -79,7 +79,7 @@ Cancelled workflow runs get eve's 30 s cleanup window. CLI telemetry is ported (
 `EVE_TELEMETRY_ENDPOINT` is set.
 
 Also merged: #100 (workspace gateway proxies WebSocket upgrades; `adam dev` TUI targets the workspace root with the
-selected member; `multi-agent-callback-routing.scenario`), #101 (sandbox dev-run cleanup, see gap 5), #102
+selected member; `multi-agent-callback-routing.scenario`), #101 (sandbox dev-run cleanup, see gap 3), #102
 (terminal-event instrumentation, step-mode hooks/attributes, serialized observability state), #103 (10 authored
 `turnStep` cases; redeploy refresh of session dynamic tools, projection failure fails the step), #104 (MCP SSE and
 stateless DELETE, `adam add` suggestions and `requires` with `--skip-install`, vault-backed credential rotation),
@@ -232,21 +232,21 @@ left out: the dev TUI runner harness and setup/diagnostics wiring (#96), `workfl
 symlinked roots (#75), the Teams lookalike-URL case (#67), the shell-backend egress note (the shell backend has
 no network at all),, the MCP channel's SSE response mode and stateless `DELETE`, `adam add`'s not-found suggestions and
 `--skip-install` `requires` check, managed channel credential rotation (#104), workspace WebSocket proxying and the
-callback-routing scenario (#100), and terminal-event instrumentation and step-mode hooks (#102).
+callback-routing scenario (#100), terminal-event instrumentation and step-mode hooks (#102), and the local-dev
+capability wiring (`adam dev`'s control plane and proxy own the runtime-artifacts suspend/resume routes and stamp
+signed client addresses, `serve --dev` under `adam dev` publishes the capability, development hosts run channel
+handlers in the local-dev request scope).
 
 1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
    adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
    `adam dev` workers get `EVE_MODEL_CONNECTION` only through the supervisor broker, not their spawn env.
    `EvaluationModel::Default` is still the session's model rather than `typesafe-ai/jev`. The gateway
    evaluation request sends only the headers eve's test asserts.
-2. **Local-dev capability (#105).** `with_local_dev_request_scope` and `install_local_dev_capability_environment`
-   exist but nothing calls them: neither the HTTP ingress nor `adam dev` uses them, and no HTTP
-   `DevRuntimeArtifactsControl` is installed, so `get_local_dev_capability` never returns a value at runtime.
-3. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
+2. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
    The Photon validation skip covers only adopting an existing project. Stored credentials now resolve on each use
    (the vault is re-read when its files change), except the two webhook secrets a channel takes only as a plain
    string (Slack's signing secret, Photon's webhook secret): those are still read when the module is constructed.
-4. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
+3. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
    `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
@@ -258,11 +258,11 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
      an explicit session delete.
    - The shell and process backends' directory templates are not pruned. eve's just-bash backend prunes its own.
    - The Linux deny-all (`unshare`) paths have only run in CI.
-5. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
+4. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
    never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
    equivalent.
-6. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
+5. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
     - `workflow-runtime.test.ts` (16, #79; #108 ports part of it).
     - `cli/commands/init.integration` (32, mostly npm/pnpm/yarn specifics) and `cli/run` (21, mostly Vercel/OIDC).
@@ -272,7 +272,7 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
-7. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+6. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
     **adapted** (self-host targets; `adam::connections::broker_authorization`).
