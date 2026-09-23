@@ -1223,7 +1223,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `eve/test/scenarios/bin-build-output.scenario.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/bundle-module-evaluation.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/cli.scenario.test.ts` | 17 | — | 0 | missing | no adam module cites this source |
-| `eve/test/scenarios/compile-agent.scenario.test.ts` | 26 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/compile-agent.scenario.test.ts` | 26 | `adam-compiler/tests/compile_agent_scenario.rs` | 15 | partial | this branch: 15 cases ported against a memory project + linked-module loader; 8 adapted (Node module-map import, `tsc` declaration check, bundler aliases, cjs/cts formats, and four untyped-config shape rejections the Rust type system enforces); not yet ported: the provided `sleep` workflow tool, mounted-extension tools, extension-variant fixture app |
 | `eve/test/scenarios/compiled-artifacts-bootstrap.scenario.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/compiled-vendor-assets.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/compiler-model-catalog.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
