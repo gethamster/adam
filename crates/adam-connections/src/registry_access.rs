@@ -21,7 +21,8 @@ use crate::registry::ConnectionRegistry;
 use crate::resolve_authorization::resolve_connection_authorization;
 use crate::resolved::ResolvedConnection;
 use crate::scoped_authorization::{
-    ScopedAuthorization, complete_scoped_authorization, start_scoped_authorization,
+    ScopedAuthorization, authorization_callback_unavailable, complete_scoped_authorization,
+    start_scoped_authorization,
 };
 
 /// Adapts [`ConnectionRegistry`] to the framework-tool contract.
@@ -153,6 +154,15 @@ impl ConnectionRegistryAccess for RegistryAccess {
                 Ok(Some(signal)) => Some(Ok(StartedAuthorization {
                     challenges: signal.challenges,
                 })),
+                // An interactive provider that cannot mint its callback fails closed
+                // (`handleAuthorizationError`), so the search reports the error.
+                Ok(None)
+                    if adam_definitions::connection::supports_interactive_authorization(
+                        scoped.authorization.as_ref(),
+                    ) =>
+                {
+                    Some(Err(authorization_callback_unavailable(&scoped.scope)))
+                }
                 Ok(None) => None,
                 Err(error) => Some(Err(error)),
             }

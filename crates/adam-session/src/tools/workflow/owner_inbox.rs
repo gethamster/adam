@@ -85,7 +85,7 @@ fn tool_call_action(from: &WorkflowToolRunRef) -> ToolCallActionRequest {
 mod tests {
     use super::*;
     use adam_protocol::{
-        JsonObject, ToolInputRequest, WorkflowToolExecution, WorkflowToolRunOutcome,
+        JsonObject, JsonValue, ToolInputRequest, WorkflowToolExecution, WorkflowToolRunOutcome,
         WorkflowToolRunOutcomeMessage,
     };
     use serde_json::json;
@@ -166,6 +166,130 @@ mod tests {
             },
         ));
         assert!(workflow_tool_run_input_requests(&message).is_err());
+    }
+
+    // `owner-inbox.test.ts`
+
+    fn eve_from() -> JsonValue {
+        json!({
+            "callId": "call-1",
+            "execution": "background",
+            "input": { "message": "Find it" },
+            "runId": "run-1",
+            "sequence": 0,
+            "stepIndex": 0,
+            "toolName": "research",
+            "turnId": "turn-1",
+        })
+    }
+
+    fn forwarded(
+        request: JsonValue,
+        coordinates: Option<JsonValue>,
+    ) -> WorkflowToolRunRequestMessage {
+        let mut message = json!({
+            "from": eve_from(),
+            "replyTo": "subagent:parent:call-1",
+            "request": request,
+        });
+        if let Some(coordinates) = coordinates {
+            message["requestCoordinates"] = coordinates;
+        }
+        serde_json::from_value(message).expect("request message")
+    }
+
+    fn approval(tool_name: &str, input: JsonValue, request_id: &str, prompt: &str) -> JsonValue {
+        json!({
+            "action": {
+                "callId": "child-call",
+                "input": input,
+                "kind": "tool-call",
+                "toolName": tool_name,
+            },
+            "kind": "tool-approval",
+            "prompt": prompt,
+            "requestId": request_id,
+        })
+    }
+
+    #[test]
+    fn preserves_a_forwarded_child_request_id_independently_of_its_session_route() {
+        let request = approval(
+            "get_stock_price",
+            json!({ "ticker": "GOOG" }),
+            "approval-1",
+            "Approve tool call: get_stock_price",
+        );
+        let payload =
+            workflow_tool_run_request_to_input_request_payload(&forwarded(request.clone(), None))
+                .unwrap();
+        assert_eq!(payload.child_continuation_token, "subagent:parent:call-1");
+        let event = serde_json::to_value(&payload.event).unwrap();
+        assert_eq!(event["requests"], json!([request]));
+        assert_eq!(event["sequence"], 0);
+        assert_eq!(event["stepIndex"], 0);
+        assert_eq!(event["turnId"], "turn-1");
+    }
+
+    #[test]
+    fn uses_child_event_coordinates_for_repeated_forwarded_requests() {
+        let request = approval("approval_gate", json!({}), "approval-2", "Approve?");
+        let payload = workflow_tool_run_request_to_input_request_payload(&forwarded(
+            request.clone(),
+            Some(json!({ "sequence": 4, "stepIndex": 2, "turnId": "turn-child" })),
+        ))
+        .unwrap();
+        assert_eq!(payload.child_continuation_token, "subagent:parent:call-1");
+        let event = serde_json::to_value(&payload.event).unwrap();
+        assert_eq!(event["requests"], json!([request]));
+        assert_eq!(event["sequence"], 4);
+        assert_eq!(event["stepIndex"], 2);
+        assert_eq!(event["turnId"], "turn-child");
+    }
+
+    #[test]
+    fn does_not_normalize_workflow_agent_requests_as_human_input() {
+        let message = forwarded(
+            json!({
+                "input": { "message": "Find it", "target": "research" },
+                "invocationId": "call-1",
+                "kind": "agent-invoke",
+            }),
+            None,
+        );
+        let error = workflow_tool_run_request_to_input_request_payload(&message)
+            .expect_err("an agent request is not human input");
+        assert_eq!(
+            error.to_string(),
+            "A workflow agent request cannot be normalized as human input."
+        );
+    }
+
+    fn failed(error: JsonValue) -> WorkflowToolRunOutcomeMessage {
+        serde_json::from_value(json!({
+            "from": eve_from(),
+            "result": { "error": error, "status": "failed" },
+        }))
+        .expect("outcome message")
+    }
+
+    #[test]
+    fn keeps_a_structured_workflow_failure_as_task_failure_data() {
+        assert_eq!(
+            workflow_tool_run_failure_output(&failed(json!({
+                "code": "SUBAGENT_EXECUTION_FAILED",
+                "message": "child crashed",
+            }))),
+            Some(json!({ "code": "SUBAGENT_EXECUTION_FAILED", "message": "child crashed" }))
+        );
+    }
+
+    #[test]
+    fn keeps_ordinary_workflow_tool_task_failures_as_message_strings() {
+        assert_eq!(
+            workflow_tool_run_failure_output(&failed(json!({ "message": "export failed" }))),
+            Some(json!("export failed"))
+        );
     }
 
     #[test]

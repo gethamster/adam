@@ -96,6 +96,14 @@ pub struct BoundTerminalSessionEvent {
 
 /// Binds the process instrumentation runtime to one durable turn step.
 pub trait SessionInstrumentationInstaller: Send + Sync {
+    /// Allocates a new session's trace seed as its run context is built, before the context is
+    /// serialized into the session workflow (`initializeSessionInstrumentation`). The default
+    /// records that the session is not traced.
+    fn initialize_session(&self, agent_name: &str, ctx: &mut adam_context::ContextContainer) {
+        let _ = agent_name;
+        ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
+    }
+
     fn bind<'a>(
         &'a self,
         input: BindSessionInstrumentationInput<'a>,

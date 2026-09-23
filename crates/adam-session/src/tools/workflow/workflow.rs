@@ -89,9 +89,17 @@ pub async fn workflow_tool_run_workflow(
     let body = execute_workflow_body(&ctx, &input, abort.clone()).fuse();
     let mut body = std::pin::pin!(body);
     let mut cleanup_deadline = CleanupDeadline::default();
+    // `signal.reason`: the reason the first cancel command carried.
+    let mut cancel_reason: Option<String> = None;
+    let mut commands_open = true;
     let result = loop {
         cleanup_deadline.arm_if_cancelled(&ctx, &abort);
-        let mut next = control.next().fuse();
+        let mut next = if commands_open {
+            futures::future::Either::Left(control.next())
+        } else {
+            futures::future::Either::Right(futures::future::pending())
+        }
+        .fuse();
         let mut deadline = std::pin::pin!(cleanup_deadline.elapsed().fuse());
         futures::select_biased! {
             outcome = body => break Some(outcome),
@@ -99,11 +107,19 @@ pub async fn workflow_tool_run_workflow(
             payload = next => {
                 match payload {
                     Ok(payload) if is_workflow_tool_run_control_message(&payload) => {
+                        if !abort.is_cancelled() {
+                            cancel_reason = payload
+                                .get("reason")
+                                .and_then(JsonValue::as_str)
+                                .map(str::to_string);
+                        }
                         abort.cancel();
                     }
                     Ok(_) => {}
                     Err(_) => {
-                        // The hook was disposed or taken: the body still owns the outcome.
+                        // The control channel closed (its hook was disposed or is owned by
+                        // another run): stop reading it; the body still owns the outcome.
+                        commands_open = false;
                     }
                 }
             }
@@ -115,17 +131,61 @@ pub async fn workflow_tool_run_workflow(
     let outcome = match result {
         Some(result) if !abort.is_cancelled() => result.outcome,
         _ => WorkflowToolRunOutcome::Cancelled {
-            reason: Some("The workflow tool run was cancelled.".into()),
+            reason: Some(
+                cancel_reason.unwrap_or_else(|| "The workflow tool run was cancelled.".into()),
+            ),
         },
     };
     let from = create_workflow_body_ref(&input, &ctx.run_id());
-    send_owner_message(
+    // `createBlockingWorkflow().handleMessage`: the terminal outcome must reach the waiting turn;
+    // only a cancelled outcome may find its owner already gone.
+    let if_present = matches!(outcome, WorkflowToolRunOutcome::Cancelled { .. });
+    resume_owner_hook_step(
         &ctx,
         &input.owner.inbox,
         serde_json::json!({ "kind": "outcome", "from": from, "result": outcome }),
+        if_present,
     )
     .await?;
     Ok(JsonValue::Null)
+}
+
+/// `resumeHookStep(token, message, { ifPresent })` for the owner's inbox: a failed resume fails
+/// the step, unless `if_present` is set and the owner is simply gone.
+async fn resume_owner_hook_step(
+    ctx: &WorkflowCtx,
+    owner_inbox: &str,
+    message: JsonValue,
+    if_present: bool,
+) -> Result<(), WorkflowError> {
+    let payload =
+        serde_json::json!({ "inbox": owner_inbox, "message": message, "ifPresent": if_present });
+    ctx.step("resumeOwnerHook", payload, |step, input| async move {
+        let inbox = input
+            .get("inbox")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let if_present = input
+            .get("ifPresent")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
+        let message = input.get("message").cloned().unwrap_or(JsonValue::Null);
+        match step.engine().resume_hook(&inbox, message).await {
+            Ok(_) => Ok(JsonValue::Null),
+            Err(error)
+                if if_present
+                    && crate::tasks::workflow_target::is_task_workflow_target_gone(&error) =>
+            {
+                Ok(JsonValue::Null)
+            }
+            Err(error) => Err(adam_workflow::StepError::failed(format!(
+                "Failed to deliver the workflow tool run outcome to {inbox}: {error}"
+            ))),
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 /// Resumes the owning session's inbox with one message from this run.

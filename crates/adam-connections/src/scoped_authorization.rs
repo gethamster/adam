@@ -295,21 +295,27 @@ pub async fn handle_authorization_error(
     }
 
     if supports_interactive_authorization(scoped.authorization.as_ref()) {
-        return Err(connection_authorization_failed(
-            &scoped.scope,
-            ConnectionAuthorizationFailedErrorOptions {
-                message: Some(format!(
-                    "Authorization for \"{}\" requires sign-in, but no authorization callback URL could be minted for this run (missing session context).",
-                    scoped.scope
-                )),
-                reason: Some("authorization_callback_unavailable".into()),
-                retryable: Some(false),
-            },
-        ));
+        return Err(authorization_callback_unavailable(&scoped.scope));
     }
     Err(error
         .cause
         .unwrap_or_else(|| connection_authorization_required(&scoped.scope, Default::default())))
+}
+
+/// An interactive sign-in that cannot start because this run has no session identity or
+/// callback origin to mint its callback URL from: it fails closed instead of reporting that
+/// authorization is needed.
+pub fn authorization_callback_unavailable(scope: &str) -> ConnectionAuthError {
+    connection_authorization_failed(
+        scope,
+        ConnectionAuthorizationFailedErrorOptions {
+            message: Some(format!(
+                "Authorization for \"{scope}\" requires sign-in, but no authorization callback URL could be minted for this run (missing session context)."
+            )),
+            reason: Some("authorization_callback_unavailable".into()),
+            retryable: Some(false),
+        },
+    )
 }
 
 fn resolve_scoped_principal(

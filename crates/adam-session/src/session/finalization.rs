@@ -10,6 +10,7 @@ use crate::child_session_runtime::{CallerLifecycle, ChildSessionRuntime, NotifyT
 use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
 use crate::session::entry_input::WorkflowEntryResult;
+use crate::session::state_cursor::SessionStateCursor;
 use crate::session::turn_step_types::TurnOutcome;
 use crate::terminal_session_event::{
     emit_terminal_session_completion, emit_terminal_session_failure,
@@ -36,6 +37,26 @@ pub struct SessionFinalizationContext<'a> {
     pub mode: RunMode,
     pub session_writable: &'a adam_workflow::RunWritable,
     pub children: &'a dyn ChildSessionRuntime,
+    /// The owner already ran [`terminate_child_sessions_step`] on its cursor; otherwise
+    /// finalization terminates the children of `session_state` itself.
+    pub children_terminated: bool,
+}
+
+/// eve's `terminateChildSessionsStep`: records the cancellation of every task indexed on the
+/// session first (each failure is logged and the rest continue), then terminates the children the
+/// session holds handles to.
+pub async fn terminate_child_sessions_step(
+    ctx: &adam_workflow::WorkflowCtx,
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+) -> SessionResult<()> {
+    crate::cancel_indexed_session_tasks_step::cancel_all_indexed_session_tasks(
+        ctx, cursor, children,
+    )
+    .await?;
+    children
+        .terminate_child_sessions(cursor.serialized_context(), cursor.session_state())
+        .await
 }
 
 struct Settled {
@@ -50,7 +71,9 @@ pub async fn finalize_session(
     outcome: &SessionTerminalOutcome,
     context: SessionFinalizationContext<'_>,
 ) -> SessionResult<WorkflowEntryResult> {
-    if let Some(session_state) = context.session_state {
+    if !context.children_terminated
+        && let Some(session_state) = context.session_state
+    {
         context
             .children
             .terminate_child_sessions(context.serialized_context, session_state)

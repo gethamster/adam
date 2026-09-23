@@ -99,6 +99,10 @@ pub fn install_runtime_session_instrumentation() {
 pub struct RuntimeSessionInstrumentationInstaller;
 
 impl SessionInstrumentationInstaller for RuntimeSessionInstrumentationInstaller {
+    fn initialize_session(&self, agent_name: &str, ctx: &mut adam_context::ContextContainer) {
+        crate::session_init::initialize_session_instrumentation(agent_name, ctx);
+    }
+
     fn bind<'a>(
         &'a self,
         input: BindSessionInstrumentationInput<'a>,

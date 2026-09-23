@@ -30,7 +30,8 @@ pub struct Observed {
     pub run_id: Option<String>,
     /// The resumed hook token (`hook_received` only).
     pub token: Option<String>,
-    /// The delivered payload (`hook_received`) or cancel reason (`run_cancelled`).
+    /// The delivered payload (`hook_received`), cancel reason (`run_cancelled`) or run input
+    /// (`run_created`).
     pub payload: Option<JsonValue>,
     /// Whether this append was failed by the injected fault (and so never committed).
     pub faulted: bool,
@@ -136,6 +137,7 @@ fn observe(run_id: Option<&str>, request: &CreateEvent) -> Observed {
         EventData::RunCancelled { cancel_reason } => {
             (None, cancel_reason.clone().map(JsonValue::String))
         }
+        EventData::RunCreated { input, .. } => (None, Some(input.clone())),
         _ => (None, None),
     };
     Observed {

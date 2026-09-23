@@ -6,3 +6,6 @@
 *.db-shm
 .DS_Store
 .adam/
+
+# Guest agent build output (built out of workspace)
+/crates/adam-sandbox-microvm/guest/target/

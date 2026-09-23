@@ -78,10 +78,13 @@ pub async fn wait_for_task_command_owner(
                         .and_then(JsonValue::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    Ok(match step.engine().get_hook_by_token(&token).await {
-                        Ok(hook) => JsonValue::String(hook.run_id),
-                        Err(_) => JsonValue::Null,
-                    })
+                    // Only a missing hook means "no owner yet"; a storage failure is not
+                    // missing ownership (`waitForCommandHookOwner` rethrows it).
+                    match step.engine().get_hook_by_token(&token).await {
+                        Ok(hook) => Ok(JsonValue::String(hook.run_id)),
+                        Err(adam_workflow::WorldError::HookNotFound(_)) => Ok(JsonValue::Null),
+                        Err(error) => Err(adam_workflow::StepError::failed(error.to_string())),
+                    }
                 },
             )
             .await?;
