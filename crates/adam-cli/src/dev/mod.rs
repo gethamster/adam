@@ -123,6 +123,26 @@ pub fn resolve_dev_url_target(
         .map_err(|error| anyhow::anyhow!(error))
 }
 
+/// eve `dev <url>`'s announcement of the connection target (`↗ remote mode targeting <host>`, or
+/// `local` for a development server on this machine; adam treats a loopback URL as local).
+pub fn remote_target_line(server_url: &str) -> String {
+    let mode = if crate::bridge::is_loopback_url(server_url) {
+        "local"
+    } else {
+        "remote"
+    };
+    let host = url::Url::parse(server_url)
+        .ok()
+        .and_then(|url| {
+            url.host_str().map(|host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+        .unwrap_or_else(|| server_url.to_string());
+    format!("↗ {mode} mode targeting {host}")
+}
+
 /// `resolveTuiDisplayOptions` (`cli/dev/ui-options.ts`): `adam dev`'s own defaults —
 /// `logs: stderr`, `reasoning: auto-collapsed`, `tools: auto-collapsed` — overridden by whichever
 /// flags were passed; `subagents`/`connection-auth`/`assistant-response-stats`/`context-size`
@@ -185,6 +205,7 @@ pub async fn run(
         anyhow::bail!("--input requires the interactive UI.");
     }
     if let Some(target) = remote_target {
+        println!("{}", remote_target_line(&target.server_url));
         if mode == DevUiMode::Headless {
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
             return Ok(0);
