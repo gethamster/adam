@@ -31,6 +31,7 @@ use cargo_metadata::{MetadataCommand, Package};
 mod ci_e2e;
 mod extension_fixtures;
 mod matrix;
+mod parity_summary;
 mod release;
 
 mod soak;
@@ -286,11 +287,20 @@ fn main() -> Result<()> {
         "check-release-version" => {
             release::check_release_version(&std::env::args().skip(2).collect::<Vec<_>>())
         }
+        "parity-summary" => parity_summary::run(
+            MetadataCommand::new()
+                .no_deps()
+                .exec()
+                .context("cargo metadata")?
+                .workspace_root
+                .as_std_path(),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         "prepare-extensions" => {
             extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
         }
         _ => bail!(
-            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions|check-release-version>"
+            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|parity-summary [--check]|prepare-extensions|check-release-version>"
         ),
     }
 }
@@ -360,6 +370,17 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
 
         println!("xtask ci: cargo xtask check-deps");
         check_deps()?;
+
+        println!("xtask ci: cargo xtask parity-summary --check");
+        parity_summary::run(
+            MetadataCommand::new()
+                .no_deps()
+                .exec()
+                .context("cargo metadata")?
+                .workspace_root
+                .as_std_path(),
+            &["--check".to_string()],
+        )?;
 
         run_ci_step(
             "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",

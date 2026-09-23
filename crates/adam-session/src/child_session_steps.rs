@@ -132,6 +132,28 @@ fn decode_error(value: &JsonValue) -> SessionError {
     }
 }
 
+/// `(runId, hookToken)` of every blocking workflow tool run the cancelled turn waits on. An
+/// unreadable session reads as none, as eve's step logs and skips.
+fn blocking_workflow_tool_runs_to_cancel(
+    session_state: &DurableSessionState,
+) -> Vec<(String, String)> {
+    let Ok(session) = crate::durable_session_store::read_durable_session(session_state) else {
+        return Vec::new();
+    };
+    let turn_id =
+        adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref())
+            .map(|batch| batch.event.turn_id)
+            .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
+        session.state.as_ref(),
+        Some(&turn_id),
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|run| (run.address.run_id, run.address.hook_token))
+    .collect()
+}
+
 fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
     if let Some(error) = recorded.get("error") {
         return Err(decode_error(error));
@@ -185,12 +207,49 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         let (context, state) = (serialized_context.clone(), session_state.clone());
-        Box::pin(
-            self.step("cancelDescendantTurns", JsonValue::Null, move |inner| {
-                let (context, state) = (context.clone(), state.clone());
-                async move { inner.cancel_descendant_turns(&context, &state).await }
-            }),
-        )
+        // `cancelDescendantTurnsStep` also cancels every workflow tool run the cancelled turn is
+        // waiting on (`getBlockingWorkflowToolRuns` of the pending batch's turn, else the
+        // emission turn), in the same step as the delegated children.
+        let runs = blocking_workflow_tool_runs_to_cancel(session_state);
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let recorded = self
+                .ctx
+                .step(
+                    "cancelDescendantTurns",
+                    JsonValue::Null,
+                    move |step, _input| {
+                        let (inner, context, state, runs) = (
+                            Arc::clone(&inner),
+                            context.clone(),
+                            state.clone(),
+                            runs.clone(),
+                        );
+                        async move {
+                            let engine = step.engine.clone();
+                            let cancel_runs =
+                                futures::future::join_all(runs.iter().map(|(run_id, token)| {
+                                    crate::tools::workflow::cancel::cancel_workflow_tool_run_and_settle(
+                                        &engine,
+                                        run_id,
+                                        token,
+                                        "The turn that called the tool was cancelled.",
+                                    )
+                                }));
+                            let (_, result) = futures::join!(
+                                cancel_runs,
+                                inner.cancel_descendant_turns(&context, &state)
+                            );
+                            Ok(match result {
+                                Ok(()) => serde_json::json!({ "ok": null }),
+                                Err(error) => serde_json::json!({ "error": encode_error(&error) }),
+                            })
+                        }
+                    },
+                )
+                .await?;
+            decode_envelope(recorded)
+        })
     }
 
     fn terminate_child_sessions<'a>(

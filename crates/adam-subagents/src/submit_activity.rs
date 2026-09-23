@@ -15,7 +15,7 @@ use adam_session::tasks::child::TaskActivitySubmitter;
 use adam_workflow::Engine;
 use chrono::{DateTime, Utc};
 
-use crate::callback_step::post_session_callback_request;
+use crate::callback_step::send_session_callback_request;
 use crate::http::RemoteHttp;
 
 /// eve's `ACTIVITY_SUBMIT_TIMEOUT_MS`.
@@ -86,10 +86,10 @@ pub async fn submit_activity(
     #[allow(clippy::disallowed_methods)]
     let posted = tokio::time::timeout(
         timeout,
-        post_session_callback_request(http, &sink.url, &body, "Activity sink"),
+        send_session_callback_request(http, &sink.url, &body, false),
     )
     .await;
-    if !matches!(posted, Ok(Ok(()))) {
+    if !matches!(&posted, Ok(Ok(response)) if response.ok()) {
         tracing::warn!(target: "eve::execution.activity-submit", "activity sink request failed");
     }
 }

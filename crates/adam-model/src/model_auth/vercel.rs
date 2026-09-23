@@ -7,6 +7,7 @@ use adam_protocol::JsonValue;
 use serde_json::Map;
 
 use super::http_json::{AUTH_JSON_MAX_BYTES, AUTH_JSON_TIMEOUT, auth_client, auth_json};
+use super::lock::DirectoryLock;
 use super::store::{ModelSecrets, VercelSession};
 use super::{ModelAuthError, ModelAuthResult};
 
@@ -111,51 +112,6 @@ pub fn session_from_token(
         team_id: previous.map(|p| p.team_id.clone()).unwrap_or_default(),
         team_name: previous.map(|p| p.team_name.clone()).unwrap_or_default(),
     })
-}
-
-/// A cross-process lock held as a directory (eve's `mkdir` lock), removed on drop.
-pub(crate) struct DirectoryLock(std::path::PathBuf);
-
-impl DirectoryLock {
-    /// Acquires `path`, breaking a lock older than `stale` and giving up after `wait`.
-    pub(crate) async fn acquire(
-        path: &Path,
-        stale: Duration,
-        wait: Duration,
-        busy: &str,
-    ) -> ModelAuthResult<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|_| ModelAuthError::message(busy.to_string()))?;
-        }
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            match std::fs::create_dir(path) {
-                Ok(()) => return Ok(Self(path.to_path_buf())),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = std::fs::metadata(path)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok());
-                    if age.is_some_and(|age| age > stale) {
-                        let _ = std::fs::remove_dir_all(path);
-                        continue;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(ModelAuthError::message(busy.to_string()));
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                Err(_) => return Err(ModelAuthError::message(busy.to_string())),
-            }
-        }
-    }
-}
-
-impl Drop for DirectoryLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// `resolveVercelSession`: the stored session, refreshed under a cross-process lock when it is

@@ -9,7 +9,7 @@ name: CI
 # and e2e artifacts died with "No space left on device"), and running every fixture serially
 # takes over two hours:
 #
-#   - `lint`: fmt, clippy, deny, check-deps, doc  (`cargo xtask ci lint`)
+#   - `lint`: fmt, clippy, deny, check-deps, parity-summary --check, doc  (`cargo xtask ci lint`)
 #   - `test`: cargo test --workspace --no-fail-fast (`cargo xtask ci test`)
 #   - `e2e`:  every fixture's tests + sqlite/mock evals, in 6 shards
 #             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Evals listed in
@@ -95,6 +95,9 @@ jobs:
 
       - name: xtask check-deps
         run: cargo run -p xtask -- check-deps
+
+      - name: xtask parity-summary --check (docs/TEST-PARITY.md summary matches its per-file map)
+        run: cargo run -p xtask -- parity-summary --check
 
       - name: cargo doc (intra-doc links, -D warnings)
         run: cargo doc --workspace --no-deps

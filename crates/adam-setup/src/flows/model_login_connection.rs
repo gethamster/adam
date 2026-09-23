@@ -16,7 +16,7 @@ use adam_oauth::vault::TokenVault;
 
 use crate::credentials::{CredentialKeyring, GatewayKeyValidation, validate_gateway_api_key};
 use crate::env::Clock;
-use crate::flows::chatgpt_auth::{ChatGptAuthOptions, ensure_chatgpt_auth};
+use crate::flows::chatgpt_auth::{ChatGptAuthOptions, ChatGptBrokerAuth, ensure_chatgpt_auth};
 use crate::flows::claude_auth::{ClaudeAuthOptions, ensure_claude_auth};
 use crate::prompter::{PasswordOptions, Prompter};
 use crate::provider_settings::ProviderSelection;
@@ -56,6 +56,11 @@ pub struct ConnectionDeps<'a> {
     /// Replaces the live AI Gateway key probe (eve mocks
     /// `validateGatewayApiKey`); `None` uses [`validate_gateway_api_key`].
     pub validate_gateway_key: Option<GatewayKeyValidator>,
+    /// The ChatGPT token broker and its adam-owned store (eve
+    /// `getDefaultCodexTokenBroker()`): reuse asks the broker for its state
+    /// and sign-in follows its credential owner. `None` keeps the sign-in
+    /// adam-owned over [`Self::vault`].
+    pub chatgpt: Option<ChatGptBrokerAuth>,
 }
 
 /// A synchronous stand-in for the live gateway key probe.
@@ -79,6 +84,15 @@ pub async fn reuse_model_connection(
 ) -> SetupResult<Option<ValidatedModelConnection>> {
     match selected {
         ProviderSelection::ChatGpt => {
+            if let Some(auth) = &deps.chatgpt {
+                let state = auth.broker.refresh_state().await;
+                deps.signal.throw_if_aborted()?;
+                return Ok(matches!(
+                    state,
+                    adam_model::model_auth::chatgpt::ChatGptAuthState::Ready { .. }
+                )
+                .then_some(ValidatedModelConnection { selected }));
+            }
             let token = deps
                 .vault
                 .get(
@@ -155,7 +169,10 @@ pub async fn authenticate_model_connection(
 ) -> SetupResult<ValidatedModelConnection> {
     match selected {
         ProviderSelection::ChatGpt => {
-            let options = ChatGptAuthOptions::new(deps.vault, deps.clock, deps.signal);
+            let mut options = ChatGptAuthOptions::new(deps.vault, deps.clock, deps.signal);
+            options.broker = deps.chatgpt.clone();
+            let log = prompter.log();
+            options.log = Arc::new(move |line: &str| log.info(line));
             ensure_chatgpt_auth(&options).await?;
             Ok(ValidatedModelConnection { selected })
         }
@@ -222,12 +239,90 @@ mod tests {
             clock: &clock,
             signal: &signal,
             validate_gateway_key: None,
+            chatgpt: None,
         };
         assert_eq!(
             reuse_model_connection(ProviderSelection::GatewayKey, &deps)
                 .await
                 .expect("reuse"),
             None
+        );
+    }
+
+    struct NoCodex;
+
+    impl adam_model::model_auth::chatgpt::app_server::CodexAppServer for NoCodex {
+        fn resolve_token(
+            &self,
+            _force_refresh: bool,
+            _now_ms: u64,
+        ) -> adam_definitions::BoxFuture<
+            '_,
+            adam_model::model_auth::ModelAuthResult<adam_model::model_auth::chatgpt::ChatGptToken>,
+        > {
+            Box::pin(async { Err(adam_model::model_auth::ModelAuthError::CodexBinaryNotFound) })
+        }
+    }
+
+    /// eve `reuseModelConnection("chatgpt")`: ready exactly when the token
+    /// broker reports a ready sign-in.
+    #[tokio::test]
+    async fn reuse_asks_the_chatgpt_broker_for_its_state() {
+        use adam_model::model_auth::chatgpt::CodexTokenBroker;
+        use adam_model::model_auth::chatgpt::credential_store::{
+            ChatGptCredentialStore, SessionChatGptCredentialStore,
+        };
+        use adam_model::model_auth::chatgpt::oauth::ChatGptCredentials;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keyring = FakeKeyring::new();
+        let vault = Arc::new(vault().await);
+        let store: Arc<dyn ChatGptCredentialStore> =
+            Arc::new(SessionChatGptCredentialStore::new(Arc::new(
+                crate::model_auth_store::vault_chatgpt_session_storage(vault.clone()),
+            )));
+        let broker = CodexTokenBroker::new(
+            Arc::new(NoCodex),
+            store.clone(),
+            adam_model::model_auth::chatgpt::token::system_now(),
+        );
+        let clock = crate::env::FixedClock(chrono::Utc::now());
+        let signal = Signal::none();
+        let deps = ConnectionDeps {
+            project_root: dir.path(),
+            keyring: &keyring,
+            vault: &vault,
+            clock: &clock,
+            signal: &signal,
+            validate_gateway_key: None,
+            chatgpt: Some(ChatGptBrokerAuth {
+                broker,
+                store: store.clone(),
+            }),
+        };
+        assert_eq!(
+            reuse_model_connection(ProviderSelection::ChatGpt, &deps)
+                .await
+                .expect("reuse"),
+            None
+        );
+        store
+            .replace(&ChatGptCredentials {
+                access_token: "access".into(),
+                refresh_token: "refresh".into(),
+                expires_at: adam_model::model_auth::vercel::now_ms() + 3_600_000,
+                account_id: None,
+                account_label: None,
+            })
+            .await
+            .expect("sign in");
+        assert_eq!(
+            reuse_model_connection(ProviderSelection::ChatGpt, &deps)
+                .await
+                .expect("reuse"),
+            Some(ValidatedModelConnection {
+                selected: ProviderSelection::ChatGpt
+            })
         );
     }
 
@@ -245,6 +340,7 @@ mod tests {
             clock: &clock,
             signal: &signal,
             validate_gateway_key: None,
+            chatgpt: None,
         };
         assert_eq!(
             reuse_model_connection(ProviderSelection::ChatGpt, &deps)
@@ -268,6 +364,7 @@ mod tests {
             clock: &clock,
             signal: &signal,
             validate_gateway_key: None,
+            chatgpt: None,
         };
         let (prompter, _out) = PlainPrompter::scripted(["sk-test"]);
         // A real gateway probably isn't reachable in CI, so `Inconclusive`

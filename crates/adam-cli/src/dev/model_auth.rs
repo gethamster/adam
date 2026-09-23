@@ -17,12 +17,12 @@ use adam_model::model_auth::broker_server::{
     BrokerRequest, DevelopmentCredentialSources, HostCredentialSources,
     handle_development_model_credential_request,
 };
-use adam_model::model_auth::chatgpt::app_server::CodexAppServerClient;
 use adam_model::model_auth::chatgpt::credential_store::{
-    ChatGptSessionStorage, SecretChatGptSessionStorage, SessionChatGptCredentialStore,
+    ChatGptSessionStorage, SecretChatGptSessionStorage,
 };
-use adam_model::model_auth::chatgpt::token::system_now;
-use adam_model::model_auth::chatgpt::{CodexTokenBroker, install_default_codex_token_broker};
+use adam_model::model_auth::chatgpt::{
+    codex_token_broker_over, install_default_codex_token_broker,
+};
 use adam_model::model_auth::gateway_credential::ModelAuthContext;
 use adam_model::model_auth::store::{install_model_secret_store, model_secrets};
 use adam_model::model_auth::{
@@ -30,8 +30,9 @@ use adam_model::model_auth::{
 };
 use adam_setup::credentials::{CredentialKeyring, OsKeyring};
 use adam_setup::model_auth_store::{
-    KeyringModelSecretStore, VaultChatGptSessionStorage, vercel_cli_keyring_reader,
+    KeyringModelSecretStore, vault_chatgpt_session_storage, vercel_cli_keyring_reader,
 };
+use adam_setup::provider_settings::model_connection_environment;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::service::service_fn;
@@ -79,16 +80,12 @@ impl DevModelAuthBroker {
         let secrets = model_secrets();
         let storage: Arc<dyn ChatGptSessionStorage> =
             match crate::setup_tui_bridge::open_credential_vault(app_root).await {
-                Ok(vault) => Arc::new(VaultChatGptSessionStorage::new(Arc::new(vault))),
+                Ok(vault) => Arc::new(vault_chatgpt_session_storage(Arc::new(vault))),
                 Err(_) => Arc::new(SecretChatGptSessionStorage::new(secrets.clone())),
             };
-        let chatgpt = CodexTokenBroker::new(
-            Arc::new(CodexAppServerClient::default()),
-            Arc::new(SessionChatGptCredentialStore::new(storage)),
-            system_now(),
-        );
+        let chatgpt = codex_token_broker_over(storage);
         install_default_codex_token_broker(chatgpt.clone());
-        let mut base = ModelAuthContext::new(ModelAuthEnv::process(), secrets);
+        let mut base = ModelAuthContext::new(supervisor_env(app_root), secrets);
         base.cli_keyring = Some(vercel_cli_keyring_reader(keyring));
         let sources: Arc<dyn DevelopmentCredentialSources> = Arc::new(HostCredentialSources {
             app_root: PathBuf::from(app_root),
@@ -128,6 +125,27 @@ impl DevModelAuthBroker {
             accept_task,
         })
     }
+}
+
+/// The environment the supervisor resolves credentials in: this process's, marked as an `adam
+/// dev` host (eve's dev server sets `EVE_DEV ??= "1"` in-process), with `EVE_MODEL_CONNECTION` /
+/// `EVE_MODEL_KEY_SOURCE` taken from the connection `/login` saved for the app, re-read on every
+/// lookup (eve's development environment loader re-applies them on each reload), so a `/login`
+/// takes effect on the next request.
+fn supervisor_env(app_root: &Path) -> ModelAuthEnv {
+    let process = ModelAuthEnv::process();
+    let app_root = app_root.to_path_buf();
+    ModelAuthEnv::from_fn(move |name| {
+        if name == EVE_DEV_ENV_FLAG {
+            return Some(process.get(name).unwrap_or_else(|| "1".to_string()));
+        }
+        if let Some(saved) = model_connection_environment(&app_root)
+            && let Some((_, value)) = saved.into_iter().find(|(key, _)| *key == name)
+        {
+            return value;
+        }
+        process.get(name)
+    })
 }
 
 async fn handle(
@@ -207,6 +225,36 @@ mod tests {
         fn chatgpt(&self, _reason: TokenReason) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
             Box::pin(async { Ok(ChatGptToken::new("chatgpt-token")) })
         }
+    }
+
+    /// eve's development environment loader: the supervisor is a dev host and resolves
+    /// credentials against the connection `/login` saved, re-read on every lookup.
+    #[tokio::test]
+    async fn resolves_against_the_connection_login_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = supervisor_env(dir.path());
+        assert!(env.is_dev());
+        adam_setup::provider_settings::write_provider_selection(
+            dir.path(),
+            adam_setup::provider_settings::ProviderSelection::GatewayKey,
+            Some(adam_setup::provider_settings::KeySource::Secret),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            env.get("EVE_MODEL_CONNECTION").as_deref(),
+            Some("ai-gateway-key")
+        );
+        assert_eq!(env.get("EVE_MODEL_KEY_SOURCE").as_deref(), Some("secret"));
+        adam_setup::provider_settings::write_provider_selection(
+            dir.path(),
+            adam_setup::provider_settings::ProviderSelection::ChatGpt,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(env.get("EVE_MODEL_CONNECTION").as_deref(), Some("chatgpt"));
+        assert_eq!(env.get("EVE_MODEL_KEY_SOURCE"), None);
     }
 
     #[tokio::test]

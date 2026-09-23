@@ -55,6 +55,7 @@ dependencies = [
  "libc",
  "pretty_assertions",
  "regex",
+ "reqwest 0.12.28",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -931,6 +932,7 @@ dependencies = [
  "futures",
  "http",
  "http-body-util",
+ "hyper",
  "hyper-util",
  "indexmap 2.14.2",
  "opentelemetry",
@@ -941,6 +943,7 @@ dependencies = [
  "rust-embed",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "tower",
  "tower-http",
@@ -1056,6 +1059,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "toml 0.8.23",
@@ -1510,6 +1514,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-test-runtime"
+version = "0.1.0"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-connections",
+ "adam-context",
+ "adam-definitions",
+ "adam-discover",
+ "adam-model",
+ "adam-protocol",
+ "adam-runtime",
+ "adam-sandbox",
+ "adam-session",
+ "adam-subagents",
+ "adam-tools",
+ "adam-workflow",
+ "async-stream",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "parking_lot",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "adam-tools"
 version = "0.1.0"
 dependencies = [
@@ -1816,8 +1849,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-client",
  "adam-protocol",
  "anyhow",
@@ -2036,8 +2067,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "e2e-config",
@@ -2276,8 +2305,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "schemars 1.2.2",
@@ -2305,8 +2332,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-definitions",
  "adam-protocol",
  "anyhow",
@@ -2421,8 +2446,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "e2e-config",
@@ -2534,8 +2557,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-connections",
  "adam-definitions",
  "adam-protocol",
@@ -4953,8 +4974,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-connections",
  "adam-definitions",
  "adam-protocol",

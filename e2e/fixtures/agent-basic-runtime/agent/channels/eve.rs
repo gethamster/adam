@@ -11,9 +11,9 @@
 use std::collections::BTreeMap;
 
 use adam::Export;
-use adam_channel_auth::AuthFn;
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
+use adam::channels::auth::AuthFn;
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
 use adam_protocol::session::{AuthAttributeValue, SessionAuthContext};
 
 const PRINCIPAL_A: &str = "Bearer e2e-create-once-a";

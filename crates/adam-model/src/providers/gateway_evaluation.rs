@@ -1,0 +1,194 @@
+//! The AI Gateway evaluation model (`@ai-sdk/gateway`'s `evaluationModel`, which eve reaches
+//! through `localGatewayEvaluationModel` in `internal/model-auth/transport.ts`).
+//!
+//! The gateway answers typed questions about a state with a hosted evaluation model (TypeSafe Jev
+//! by default): one `POST /v4/ai/evaluation-model` names the model in the `ai-model-id` header and
+//! carries `{ state, questions }`; the response is `{ answers, usage }`. The credential is resolved
+//! per request through a [`ModelAuth`] — under `adam dev` the local gateway connection `/login`
+//! selected — and lands only in the `Authorization` (and team) headers, never in the model's
+//! `Debug` form, its URL or the request body.
+
+use adam_protocol::JsonValue;
+use serde_json::json;
+
+use crate::error::{ModelError, ModelResult};
+use crate::evaluate::{EvaluateInput, EvaluateResult, parse_answers};
+use crate::http::{self, USER_AGENT};
+use crate::model_auth::ModelAuthEnv;
+use crate::model_auth::transport::{
+    LocalGatewaySource, ModelAuth, apply_bearer, local_gateway_enabled, send_authenticated,
+};
+use crate::types::ModelUsage;
+
+/// The gateway's evaluation-model endpoint.
+pub const AI_GATEWAY_EVALUATION_MODEL_URL: &str =
+    "https://ai-gateway.vercel.sh/v4/ai/evaluation-model";
+
+/// Names the evaluation model on each request.
+pub const AI_MODEL_ID_HEADER: &str = "ai-model-id";
+
+const PROVIDER: &str = "gateway";
+
+/// An evaluation model reached through the AI Gateway.
+#[derive(Clone)]
+pub struct GatewayEvaluationModel {
+    model_id: String,
+    auth: ModelAuth,
+    url: String,
+}
+
+impl std::fmt::Debug for GatewayEvaluationModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayEvaluationModel")
+            .field("model_id", &self.model_id)
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayEvaluationModel {
+    pub fn new(model_id: impl Into<String>, auth: impl Into<ModelAuth>) -> Self {
+        Self {
+            model_id: model_id.into(),
+            auth: auth.into(),
+            url: AI_GATEWAY_EVALUATION_MODEL_URL.to_string(),
+        }
+    }
+
+    /// Points the model at another gateway origin (tests, self-hosted gateways).
+    pub fn with_origin(mut self, origin: impl AsRef<str>) -> Self {
+        let origin = origin.as_ref().trim_end_matches('/');
+        self.url = format!("{origin}/v4/ai/evaluation-model");
+        self
+    }
+
+    /// `localGatewayEvaluationModel`: under `adam dev`, with the broker or a gateway connection
+    /// selected, an evaluation model that reads the current connection on every request (so one
+    /// built before `/login` still uses it). `None` everywhere else.
+    pub fn local(model_id: impl Into<String>) -> Option<Self> {
+        Self::local_in(&ModelAuthEnv::process(), model_id)
+    }
+
+    /// [`Self::local`] against an explicit environment; the source still reads the live process.
+    pub fn local_in(env: &ModelAuthEnv, model_id: impl Into<String>) -> Option<Self> {
+        local_gateway_enabled(env).then(|| {
+            Self::new(
+                model_id,
+                ModelAuth::Source(std::sync::Arc::new(LocalGatewaySource::default())),
+            )
+        })
+    }
+
+    pub fn provider(&self) -> &str {
+        PROVIDER
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    /// The endpoint this model posts to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// `doEvaluate`: answers `input.questions` about `input.state`.
+    pub async fn evaluate(&self, input: &EvaluateInput) -> ModelResult<EvaluateResult> {
+        if input.questions.is_empty() {
+            return Err(ModelError::config(
+                "evaluate requires at least one question.",
+            ));
+        }
+        let body = json!({ "state": input.state, "questions": input.questions });
+        let response =
+            send_authenticated(PROVIDER, &self.auth, input.abort.as_ref(), |credential| {
+                apply_bearer(
+                    http::client()
+                        .post(&self.url)
+                        .header("user-agent", USER_AGENT)
+                        .header(AI_MODEL_ID_HEADER, &self.model_id)
+                        .json(&body),
+                    credential,
+                )
+            })
+            .await?;
+        let value: JsonValue = response.json().await.map_err(|_| ModelError::Parse {
+            provider: PROVIDER.into(),
+            message: "the gateway evaluation model returned an invalid response".into(),
+        })?;
+        let answers = value.get("answers").ok_or_else(|| ModelError::Parse {
+            provider: PROVIDER.into(),
+            message: "the gateway evaluation model returned no answers".into(),
+        })?;
+        let usage = value.get("usage");
+        let tokens = |name: &str| {
+            usage
+                .and_then(|usage| usage.get(name))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0)
+        };
+        Ok(EvaluateResult {
+            answers: parse_answers(&input.questions, answers)?,
+            usage: ModelUsage {
+                input_tokens: tokens("inputTokens"),
+                output_tokens: tokens("outputTokens"),
+                ..ModelUsage::default()
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evaluate::EvaluationQuestion;
+    use crate::providers::gateway::AI_GATEWAY_BASE_URL;
+    use indexmap::IndexMap;
+
+    #[test]
+    fn keeps_the_credential_out_of_its_debug_form_and_url() {
+        let model = GatewayEvaluationModel::new("typesafe-ai/jev", "secret-gateway-key");
+        let debug = format!("{model:?}");
+        assert!(!debug.contains("secret-gateway-key"));
+        assert!(!model.url().contains("secret-gateway-key"));
+        assert_eq!(model.url(), AI_GATEWAY_EVALUATION_MODEL_URL);
+        assert!(model.url().starts_with(AI_GATEWAY_BASE_URL));
+    }
+
+    #[test]
+    fn is_only_local_under_adam_dev_with_a_gateway_connection() {
+        let env = |pairs: &[(&str, &str)]| ModelAuthEnv::from_map(pairs.iter().copied());
+        assert!(GatewayEvaluationModel::local_in(&env(&[]), "typesafe-ai/jev").is_none());
+        assert!(
+            GatewayEvaluationModel::local_in(
+                &env(&[("EVE_MODEL_CONNECTION", "ai-gateway-key")]),
+                "typesafe-ai/jev"
+            )
+            .is_none()
+        );
+        assert!(
+            GatewayEvaluationModel::local_in(
+                &env(&[("EVE_DEV", "1"), ("EVE_MODEL_CONNECTION", "chatgpt")]),
+                "typesafe-ai/jev"
+            )
+            .is_none()
+        );
+        let model = GatewayEvaluationModel::local_in(
+            &env(&[("EVE_DEV", "1"), ("EVE_MODEL_CONNECTION", "vercel")]),
+            "typesafe-ai/jev",
+        )
+        .expect("a local gateway evaluation model");
+        assert_eq!(model.model_id(), "typesafe-ai/jev");
+        assert_eq!(model.provider(), "gateway");
+    }
+
+    #[tokio::test]
+    async fn requires_a_question() {
+        let model = GatewayEvaluationModel::new("typesafe-ai/jev", "key");
+        let input = EvaluateInput::new(
+            json!("state"),
+            IndexMap::<String, EvaluationQuestion>::new(),
+        );
+        assert!(model.evaluate(&input).await.is_err());
+    }
+}
