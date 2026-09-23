@@ -23,6 +23,7 @@ adam-channel.workspace = true
 adam-memory.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+indexmap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true

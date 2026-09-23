@@ -342,8 +342,12 @@ struct Attempt<'a> {
     runtime_context: Option<Value>,
     provider_metadata: Option<Value>,
     action_kind: Option<&'a str>,
+    action_usage: Option<Value>,
     tool_error: bool,
     attempt_error: bool,
+    skip_model_terminal: bool,
+    skip_tool_terminal: bool,
+    turn_already_started: bool,
 }
 
 fn audience_str(audience: ChannelAudience) -> &'static str {
@@ -374,18 +378,20 @@ async fn emit_attempt(
         "turnId": turn_id,
     });
     let attempt_id = format!("{session_id}:{turn_id}:0:0");
-    publish_turn_started(
-        &hooks,
-        session_id,
-        turn_id,
-        sequence,
-        TurnStart {
-            channel_audience: Some(audience_str(audience)),
-            parent_trace_context: input.parent_trace_context.clone(),
-            ..Default::default()
-        },
-    )
-    .await;
+    if !input.turn_already_started {
+        publish_turn_started(
+            &hooks,
+            session_id,
+            turn_id,
+            sequence,
+            TurnStart {
+                channel_audience: Some(audience_str(audience)),
+                parent_trace_context: input.parent_trace_context.clone(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
     let attempt_key = format!("attempt:{attempt_id}");
     publish(
         &hooks,
@@ -418,7 +424,8 @@ async fn emit_attempt(
         ),
     )
     .await;
-    publish(
+    if !input.skip_model_terminal {
+        publish(
         &hooks,
         json!({
             "content": [
@@ -437,6 +444,7 @@ async fn emit_attempt(
         }),
     )
     .await;
+    }
     let action_key =
         adam_instrumentation::lifecycle::action_idempotency_key(session_id, turn_id, "tool-1");
     publish(
@@ -465,7 +473,8 @@ async fn emit_attempt(
         }),
     )
     .await;
-    if input.tool_error {
+    if input.skip_tool_terminal {
+    } else if input.tool_error {
         publish(
             &hooks,
             json!({ "error": { "message": "tool failed", "name": "Error" }, "idempotencyKey": tool_key, "scope": scope, "type": "tool.call.failed" }),
@@ -497,6 +506,7 @@ async fn emit_attempt(
                 "output": { "output": { "temperature": 72 }, "type": "result" },
                 "scope": scope,
                 "type": "action.completed",
+                "usage": input.action_usage,
             }),
         )
         .await;
@@ -1549,4 +1559,809 @@ async fn keeps_replayable_boundary_ids_stable_across_physical_redeliveries() {
             .span_context
             .span_id()
     );
+}
+
+fn error_json(name: &str, message: &str) -> Value {
+    json!({ "message": message, "name": name })
+}
+
+fn status_error(span: &SpanData) -> Option<String> {
+    match &span.status {
+        Status::Error { description } => Some(description.to_string()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn records_a_failed_attempt_on_model_tool_and_action_spans_still_open() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            attempt_error: true,
+            skip_model_terminal: true,
+            skip_tool_terminal: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    for name in ["chat claude-test", "agent.action", "execute_tool weather"] {
+        let span = by_name(&spans, name)[0];
+        assert_eq!(
+            status_error(span).as_deref(),
+            Some("attempt failed"),
+            "{name}"
+        );
+        assert_eq!(attr(span, "error.type"), Some(json!("Error")), "{name}");
+        assert!(
+            span.events.iter().any(|event| event.name == "exception"
+                && event
+                    .attributes
+                    .iter()
+                    .any(|kv| kv.key.as_str() == "exception.message"
+                        && kv.value.as_str() == "attempt failed")),
+            "{name}: {:?}",
+            span.events
+        );
+    }
+}
+
+#[tokio::test]
+async fn labels_a_subagent_action_by_its_kind_not_as_a_plain_tool() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            action_kind: Some("subagent-call"),
+            action_usage: Some(json!({
+                "inputTokenDetails": { "cacheReadTokens": 3, "cacheWriteTokens": 4 },
+                "inputTokens": 10,
+                "outputTokens": 5,
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    let action = by_name(&spans, "agent.action")[0];
+    for (key, value) in [
+        ("agent.action.kind", json!("subagent-call")),
+        ("agent.action.name", json!("weather")),
+        ("agent.action.outcome", json!("completed")),
+        ("agent.usage.cache_read_tokens", json!(3)),
+        ("agent.usage.cache_write_tokens", json!(4)),
+        ("agent.usage.input_tokens", json!(10)),
+        ("agent.usage.output_tokens", json!(5)),
+    ] {
+        assert_eq!(attr(action, key), Some(value), "{key}");
+    }
+    assert!(
+        !action
+            .attributes
+            .iter()
+            .any(|kv| kv.key.as_str().starts_with("gen_ai.usage."))
+    );
+    for absent in [
+        "gen_ai.tool.call.arguments",
+        "gen_ai.tool.call.result",
+        "gen_ai.operation.name",
+    ] {
+        assert_eq!(attr(action, absent), None, "{absent}");
+    }
+    assert_eq!(by_name(&spans, "invoke_agent weather").len(), 1);
+    assert_eq!(by_name(&spans, "execute_tool weather").len(), 1);
+}
+
+#[tokio::test]
+async fn captures_model_and_tool_inputs_outputs_on_the_operation_spans() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(&runtime, "session-1", "turn-1", 0, Attempt::default()).await;
+    let spans = runtime.spans();
+    let model = by_name(&spans, "chat claude-test")[0];
+    let tool = by_name(&spans, "execute_tool weather")[0];
+    for (key, value) in [
+        (
+            "ai.prompt.system",
+            json!("You are a weather assistant (system prompt)."),
+        ),
+        ("ai.response.finish_reason", json!("tool-calls")),
+        ("ai.response.reasoning", json!("thinking about weather")),
+        ("ai.response.text", json!("Checking the weather.")),
+        ("gen_ai.agent.name", json!("weather")),
+        (
+            "gen_ai.input.messages",
+            json!(r#"[{"parts":[{"content":"real user text","type":"text"}],"role":"user"}]"#),
+        ),
+        ("gen_ai.operation.name", json!("chat")),
+        ("gen_ai.response.finish_reasons", json!(["tool-calls"])),
+        (
+            "gen_ai.system_instructions",
+            json!(r#"[{"content":"You are a weather assistant (system prompt).","type":"text"}]"#),
+        ),
+        (
+            "ai.response.tool_calls",
+            json!(
+                r#"[{"callId":"search-1","input":{"query":"weather today"},"toolName":"web_search"}]"#
+            ),
+        ),
+        (
+            "ai.response.tool_results",
+            json!(
+                r#"[{"callId":"search-1","input":{"query":"weather today"},"output":{"results":["sunny"]},"toolName":"web_search"}]"#
+            ),
+        ),
+    ] {
+        assert_eq!(attr(model, key), Some(value), "{key}");
+    }
+    assert!(
+        attr(model, "gen_ai.output.messages")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .is_some_and(|value| value.contains(r#""finish_reason":"tool_call""#))
+    );
+    assert_eq!(attr(model, "agent.input.messages.delta"), None);
+    assert_eq!(
+        attr(tool, "gen_ai.tool.call.arguments"),
+        Some(json!(r#"{"secret":"value"}"#))
+    );
+    assert_eq!(
+        attr(tool, "gen_ai.tool.call.result"),
+        Some(json!(r#"{"temperature":72}"#))
+    );
+    let action = by_name(&spans, "agent.action")[0];
+    assert!(
+        attr(action, "gen_ai.tool.call.arguments")
+            .unwrap()
+            .to_string()
+            .contains("secret")
+    );
+    assert!(
+        attr(action, "gen_ai.tool.call.result")
+            .unwrap()
+            .to_string()
+            .contains("temperature")
+    );
+}
+
+#[tokio::test]
+async fn applies_trace_content_policy_only_to_otel_spans() {
+    let runtime = create_runtime(Options {
+        trace_policy: Policy::Custom(policy(TracePolicyDecision::Emit {
+            record_inputs: false,
+            record_outputs: false,
+        })),
+        ..Default::default()
+    });
+    emit_attempt(
+        &runtime,
+        "session-redacted",
+        "turn-redacted",
+        0,
+        Attempt::default(),
+    )
+    .await;
+    let spans = runtime.spans();
+    let model = by_name(&spans, "chat claude-test")[0];
+    let tool = by_name(&spans, "execute_tool weather")[0];
+    assert_eq!(attr(model, "gen_ai.input.messages"), None);
+    assert_eq!(attr(model, "gen_ai.output.messages"), None);
+    assert_eq!(attr(tool, "gen_ai.tool.call.arguments"), None);
+    assert_eq!(attr(tool, "gen_ai.tool.call.result"), None);
+}
+
+#[tokio::test]
+async fn caps_full_model_input_while_keeping_valid_message_json() {
+    let runtime = create_runtime(Options::default());
+    let messages: Vec<Value> = (0..200)
+        .map(|index| {
+            json!({
+                "content": format!("message {index} {}", "x".repeat(200)),
+                "role": if index % 2 == 0 { "user" } else { "assistant" },
+            })
+        })
+        .collect();
+    let scope = json!({
+        "attemptId": "session-1:turn-1:0:0",
+        "attemptIndex": 0,
+        "functionId": "weather",
+        "sessionId": "session-1",
+        "stepIndex": 0,
+        "turnId": "turn-1",
+    });
+    publish_turn_started(
+        &runtime.hooks,
+        "session-1",
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "idempotencyKey": "attempt:session-1:turn-1:0:0",
+            "operation": { "modelId": "claude-test", "operationId": "ai.streamText", "provider": "anthropic" },
+            "scope": scope,
+            "type": "step.attempt.started",
+        }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "idempotencyKey": "model:session-1:turn-1:0:0:0",
+            "input": { "messages": messages },
+            "model": { "modelId": "claude-test", "provider": "anthropic" },
+            "scope": scope,
+            "type": "model.call.started",
+        }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "content": [],
+            "finishReason": "stop",
+            "idempotencyKey": "model:session-1:turn-1:0:0:0",
+            "responseId": "response-1",
+            "scope": scope,
+            "type": "model.call.completed",
+            "usage": { "inputTokens": 10, "outputTokens": 5 },
+        }),
+    )
+    .await;
+    let spans = runtime.spans();
+    let model = by_name(&spans, "chat claude-test")[0];
+    let raw = attr(model, "gen_ai.input.messages").expect("input messages");
+    let raw = raw.as_str().expect("a string");
+    assert!(raw.len() <= 32 * 1024, "{}", raw.len());
+    let parsed: Vec<Value> = serde_json::from_str(raw).expect("valid JSON");
+    assert!(parsed.len() > 1);
+    let text = serde_json::to_string(&parsed).unwrap();
+    assert!(text.contains("message 199"));
+    assert!(!text.contains("message 0 "));
+    assert_eq!(attr(model, "agent.input.messages.delta"), None);
+}
+
+#[tokio::test]
+async fn captures_no_content_by_default() {
+    let exporter = InMemorySpanExporter::default();
+    let id_generator = Arc::new(AgentSpanIdGenerator::new());
+    let provider = SdkTracerProvider::builder()
+        .with_id_generator(SharedIds(id_generator.clone()))
+        .with_span_processor(SimpleSpanProcessor::new(exporter.clone()))
+        .build();
+    // eve's `createAgentOtelInstrumentation` defaults: no recorded inputs or outputs, no policy.
+    let otel = create_agent_otel_instrumentation(AgentOtelInstrumentationInput {
+        environment: ConversationEnvironment::Production,
+        record_inputs: false,
+        record_outputs: false,
+        framework_version: "test".into(),
+        id_generator,
+        samples_trace: None,
+        state_store: Arc::new(InMemoryAgentTraceStateStore::new()),
+        tracer: provider.tracer("eve.agent"),
+        trace_policy: None,
+    });
+    let root = create_instrumentation_hooks(
+        vec![otel.hook.clone()].into(),
+        CreateInstrumentationHooksOptions::default(),
+    );
+    let hooks = root
+        .for_trace(trace_context(ChannelAudience::Public))
+        .expect("bind");
+    let runtime = TestRuntime {
+        exporter: exporter.clone(),
+        root,
+        hooks,
+        provider,
+        otel,
+    };
+    emit_attempt(&runtime, "session-1", "turn-1", 0, Attempt::default()).await;
+    let attributes = format!(
+        "{:?}",
+        runtime
+            .spans()
+            .iter()
+            .map(|span| &span.attributes)
+            .collect::<Vec<_>>()
+    );
+    for secret in [
+        "secret",
+        "temperature",
+        "private",
+        "real user text",
+        "system prompt",
+    ] {
+        assert!(!attributes.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn writes_gateway_cost_attributes_on_the_step_span_when_the_gateway_reports_them() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            provider_metadata: Some(json!({
+                "gateway": {
+                    "cost": "0.000082",
+                    "gatewayCost": "0.000182",
+                    "generationId": "gen_01KYR80F7ZV4RM3PJ635KMXB5V",
+                    "inputInferenceCost": "0.000042",
+                    "outputInferenceCost": "0.00004",
+                },
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    let step = by_name(&spans, "agent.step")[0];
+    for (key, value) in [
+        (
+            "gen_ai.generation.id",
+            json!("gen_01KYR80F7ZV4RM3PJ635KMXB5V"),
+        ),
+        ("gen_ai.usage.cost", json!(0.000082)),
+        ("gen_ai.usage.gateway_cost", json!(0.000182)),
+        ("gen_ai.usage.input_cost", json!(0.000042)),
+        ("gen_ai.usage.output_cost", json!(0.00004)),
+    ] {
+        assert_eq!(attr(step, key), Some(value), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn emits_no_cost_attributes_when_the_provider_is_not_the_gateway() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            provider_metadata: Some(json!({ "anthropic": { "cacheCreationInputTokens": 0 } })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    let step = by_name(&spans, "agent.step")[0];
+    for kv in &step.attributes {
+        assert!(!kv.key.as_str().contains("cost"), "{}", kv.key);
+    }
+}
+
+#[tokio::test]
+async fn opens_a_fresh_trace_for_each_resumed_turn() {
+    let store: Arc<dyn AgentTraceStateStore> = Arc::new(InMemoryAgentTraceStateStore::new());
+    let first = create_runtime(Options {
+        state_store: store.clone(),
+        ..Default::default()
+    });
+    emit_attempt(&first, "session-1", "turn-1", 0, Attempt::default()).await;
+    // A new provider instance models resumption in another Workflow worker.
+    let second = create_runtime(Options {
+        state_store: store,
+        ..Default::default()
+    });
+    emit_attempt(&second, "session-1", "turn-2", 1, Attempt::default()).await;
+    let (first_spans, second_spans) = (first.spans(), second.spans());
+    let turns: Vec<&SpanData> = by_name(&first_spans, "invoke_agent weather")
+        .into_iter()
+        .chain(by_name(&second_spans, "invoke_agent weather"))
+        .collect();
+    assert_eq!(turns.len(), 2);
+    assert_ne!(
+        turns[0].span_context.trace_id(),
+        turns[1].span_context.trace_id()
+    );
+    for turn in &turns {
+        assert!(!has_parent(turn));
+        assert_eq!(
+            attr(turn, "gen_ai.conversation.id"),
+            Some(json!("session-1"))
+        );
+    }
+    let first_model = by_name(&first_spans, "chat claude-test")[0];
+    let second_model = by_name(&second_spans, "chat claude-test")[0];
+    let system = json!("You are a weather assistant (system prompt).");
+    assert_eq!(attr(first_model, "ai.prompt.system"), Some(system.clone()));
+    assert_eq!(attr(second_model, "ai.prompt.system"), Some(system));
+    assert_eq!(
+        attr(second_model, "gen_ai.system_instructions"),
+        Some(json!(
+            r#"[{"content":"You are a weather assistant (system prompt).","type":"text"}]"#
+        ))
+    );
+    assert_eq!(attr(second_model, "agent.input.messages.delta"), None);
+    assert_eq!(
+        attr(second_model, "gen_ai.input.messages"),
+        Some(json!(
+            r#"[{"parts":[{"content":"real user text","type":"text"}],"role":"user"}]"#
+        ))
+    );
+    assert!(by_name(&first_spans, "agent.session").is_empty());
+    assert!(by_name(&second_spans, "agent.session").is_empty());
+}
+
+#[tokio::test]
+async fn restores_durable_turn_context_when_a_replacement_worker_runs_the_attempt() {
+    let store: Arc<dyn AgentTraceStateStore> = Arc::new(InMemoryAgentTraceStateStore::new());
+    let first = create_runtime(Options {
+        state_store: store.clone(),
+        ..Default::default()
+    });
+    publish_turn_started(&first.hooks, "session-1", "turn-1", 0, TurnStart::default()).await;
+    let replacement = create_runtime(Options {
+        state_store: store,
+        ..Default::default()
+    });
+    emit_attempt(
+        &replacement,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            turn_already_started: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(by_name(&first.spans(), "invoke_agent weather").is_empty());
+    let spans = replacement.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    let step = by_name(&spans, "agent.step")[0];
+    let action = by_name(&spans, "agent.action")[0];
+    assert_eq!(step.parent_span_id, turn.span_context.span_id());
+    assert_eq!(action.parent_span_id, step.span_context.span_id());
+    assert_eq!(step.span_context.trace_id(), turn.span_context.trace_id());
+}
+
+#[tokio::test]
+async fn reuses_activation_identity_before_turn_checkpoints() {
+    for sequence in [0, 1] {
+        let first = create_runtime(Options::default());
+        let replay = create_runtime(Options::default());
+        emit_attempt(&first, "session-1", "turn-1", sequence, Attempt::default()).await;
+        emit_attempt(&replay, "session-1", "turn-1", sequence, Attempt::default()).await;
+        let (first_spans, replay_spans) = (first.spans(), replay.spans());
+        let first_turn = by_name(&first_spans, "invoke_agent weather")[0];
+        let replay_turn = by_name(&replay_spans, "invoke_agent weather")[0];
+        assert_eq!(
+            replay_turn.span_context, first_turn.span_context,
+            "turn {sequence}"
+        );
+        assert_eq!(attr(replay_turn, "vercel.session_id"), None);
+        assert_eq!(attr(first_turn, "vercel.session_id"), None);
+    }
+}
+
+#[tokio::test]
+async fn bounds_a_long_session_to_one_trace_per_turn() {
+    let runtime = create_runtime(Options::default());
+    let turn_count = 201;
+    for sequence in 0..turn_count {
+        let turn_id = format!("turn-{sequence}");
+        publish_turn_started(
+            &runtime.hooks,
+            "session-1",
+            &turn_id,
+            sequence,
+            TurnStart::default(),
+        )
+        .await;
+        complete_turn(&runtime.hooks, "session-1", &turn_id).await;
+    }
+    let spans = runtime.spans();
+    let turns = by_name(&spans, "invoke_agent weather");
+    assert!(by_name(&spans, "agent.session").is_empty());
+    assert_eq!(turns.len(), turn_count as usize);
+    let traces: HashSet<TraceId> = turns
+        .iter()
+        .map(|turn| turn.span_context.trace_id())
+        .collect();
+    assert_eq!(traces.len(), turn_count as usize);
+    for turn in turns {
+        assert!(!has_parent(turn));
+        assert_eq!(attr(turn, "vercel.session_id"), None);
+    }
+}
+
+fn links_of(span: &SpanData) -> Vec<(Value, Vec<(String, String)>)> {
+    span.links
+        .iter()
+        .map(|link| {
+            (
+                json!({
+                    "isRemote": link.span_context.is_remote(),
+                    "spanId": link.span_context.span_id().to_string(),
+                    "traceFlags": link.span_context.trace_flags().to_u8(),
+                    "traceId": link.span_context.trace_id().to_string(),
+                }),
+                link.attributes
+                    .iter()
+                    .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn dispatch_link(context: &Value, is_remote: bool) -> Vec<(Value, Vec<(String, String)>)> {
+    let mut context = context.clone();
+    context["isRemote"] = json!(is_remote);
+    vec![(
+        context,
+        vec![("eve.link.type".into(), "agent.dispatch".into())],
+    )]
+}
+
+#[tokio::test]
+async fn records_a_subagent_child_in_a_separate_trace_linked_to_its_caller() {
+    let runtime = create_runtime(Options::default());
+    let caller = trace_seed_json('2', '1', 1);
+    publish_turn_started(
+        &runtime.hooks,
+        "child-1",
+        "child-turn-1",
+        0,
+        TurnStart {
+            parent_lineage: Some(json!({
+                "callId": "call-1",
+                "sessionId": "session-1",
+                "subagentName": "researcher",
+                "turnId": "turn-1",
+            })),
+            parent_trace_context: Some(caller.clone()),
+            root_session_id: Some("session-1"),
+            ..Default::default()
+        },
+    )
+    .await;
+    complete_turn(&runtime.hooks, "child-1", "child-turn-1").await;
+    let spans = runtime.spans();
+    let child = by_name(&spans, "invoke_agent weather")
+        .into_iter()
+        .find(|span| attr(span, "agent.subagent.name") == Some(json!("researcher")))
+        .expect("child turn");
+    assert_ne!(
+        child.span_context.trace_id().to_string(),
+        caller["traceId"].as_str().unwrap()
+    );
+    assert!(!has_parent(child));
+    assert_eq!(links_of(child), dispatch_link(&caller, false));
+    for (key, value) in [
+        ("agent.parent_call.id", json!("call-1")),
+        ("agent.parent_run.id", json!("session-1")),
+        ("agent.run.id", json!("child-1")),
+        ("gen_ai.conversation.id", json!("session-1")),
+    ] {
+        assert_eq!(attr(child, key), Some(value), "{key}");
+    }
+    for absent in ["agent.root_run.id", "agent.session.id", "vercel.session_id"] {
+        assert_eq!(attr(child, absent), None, "{absent}");
+    }
+    assert!(by_name(&spans, "agent.session").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "parity gap: adam_protocol::RuntimeTraceContext has no `isRemote`, so a handed remote \
+            parent is linked as local (eve's adoptedSpanContext keeps isRemote: true)"]
+async fn links_a_remote_action_to_a_separately_rooted_remote_child_turn() {
+    let runtime = create_runtime(Options::default());
+    let parent = json!({ "isRemote": true, "spanId": "2".repeat(16), "traceFlags": 1, "traceId": "1".repeat(32) });
+    publish_turn_started(
+        &runtime.hooks,
+        "remote-child",
+        "child-turn-1",
+        0,
+        TurnStart {
+            parent_trace_context: Some(parent.clone()),
+            root_session_id: Some("parent-session"),
+            ..Default::default()
+        },
+    )
+    .await;
+    complete_turn(&runtime.hooks, "remote-child", "child-turn-1").await;
+    let spans = runtime.spans();
+    let child = by_name(&spans, "invoke_agent weather")[0];
+    assert_ne!(child.span_context.trace_id().to_string(), "1".repeat(32));
+    assert!(!has_parent(child));
+    assert_eq!(links_of(child), dispatch_link(&parent, true));
+}
+
+#[tokio::test]
+async fn opens_its_own_root_when_a_child_session_is_handed_no_parent_trace() {
+    let runtime = create_runtime(Options::default());
+    publish_turn_started(
+        &runtime.hooks,
+        "child-1",
+        "child-turn-1",
+        0,
+        TurnStart {
+            root_session_id: Some("session-1"),
+            ..Default::default()
+        },
+    )
+    .await;
+    complete_turn(&runtime.hooks, "child-1", "child-turn-1").await;
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    assert!(by_name(&spans, "agent.session").is_empty());
+    assert_eq!(attr(turn, "agent.run.id"), Some(json!("child-1")));
+    assert_eq!(
+        attr(turn, "gen_ai.conversation.id"),
+        Some(json!("session-1"))
+    );
+    assert_eq!(attr(turn, "agent.session.id"), None);
+    assert_eq!(attr(turn, "vercel.session_id"), None);
+    assert!(!has_parent(turn));
+}
+
+#[tokio::test]
+async fn links_only_the_first_subagent_turn_to_the_original_caller() {
+    let runtime = create_runtime(Options::default());
+    let caller = trace_seed_json('2', '1', 1);
+    for sequence in 0..201u64 {
+        let turn_id = format!("child-turn-{sequence}");
+        publish_turn_started(
+            &runtime.hooks,
+            "child-1",
+            &turn_id,
+            sequence,
+            TurnStart {
+                parent_trace_context: Some(caller.clone()),
+                root_session_id: Some("session-1"),
+                ..Default::default()
+            },
+        )
+        .await;
+        complete_turn(&runtime.hooks, "child-1", &turn_id).await;
+    }
+    let spans = runtime.spans();
+    let turns = by_name(&spans, "invoke_agent weather");
+    assert!(by_name(&spans, "agent.session").is_empty());
+    assert_eq!(turns.len(), 201);
+    let caller_trace = caller["traceId"].as_str().unwrap();
+    assert_ne!(turns[0].span_context.trace_id().to_string(), caller_trace);
+    assert!(!has_parent(turns[0]));
+    assert_eq!(links_of(turns[0]), dispatch_link(&caller, false));
+    let traces: HashSet<TraceId> = turns
+        .iter()
+        .map(|turn| turn.span_context.trace_id())
+        .collect();
+    assert_eq!(traces.len(), 201);
+    for turn in &turns[1..] {
+        assert_ne!(turn.span_context.trace_id().to_string(), caller_trace);
+        assert!(!has_parent(turn));
+        assert!(turn.links.is_empty());
+    }
+    for turn in &turns {
+        assert_eq!(
+            attr(turn, "gen_ai.conversation.id"),
+            Some(json!("session-1"))
+        );
+        assert_eq!(attr(turn, "vercel.session_id"), None);
+    }
+}
+
+#[tokio::test]
+async fn marks_a_failed_action_without_failing_its_turn() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            tool_error: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    let action = by_name(&spans, "agent.action")[0];
+    assert!(status_error(action).is_some());
+    for (key, value) in [
+        ("agent.action.error.code", json!("TOOL_CALL_FAILED")),
+        ("agent.action.outcome", json!("failed")),
+        ("error.type", json!("TOOL_CALL_FAILED")),
+    ] {
+        assert_eq!(attr(action, key), Some(value), "{key}");
+    }
+    assert_eq!(
+        by_name(&spans, "invoke_agent weather")[0].status,
+        Status::Unset
+    );
+}
+
+#[tokio::test]
+async fn records_error_type_on_a_failed_agent_invocation() {
+    let runtime = create_runtime(Options::default());
+    let error = error_json("TypeError", "turn failed");
+    publish_turn_started(
+        &runtime.hooks,
+        "session-1",
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({ "error": error, "idempotencyKey": turn_key("session-1", "turn-1"), "sessionId": "session-1", "turnId": "turn-1", "type": "turn.failed" }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({ "error": error, "idempotencyKey": session_key("session-1"), "sessionId": "session-1", "turnId": "turn-1", "type": "session.failed" }),
+    )
+    .await;
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    assert_eq!(status_error(turn).as_deref(), Some("turn failed"));
+    assert_eq!(attr(turn, "error.type"), Some(json!("TypeError")));
+}
+
+#[tokio::test]
+async fn marks_an_active_invocation_failed_from_the_terminal_session_event() {
+    let runtime = create_runtime(Options::default());
+    publish_turn_started(
+        &runtime.hooks,
+        "session-1",
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "error": error_json("TypeError", "workflow failed"),
+            "idempotencyKey": session_key("session-1"),
+            "sessionId": "session-1",
+            "turnId": "turn-1",
+            "type": "session.failed",
+        }),
+    )
+    .await;
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    assert_eq!(status_error(turn).as_deref(), Some("workflow failed"));
+    assert_eq!(attr(turn, "error.type"), Some(json!("TypeError")));
+    assert!(turn.events.iter().any(|event| event.name == "turn.failed"));
+}
+
+// --- AgentSpanIdGenerator.withTraceId -------------------------------------------------------
+
+#[test]
+fn primes_the_next_generate_trace_id_call() {
+    let generator = AgentSpanIdGenerator::new();
+    let primed = "e".repeat(32);
+    let result = generator.with_trace_id(primed.clone(), || generator.generate_trace_id());
+    assert_eq!(result, primed);
+    assert_ne!(generator.generate_trace_id(), primed);
+}
+
+#[test]
+fn nests_inside_with_span_id_to_prime_both_ids() {
+    let generator = AgentSpanIdGenerator::new();
+    let (trace_id, span_id) = generator.with_span_id("a".repeat(16), || {
+        generator.with_trace_id("f".repeat(32), || {
+            (generator.generate_trace_id(), generator.generate_span_id())
+        })
+    });
+    assert_eq!(trace_id, "f".repeat(32));
+    assert_eq!(span_id, "a".repeat(16));
 }

@@ -14,6 +14,7 @@ adam-context.workspace = true
 adam-instrumentation.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+indexmap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["registry"] }

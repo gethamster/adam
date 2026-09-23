@@ -1467,8 +1467,15 @@ impl AgentOtelState {
             return;
         };
         for (key, value) in cost_attributes {
-            if let Some(number) = value.as_f64() {
-                attempt.span.set_attribute(KeyValue::new(key, number));
+            match value {
+                serde_json::Value::String(text) => {
+                    attempt.span.set_attribute(KeyValue::new(key, text));
+                }
+                value => {
+                    if let Some(number) = value.as_f64() {
+                        attempt.span.set_attribute(KeyValue::new(key, number));
+                    }
+                }
             }
         }
     }
