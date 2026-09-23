@@ -872,4 +872,138 @@ mod tests {
             .unwrap();
         assert!(tool_names(&ctx).is_empty());
     }
+
+    /// The execution tier's lowering (`adam_subagents::dynamic_tools::
+    /// create_prepared_workflow_tool_harness_definition`, which this crate sits below): a
+    /// workflow-backed tool that runs in the background through the task runtime's executor.
+    fn workflow_lowering() -> PreparedToolLoweringFn {
+        Arc::new(|prepared: &PreparedRuntimeTool| {
+            let mut definition = HarnessToolDefinition::new(
+                prepared.name.clone(),
+                prepared.description.clone(),
+                prepared.input_schema.clone().unwrap_or_default(),
+            );
+            definition.behavior = prepared.behavior.clone();
+            definition.node_id = prepared.node_id.clone();
+            if let Some(task) = &prepared.task {
+                definition.workflow_id = Some(task.workflow_id.clone());
+            }
+            if prepared.execution.is_some() {
+                definition.execution =
+                    Some(adam_harness::execute_tool::ToolExecutionMode::Background);
+            }
+            adam_harness::background_tools::ensure_workflow_tool_background_execute(
+                &mut definition,
+            );
+            Ok(definition)
+        })
+    }
+
+    /// `harness/tool-loop.test.ts` "does not park dynamic background subagent calls on the
+    /// turn": a dynamic subagent selection is a background delegation, so its call is requested
+    /// and admitted without parking the turn on a pending coordination batch.
+    #[tokio::test]
+    async fn does_not_park_dynamic_background_subagent_calls_on_the_turn() {
+        use adam_harness::tool_loop::ToolLoopHarness;
+        use adam_harness::types::{
+            CompactionConfig, HarnessSession, HarnessToolMap, SessionAgent, ToolLoopHarnessConfig,
+        };
+        use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
+        use adam_protocol::{RunMode, StepInput, UserContent};
+
+        let ctx = test_context();
+        let resolver = subagent_resolver("researcher", &[DynamicEvent::SessionStarted], |_, _| {
+            Ok(local_agent("Research the request."))
+        });
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+
+        let model = MockModel::respond(|request| {
+            if request.tool_results.is_empty() {
+                MockModelResponse {
+                    tool_calls: vec![MockModelToolCall {
+                        id: Some("call-dynamic".into()),
+                        ..MockModelToolCall::new(
+                            "researcher",
+                            serde_json::json!({ "message": "investigate" }),
+                        )
+                    }],
+                    ..Default::default()
+                }
+            } else {
+                MockModelResponse::from("Started the research.")
+            }
+        });
+        let model: adam_model::SharedModel = Arc::new(model);
+        let events: Arc<parking_lot::Mutex<Vec<StreamEventBody>>> = Arc::default();
+        let recorded = events.clone();
+        let mut config = ToolLoopHarnessConfig::new(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            Arc::new(move |_reference, _instance| {
+                let model = model.clone();
+                Box::pin(async move { Ok(model) })
+            }),
+        );
+        config.handle_event = Some(Arc::new(move |event, _messages| {
+            recorded.lock().push(event);
+            Box::pin(async { Ok(()) })
+        }));
+        config.dynamic_subagent_tools = Some(create_dynamic_subagent_tools_fn(workflow_lowering()));
+        let session = HarnessSession {
+            agent: SessionAgent {
+                model_reference: Some(model_reference("test/model")),
+                system: "test".into(),
+                ..SessionAgent::default()
+            },
+            compaction: CompactionConfig {
+                recent_window_size: 10,
+                threshold: 100_000,
+                ..CompactionConfig::default()
+            },
+            continuation_token: "http:test".into(),
+            session_id: "sess-test".into(),
+            ..HarnessSession::default()
+        };
+
+        let result = adam_context::scoped(
+            ctx.clone(),
+            ToolLoopHarness::new(config).run_step(
+                session,
+                Some(StepInput {
+                    message: Some(UserContent::Text("Research this.".into())),
+                    ..StepInput::default()
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let requested = events
+            .lock()
+            .iter()
+            .find_map(|event| match event {
+                StreamEventBody::ActionsRequested(data) => {
+                    Some(serde_json::to_value(&data.actions).unwrap())
+                }
+                _ => None,
+            })
+            .expect("actions.requested");
+        let actions = requested.as_array().unwrap();
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0]["callId"], "call-dynamic");
+        assert_eq!(
+            actions[0]["input"],
+            serde_json::json!({ "message": "investigate" })
+        );
+        assert_eq!(actions[0]["kind"], "tool-call");
+        assert_eq!(actions[0]["toolName"], "researcher");
+        assert!(
+            adam_harness::coordination::get_pending_coordination_batch(
+                result.session.state.as_ref()
+            )
+            .is_none()
+        );
+    }
 }

@@ -29,8 +29,18 @@ pub struct ToolCallActionRequest {
 ///
 /// `tool-call` covers ordinary model-visible calls, including framework task controls. Deferred
 /// workflow and subagent execution uses [`WorkflowTaskRequest`] instead.
+///
+/// [`RuntimeActionRequest::WorkflowToolCall`] is eve's in-process marked `tool-call`
+/// (`markRuntimeWorkflowToolAction`): it serializes as a plain `tool-call` exactly as eve's does
+/// (the marker is a non-enumerable symbol, so it never reaches the wire), while the older explicit
+/// `workflow-tool-call` protocol kind still deserializes into it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    into = "RuntimeActionRequestWire"
+)]
 pub enum RuntimeActionRequest {
     LoadSkill {
         #[serde(rename = "callId")]
@@ -77,6 +87,102 @@ pub enum RuntimeActionRequest {
     },
 }
 
+/// The serialized shape of [`RuntimeActionRequest`]: every variant but the marked workflow call,
+/// which is written as the plain `tool-call` eve puts on the wire.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum RuntimeActionRequestWire {
+    LoadSkill {
+        #[serde(rename = "callId")]
+        call_id: String,
+        input: JsonObject,
+    },
+    RemoteAgentCall {
+        #[serde(rename = "callId")]
+        call_id: String,
+        description: String,
+        input: JsonObject,
+        name: String,
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "remoteAgentName")]
+        remote_agent_name: String,
+    },
+    SubagentCall {
+        #[serde(rename = "callId")]
+        call_id: String,
+        description: String,
+        input: JsonObject,
+        name: String,
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "subagentName")]
+        subagent_name: String,
+    },
+    ToolCall {
+        #[serde(rename = "callId")]
+        call_id: String,
+        input: JsonObject,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+    },
+}
+
+impl From<RuntimeActionRequest> for RuntimeActionRequestWire {
+    fn from(value: RuntimeActionRequest) -> Self {
+        match value {
+            RuntimeActionRequest::LoadSkill { call_id, input } => {
+                RuntimeActionRequestWire::LoadSkill { call_id, input }
+            }
+            RuntimeActionRequest::RemoteAgentCall {
+                call_id,
+                description,
+                input,
+                name,
+                node_id,
+                remote_agent_name,
+            } => RuntimeActionRequestWire::RemoteAgentCall {
+                call_id,
+                description,
+                input,
+                name,
+                node_id,
+                remote_agent_name,
+            },
+            RuntimeActionRequest::SubagentCall {
+                call_id,
+                description,
+                input,
+                name,
+                node_id,
+                subagent_name,
+            } => RuntimeActionRequestWire::SubagentCall {
+                call_id,
+                description,
+                input,
+                name,
+                node_id,
+                subagent_name,
+            },
+            RuntimeActionRequest::ToolCall {
+                call_id,
+                input,
+                tool_name,
+            }
+            | RuntimeActionRequest::WorkflowToolCall {
+                call_id,
+                input,
+                tool_name,
+                ..
+            } => RuntimeActionRequestWire::ToolCall {
+                call_id,
+                input,
+                tool_name,
+            },
+        }
+    }
+}
+
 impl RuntimeActionRequest {
     pub fn call_id(&self) -> &str {
         match self {
@@ -96,10 +202,9 @@ impl RuntimeActionRequest {
             | RuntimeActionRequest::WorkflowToolCall { input, .. } => input,
         }
     }
-    /// Reads the explicit protocol action kind for a workflow tool call (`isRuntimeWorkflowToolAction`).
-    ///
-    /// eve additionally marks in-process tool-call actions with a symbol; adam keeps that marker
-    /// out of the wire type and tracks it in the harness instead.
+    /// Reads the in-process marker or the older explicit protocol action kind
+    /// (`isRuntimeWorkflowToolAction`). The marker does not survive serialization, as eve's
+    /// symbol does not.
     pub fn is_workflow_tool_action(&self) -> bool {
         matches!(self, RuntimeActionRequest::WorkflowToolCall { .. })
     }
@@ -405,6 +510,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_marked_workflow_tool_call_serializes_as_a_plain_tool_call() {
+        let marked = RuntimeActionRequest::WorkflowToolCall {
+            call_id: "c1".into(),
+            input: JsonObject::new(),
+            tool_name: "delegate".into(),
+            workflow_id: "workflow//x".into(),
+        };
+        let plain =
+            json!({"callId": "c1", "input": {}, "kind": "tool-call", "toolName": "delegate"});
+        assert_eq!(serde_json::to_value(&marked).unwrap(), plain);
+        // The older explicit protocol kind still reads back as the marked call.
+        let older: RuntimeActionRequest = serde_json::from_value(json!({
+            "callId": "c1", "input": {}, "kind": "workflow-tool-call",
+            "toolName": "delegate", "workflowId": "workflow//x",
+        }))
+        .unwrap();
+        assert!(older.is_workflow_tool_action());
     }
 
     #[test]
