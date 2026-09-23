@@ -24,6 +24,7 @@ use crate::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolU
 
 mod commands;
 mod questions;
+mod status;
 mod turns;
 
 pub(super) struct Harness {

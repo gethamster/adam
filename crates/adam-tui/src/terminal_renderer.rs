@@ -549,6 +549,8 @@ struct RendererState {
     agent_model: Option<adam_client::agent_info::AgentModel>,
     /// The model a dynamic resolver picked for the current step (eve's `#resolvedModelId`).
     resolved_model_id: Option<String>,
+    /// The turn the resolved model belongs to (eve's `#modelTurnId`).
+    model_turn_id: Option<String>,
     /// Calls whose section header exists (eve's `#subagentHeaders`).
     subagent_headers: BTreeSet<String>,
     /// Section call ids per subagent name, for ordinal subtitles (eve's `#subagentCallsByName`).
@@ -748,6 +750,7 @@ impl TerminalRenderer {
             subagent_calls_by_name: HashMap::new(),
             agent_model: None,
             resolved_model_id: None,
+            model_turn_id: None,
             alt_screen: false,
             prompt_suspended: false,
             update_sequence: 0,
@@ -1397,6 +1400,7 @@ impl RendererState {
     /// eve's `#clearConversationState`: what dies with a server-side conversation context.
     fn clear_conversation_state(&mut self) {
         self.resolved_model_id = None;
+        self.model_turn_id = None;
         self.child_tool_call_ids.clear();
         self.parent_tool_block_ids.clear();
         self.subagent_headers.clear();
@@ -2272,7 +2276,14 @@ impl RendererState {
         }
 
         match event {
-            Event::TurnStart { .. } => {}
+            // A new model turn forgets the previous turn's resolved dynamic model; a continuation
+            // of the same turn keeps it (eve's `#modelTurnId`).
+            Event::TurnStart { turn_id } => {
+                if self.model_turn_id.as_deref() != Some(turn_id.as_str()) {
+                    self.model_turn_id = Some(turn_id.clone());
+                    self.resolved_model_id = None;
+                }
+            }
             Event::StepStart { model_id } => {
                 self.resolved_model_id = model_id.as_ref().and_then(|id| {
                     let clipped: String = id.chars().take(256).collect();
