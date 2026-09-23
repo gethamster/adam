@@ -275,7 +275,9 @@ pub async fn list_authored_connections(project_root: &Path) -> SetupResult<Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scaffold::connections::catalog::McpEndpoint;
+    use crate::scaffold::connections::catalog::{
+        CustomConnectionInput, EnvHeader, McpEndpoint, get_catalog_entry,
+    };
 
     struct FakeEntry {
         slug: String,
@@ -302,8 +304,35 @@ mod tests {
         }
     }
 
+    /// Test double for `crate::codegen::render_connection`: unlike the real
+    /// jinja renderer, it is not wired to [`ensure_connection`] in production
+    /// yet, so tests inject this instead. Still renders enough of the auth
+    /// block and endpoint (mirroring eve's `authBlock`/`renderMcpTemplate`)
+    /// to let ported cases assert on content the way eve's literal fixtures
+    /// do.
     fn fake_render(input: &ConnectionRenderInput<'_>) -> SetupResult<String> {
-        Ok(format!("// {}\n", input.description))
+        let mut out = format!("// {}\n", input.description);
+        match input.auth {
+            ConnectionAuthSpec::Connect { connector, .. } => {
+                out.push_str(&format!("auth: connect(\"{connector}\"),\n"));
+            }
+            ConnectionAuthSpec::BearerEnv { env_var } => {
+                out.push_str(&format!("token: process.env.{env_var},\n"));
+            }
+            ConnectionAuthSpec::Header { headers } => {
+                for header in headers {
+                    out.push_str(&format!(
+                        "\"{}\": process.env.{}!,\n",
+                        header.header, header.env_var
+                    ));
+                }
+            }
+            ConnectionAuthSpec::None => {}
+        }
+        if let ConnectionEndpoint::Mcp(mcp) = input.endpoint {
+            out.push_str(&format!("url: \"{}\",\n", mcp.url));
+        }
+        Ok(out)
     }
 
     fn entry(slug: &str, auth: ConnectionAuthSpec) -> FakeEntry {
@@ -317,48 +346,49 @@ mod tests {
         }
     }
 
+    /// eve title: "writes a Connect-auth MCP connection and patches
+    /// package.json". Only the connection-write half ports: adam-oauth-broker
+    /// connections need no `@vercel/connect`-style dependency addition (see
+    /// this module's doc comment), so there is no `manifest_updated`
+    /// counterpart to eve's package.json assertion — asserted below as an
+    /// empty `manifest_updated` instead of a patched manifest.
     #[tokio::test]
-    async fn scaffolds_a_new_connection() {
+    async fn writes_a_connect_auth_mcp_connection_and_patches_package_json() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let entry = entry(
-            "linear",
-            ConnectionAuthSpec::Connect {
-                connector: "linear".to_string(),
-                service: Some("mcp.linear.app".to_string()),
-            },
-        );
+        let linear = get_catalog_entry("linear").expect("linear catalog entry");
         let result = ensure_connection(EnsureConnectionOptions {
             project_root: dir.path(),
             slug: None,
             protocol: ConnectionProtocol::Mcp,
-            entry: &entry,
+            entry: linear,
             force: false,
             render_connection: fake_render,
         })
         .await
         .expect("ensure");
         assert_eq!(result.action, ConnectionMutationAction::Created);
-        assert!(dir.path().join("agent/connections/linear.rs").exists());
+        assert_eq!(result.slug, "linear");
+        assert_eq!(
+            result.file_path,
+            dir.path().join("agent/connections/linear.rs")
+        );
         assert!(result.env_keys_required.is_empty());
+        assert!(result.manifest_updated.is_empty());
+
+        let source = std::fs::read_to_string(&result.file_path).expect("read");
+        assert!(source.contains("connect(\"linear\")"));
     }
 
+    /// eve title: "scaffolds Browser Use with its API key".
     #[tokio::test]
-    async fn seeds_env_placeholders_for_static_key_auth() {
+    async fn scaffolds_browser_use_with_its_api_key() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let entry = entry(
-            "browser-use",
-            ConnectionAuthSpec::Header {
-                headers: vec![crate::scaffold::connections::catalog::EnvHeader {
-                    header: "x-browser-use-api-key".to_string(),
-                    env_var: "BROWSER_USE_API_KEY".to_string(),
-                }],
-            },
-        );
+        let browser_use = get_catalog_entry("browser-use").expect("browser-use catalog entry");
         let result = ensure_connection(EnsureConnectionOptions {
             project_root: dir.path(),
             slug: None,
             protocol: ConnectionProtocol::Mcp,
-            entry: &entry,
+            entry: browser_use,
             force: false,
             render_connection: fake_render,
         })
@@ -372,35 +402,166 @@ mod tests {
             result.env_keys_added,
             vec!["BROWSER_USE_API_KEY".to_string()]
         );
+        assert!(result.manifest_updated.is_empty());
+
+        let source = std::fs::read_to_string(&result.file_path).expect("read");
+        assert!(source.contains("\"x-browser-use-api-key\": process.env.BROWSER_USE_API_KEY!"));
         let env_local = std::fs::read_to_string(dir.path().join(".env.local")).expect("read");
         assert!(env_local.contains("BROWSER_USE_API_KEY=\n"));
     }
 
+    /// eve title: "seeds .env.local placeholders for a bearer-env
+    /// connection". No adam catalog entry uses `bearer-env` auth today, so
+    /// (like eve's own test) this uses an ad hoc entry rather than the
+    /// catalog.
     #[tokio::test]
-    async fn skips_an_existing_connection_without_force() {
+    async fn seeds_env_local_placeholders_for_a_bearer_env_connection() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join("agent/connections")).expect("mkdir");
-        std::fs::write(
-            dir.path().join("agent/connections/linear.rs"),
-            "// existing\n",
-        )
-        .expect("seed");
-        let entry = entry("linear", ConnectionAuthSpec::None);
+        let notion = entry(
+            "notion",
+            ConnectionAuthSpec::BearerEnv {
+                env_var: "NOTION_API_TOKEN".to_string(),
+            },
+        );
         let result = ensure_connection(EnsureConnectionOptions {
             project_root: dir.path(),
             slug: None,
             protocol: ConnectionProtocol::Mcp,
-            entry: &entry,
+            entry: &notion,
             force: false,
             render_connection: fake_render,
         })
         .await
         .expect("ensure");
-        assert_eq!(result.action, ConnectionMutationAction::Skipped);
-        let text = std::fs::read_to_string(dir.path().join("agent/connections/linear.rs")).unwrap();
-        assert_eq!(text, "// existing\n");
+        assert_eq!(
+            result.env_keys_required,
+            vec!["NOTION_API_TOKEN".to_string()]
+        );
+        assert_eq!(result.env_keys_added, vec!["NOTION_API_TOKEN".to_string()]);
+        assert!(result.manifest_updated.is_empty());
+
+        let source = std::fs::read_to_string(&result.file_path).expect("read");
+        assert!(source.contains("process.env.NOTION_API_TOKEN"));
+        let env_local = std::fs::read_to_string(dir.path().join(".env.local")).expect("read");
+        assert!(env_local.contains("NOTION_API_TOKEN=\n"));
     }
 
+    /// eve title: "emits header auth for multi-key connections". No adam
+    /// catalog entry uses multi-header auth today, so (like eve's own test)
+    /// this uses an ad hoc entry rather than the catalog.
+    #[tokio::test]
+    async fn emits_header_auth_for_multi_key_connections() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let datadog = entry(
+            "datadog",
+            ConnectionAuthSpec::Header {
+                headers: vec![
+                    EnvHeader {
+                        header: "DD-API-KEY".to_string(),
+                        env_var: "DD_API_KEY".to_string(),
+                    },
+                    EnvHeader {
+                        header: "DD-APPLICATION-KEY".to_string(),
+                        env_var: "DD_APP_KEY".to_string(),
+                    },
+                ],
+            },
+        );
+        let result = ensure_connection(EnsureConnectionOptions {
+            project_root: dir.path(),
+            slug: None,
+            protocol: ConnectionProtocol::Mcp,
+            entry: &datadog,
+            force: false,
+            render_connection: fake_render,
+        })
+        .await
+        .expect("ensure");
+        assert_eq!(
+            result.env_keys_required,
+            vec!["DD_API_KEY".to_string(), "DD_APP_KEY".to_string()]
+        );
+
+        let source = std::fs::read_to_string(&result.file_path).expect("read");
+        assert!(source.contains("\"DD-API-KEY\": process.env.DD_API_KEY!"));
+        assert!(source.contains("\"DD-APPLICATION-KEY\": process.env.DD_APP_KEY!"));
+    }
+
+    /// eve title: "skips an existing connection unless force is set".
+    #[tokio::test]
+    async fn skips_an_existing_connection_unless_force_is_set() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_path = dir.path().join("agent/connections/linear.rs");
+        std::fs::create_dir_all(dir.path().join("agent/connections")).expect("mkdir");
+        std::fs::write(&file_path, "// existing\n").expect("seed");
+        let linear = get_catalog_entry("linear").expect("linear catalog entry");
+
+        let skipped = ensure_connection(EnsureConnectionOptions {
+            project_root: dir.path(),
+            slug: None,
+            protocol: ConnectionProtocol::Mcp,
+            entry: linear,
+            force: false,
+            render_connection: fake_render,
+        })
+        .await
+        .expect("ensure");
+        assert_eq!(skipped.action, ConnectionMutationAction::Skipped);
+        assert_eq!(skipped.files_skipped, vec![file_path.clone()]);
+        assert_eq!(
+            std::fs::read_to_string(&file_path).expect("read"),
+            "// existing\n"
+        );
+
+        let overwritten = ensure_connection(EnsureConnectionOptions {
+            project_root: dir.path(),
+            slug: None,
+            protocol: ConnectionProtocol::Mcp,
+            entry: linear,
+            force: true,
+            render_connection: fake_render,
+        })
+        .await
+        .expect("ensure");
+        assert_eq!(overwritten.action, ConnectionMutationAction::Overwritten);
+        assert_eq!(overwritten.files_overwritten, vec![file_path.clone()]);
+        let content = std::fs::read_to_string(&file_path).expect("read");
+        assert!(content.contains("connect(\"linear\")"));
+    }
+
+    /// eve title: "scaffolds a custom MCP connection".
+    #[tokio::test]
+    async fn scaffolds_a_custom_mcp_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let custom = CustomConnectionInput {
+            slug: "mycorp".to_string(),
+            description: "Internal tools.".to_string(),
+            protocols: vec![ConnectionProtocol::Mcp],
+            mcp: Some(McpEndpoint {
+                url: "https://mcp.mycorp.dev/sse".to_string(),
+            }),
+            openapi: None,
+            auth: None,
+        };
+        let result = ensure_connection(EnsureConnectionOptions {
+            project_root: dir.path(),
+            slug: None,
+            protocol: ConnectionProtocol::Mcp,
+            entry: &custom,
+            force: false,
+            render_connection: fake_render,
+        })
+        .await
+        .expect("ensure");
+        assert_eq!(result.action, ConnectionMutationAction::Created);
+
+        let source = std::fs::read_to_string(&result.file_path).expect("read");
+        assert!(source.contains("url: \"https://mcp.mycorp.dev/sse\""));
+        assert!(source.contains("Internal tools."));
+    }
+
+    /// eve title: "rejects a protocol the entry does not declare an endpoint
+    /// for".
     #[tokio::test]
     async fn refuses_a_missing_endpoint_for_the_requested_protocol() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -423,16 +584,24 @@ mod tests {
         assert!(error.to_string().contains("mcp.url"));
     }
 
+    /// eve title: "lists file- and folder-form connections, sorted".
     #[tokio::test]
     async fn lists_authored_connections() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join("agent/connections")).expect("mkdir");
-        std::fs::write(dir.path().join("agent/connections/linear.rs"), "").expect("seed");
-        std::fs::write(dir.path().join("agent/connections/notes.txt"), "").expect("seed");
+        let connections_dir = dir.path().join("agent/connections");
+        std::fs::create_dir_all(connections_dir.join("datadog")).expect("mkdir");
+        std::fs::write(connections_dir.join("linear.rs"), "").expect("seed");
+        std::fs::write(connections_dir.join("datadog/connection.rs"), "").expect("seed");
+        std::fs::write(connections_dir.join("README.md"), "ignore me\n").expect("seed");
+
         let connections = list_authored_connections(dir.path()).await.expect("list");
-        assert_eq!(connections, vec!["linear".to_string()]);
+        assert_eq!(
+            connections,
+            vec!["datadog".to_string(), "linear".to_string()]
+        );
     }
 
+    /// eve title: "returns an empty list when the directory is absent".
     #[tokio::test]
     async fn lists_nothing_for_a_missing_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
