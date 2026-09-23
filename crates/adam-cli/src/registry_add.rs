@@ -124,7 +124,7 @@ fn is_adam_integration_setup(setup: &RegistrySetupCommand) -> bool {
 }
 
 fn is_adam_cli(setup: &RegistrySetupCommand) -> bool {
-    matches!(setup.package.as_str(), "adam" | "adam-cli") && setup.bin == "adam"
+    adam_setup::flows::registry::is_adam_setup_command(setup)
 }
 
 /// A failure [`run_add_command`] prints with `logger.error` and exits 1 on (eve

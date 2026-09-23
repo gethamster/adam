@@ -17,10 +17,21 @@ pub fn resolve_project(start_path: &str) -> anyhow::Result<ResolvedDiscoveryProj
         .map_err(|error| anyhow!("{error}"))
 }
 
-/// The cargo package name declared in `<app_root>/Cargo.toml`.
+/// The directory holding the cargo package that builds `app_root`: `app_root` itself, or for an
+/// `agents/<name>` workspace member (which has no `Cargo.toml` of its own) the workspace root.
+pub fn package_root(app_root: &Path) -> PathBuf {
+    app_root
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").is_file())
+        .unwrap_or(app_root)
+        .to_path_buf()
+}
+
+/// The cargo package name declared in the `Cargo.toml` of [`package_root`].
 pub fn package_name(app_root: &Path) -> anyhow::Result<String> {
-    let text = std::fs::read_to_string(app_root.join("Cargo.toml"))
-        .with_context(|| format!("cannot read {}", app_root.join("Cargo.toml").display()))?;
+    let manifest = package_root(app_root).join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .with_context(|| format!("cannot read {}", manifest.display()))?;
     let value: toml::Value = toml::from_str(&text).context("Cargo.toml does not parse")?;
     value
         .get("package")

@@ -76,7 +76,9 @@ impl ConfigObject {
     /// Errors on keys outside `allowed`, naming the closest match.
     pub fn reject_unknown(&self, allowed: &[&str], what: &str) -> syn::Result<()> {
         for entry in &self.entries {
-            if entry.key == "name" {
+            // A workspace subagent's `name` names the peer member (eve `defineWorkspaceAgent`),
+            // not the definition itself, so it lists `name` among its keys.
+            if entry.key == "name" && !allowed.contains(&"name") {
                 return Err(syn::Error::new(
                     entry.key_span,
                     format!(

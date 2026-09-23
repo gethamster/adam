@@ -209,6 +209,7 @@ mod tests {
                 target: target.to_string(),
                 file_type: None,
             }],
+            env_vars: Default::default(),
             docs: None,
             meta: None,
         }

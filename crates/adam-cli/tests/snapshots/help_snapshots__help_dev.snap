@@ -10,6 +10,8 @@ Arguments:
   [URL]  Connect to an existing server URL
 
 Options:
+      --agent <name>
+          Select an agent from an agents/ workspace
       --cwd <CWD>
           Project directory (defaults to the current directory)
       --host <HOST>

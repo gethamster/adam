@@ -35,8 +35,9 @@ use super::registry_session::{RegistrySession, RegistrySessionDeps, RegistrySess
 
 /// Runs one registry item's declared setup to completion (eve's implicit
 /// per-item setup step inside `installRegistryItem`). Default production
-/// behavior resolves a `RegistrySetupCommand` the way an adam agent resolves
-/// any of its own binaries: `cargo run -p <package> --bin <bin> -- <args>`.
+/// behavior is [`run_declared_setup_via_cargo`]: adam's own setups run through
+/// the installed `adam` binary, any other package through `cargo run -p
+/// <package> --bin <bin> -- <args>`.
 pub type RunDeclaredSetup = Arc<
     dyn for<'a> Fn(
             &'a RegistrySetupCommand,
@@ -48,8 +49,53 @@ pub type RunDeclaredSetup = Arc<
         + Sync,
 >;
 
-/// The real declared-setup runner: spawns `cargo run -p <package> --bin
-/// <bin> -- <args>` in `app_root` and drives it as a registry-setup child.
+/// The package official registry items declare for adam's own setups (eve:
+/// `{ package: "eve", bin: "eve" }`).
+pub const ADAM_SETUP_PACKAGE: &str = "adam";
+
+/// Whether a declared setup runs adam's own CLI. `adam-cli` (the crate name)
+/// is still accepted for registries written before the package became `adam`.
+pub fn is_adam_setup_command(command: &RegistrySetupCommand) -> bool {
+    matches!(command.package.as_str(), ADAM_SETUP_PACKAGE | "adam-cli") && command.bin == "adam"
+}
+
+/// The program and arguments one declared setup spawns.
+///
+/// eve resolves a setup's `bin` from the package installed in the project's
+/// `node_modules`. adam's CLI is not a dependency of a generated project (its
+/// library crates are; the `adam-cli` package is not), so `cargo run -p
+/// adam-cli` cannot find it there. adam's own setups therefore run through the
+/// installed `adam` binary: this process's executable when it is `adam`, else
+/// `adam` on `PATH`. Any other package's setup binary is a workspace package,
+/// run with `cargo run -p <package> --bin <bin>`.
+pub fn declared_setup_invocation(
+    command: &RegistrySetupCommand,
+    current_exe: Option<&Path>,
+) -> (String, Vec<String>) {
+    if is_adam_setup_command(command) {
+        let program = current_exe
+            .filter(|path| {
+                path.file_stem().and_then(|stem| stem.to_str()) == Some(command.bin.as_str())
+            })
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| command.bin.clone());
+        return (program, command.args.clone());
+    }
+    let mut args = vec![
+        "run".to_string(),
+        "--quiet".to_string(),
+        "-p".to_string(),
+        command.package.clone(),
+        "--bin".to_string(),
+        command.bin.clone(),
+        "--".to_string(),
+    ];
+    args.extend(command.args.iter().cloned());
+    ("cargo".to_string(), args)
+}
+
+/// The real declared-setup runner: spawns [`declared_setup_invocation`] in
+/// `app_root` and drives it as a registry-setup child.
 pub fn run_declared_setup_via_cargo<'a>(
     command: &'a RegistrySetupCommand,
     app_root: &'a Path,
@@ -57,17 +103,9 @@ pub fn run_declared_setup_via_cargo<'a>(
     signal: Signal,
 ) -> BoxFuture<'a, SetupResult<RegistrySetupOutcome>> {
     Box::pin(async move {
-        let mut args = vec![
-            "run".to_string(),
-            "--quiet".to_string(),
-            "-p".to_string(),
-            command.package.clone(),
-            "--bin".to_string(),
-            command.bin.clone(),
-            "--".to_string(),
-        ];
-        args.extend(command.args.iter().cloned());
-        let mut transport = spawn_registry_setup_child("cargo", &args, app_root)?;
+        let current_exe = std::env::current_exe().ok();
+        let (program, args) = declared_setup_invocation(command, current_exe.as_deref());
+        let mut transport = spawn_registry_setup_child(&program, &args, app_root)?;
         let outcome = run_registry_setup_child(&mut transport, prompter, &signal).await?;
         transport.wait().await?;
         Ok(outcome)
@@ -383,6 +421,60 @@ mod tests {
     use adam_registry::io::FakeIo;
     use async_trait::async_trait;
     use std::sync::Mutex;
+
+    fn setup_command(package: &str, bin: &str) -> RegistrySetupCommand {
+        RegistrySetupCommand {
+            package: package.to_string(),
+            bin: bin.to_string(),
+            args: vec![
+                "integration".to_string(),
+                "setup".to_string(),
+                "slack".to_string(),
+            ],
+        }
+    }
+
+    #[test]
+    fn adam_setups_run_through_the_installed_adam_binary() {
+        let command = setup_command(ADAM_SETUP_PACKAGE, "adam");
+        let (program, args) =
+            declared_setup_invocation(&command, Some(Path::new("/usr/local/bin/adam")));
+        assert_eq!(program, "/usr/local/bin/adam");
+        assert_eq!(args, ["integration", "setup", "slack"]);
+    }
+
+    #[test]
+    fn adam_setups_fall_back_to_adam_on_path_from_another_executable() {
+        for package in [ADAM_SETUP_PACKAGE, "adam-cli"] {
+            let command = setup_command(package, "adam");
+            let (program, args) =
+                declared_setup_invocation(&command, Some(Path::new("/tmp/deps/adam_setup-1234")));
+            assert_eq!(program, "adam");
+            assert_eq!(args, ["integration", "setup", "slack"]);
+        }
+    }
+
+    #[test]
+    fn third_party_setups_run_through_cargo() {
+        let command = setup_command("acme-setup", "acme");
+        let (program, args) = declared_setup_invocation(&command, None);
+        assert_eq!(program, "cargo");
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--quiet",
+                "-p",
+                "acme-setup",
+                "--bin",
+                "acme",
+                "--",
+                "integration",
+                "setup",
+                "slack"
+            ]
+        );
+    }
 
     struct StubLog;
     impl PrompterLog for StubLog {
