@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod disk_app;
+
 use std::sync::Arc;
 
 use adam_compiler::compile_from_memory::{

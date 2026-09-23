@@ -7,6 +7,7 @@ mod create;
 mod events;
 mod forwarded;
 mod on_message;
+mod run_stream_channel;
 mod session_routes;
 mod stream;
 mod support;

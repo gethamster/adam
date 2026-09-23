@@ -36,8 +36,8 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/subagents | 19 | 12 | 6 | 1 | 0 | 179 | 155 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
 | eve/tasks | 7 | 6 | 1 | 0 | 0 | 30 | 29 |
-| eve/test (package-level) | 81 | 10 | 2 | 56 | 13 | 443 | 187 |
+| eve/test (package-level) | 81 | 37 | 4 | 16 | 24 | 443 | 302 |
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 508 | 204 | 227 | 119 | 9537 | 6809 |
+| **all** | 1058 | 535 | 206 | 187 | 130 | 9537 | 6924 |

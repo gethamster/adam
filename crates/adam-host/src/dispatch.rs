@@ -521,7 +521,9 @@ fn build_agent_info_extension(state: Arc<AppState>) -> AgentInfoRouteResponse {
             Ok(ChannelResponse::ok_json(
                 &agent_info::build_agent_info_response(&state.manifest, state.config.mode).await,
             )
-            .with_header("cache-control", "no-store"))
+            .with_header("cache-control", "no-store")
+            // eve's `handleAgentInfoRequest` names the charset.
+            .with_header("content-type", "application/json; charset=utf-8"))
         }
     })
 }
