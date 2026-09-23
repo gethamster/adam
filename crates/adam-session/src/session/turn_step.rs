@@ -409,11 +409,13 @@ pub async fn run_session_step(
 
     // A task wake carries its cohort's `[Task state]` as delivery context and selects the
     // pending/settled delivery policy (`resolveTaskDeliveryContext`).
+    let mut task_root_turn_id: Option<String> = None;
     if let (Some(next), Some(task_delivery_id)) = (resolved.as_mut(), &background_task_delivery_id)
         && let Some(task_context) =
             resolve_task_delivery_context(initial_session.state.as_ref(), task_delivery_id)
                 .map_err(|error| SessionError::message(error.to_string()))?
     {
+        task_root_turn_id = Some(task_context.root_turn_id.clone());
         ctx.lock().set(
             &TURN_TASK_DELIVERY_KEY,
             match task_context.phase {
@@ -429,6 +431,18 @@ pub async fn run_session_step(
     // (`resolveInitiatingTaskContext`).
     {
         let mut guard = ctx.lock();
+        // `activityCohort.updateActivityRootForDelivery`: the cohort this turn reports under.
+        crate::activity_cohort::update_activity_root_for_delivery(
+            &mut guard,
+            &active_turn_id(&initial_emission_state),
+            if ignored_active_delivery {
+                None
+            } else {
+                raw_delivery.as_ref()
+            },
+            initial_session.state.as_ref(),
+            task_root_turn_id.as_deref(),
+        );
         if matches!(
             guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
             Some(TaskDeliveryPhase::None | TaskDeliveryPhase::Initiating)

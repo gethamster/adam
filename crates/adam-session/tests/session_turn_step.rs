@@ -1446,9 +1446,9 @@ fn task_phase() -> Option<JsonValue> {
     })
 }
 
-/// eve: "marks task-owned deliveries even when task state is unavailable". adam has no activity
-/// cohort yet (`ActivityRootTurnIdKey` is never written), so the activity-root half of eve's
-/// assertions is not ported; the task phases and framework message kinds are.
+/// eve: "marks task-owned deliveries even when task state is unavailable". The activity-root
+/// half failed until `activity_cohort::update_activity_root_for_delivery` was ported (adam never
+/// wrote `ActivityRootTurnIdKey`).
 #[tokio::test]
 async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
     let session = with_state(
@@ -1462,26 +1462,36 @@ async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
             })),
         ),
     );
-    // (task phase, step input) per model call.
-    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue)>>>;
+    // (task phase, step input, activity root) per model call.
+    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue, Option<String>)>>>;
     let observed: Observed = Arc::default();
     let harness = || {
         let observed = observed.clone();
         script(move |session, input| {
+            let root = live(|ctx| {
+                ctx.get(&adam_context::keys::ACTIVITY_ROOT_TURN_ID_KEY)
+                    .cloned()
+            });
             observed
                 .lock()
-                .push((task_phase(), serde_json::to_value(&input).unwrap()));
+                .push((task_phase(), serde_json::to_value(&input).unwrap(), root));
             Ok(StepResult::new(
                 StepNext::Done(StepDone::output("ok")),
                 session,
             ))
         })
     };
-    let mut first = Step::new(
-        serialized_context(RunMode::Conversation).await,
-        durable_state(&session),
-        harness(),
+    let mut initial_context = serialized_context(RunMode::Conversation).await;
+    initial_context.insert(
+        "eve.activityObserver".into(),
+        json!({
+            "sink": {
+                "url": "https://agent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz",
+                "version": 1,
+            },
+        }),
     );
+    let mut first = Step::new(initial_context, durable_state(&session), harness());
     first.input = Some(deliver(json!({
         "payloads": [{ "message": "Background task task_1 is completed." }],
         "taskDeliveryId": "task_1:ready:completed",
@@ -1508,13 +1518,23 @@ async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
     turn_step(third).await.expect("third step");
 
     let observed = observed.lock().clone();
-    let phases: Vec<Option<JsonValue>> = observed.iter().map(|(phase, _)| phase.clone()).collect();
+    let phases: Vec<Option<JsonValue>> =
+        observed.iter().map(|(phase, _, _)| phase.clone()).collect();
     assert_eq!(
         phases,
         vec![
             Some(json!("settled")),
             Some(json!("none")),
             Some(json!("none"))
+        ]
+    );
+    let roots: Vec<Option<String>> = observed.iter().map(|(_, _, root)| root.clone()).collect();
+    assert_eq!(
+        roots,
+        vec![
+            Some("turn-parent".to_string()),
+            Some("turn-parent".to_string()),
+            Some("turn_0".to_string())
         ]
     );
     assert_eq!(

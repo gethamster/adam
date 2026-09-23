@@ -99,6 +99,8 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 .cloned();
                 stamp_message_stream_event(event, delivery_ids.as_deref())
             } else {
+                // eve's `activityCohort.updateActivityBlockers(ctx, event)`.
+                crate::activity_cohort::update_activity_blockers(&mut ctx.lock(), &event);
                 let to_emit = call_adapter_event_handler(&adapter, &event, &adapter_ctx).await;
                 let state = adapter_ctx.state_snapshot();
                 let delivery_ids = {
