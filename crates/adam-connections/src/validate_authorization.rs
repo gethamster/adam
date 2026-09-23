@@ -602,4 +602,164 @@ mod tests {
             "{error}"
         );
     }
+
+    /// The `auth` cases of eve's `internal/authored-definition/connection.test.ts`
+    /// (`normalizeMcpClientConnectionDefinition`), which delegates `auth` to this validator.
+    /// Unknown auth keys and a non-function `getToken` are type errors for [`AuthorizationSpec`].
+    mod connection_definition {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const MSG: &str = "Expected the connection export to match the public eve shape.";
+
+        fn normalize(spec: &AuthorizationSpec) -> Result<Arc<dyn Authorization>, String> {
+            normalize_authorization_spec(Some(spec), MSG, "auth")
+        }
+
+        fn rejected(spec: &AuthorizationSpec) -> String {
+            match normalize(spec) {
+                Ok(_) => panic!("expected the auth definition to be rejected"),
+                Err(error) => error,
+            }
+        }
+
+        fn request() -> adam_definitions::connection::TokenRequest {
+            adam_definitions::connection::TokenRequest {
+                principal: adam_definitions::connection::ConnectionPrincipal::App,
+                connection: Default::default(),
+            }
+        }
+
+        /// eve: "accepts a valid definition with a getToken function" / "preserves the
+        /// author's getToken reference".
+        #[tokio::test]
+        async fn accepts_a_valid_definition_and_preserves_the_authors_get_token_reference() {
+            let normalized = normalize(&spec().with_principal_type(CredentialOwner::App)).unwrap();
+            let token = normalized.get_token(request()).await.unwrap();
+            assert_eq!(token.token, "abc");
+        }
+
+        /// eve: "defaults getToken-only auth to principalType \"app\"" / "accepts
+        /// getToken-only auth without principalType".
+        #[test]
+        fn defaults_get_token_only_auth_to_principal_type_app() {
+            assert_eq!(
+                normalize(&spec()).unwrap().credential_owner(),
+                CredentialOwner::App
+            );
+        }
+
+        /// eve: "normalizes credentialOwner into the runtime principalType".
+        #[test]
+        fn normalizes_credential_owner_into_the_runtime_principal_type() {
+            let normalized =
+                normalize(&spec().with_credential_owner(CredentialOwner::User)).unwrap();
+            assert_eq!(normalized.credential_owner(), CredentialOwner::User);
+        }
+
+        /// eve: "accepts the full three-method interactive-OAuth shape".
+        #[test]
+        fn accepts_the_full_three_method_interactive_oauth_shape() {
+            let normalized = normalize(
+                &spec()
+                    .with_principal_type(CredentialOwner::User)
+                    .with_interactive(start_authorization_fn(), complete_authorization_fn()),
+            )
+            .unwrap();
+            assert!(normalized.interactive().is_some());
+            assert_eq!(normalized.credential_owner(), CredentialOwner::User);
+        }
+
+        /// eve: "preserves the optional vercelConnect marker on auth".
+        #[test]
+        fn preserves_the_optional_vercel_connect_marker_on_auth() {
+            let normalized = normalize(&spec().with_connector("oauth/mcp-linear-app")).unwrap();
+            assert_eq!(normalized.connector(), Some("oauth/mcp-linear-app"));
+        }
+
+        /// eve: "preserves the optional auth evict hook".
+        #[tokio::test]
+        async fn preserves_the_optional_auth_evict_hook() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = calls.clone();
+            let normalized = normalize(&spec().with_evict(Arc::new(move |_request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            })))
+            .unwrap();
+            normalized.evict(request()).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        /// eve: "rejects auth without getToken".
+        #[test]
+        fn rejects_auth_without_get_token() {
+            let error = rejected(&AuthorizationSpec::default());
+            assert!(
+                error.contains("\"auth.getToken\" field must be a function"),
+                "{error}"
+            );
+        }
+
+        /// eve: "rejects an invalid principalType".
+        #[test]
+        fn rejects_an_invalid_principal_type() {
+            let mut invalid = spec();
+            invalid.principal_type = Some(CredentialOwnerSpec::Other("bot".into()));
+            let error = rejected(&invalid);
+            assert!(
+                error.contains("\"auth.principalType\" field must be \"app\" or \"user\""),
+                "{error}"
+            );
+        }
+
+        /// eve: "rejects both credential ownership fields".
+        #[test]
+        fn rejects_both_credential_ownership_fields() {
+            let error = rejected(
+                &spec()
+                    .with_credential_owner(CredentialOwner::App)
+                    .with_principal_type(CredentialOwner::App),
+            );
+            assert!(
+                error.contains("must not provide both \"credentialOwner\" and \"principalType\""),
+                "{error}"
+            );
+        }
+
+        /// eve: "rejects interactive auth with principalType \"app\"".
+        #[test]
+        fn rejects_interactive_auth_with_principal_type_app() {
+            let error = rejected(
+                &spec()
+                    .with_principal_type(CredentialOwner::App)
+                    .with_interactive(start_authorization_fn(), complete_authorization_fn()),
+            );
+            assert!(
+                error.contains("Interactive authorization")
+                    && error.contains("restricted to \"principalType\": \"user\""),
+                "{error}"
+            );
+        }
+
+        /// eve: "rejects startAuthorization without completeAuthorization" / "rejects
+        /// completeAuthorization without startAuthorization".
+        #[test]
+        fn rejects_a_half_interactive_authorization() {
+            for half in [
+                spec()
+                    .with_principal_type(CredentialOwner::User)
+                    .with_start_authorization(start_authorization_fn()),
+                spec()
+                    .with_principal_type(CredentialOwner::User)
+                    .with_complete_authorization(complete_authorization_fn()),
+            ] {
+                let error = rejected(&half);
+                assert!(
+                    error.contains("both \"startAuthorization\" and \"completeAuthorization\""),
+                    "{error}"
+                );
+            }
+        }
+    }
 }
