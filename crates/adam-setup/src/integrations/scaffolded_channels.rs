@@ -86,7 +86,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "linq",
             "managed",
             LINQ_CHANNEL_RELATIVE_PATH,
-            render_linq_managed_channel(UID)?,
+            render_linq_managed_channel()?,
             Some(super::linq::setup::LINQ_PROVIDER_CRATE),
         ),
         entry(

@@ -1,10 +1,20 @@
 //! Linq integration setup (eve `setup/integrations/linq/setup.ts`).
 //!
-//! The one integration with two credential paths: a **managed** line
-//! provisioned through the broker (eve: Vercel Connect), or **portable**
-//! credentials the user pastes and the agent reads from the environment. Both
-//! branches, the existing-account phone-number picker and the notes are eve's;
-//! the generated module is **`agent/channels/linq.rs`**.
+//! The one integration with two credential paths: a **managed** line (eve:
+//! Vercel Connect), or **portable** credentials the user pastes and the agent
+//! reads from the environment. Both branches, the existing-account
+//! phone-number picker and the notes are eve's; the generated module is
+//! **`agent/channels/linq.rs`**.
+//!
+//! adam has no connector service, so its managed branch is an authorize step:
+//! the partner API token is validated against Linq (eve `listLinqPhoneNumbers`),
+//! the agent's phone numbers are picked, and the token, webhook signing secret
+//! and numbers are stored in the agent's encrypted vault
+//! ([`crate::integrations::shared::channel_credentials`]); the module reads them
+//! back through `adam::channels::credential("linq")`. eve's "new account" path
+//! provisions a line through Vercel's Linq partnership, which adam cannot do,
+//! so it points the user at Linq's own sign-up and continues with the new
+//! account's partner token.
 
 use std::sync::Arc;
 
@@ -16,10 +26,12 @@ use crate::codegen::{
     ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
     write_rendered_file,
 };
-use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
+use crate::env::SystemEnv;
 use crate::env_file::{AppendEnvOptions, append_env};
-use crate::integrations::connector::{
-    ProvisionConnectorInput, provision_connector, unconfigured_connector_deps,
+use crate::integrations::shared::channel_credentials::{
+    ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
+    credential_value_expr, skip_credential_validation, store_channel_credentials,
+    stored_credentials_note, warn_validation_skipped,
 };
 use crate::integrations::shared::environment::IntegrationSetupEnvironment;
 use crate::integrations::shared::scaffold::report_overwritten_files;
@@ -41,6 +53,12 @@ pub const LINQ_PROVIDER_CRATE: &str = "adam-channel-linq";
 pub const LINQ_API_KEY_ENV: &str = "LINQ_API_KEY";
 /// The webhook-secret environment variable.
 pub const LINQ_WEBHOOK_SECRET_ENV: &str = "LINQ_WEBHOOK_SECRET";
+/// The agent phone numbers (comma-separated) a managed setup stored.
+pub const LINQ_PHONE_NUMBERS_ENV: &str = "LINQ_PHONE_NUMBERS";
+/// The provider name the credentials are stored under (`adam::channels::credential("linq")`).
+pub const LINQ_CREDENTIAL_PROVIDER: &str = "linq";
+/// Where a new Linq account is created.
+pub const LINQ_SIGN_UP_URL: &str = "https://linqapp.com";
 
 /// The credential path chosen in the interview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +82,7 @@ pub fn linq_credentials_question(environment: &IntegrationSetupEnvironment) -> Q
         "How would you like to configure Linq?",
         vec![
             SelectOption::new("managed", "Set up a managed Linq line", "managed")
-                .hint("Provision a managed Linq line through the adam OAuth broker"),
+                .hint("Store the Linq credentials in the agent's encrypted vault"),
             SelectOption::new("portable", "Use portable credentials", "portable")
                 .hint("Register the webhook in Linq yourself"),
         ],
@@ -142,22 +160,36 @@ pub fn linq_signing_secret_question() -> Question {
     .required(true)
 }
 
-/// Renders the managed `agent/channels/linq.rs` (eve `connectTemplate`).
-///
-/// adam has no connector-backed Linq credential, so the module reads the same environment
-/// variables as the portable one and names the broker scope the setup authorized.
-pub fn render_linq_managed_channel(uid: &str) -> SetupResult<String> {
-    render_linq_channel(vec![format!(
-        "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
-    )])
+/// Renders the managed `agent/channels/linq.rs` (eve `connectTemplate`): the channel reads the
+/// API key and signing secret the setup stored (eve `connectLinqCredentials(uid)`).
+pub fn render_linq_managed_channel() -> SetupResult<String> {
+    let read = |env: &str| {
+        format!(
+            "{}.map(Into::into)",
+            credential_value_expr(LINQ_CREDENTIAL_PROVIDER, env)
+        )
+    };
+    render_linq_channel(
+        vec![stored_credentials_note(LINQ_CREDENTIAL_PROVIDER)],
+        read(LINQ_API_KEY_ENV),
+        read(LINQ_WEBHOOK_SECRET_ENV),
+    )
 }
 
 /// Renders the portable `agent/channels/linq.rs` (eve `portableTemplate`).
 pub fn render_linq_portable_channel() -> SetupResult<String> {
-    render_linq_channel(Vec::new())
+    render_linq_channel(
+        Vec::new(),
+        format!("std::env::var({LINQ_API_KEY_ENV:?}).ok().map(Into::into)"),
+        format!("std::env::var({LINQ_WEBHOOK_SECRET_ENV:?}).ok().map(Into::into)"),
+    )
 }
 
-fn render_linq_channel(notes: Vec<String>) -> SetupResult<String> {
+fn render_linq_channel(
+    notes: Vec<String>,
+    api_key: String,
+    signing_secret: String,
+) -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "linq".to_string(),
         provider_crate: "adam_channel_linq".to_string(),
@@ -167,8 +199,8 @@ fn render_linq_channel(notes: Vec<String>) -> SetupResult<String> {
             "credentials",
             format!(
                 "Some(adam_channel_linq::LinqChannelCredentials {{
-        api_key: std::env::var({LINQ_API_KEY_ENV:?}).ok().map(Into::into),
-        signing_secret: std::env::var({LINQ_WEBHOOK_SECRET_ENV:?}).ok().map(Into::into),
+        api_key: {api_key},
+        signing_secret: {signing_secret},
         webhook_verifier: None,
     }})"
             ),
@@ -197,9 +229,10 @@ pub trait LinqSetupDeps: Send + Sync {
         signal: &Signal,
     ) -> SetupResult<Vec<String>>;
     async fn derive_connector_slug(&self, app_root: &std::path::Path) -> String;
-    /// The phone number a provisioned managed line serves, once it has one.
-    async fn provisioned_phone_number(&self, slug: &str) -> SetupResult<Option<String>>;
-    fn connector_deps(&self) -> Arc<dyn ConnectionConnectorDeps>;
+    /// Where the authorize step stores the credentials (eve `provisionLinqConnector`).
+    fn credential_store(&self) -> Arc<dyn ChannelCredentialStore>;
+    /// Whether provider calls are skipped (`ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION`).
+    fn skip_validation(&self) -> bool;
 }
 
 /// The default effects, delegating to `super::management` for the Linq API.
@@ -224,15 +257,12 @@ impl LinqSetupDeps for DefaultLinqSetupDeps {
             .unwrap_or_else(|| "agent".to_string())
     }
 
-    async fn provisioned_phone_number(&self, _slug: &str) -> SetupResult<Option<String>> {
-        // The managed line's number is reported by the broker-backed
-        // provisioning in `super::connect`; without it there is no number to
-        // claim, and the caller simply omits the fact.
-        Ok(None)
+    fn credential_store(&self) -> Arc<dyn ChannelCredentialStore> {
+        Arc::new(VaultChannelCredentialStore::default())
     }
 
-    fn connector_deps(&self) -> Arc<dyn ConnectionConnectorDeps> {
-        unconfigured_connector_deps("Linq")
+    fn skip_validation(&self) -> bool {
+        skip_credential_validation(&SystemEnv)
     }
 }
 
@@ -241,7 +271,10 @@ impl LinqSetupDeps for DefaultLinqSetupDeps {
 pub enum LinqSetupPlan {
     Managed {
         connector_slug: String,
-        existing_account: Option<LinqExistingAccount>,
+        /// The partner account whose token and numbers the agent uses.
+        account: LinqExistingAccount,
+        /// The webhook subscription's signing secret.
+        signing_secret: String,
     },
     Portable {
         api_key: String,
@@ -276,27 +309,33 @@ pub async fn prepare_linq_setup(
         .await?;
         let account = ask_as::<String>(context.asker.as_ref(), &linq_account_question()).await?;
         if account == "new" {
-            return Ok(LinqSetupPlan::Managed {
-                connector_slug: connector_slug.trim().to_string(),
-                existing_account: None,
-            });
+            context.presenter.log().info(&format!(
+                "adam cannot provision a Linq line for you (eve does that through Vercel's Linq partnership). Create a Linq account at {LINQ_SIGN_UP_URL}, then paste its partner API token."
+            ));
         }
         let api_token =
             ask_as::<String>(context.asker.as_ref(), &linq_existing_api_token_question()).await?;
-        let available = deps
-            .list_phone_numbers(api_token.trim(), &context.signal)
-            .await?;
-        let phone_numbers = ask_many_as::<String>(
-            context.asker.as_ref(),
-            &linq_phone_numbers_question(&available),
-        )
-        .await?;
+        let phone_numbers = if deps.skip_validation() {
+            Vec::new()
+        } else {
+            let available = deps
+                .list_phone_numbers(api_token.trim(), &context.signal)
+                .await?;
+            ask_many_as::<String>(
+                context.asker.as_ref(),
+                &linq_phone_numbers_question(&available),
+            )
+            .await?
+        };
+        let signing_secret =
+            ask_as::<String>(context.asker.as_ref(), &linq_signing_secret_question()).await?;
         return Ok(LinqSetupPlan::Managed {
             connector_slug: connector_slug.trim().to_string(),
-            existing_account: Some(LinqExistingAccount {
+            account: LinqExistingAccount {
                 api_token: api_token.trim().to_string(),
                 phone_numbers,
-            }),
+            },
+            signing_secret: signing_secret.trim().to_string(),
         });
     }
     let api_key = ask_as::<String>(context.asker.as_ref(), &linq_api_key_question()).await?;
@@ -316,26 +355,38 @@ pub async fn apply_linq_setup(
 ) -> SetupResult<RegistrySetupCompletion> {
     let mut phone_number: Option<String> = None;
     let contents = match &plan {
-        LinqSetupPlan::Managed { connector_slug, .. } => {
-            let connector = provision_connector(
-                ProvisionConnectorInput {
-                    presenter: Arc::clone(&context.presenter),
-                    project_root: context.project_root.clone(),
-                    slug: connector_slug.clone(),
-                    service: "Linq".to_string(),
-                    principal_type: ConnectPrincipalType::App,
-                    signal: context.signal.clone(),
-                },
-                deps.connector_deps().as_ref(),
+        LinqSetupPlan::Managed {
+            account,
+            signing_secret,
+            ..
+        } => {
+            if deps.skip_validation() {
+                warn_validation_skipped(context.presenter.as_ref(), "Linq");
+            }
+            store_channel_credentials(
+                deps.credential_store().as_ref(),
+                context.presenter.as_ref(),
+                &context.app_root,
+                LINQ_CREDENTIAL_PROVIDER,
+                "Linq",
+                &channel_credentials([
+                    (LINQ_API_KEY_ENV, account.api_token.clone()),
+                    (LINQ_WEBHOOK_SECRET_ENV, signing_secret.clone()),
+                    (LINQ_PHONE_NUMBERS_ENV, account.phone_numbers.join(",")),
+                ]),
             )
             .await?;
-            phone_number = deps.provisioned_phone_number(&connector.uid).await?;
+            context.signal.throw_if_aborted()?;
+            phone_number = account.phone_numbers.first().cloned();
             if let Some(number) = &phone_number {
                 context
                     .presenter
                     .note(number, Some("Text your agent"), NoteTone::Success);
             }
-            render_linq_managed_channel(&connector.uid)?
+            context.presenter.next_steps(&[
+                "Deploy the agent, then create a Linq webhook subscription for https://<your-host>/eve/v1/linq with message.received, reaction.added, and reaction.removed events, using the signing secret you stored.".to_string(),
+            ]);
+            render_linq_managed_channel()?
         }
         LinqSetupPlan::Portable {
             api_key,
@@ -442,11 +493,14 @@ mod tests {
     }
 
     #[test]
-    fn the_managed_module_names_the_broker_scope() {
-        let rendered = render_linq_managed_channel("linq").expect("render");
+    fn the_managed_module_reads_the_stored_credentials() {
+        let rendered = render_linq_managed_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
-        assert!(rendered.contains("broker scope \"linq\""));
-        assert!(rendered.contains("LINQ_API_KEY"));
+        for variable in [LINQ_API_KEY_ENV, LINQ_WEBHOOK_SECRET_ENV] {
+            assert!(rendered.contains(&format!(
+                "adam::channels::credential(\"linq\").value(\"{variable}\")"
+            )));
+        }
         assert!(!rendered.contains("import "));
     }
 
@@ -464,5 +518,160 @@ mod tests {
         assert_eq!(integration.kind, "linq");
         assert_eq!(integration.label, "Linq");
         assert_eq!(integration.hint, Some("iMessage and SMS through Linq"));
+    }
+
+    // ---- eve `linq/setup.test.ts` ----------------------------------------------------------
+
+    use crate::env::MapEnv;
+    use crate::integrations::shared::channel_credentials::{
+        MemoryChannelCredentialStore, test_contexts,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeDeps {
+        store: Arc<MemoryChannelCredentialStore>,
+        listed: Mutex<Vec<String>>,
+        skip: bool,
+    }
+
+    #[async_trait]
+    impl LinqSetupDeps for FakeDeps {
+        async fn list_phone_numbers(
+            &self,
+            api_token: &str,
+            _signal: &Signal,
+        ) -> SetupResult<Vec<String>> {
+            self.listed.lock().unwrap().push(api_token.to_string());
+            Ok(vec!["+15550001".to_string(), "+15550002".to_string()])
+        }
+        async fn derive_connector_slug(&self, _app_root: &std::path::Path) -> String {
+            "agent".to_string()
+        }
+        fn credential_store(&self) -> Arc<dyn ChannelCredentialStore> {
+            self.store.clone()
+        }
+        fn skip_validation(&self) -> bool {
+            self.skip
+        }
+    }
+
+    fn managed_answers() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            ("linq-credentials", serde_json::json!("managed")),
+            ("linq-connector-name", serde_json::json!("agent")),
+            ("linq-account", serde_json::json!("existing")),
+            ("linq-existing-api-token", serde_json::json!(" partner ")),
+            (
+                "linq-existing-phone-numbers",
+                serde_json::json!(["+15550002"]),
+            ),
+            ("linq-signing-secret", serde_json::json!("whsec")),
+        ]
+    }
+
+    #[tokio::test]
+    async fn validates_the_partner_token_then_stores_the_account_and_writes_the_channel() {
+        let deps = FakeDeps::default();
+        let (contexts, out) = test_contexts(&managed_answers(), MapEnv::new(), available());
+        let plan = prepare_linq_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert_eq!(*deps.listed.lock().unwrap(), vec!["partner".to_string()]);
+        assert!(deps.store.writes().is_empty());
+        let completion = apply_linq_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert_eq!(
+            deps.store.writes(),
+            vec![(
+                "linq".to_string(),
+                channel_credentials([
+                    (LINQ_API_KEY_ENV, "partner"),
+                    (LINQ_WEBHOOK_SECRET_ENV, "whsec"),
+                    (LINQ_PHONE_NUMBERS_ENV, "+15550002"),
+                ])
+            )]
+        );
+        assert_eq!(completion.facts[0].value, "+15550002");
+        assert_eq!(completion.facts[0].kind, Some(RegistrySetupFactKind::Phone));
+        let written =
+            std::fs::read_to_string(contexts.apply.app_root.join(LINQ_CHANNEL_RELATIVE_PATH))
+                .expect("module written");
+        assert!(written.contains("adam::channels::credential(\"linq\")"));
+        assert!(out.contents().contains("Scaffolded channel: linq"));
+    }
+
+    #[tokio::test]
+    async fn a_new_account_continues_with_its_partner_token() {
+        let deps = FakeDeps::default();
+        let mut answers = managed_answers();
+        answers[2] = ("linq-account", serde_json::json!("new"));
+        let (contexts, out) = test_contexts(&answers, MapEnv::new(), available());
+        let plan = prepare_linq_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert!(matches!(plan, LinqSetupPlan::Managed { .. }));
+        assert!(out.contents().contains(LINQ_SIGN_UP_URL));
+    }
+
+    #[tokio::test]
+    async fn skipping_validation_never_lists_phone_numbers() {
+        let deps = FakeDeps {
+            skip: true,
+            ..FakeDeps::default()
+        };
+        let (contexts, out) = test_contexts(&managed_answers(), MapEnv::new(), available());
+        let plan = prepare_linq_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert!(deps.listed.lock().unwrap().is_empty());
+        let completion = apply_linq_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert!(completion.facts.is_empty());
+        assert!(out.contents().contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION"));
+    }
+
+    #[tokio::test]
+    async fn the_managed_path_needs_a_deploy_target() {
+        let deps = FakeDeps::default();
+        let (contexts, _out) = test_contexts(
+            &managed_answers(),
+            MapEnv::new(),
+            IntegrationSetupEnvironment::Unavailable {
+                reason: crate::integrations::shared::environment::DeployUnavailableReason::ForeignLink,
+            },
+        );
+        let error = prepare_linq_setup(&contexts.prepare, &deps)
+            .await
+            .expect_err("unavailable");
+        assert!(error.to_string().contains("adam link"));
+        assert!(deps.listed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn portable_credentials_go_to_the_env_file_not_the_vault() {
+        let deps = FakeDeps::default();
+        let (contexts, _out) = test_contexts(
+            &[
+                ("linq-credentials", serde_json::json!("portable")),
+                ("linq-api-key", serde_json::json!("key")),
+                ("linq-signing-secret", serde_json::json!("secret")),
+            ],
+            MapEnv::new(),
+            available(),
+        );
+        let plan = prepare_linq_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        apply_linq_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert!(deps.store.writes().is_empty());
+        let env = std::fs::read_to_string(contexts.apply.project_root.join(".env.local"))
+            .expect("env file");
+        assert!(env.contains("LINQ_API_KEY=key"));
+        assert!(env.contains("LINQ_WEBHOOK_SECRET=secret"));
     }
 }
