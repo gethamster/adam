@@ -395,7 +395,10 @@ async fn fetches_the_agent_info_payload_from_the_info_route() {
     // `AgentInfoResult` has no `PartialEq`; its `Debug` rendering covers every field.
     assert_eq!(
         format!("{result:?}"),
-        format!("{:?}", parse_agent_info_result(&payload.to_string()).unwrap())
+        format!(
+            "{:?}",
+            parse_agent_info_result(&payload.to_string()).unwrap()
+        )
     );
     assert_eq!(fetch.call(0).url, "http://localhost:3000/eve/v1/info");
 }
