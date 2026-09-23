@@ -26,10 +26,28 @@ pub fn resolve_workflow_callback_base_url(metadata_url: &str) -> String {
 ///
 /// `callback_path` is appended to the full base URL rather than resolved against it: the base may
 /// carry a public route prefix path, which URL resolution would drop for absolute paths.
+/// A named workspace mount (`/eve/<name>`) takes the compact form (`/eve/<name>/v1/...`,
+/// `joinEveRoutePath`), since that is the only path the workspace gateway routes to the member.
 pub fn create_workflow_callback_url(base_url: &str, callback_path: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    let path = callback_path.trim_start_matches('/');
-    format!("{base}/{path}")
+    let callback = url::Url::parse("http://eve.local")
+        .and_then(|base| base.join(callback_path))
+        .ok();
+    let Ok(mut url) = url::Url::parse(base_url) else {
+        let base = base_url.trim_end_matches('/');
+        let path = callback_path.trim_start_matches('/');
+        return format!("{base}/{path}");
+    };
+    let (path, query) = match &callback {
+        Some(callback) => (
+            callback.path().to_string(),
+            callback.query().map(str::to_string),
+        ),
+        None => (callback_path.to_string(), None),
+    };
+    let joined = adam_protocol::routes::join_eve_route_path(url.path(), &path);
+    url.set_path(&joined);
+    url.set_query(query.as_deref());
+    url.to_string()
 }
 
 /// The parent-derived callback URL a remote task child answers input through
@@ -87,6 +105,24 @@ mod tests {
         assert_eq!(
             create_workflow_callback_url("http://localhost:3000/agents/one", "eve/v1/activity/t"),
             "http://localhost:3000/agents/one/eve/v1/activity/t"
+        );
+    }
+
+    #[test]
+    fn a_named_workspace_mount_uses_the_compact_route() {
+        assert_eq!(
+            create_workflow_callback_url(
+                "http://localhost:3000/eve/support",
+                "/eve/v1/callback/abc"
+            ),
+            "http://localhost:3000/eve/support/v1/callback/abc"
+        );
+        assert_eq!(
+            create_workflow_callback_url(
+                "https://agents.example.com/eve/support/",
+                "/eve/v1/task-input/t?x=1"
+            ),
+            "https://agents.example.com/eve/support/v1/task-input/t?x=1"
         );
     }
 

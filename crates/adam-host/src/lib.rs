@@ -22,6 +22,7 @@
 //! | `internal/nitro/routes/dev-runtime-artifacts.ts`, `routes/dev-schedule-dispatch.ts` | [`dev_routes`] |
 //! | `internal/nitro/host/drained-nitro-dev-server.ts` (drain) | [`drain`] |
 //! | `internal/nitro/host/{start-production-server,start-development-server}.ts` | [`serve()`], [`build_router`] |
+//! | `internal/vercel/build-agent-workspace.ts` routes, `build-multi-agent-landing-page.ts` | [`workspace_gateway`] |
 //! | WebSocket peers (`eve-channel`'s `ws()` routes, `channel/routes.ts` `WebSocketPeer`) | [`websocket`] |
 //!
 //! The eve channel's own routes (`/eve/v1/session`, `/stream`, ...) and its leased NDJSON
@@ -61,6 +62,7 @@ pub mod serve;
 pub mod state;
 pub mod static_bundle;
 pub mod websocket;
+pub mod workspace_gateway;
 
 pub use config::*;
 pub use serve::*;

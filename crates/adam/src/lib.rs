@@ -21,6 +21,7 @@ pub mod models;
 pub mod self_modification;
 pub mod serve;
 pub mod subagents;
+pub mod workspace_serve;
 
 pub use adam_channel as channel;
 pub use adam_context as context;
