@@ -27,6 +27,7 @@ pub mod development;
 pub mod ensure;
 pub mod env;
 pub mod lazy_backend;
+pub mod local_template_prune;
 pub mod logging_session;
 pub mod network_policy;
 pub mod prewarm;

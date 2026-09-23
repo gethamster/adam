@@ -1,5 +1,14 @@
-//! The Docker backend: `SandboxBackend`, its `SandboxBackendHandle`, and the
+//! The Docker backend (`execution/sandbox/bindings/docker.ts`, `docker-container.ts`,
+//! `docker-session.ts`): `SandboxBackend`, its `SandboxBackendHandle`, and the
 //! `InternalSandboxSession` primitives built on `docker exec` (see [`crate::exec`]).
+//!
+//! Two-phase lifecycle mapped onto Docker primitives:
+//!
+//! - `prewarm` runs the base image, applies base setup, writes seed files, runs the authored
+//!   `bootstrap`, then commits the container into a reusable template image.
+//! - `create` starts (or restarts) one long-lived container per session key from the template
+//!   image. The container's filesystem carries session state across reconnects, so `shutdown`
+//!   only stops the container and the next `create` restarts it with state intact.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,11 +16,13 @@ use std::sync::Arc;
 use adam_definitions::sandbox::{
     InternalSandboxSession, SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle,
     SandboxBackendPrewarmInput, SandboxBackendPrewarmResult, SandboxBackendSessionState,
-    SandboxBootstrapContext, SandboxDeleteOptions, SandboxNetworkPolicy, SandboxProcess,
-    SandboxRemovePathOptions, SandboxSession, SandboxSpawnOptions,
+    SandboxBackendTags, SandboxBootstrapContext, SandboxDeleteOptions, SandboxNetworkPolicy,
+    SandboxProcess, SandboxRemovePathOptions, SandboxSession, SandboxSpawnOptions,
     SandboxTemplateNotProvisionedError,
 };
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
+use adam_sandbox::development::with_development_sandbox_tags;
+use adam_sandbox::env::{ProcessSandboxEnv, SandboxEnv};
 use adam_sandbox::{
     TemplateBuildKeyInput, build_sandbox_session, create_logging_sandbox_session,
     seed_files_fingerprint, seed_workspace, template_build_key,
@@ -19,27 +30,63 @@ use adam_sandbox::{
 use bollard::Docker;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
-    CommitContainerOptions, CreateContainerOptions, RemoveContainerOptions, StopContainerOptions,
+    CommitContainerOptions, CreateContainerOptions, CreateImageOptions, RemoveContainerOptions,
+    StopContainerOptions,
 };
 use bytes::Bytes;
 use futures::StreamExt;
 
-use crate::exec::{exec_collect, spawn_exec};
-use crate::network::{apply_network_policy, ensure_policy_networks, initial_network_for};
+use crate::egress::{DockerEgress, egress_exec_env, is_domain_policy};
+use crate::exec::{exec_collect, exec_collect_as, shell_quote, spawn_exec};
+use crate::network::{ensure_policy_networks, initial_network_for};
+use crate::options::{
+    DockerSandboxCreateOptions, DockerSandboxPullPolicy, ResolvedDockerSandboxOptions,
+    create_docker_sandbox_options_hash, resolve_docker_sandbox_options,
+};
+use crate::templates::{
+    DOCKER_TEMPLATE_IMAGE_REPOSITORY, PruneDockerSandboxTemplatesInput,
+    docker_template_image_reference_from_tag, prune_docker_sandbox_templates,
+    resolve_docker_template_marker_path, touch_docker_template_marker,
+};
 
 /// Stable name this backend registers and reports under (`SandboxBackend::name`).
 pub const BACKEND_NAME: &str = "docker";
 /// The base image `sandbox/Dockerfile` (repo root) builds; `adam build`/`docker build` produce
-/// it before this backend is used. Prewarmed templates are committed as
-/// `adam-sandbox-template:<templateKey>-b<build hash>`, where the build hash covers the base
-/// image id and adam's template build procedure (see [`adam_sandbox::template_build`]).
+/// it before this backend is used. It is local-only, so it is never pulled. Prewarmed templates
+/// are committed as `adam-sandbox-template:<templateKey>-b<build hash>`, where the build hash
+/// covers the base image id, the backend options hash and adam's template build procedure (see
+/// [`adam_sandbox::template_build`]).
 pub const BASE_IMAGE: &str = "adam-sandbox-base:latest";
-const TEMPLATE_IMAGE_PREFIX: &str = "adam-sandbox-template";
 const WORKSPACE_DIR: &str = "/workspace";
+/// Label every container and image this backend creates carries (`DOCKER_SANDBOX_LABEL`).
+pub const DOCKER_SANDBOX_LABEL: &str = "adam.sandbox";
 /// Image label recording the exact seed files a template was built from.
 const SEED_HASH_LABEL: &str = "adam.sandbox.seed-hash";
 /// Image label recording the runtime template key a template was built for.
 const TEMPLATE_KEY_LABEL: &str = "adam.sandbox.template-key";
+/// `capture_state` metadata key carrying an active domain allow-list, so a reopened session
+/// re-establishes its egress proxy.
+const NETWORK_POLICY_METADATA_KEY: &str = "networkPolicy";
+
+/// PID 1 must outlive every exec'd command; the largest portable sleep argument keeps the
+/// container alive without depending on GNU `sleep infinity` being present in the image.
+const DOCKER_KEEPALIVE_ARGS: [&str; 2] = ["-c", "sleep 2147483647"];
+
+/// Base setup applied to containers created from the raw base image
+/// (`buildDockerBaseSetupScript`). Deliberately tiny: create `/workspace`, verify Bash, and
+/// provide the standard file-descriptor path that Bash process substitution requires.
+pub const DOCKER_BASE_SETUP_SCRIPT: &str = r#"set -e
+mkdir -p /workspace
+command -v bash >/dev/null 2>&1 || { echo "the sandbox image must provide bash" >&2; exit 70; }
+if [ ! /dev/fd -ef /proc/self/fd ]; then
+  [ ! -e /dev/fd ] || { echo "the sandbox runtime must expose open descriptors through /dev/fd" >&2; exit 70; }
+  [ -d /proc/self/fd ] || { echo "the sandbox runtime must provide /proc/self/fd" >&2; exit 70; }
+  ln -s /proc/self/fd /dev/fd 2>/dev/null || [ /dev/fd -ef /proc/self/fd ]
+fi
+test /dev/fd -ef /proc/self/fd || { echo "the sandbox runtime must expose open descriptors through /dev/fd" >&2; exit 70; }"#;
+
+/// Exit code the read primitive uses to tell "missing" apart from real read failures.
+const READ_MISSING_EXIT_CODE: i32 = 43;
 
 /// The `use(options?)` closure `SandboxBootstrapContext` hands a `bootstrap` hook.
 type UseTemplateFn = Arc<
@@ -50,23 +97,88 @@ type UseTemplateFn = Arc<
         + Sync,
 >;
 
+/// The role label of a container this backend starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContainerRole {
+    Session,
+    TemplateBuild,
+}
+
+impl ContainerRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::TemplateBuild => "template-build",
+        }
+    }
+}
+
 /// Docker sandbox backend. Connects lazily on first `create`/`prewarm` call.
 #[derive(Clone)]
 pub struct DockerBackend {
     docker: Arc<Docker>,
-    /// Set once the daemon has been confirmed to run Linux containers.
+    /// Set once the daemon has been confirmed reachable and running Linux containers.
     linux_daemon: Arc<tokio::sync::OnceCell<()>>,
+    options: Arc<ResolvedDockerSandboxOptions>,
+    options_hash: String,
+    egress: Arc<DockerEgress>,
+    env: Arc<dyn SandboxEnv>,
 }
 
 impl DockerBackend {
+    /// The backend with default options (`docker()`).
     pub fn new() -> Result<Self, BoxError> {
-        Ok(Self {
-            docker: Arc::new(crate::daemon::connect()?),
-            linux_daemon: Arc::default(),
-        })
+        Self::with_options(DockerSandboxCreateOptions::default())
     }
 
-    /// Confirms (once per backend) that the daemon runs Linux containers.
+    /// The backend with `docker(opts)` options.
+    pub fn with_options(options: DockerSandboxCreateOptions) -> Result<Self, BoxError> {
+        Ok(Self::from_client(crate::daemon::connect()?, options))
+    }
+
+    /// The backend over an already-configured client (a non-default `DOCKER_HOST`, or a test's
+    /// unreachable endpoint).
+    pub fn from_client(docker: Docker, options: DockerSandboxCreateOptions) -> Self {
+        let docker = Arc::new(docker);
+        let options = resolve_docker_sandbox_options(options);
+        let options_hash = create_docker_sandbox_options_hash(&options);
+        Self {
+            egress: Arc::new(DockerEgress::new(docker.clone(), BASE_IMAGE)),
+            docker,
+            linux_daemon: Arc::default(),
+            options: Arc::new(options),
+            options_hash,
+            env: Arc::new(ProcessSandboxEnv),
+        }
+    }
+
+    /// Replaces the environment the backend reads the dev run id from (tests).
+    pub fn with_env(mut self, env: Arc<dyn SandboxEnv>) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// The resolved `docker(opts)` options.
+    pub fn options(&self) -> &ResolvedDockerSandboxOptions {
+        &self.options
+    }
+
+    /// The underlying daemon client.
+    pub fn client(&self) -> &Docker {
+        &self.docker
+    }
+
+    /// Removes this application's stale template images
+    /// ([`crate::templates::prune_docker_sandbox_templates`]).
+    pub async fn prune_templates(
+        &self,
+        input: PruneDockerSandboxTemplatesInput,
+    ) -> Result<Vec<String>, BoxError> {
+        prune_docker_sandbox_templates(&self.docker, input).await
+    }
+
+    /// Confirms (once per backend, retrying after a failure) that the daemon is reachable and
+    /// runs Linux containers.
     async fn ensure_linux_daemon(&self) -> Result<(), BoxError> {
         self.linux_daemon
             .get_or_try_init(|| crate::daemon::ensure_linux_daemon(&self.docker))
@@ -74,32 +186,80 @@ impl DockerBackend {
             .map(|_| ())
     }
 
-    /// The committed template image for `template_key` built from the base image `base_id`.
-    fn template_image(template_key: &str, base_id: &str) -> String {
-        format!(
-            "{TEMPLATE_IMAGE_PREFIX}:{}",
-            Self::template_tag(template_key, base_id)
-        )
+    /// The template tag for `template_key` built from the base image `base_id` under this
+    /// backend's options.
+    fn template_tag(&self, template_key: &str, base_id: &str) -> String {
+        template_tag_for(template_key, base_id, &self.options_hash)
     }
 
-    fn template_tag(template_key: &str, base_id: &str) -> String {
-        sanitize_tag(&template_build_key(TemplateBuildKeyInput {
-            template_key,
-            backend_name: BACKEND_NAME,
-            base: Some(base_id),
-        }))
+    #[cfg(test)]
+    fn template_image(&self, template_key: &str, base_id: &str) -> String {
+        docker_template_image_reference_from_tag(&self.template_tag(template_key, base_id))
     }
 
-    /// The base image's content id, which every template built from it is keyed by: rebuilding
-    /// `adam-sandbox-base:latest` in place must not reuse templates built from the old base.
-    async fn base_image_id(&self) -> Result<String, BoxError> {
-        match self.docker.inspect_image(BASE_IMAGE).await {
-            Ok(image) => Ok(image.id.unwrap_or_else(|| BASE_IMAGE.to_string())),
+    /// An image's content id, `None` when it does not exist.
+    async fn image_id(&self, image: &str) -> Result<Option<String>, BoxError> {
+        match self.docker.inspect_image(image).await {
+            Ok(inspect) => Ok(Some(inspect.id.unwrap_or_else(|| image.to_string()))),
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
-            }) => Err(base_image_missing()),
+            }) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Makes the configured base image available per the pull policy
+    /// (`ensureDockerBaseImage`) and returns its content id, which every template built from it
+    /// is keyed by: rebuilding or re-pulling the base under the same tag must not reuse
+    /// templates built from the old one. The default `adam-sandbox-base` image is built locally
+    /// and never pulled.
+    async fn ensure_base_image(&self) -> Result<String, BoxError> {
+        let image = self.options.image.as_str();
+        let local_only = image == BASE_IMAGE;
+        let pull = match self.options.pull_policy {
+            DockerSandboxPullPolicy::Always => !local_only,
+            DockerSandboxPullPolicy::IfNotPresent | DockerSandboxPullPolicy::Never => {
+                self.image_id(image).await?.is_none()
+            }
+        };
+        if pull {
+            if local_only {
+                return Err(base_image_missing());
+            }
+            if self.options.pull_policy == DockerSandboxPullPolicy::Never {
+                return Err(format!(
+                    "The local sandbox base image \"{image}\" is not present locally and \
+                     pullPolicy is \"never\". Pull the image manually or relax the pull policy."
+                )
+                .into());
+            }
+            self.pull_image(image).await?;
+        }
+        match self.image_id(image).await? {
+            Some(id) => Ok(id),
+            None if local_only => Err(base_image_missing()),
+            None => Err(format!("the sandbox base image \"{image}\" is not present").into()),
+        }
+    }
+
+    async fn pull_image(&self, image: &str) -> Result<(), BoxError> {
+        let mut progress = self.docker.create_image(
+            Some(CreateImageOptions {
+                from_image: Some(image.to_string()),
+                ..Default::default()
+            }),
+            None,
+            None,
+        );
+        while let Some(event) = progress.next().await {
+            let event = event.map_err(|error| -> BoxError {
+                format!("pull base image \"{image}\": {error}").into()
+            })?;
+            if let Some(error) = event.error_detail.and_then(|detail| detail.message) {
+                return Err(format!("pull base image \"{image}\": {error}").into());
+            }
+        }
+        Ok(())
     }
 
     /// The seed fingerprint label of an existing image (empty when unlabelled), `None` when the
@@ -125,13 +285,7 @@ impl DockerBackend {
     }
 
     async fn image_exists(&self, image: &str) -> Result<bool, BoxError> {
-        match self.docker.inspect_image(image).await {
-            Ok(_) => Ok(true),
-            Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => Ok(false),
-            Err(error) => Err(error.into()),
-        }
+        Ok(self.image_id(image).await?.is_some())
     }
 
     /// `None` when no container has this name, else whether it is running.
@@ -149,6 +303,123 @@ impl DockerBackend {
             Err(error) => Err(error.into()),
         }
     }
+
+    /// Creates and starts one container (`startDockerContainer`): labelled with its role and
+    /// tags, carrying the configured env, with a keepalive PID 1 that works on any image, on the
+    /// coarse network matching `initial_policy`. A container that fails to start is removed.
+    async fn start_container(
+        &self,
+        name: &str,
+        image: &str,
+        initial_policy: &SandboxNetworkPolicy,
+        role: ContainerRole,
+        tags: Option<SandboxBackendTags>,
+    ) -> Result<(), BoxError> {
+        ensure_policy_networks(&self.docker).await?;
+        let mut labels = HashMap::from([
+            (DOCKER_SANDBOX_LABEL.to_string(), "1".to_string()),
+            (
+                format!("{DOCKER_SANDBOX_LABEL}.role"),
+                role.label().to_string(),
+            ),
+        ]);
+        for (key, value) in
+            with_development_sandbox_tags(tags, self.env.as_ref()).unwrap_or_default()
+        {
+            labels.insert(format!("{DOCKER_SANDBOX_LABEL}.tag.{key}"), value);
+        }
+        let env: Vec<String> = self
+            .options
+            .env
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+
+        self.docker
+            .create_container(
+                Some(CreateContainerOptions {
+                    name: Some(name.to_string()),
+                    platform: String::new(),
+                }),
+                ContainerCreateBody {
+                    image: Some(image.to_string()),
+                    working_dir: Some(WORKSPACE_DIR.to_string()),
+                    entrypoint: Some(vec!["/bin/sh".to_string()]),
+                    cmd: Some(DOCKER_KEEPALIVE_ARGS.map(str::to_string).to_vec()),
+                    env: Some(env),
+                    tty: Some(false),
+                    labels: Some(labels),
+                    host_config: Some(bollard::models::HostConfig {
+                        network_mode: Some(initial_network_for(initial_policy).to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if let Err(error) = self.docker.start_container(name, None).await {
+            remove_container_quietly(&self.docker, name).await;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Applies the framework base setup as root (`runDockerBaseSetup`).
+    async fn run_base_setup(&self, container: &str) -> Result<(), BoxError> {
+        let (exit_code, stdout, stderr) = exec_collect_as(
+            &self.docker,
+            container,
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                DOCKER_BASE_SETUP_SCRIPT.to_string(),
+            ],
+            None,
+            Some("root"),
+        )
+        .await?;
+        if exit_code != 0 {
+            let detail = if stderr.is_empty() { stdout } else { stderr };
+            return Err(format!(
+                "prepare base runtime in sandbox container \"{container}\" failed (exit \
+                 {exit_code}): {}",
+                String::from_utf8_lossy(&detail).trim()
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn internal_session(&self, container_id: String, id: String) -> Arc<dyn SandboxSession> {
+        build_sandbox_session(Arc::new(DockerInternalSession {
+            docker: self.docker.clone(),
+            egress: self.egress.clone(),
+            container_id,
+            id,
+        }))
+    }
+
+    async fn container_id(&self, name: &str) -> Result<String, BoxError> {
+        let id = self.docker.inspect_container(name, None).await?.id;
+        match id {
+            Some(id) if !id.is_empty() => Ok(id),
+            _ => Err(format!(
+                "Docker returned an empty identity for sandbox container \"{name}\"."
+            )
+            .into()),
+        }
+    }
+}
+
+/// `<templateKey>-b<hash>` where the hash covers adam's build procedure, the base image id and
+/// the backend options hash; sanitized for Docker's tag rules.
+fn template_tag_for(template_key: &str, base_id: &str, options_hash: &str) -> String {
+    let base = format!("{base_id}+{options_hash}");
+    sanitize_tag(&template_build_key(TemplateBuildKeyInput {
+        template_key: &template_key.to_lowercase(),
+        backend_name: BACKEND_NAME,
+        base: Some(&base),
+    }))
 }
 
 /// A tag/name segment safe for Docker's `[a-zA-Z0-9][a-zA-Z0-9_.-]*` image/container naming
@@ -171,6 +442,49 @@ fn sanitize_tag(value: &str) -> String {
     }
 }
 
+async fn remove_container_quietly(docker: &Docker, container: &str) {
+    docker
+        .remove_container(
+            container,
+            Some(RemoveContainerOptions {
+                force: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .ok();
+}
+
+/// `docker stop -t 0`: PID 1 is a keepalive shell that ignores SIGTERM, so any grace period is
+/// pure waiting.
+async fn stop_container_now(docker: &Docker, container: &str) -> Result<(), BoxError> {
+    match docker
+        .stop_container(
+            container,
+            Some(StopContainerOptions {
+                t: Some(0),
+                ..Default::default()
+            }),
+        )
+        .await
+    {
+        Ok(()) => Ok(()),
+        // Already stopped.
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 304, ..
+        }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn policy_from_metadata(
+    metadata: Option<&serde_json::Map<String, adam_protocol::JsonValue>>,
+) -> Option<SandboxNetworkPolicy> {
+    metadata
+        .and_then(|metadata| metadata.get(NETWORK_POLICY_METADATA_KEY))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
 impl SandboxBackend for DockerBackend {
     fn name(&self) -> &str {
         BACKEND_NAME
@@ -186,77 +500,101 @@ impl SandboxBackend for DockerBackend {
             let container_name = Self::container_name(&input.session_key);
 
             let running = self.container_running(&container_name).await?;
-            if running == Some(false) {
+            let mut fresh_policy = None;
+            match running {
                 // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
                 // durable container: its workspace survives, only compute resumes.
-                docker.start_container(&container_name, None).await?;
-            }
-            if running.is_none() {
-                let image = match &input.template_key {
+                Some(false) => docker.start_container(&container_name, None).await?,
+                Some(true) => {}
+                None => match &input.template_key {
                     Some(template_key) => {
-                        let image =
-                            Self::template_image(template_key, &self.base_image_id().await?);
-                        if !self.image_exists(&image).await? {
-                            return Err(Box::new(SandboxTemplateNotProvisionedError {
+                        let not_provisioned = || {
+                            Box::new(SandboxTemplateNotProvisionedError {
                                 backend_name: BACKEND_NAME.to_string(),
                                 template_key: template_key.clone(),
-                            }) as BoxError);
+                            }) as BoxError
+                        };
+                        let Some(base_id) = self.image_id(&self.options.image).await? else {
+                            return Err(not_provisioned());
+                        };
+                        let tag = self.template_tag(template_key, &base_id);
+                        let image = docker_template_image_reference_from_tag(&tag);
+                        if !self.image_exists(&image).await? {
+                            return Err(not_provisioned());
                         }
-                        image
+                        touch_docker_template_marker(
+                            &resolve_docker_template_marker_path(
+                                &input.runtime_context.app_root,
+                                &tag,
+                            ),
+                            &image,
+                        )?;
+                        // A template-backed container that fails to start means the template
+                        // is unusable: report it as not provisioned so the caller rebuilds it.
+                        if let Err(error) = self
+                            .start_container(
+                                &container_name,
+                                &image,
+                                &self.options.network_policy,
+                                ContainerRole::Session,
+                                input.tags.clone(),
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "template-backed sandbox container failed to start");
+                            return Err(not_provisioned());
+                        }
+                        fresh_policy = Some(self.options.network_policy.clone());
                     }
                     None => {
-                        ensure_base_image(&docker).await?;
-                        BASE_IMAGE.to_string()
+                        let _ = self.ensure_base_image().await?;
+                        self.start_container(
+                            &container_name,
+                            &self.options.image,
+                            &SandboxNetworkPolicy::ALLOW_ALL,
+                            ContainerRole::Session,
+                            input.tags.clone(),
+                        )
+                        .await?;
+                        self.run_base_setup(&container_name).await?;
+                        fresh_policy = Some(self.options.network_policy.clone());
                     }
-                };
-
-                ensure_policy_networks(&docker).await?;
-                let policy = SandboxNetworkPolicy::ALLOW_ALL;
-                let labels: HashMap<String, String> = input
-                    .tags
-                    .clone()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(k, v)| (format!("adam.sandbox.tag.{k}"), v))
-                    .collect();
-
-                docker
-                    .create_container(
-                        Some(CreateContainerOptions {
-                            name: Some(container_name.clone()),
-                            platform: String::new(),
-                        }),
-                        ContainerCreateBody {
-                            image: Some(image),
-                            working_dir: Some(WORKSPACE_DIR.to_string()),
-                            tty: Some(false),
-                            labels: Some(labels),
-                            host_config: Some(bollard::models::HostConfig {
-                                network_mode: Some(initial_network_for(&policy).to_string()),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                docker.start_container(&container_name, None).await?;
+                },
             }
 
             // Bind the handle to the container's immutable id, not its session-derived name: a
             // handle kept past `delete()` must never reach a later container that reuses the name.
-            let container_id = docker
-                .inspect_container(&container_name, None)
-                .await?
-                .id
-                .unwrap_or(container_name);
-            let session = build_sandbox_session(Arc::new(DockerInternalSession {
-                docker: docker.clone(),
-                container_id: container_id.clone(),
-                id: input.session_key.clone(),
-            }));
+            let container_id = self.container_id(&container_name).await?;
 
+            match fresh_policy {
+                // Template-less containers start on allow-all for base setup; the configured
+                // policy applies after it.
+                Some(policy) if policy != SandboxNetworkPolicy::ALLOW_ALL => {
+                    self.egress.apply(&container_id, &policy).await?;
+                }
+                Some(_) => {}
+                None => {
+                    // Reopen: restore an allow-listed session's egress; otherwise leave the
+                    // container's coarse network as it was.
+                    let policy = policy_from_metadata(input.existing_metadata.as_ref())
+                        .or_else(|| self.egress.remembered_policy(&container_id));
+                    match policy {
+                        Some(policy)
+                            if is_domain_policy(&policy)
+                                && !self.egress.is_active(&container_id) =>
+                        {
+                            self.egress.apply(&container_id, &policy).await?;
+                        }
+                        Some(_) => {}
+                        None => self.egress.suspend(&container_id).await?,
+                    }
+                }
+            }
+
+            let session = self.internal_session(container_id.clone(), input.session_key.clone());
             Ok(Box::new(DockerSandboxHandle {
                 docker,
+                egress: self.egress.clone(),
                 session,
                 container_id,
                 session_key: input.session_key,
@@ -269,59 +607,65 @@ impl SandboxBackend for DockerBackend {
         input: SandboxBackendPrewarmInput,
     ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
         Box::pin(async move {
+            let log = |message: &str| {
+                if let Some(log) = &input.log {
+                    log(message);
+                }
+            };
+            log("checking Docker daemon");
             self.ensure_linux_daemon().await?;
             let docker = self.docker.clone();
-            let base_id = self.base_image_id().await?;
-            let tag = Self::template_tag(&input.template_key, &base_id);
-            let image = format!("{TEMPLATE_IMAGE_PREFIX}:{tag}");
+            log(&format!("checking base image \"{}\"", self.options.image));
+            let base_id = self.ensure_base_image().await?;
+            let tag = self.template_tag(&input.template_key, &base_id);
+            let image = docker_template_image_reference_from_tag(&tag);
+            let marker_path =
+                resolve_docker_template_marker_path(&input.runtime_context.app_root, &tag);
             let seed_hash = seed_files_fingerprint(&input.seed_files);
             // The runtime key already covers the compiled seed tree; the label check also catches
             // a template built from different seeds under the same key (e.g. one committed while
             // prewarm dropped its seed files) and rebuilds it rather than reusing it.
+            log(&format!("checking cached template image \"{image}\""));
             if self.image_seed_hash(&image).await?.as_deref() == Some(seed_hash.as_str()) {
+                log("reusing cached template image");
+                touch_docker_template_marker(&marker_path, &image)?;
                 return Ok(SandboxBackendPrewarmResult { reused: true });
             }
 
             let container_name = format!("adam-sbx-prewarm-{tag}");
             if self.container_running(&container_name).await?.is_some() {
-                docker
-                    .remove_container(
-                        &container_name,
-                        Some(RemoveContainerOptions {
-                            force: true,
-                            ..Default::default()
-                        }),
-                    )
-                    .await
-                    .ok();
+                remove_container_quietly(&docker, &container_name).await;
             }
-            docker
-                .create_container(
-                    Some(CreateContainerOptions {
-                        name: Some(container_name.clone()),
-                        platform: String::new(),
-                    }),
-                    ContainerCreateBody {
-                        image: Some(BASE_IMAGE.to_string()),
-                        working_dir: Some(WORKSPACE_DIR.to_string()),
-                        tty: Some(false),
-                        ..Default::default()
-                    },
-                )
-                .await?;
-            docker.start_container(&container_name, None).await?;
+            log("starting template build container");
+            self.start_container(
+                &container_name,
+                &self.options.image,
+                &SandboxNetworkPolicy::ALLOW_ALL,
+                ContainerRole::TemplateBuild,
+                None,
+            )
+            .await?;
+            let build_id = self.container_id(&container_name).await?;
 
-            let session = build_sandbox_session(Arc::new(DockerInternalSession {
-                docker: docker.clone(),
-                container_id: container_name.clone(),
-                id: input.template_key.clone(),
-            }));
-            let logging = create_logging_sandbox_session(session, input.log.clone());
+            let built: Result<(), BoxError> = async {
+                log("preparing base runtime inside container");
+                self.run_base_setup(&build_id).await?;
+                if self.options.network_policy != SandboxNetworkPolicy::ALLOW_ALL {
+                    log("applying network policy");
+                    self.egress
+                        .apply(&build_id, &self.options.network_policy)
+                        .await?;
+                }
+                let session = self.internal_session(build_id.clone(), input.template_key.clone());
+                let logging = create_logging_sandbox_session(session, input.log.clone());
 
-            let bootstrap_result: Result<(), BoxError> = async {
                 // Seed files are written first so `bootstrap` can build on the authored workspace.
+                if !input.seed_files.is_empty() {
+                    log(&format!("writing {} seed file(s)", input.seed_files.len()));
+                }
                 seed_workspace(logging.as_ref(), &input.seed_files).await?;
-                if let Some(bootstrap) = input.bootstrap {
+                if let Some(bootstrap) = input.bootstrap.clone() {
+                    log("running sandbox bootstrap");
                     let template_session = logging.clone();
                     let use_template: UseTemplateFn = Arc::new(move |_options| {
                         let session = template_session.clone();
@@ -329,72 +673,45 @@ impl SandboxBackend for DockerBackend {
                     });
                     bootstrap(SandboxBootstrapContext { use_template }).await?;
                 }
+                self.egress.forget(&build_id).await;
+
+                // Quiesce before commit so the captured filesystem is stable.
+                log("stopping template build container");
+                stop_container_now(&docker, &build_id).await?;
+                log(&format!("committing template image \"{image}\""));
+                docker
+                    .commit_container(
+                        CommitContainerOptions {
+                            container: Some(build_id.clone()),
+                            repo: Some(DOCKER_TEMPLATE_IMAGE_REPOSITORY.to_string()),
+                            tag: Some(tag.clone()),
+                            ..Default::default()
+                        },
+                        bollard::models::ContainerConfig {
+                            labels: Some(HashMap::from([
+                                (DOCKER_SANDBOX_LABEL.to_string(), "1".to_string()),
+                                (
+                                    format!("{DOCKER_SANDBOX_LABEL}.role"),
+                                    "template".to_string(),
+                                ),
+                                (SEED_HASH_LABEL.to_string(), seed_hash.clone()),
+                                (TEMPLATE_KEY_LABEL.to_string(), input.template_key.clone()),
+                            ])),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                touch_docker_template_marker(&marker_path, &image)?;
                 Ok(())
             }
             .await;
 
-            if let Err(error) = bootstrap_result {
-                docker
-                    .remove_container(
-                        &container_name,
-                        Some(RemoveContainerOptions {
-                            force: true,
-                            ..Default::default()
-                        }),
-                    )
-                    .await
-                    .ok();
-                return Err(error);
-            }
-
-            docker
-                .stop_container(
-                    &container_name,
-                    Some(StopContainerOptions {
-                        t: Some(5),
-                        ..Default::default()
-                    }),
-                )
-                .await
-                .ok();
-            docker
-                .commit_container(
-                    CommitContainerOptions {
-                        container: Some(container_name.clone()),
-                        repo: Some(TEMPLATE_IMAGE_PREFIX.to_string()),
-                        tag: Some(tag.clone()),
-                        ..Default::default()
-                    },
-                    bollard::models::ContainerConfig {
-                        labels: Some(HashMap::from([
-                            (SEED_HASH_LABEL.to_string(), seed_hash),
-                            (TEMPLATE_KEY_LABEL.to_string(), input.template_key.clone()),
-                        ])),
-                        ..Default::default()
-                    },
-                )
-                .await?;
-            docker
-                .remove_container(
-                    &container_name,
-                    Some(RemoveContainerOptions {
-                        force: true,
-                        ..Default::default()
-                    }),
-                )
-                .await
-                .ok();
-
+            self.egress.forget(&build_id).await;
+            remove_container_quietly(&docker, &build_id).await;
+            built?;
             Ok(SandboxBackendPrewarmResult { reused: false })
         })
     }
-}
-
-async fn ensure_base_image(docker: &Docker) -> Result<(), BoxError> {
-    if docker.inspect_image(BASE_IMAGE).await.is_ok() {
-        return Ok(());
-    }
-    Err(base_image_missing())
 }
 
 fn base_image_missing() -> BoxError {
@@ -407,6 +724,7 @@ fn base_image_missing() -> BoxError {
 
 struct DockerSandboxHandle {
     docker: Arc<Docker>,
+    egress: Arc<DockerEgress>,
     session: Arc<dyn SandboxSession>,
     container_id: String,
     session_key: String,
@@ -431,6 +749,11 @@ impl SandboxBackendHandle for DockerSandboxHandle {
             "containerId".to_string(),
             serde_json::Value::String(self.container_id.clone()),
         );
+        if let Some(policy) = self.egress.remembered_policy(&self.container_id)
+            && let Ok(value) = serde_json::to_value(policy)
+        {
+            metadata.insert(NETWORK_POLICY_METADATA_KEY.to_string(), value);
+        }
         let backend_name = BACKEND_NAME.to_string();
         let session_key = self.session_key.clone();
         Box::pin(async move {
@@ -443,12 +766,14 @@ impl SandboxBackendHandle for DockerSandboxHandle {
     }
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
         Box::pin(async move {
-            docker
+            self.egress.forget(&self.container_id).await;
+            stop_container_now(&self.docker, &self.container_id)
+                .await
+                .ok();
+            self.docker
                 .remove_container(
-                    &container_id,
+                    &self.container_id,
                     Some(RemoveContainerOptions {
                         force: true,
                         ..Default::default()
@@ -460,19 +785,11 @@ impl SandboxBackendHandle for DockerSandboxHandle {
     }
 
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
         Box::pin(async move {
-            docker
-                .stop_container(
-                    &container_id,
-                    Some(StopContainerOptions {
-                        t: Some(10),
-                        ..Default::default()
-                    }),
-                )
-                .await?;
-            Ok(())
+            // The proxy lives in this process; park the container on the deny network until a
+            // reopen restores the allow-list.
+            self.egress.suspend(&self.container_id).await?;
+            stop_container_now(&self.docker, &self.container_id).await
         })
     }
 
@@ -484,6 +801,7 @@ impl SandboxBackendHandle for DockerSandboxHandle {
 
 struct DockerInternalSession {
     docker: Arc<Docker>,
+    egress: Arc<DockerEgress>,
     container_id: String,
     id: String,
 }
@@ -503,25 +821,52 @@ impl InternalSandboxSession for DockerInternalSession {
 
     fn spawn(
         &self,
-        options: SandboxSpawnOptions,
+        mut options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+        if self.egress.is_active(&self.container_id) {
+            let mut env = egress_exec_env();
+            env.extend(std::mem::take(&mut options.env));
+            options.env = env;
+        }
+        if let Some(cwd) = options.cwd.take() {
+            options.cwd = Some(self.resolve_path(&cwd));
+        }
         let docker = self.docker.clone();
         let container_id = self.container_id.clone();
-        Box::pin(async move { spawn_exec(docker, container_id, options).await })
+        Box::pin(async move { spawn_exec(docker, container_id, options, WORKSPACE_DIR).await })
     }
 
     fn read_file(
         &self,
         path: &str,
     ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
         let path = path.to_string();
         Box::pin(async move {
-            let (exit_code, stdout, _stderr) =
-                exec_collect(&docker, &container_id, vec!["cat".into(), path], None).await?;
-            if exit_code != 0 {
+            let quoted = shell_quote(&path);
+            // A sentinel exit code distinguishes "missing" from real read failures
+            // (permissions, directories), which must surface.
+            let (exit_code, stdout, stderr) = exec_collect(
+                &self.docker,
+                &self.container_id,
+                vec![
+                    "bash".to_string(),
+                    "-c".to_string(),
+                    format!(
+                        "if [ -e {quoted} ]; then exec cat {quoted}; else exit {READ_MISSING_EXIT_CODE}; fi"
+                    ),
+                ],
+                None,
+            )
+            .await?;
+            if exit_code == READ_MISSING_EXIT_CODE {
                 return Ok(None);
+            }
+            if exit_code != 0 {
+                return Err(format!(
+                    "read \"{path}\" from sandbox container failed: {}",
+                    String::from_utf8_lossy(&stderr).trim()
+                )
+                .into());
             }
             Ok(Some(
                 futures::stream::once(async move { Ok(stdout) }).boxed(),
@@ -534,33 +879,25 @@ impl InternalSandboxSession for DockerInternalSession {
         path: &str,
         data: BoxStream<'static, Result<Bytes, BoxError>>,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
         let path = path.to_string();
         Box::pin(async move {
             let bytes = adam_sandbox::session_builder::stream_to_bytes(data).await?;
-            let dir_argv = vec!["mkdir".to_string(), "-p".to_string(), parent_dir(&path)];
-            let (mkdir_exit, _out, mkdir_err) =
-                exec_collect(&docker, &container_id, dir_argv, None).await?;
-            if mkdir_exit != 0 {
-                return Err(format!(
-                    "mkdir -p failed for \"{path}\": {}",
-                    String::from_utf8_lossy(&mkdir_err)
-                )
-                .into());
-            }
-
-            let write_argv = vec![
-                "sh".to_string(),
-                "-c".to_string(),
-                format!("cat > {}", shell_quote(&path)),
-            ];
-            let (exit_code, _out, stderr) =
-                exec_collect(&docker, &container_id, write_argv, Some(bytes)).await?;
+            let script = format!(
+                "mkdir -p {} && cat > {}",
+                shell_quote(&parent_dir(&path)),
+                shell_quote(&path)
+            );
+            let (exit_code, _out, stderr) = exec_collect(
+                &self.docker,
+                &self.container_id,
+                vec!["bash".to_string(), "-c".to_string(), script],
+                Some(bytes),
+            )
+            .await?;
             if exit_code != 0 {
                 return Err(format!(
-                    "writing \"{path}\" failed: {}",
-                    String::from_utf8_lossy(&stderr)
+                    "write \"{path}\" into sandbox container failed: {}",
+                    String::from_utf8_lossy(&stderr).trim()
                 )
                 .into());
             }
@@ -572,24 +909,19 @@ impl InternalSandboxSession for DockerInternalSession {
         &self,
         options: SandboxRemovePathOptions,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
         Box::pin(async move {
-            let mut argv = vec!["rm".to_string()];
-            if options.recursive {
-                argv.push("-r".to_string());
-            }
-            if options.force {
-                argv.push("-f".to_string());
-            }
-            argv.push(options.path.clone());
-            let (exit_code, _out, stderr) =
-                exec_collect(&docker, &container_id, argv, None).await?;
-            if exit_code != 0 && !options.force {
+            let (exit_code, _out, stderr) = exec_collect(
+                &self.docker,
+                &self.container_id,
+                remove_path_argv(&options),
+                None,
+            )
+            .await?;
+            if exit_code != 0 {
                 return Err(format!(
-                    "removing \"{}\" failed: {}",
+                    "remove \"{}\" from sandbox container failed: {}",
                     options.path,
-                    String::from_utf8_lossy(&stderr)
+                    String::from_utf8_lossy(&stderr).trim()
                 )
                 .into());
             }
@@ -601,10 +933,24 @@ impl InternalSandboxSession for DockerInternalSession {
         &self,
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
-        Box::pin(async move { apply_network_policy(&docker, &container_id, &policy).await })
+        Box::pin(async move { self.egress.apply(&self.container_id, &policy).await })
     }
+}
+
+/// `rm [-rf] -- <path>`: the flags map one-to-one onto `removePath`'s options.
+fn remove_path_argv(options: &SandboxRemovePathOptions) -> Vec<String> {
+    let flags = format!(
+        "{}{}",
+        if options.recursive { "r" } else { "" },
+        if options.force { "f" } else { "" }
+    );
+    let mut argv = vec!["rm".to_string()];
+    if !flags.is_empty() {
+        argv.push(format!("-{flags}"));
+    }
+    argv.push("--".to_string());
+    argv.push(options.path.clone());
+    argv
 }
 
 fn parent_dir(path: &str) -> String {
@@ -615,10 +961,6 @@ fn parent_dir(path: &str) -> String {
     }
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use adam_definitions::sandbox::{
@@ -627,9 +969,13 @@ mod tests {
 
     use super::*;
 
+    /// A scratch app root shared by tests that do not inspect template markers.
     fn runtime_context() -> SandboxBackendRuntimeContext {
         SandboxBackendRuntimeContext {
-            app_root: "/app".into(),
+            app_root: std::env::temp_dir()
+                .join("adam-sandbox-docker-tests")
+                .display()
+                .to_string(),
         }
     }
 
@@ -744,16 +1090,21 @@ mod tests {
 
     #[test]
     fn template_tags_rotate_with_the_base_image_and_keep_the_runtime_key() {
-        let tag = DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:aaa");
+        let tag = template_tag_for("eve-sbx-tpl-docker-s-h", "sha256:aaa", "opts");
         assert!(tag.starts_with("eve-sbx-tpl-docker-s-h-b"), "{tag}");
         assert_eq!(
             tag,
-            DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:aaa")
+            template_tag_for("eve-sbx-tpl-docker-s-h", "sha256:aaa", "opts")
         );
         assert_ne!(
             tag,
-            DockerBackend::template_tag("eve-sbx-tpl-docker-s-h", "sha256:bbb"),
+            template_tag_for("eve-sbx-tpl-docker-s-h", "sha256:bbb", "opts"),
             "rebuilding the base image in place must not reuse old templates"
+        );
+        assert_ne!(
+            tag,
+            template_tag_for("eve-sbx-tpl-docker-s-h", "sha256:aaa", "other-opts"),
+            "different docker(opts) must not share templates"
         );
         assert!(tag.len() <= 128, "docker tags are at most 128 characters");
     }
@@ -805,7 +1156,7 @@ mod tests {
 
         let template_key = format!("test-tpl-{}", uuid_like());
         let image =
-            DockerBackend::template_image(&template_key, &backend.base_image_id().await.unwrap());
+            backend.template_image(&template_key, &backend.ensure_base_image().await.unwrap());
         let first = backend
             .prewarm(seed_input(&template_key, b"seeded-in-docker"))
             .await
@@ -1212,8 +1563,8 @@ mod tests {
         );
 
         // The prewarm container is cleaned up and the committed template carries both.
-        let base_id = backend.base_image_id().await.unwrap();
-        let tag = DockerBackend::template_tag(&template_key, &base_id);
+        let base_id = backend.ensure_base_image().await.unwrap();
+        let tag = backend.template_tag(&template_key, &base_id);
         assert_eq!(
             backend
                 .container_running(&format!("adam-sbx-prewarm-{tag}"))
@@ -1252,7 +1603,7 @@ mod tests {
         backend
             .docker
             .remove_image(
-                &DockerBackend::template_image(&template_key, &base_id),
+                &backend.template_image(&template_key, &base_id),
                 Some(bollard::query_parameters::RemoveImageOptions {
                     force: true,
                     ..Default::default()
@@ -1261,6 +1612,795 @@ mod tests {
             )
             .await
             .ok();
+    }
+
+    // --- the remaining `docker.integration.test.ts` cases, `docker-options`, egress ------------
+
+    struct TestEnv(HashMap<String, String>);
+
+    impl SandboxEnv for TestEnv {
+        fn var(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+    }
+
+    /// Runs `script` in `handle`'s session and returns trimmed stdout, asserting success.
+    async fn sh(handle: &dyn SandboxBackendHandle, script: &str) -> String {
+        let result = handle
+            .session()
+            .run(SandboxRunOptions::shell(script))
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, 0, "{script}: {result:?}");
+        result.stdout.trim().to_string()
+    }
+
+    async fn networks_of(backend: &DockerBackend, container: &str) -> Vec<String> {
+        let mut networks = crate::network::container_networks(&backend.docker, container)
+            .await
+            .unwrap();
+        networks.sort();
+        networks
+    }
+
+    fn remove_image_options() -> Option<bollard::query_parameters::RemoveImageOptions> {
+        Some(bollard::query_parameters::RemoveImageOptions {
+            force: true,
+            ..Default::default()
+        })
+    }
+
+    /// "reuses an existing template image without building": the reuse also touches the per-app
+    /// marker so pruning sees the template as active.
+    #[tokio::test]
+    async fn reuses_an_existing_template_image_and_touches_its_marker() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let app_root = tempfile::tempdir().unwrap();
+        let template_key = format!("test-tpl-{}", uuid_like());
+        let mut input = seed_input(&template_key, b"marker");
+        input.runtime_context.app_root = app_root.path().display().to_string();
+        assert!(!backend.prewarm(input).await.unwrap().reused);
+
+        let base_id = backend.ensure_base_image().await.unwrap();
+        let tag = backend.template_tag(&template_key, &base_id);
+        let marker = crate::templates::resolve_docker_template_marker_path(
+            &app_root.path().display().to_string(),
+            &tag,
+        );
+        std::fs::remove_file(&marker).unwrap();
+
+        let mut again = seed_input(&template_key, b"marker");
+        again.runtime_context.app_root = app_root.path().display().to_string();
+        assert!(backend.prewarm(again).await.unwrap().reused);
+        assert!(
+            std::fs::read_to_string(&marker)
+                .unwrap()
+                .contains(&backend.template_image(&template_key, &base_id)),
+            "reuse re-creates the marker with the image reference"
+        );
+        backend
+            .docker
+            .remove_image(
+                &backend.template_image(&template_key, &base_id),
+                remove_image_options(),
+                None,
+            )
+            .await
+            .ok();
+    }
+
+    /// "fails with an actionable error when the daemon is unreachable"
+    #[tokio::test]
+    async fn fails_with_an_actionable_error_when_the_daemon_is_unreachable() {
+        // Nothing listens on port 1: every request is refused.
+        let unreachable =
+            Docker::connect_with_http("http://127.0.0.1:1", 2, bollard::API_DEFAULT_VERSION)
+                .unwrap();
+        let backend = DockerBackend::from_client(unreachable, Default::default());
+        let Err(error) = backend.prewarm(seed_input("tpl", b"x")).await else {
+            panic!("an unreachable daemon must fail prewarm");
+        };
+        let error = error
+            .downcast_ref::<crate::daemon::DockerDaemonUnavailableError>()
+            .expect("DockerDaemonUnavailableError");
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot connect to the Docker daemon")
+        );
+    }
+
+    /// "throws SandboxTemplateNotProvisionedError when a template-backed container fails to
+    /// start": the template image here is an empty filesystem, so its `/bin/sh` keepalive
+    /// cannot start.
+    #[tokio::test]
+    async fn throws_not_provisioned_when_a_template_backed_container_fails_to_start() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let template_key = format!("test-broken-tpl-{}", uuid_like());
+        let base_id = backend.ensure_base_image().await.unwrap();
+        let tag = backend.template_tag(&template_key, &base_id);
+        // An empty tar is a valid, empty root filesystem.
+        let mut import = backend.docker.create_image(
+            Some(CreateImageOptions {
+                from_src: Some("-".to_string()),
+                repo: Some(DOCKER_TEMPLATE_IMAGE_REPOSITORY.to_string()),
+                tag: Some(tag.clone()),
+                ..Default::default()
+            }),
+            Some(bollard::body_full(Bytes::from(vec![0u8; 1024]))),
+            None,
+        );
+        while let Some(event) = import.next().await {
+            event.unwrap();
+        }
+
+        let session_key = format!("test-{}", uuid_like());
+        let Err(error) = backend
+            .create(create_input(&session_key, Some(&template_key)))
+            .await
+        else {
+            panic!("an unstartable template must not create a session");
+        };
+        assert!(
+            error
+                .downcast_ref::<SandboxTemplateNotProvisionedError>()
+                .is_some(),
+            "{error}"
+        );
+        assert_eq!(
+            backend
+                .container_running(&DockerBackend::container_name(&session_key))
+                .await
+                .unwrap(),
+            None,
+            "the failed container is removed"
+        );
+        backend
+            .docker
+            .remove_image(
+                &docker_template_image_reference_from_tag(&tag),
+                remove_image_options(),
+                None,
+            )
+            .await
+            .ok();
+    }
+
+    /// "spawns commands through a pid-recording bash -lc wrapper with cwd and env"
+    #[tokio::test]
+    async fn spawns_commands_through_a_pid_recording_wrapper_with_cwd_and_env() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        let session = handle.session();
+
+        let mut options = SandboxRunOptions::shell(r#"echo "$DEPLOY_ENV"; pwd"#);
+        options.env.insert("DEPLOY_ENV".into(), "staging".into());
+        options.cwd = Some("sub".into());
+        sh(handle.as_ref(), "mkdir -p /workspace/sub").await;
+        let result = session.run(options).await.unwrap();
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(result.stdout, "staging\n/workspace/sub\n");
+
+        // The wrapper preserves the inner exit code and removes its pid file on exit.
+        let failed = session
+            .run(SandboxRunOptions::shell("exit 7"))
+            .await
+            .unwrap();
+        assert_eq!(failed.exit_code, 7);
+        let running = session
+            .spawn(SandboxRunOptions::shell("sleep 30"))
+            .await
+            .unwrap();
+        // Counted with a raw exec: a `run` would itself go through the wrapper.
+        let container = DockerBackend::container_name(handle.session().id());
+        let count_pid_files = || async {
+            let (_, stdout, _) = exec_collect(
+                &backend.docker,
+                &container,
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "ls /tmp/.eve-sbx-spawn-*.pid 2>/dev/null | wc -l".into(),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+            String::from_utf8_lossy(&stdout).trim().to_string()
+        };
+        assert_eq!(
+            count_pid_files().await,
+            "1",
+            "the running spawn records its pid"
+        );
+        running.kill().await.unwrap();
+        assert_eq!(count_pid_files().await, "0");
+
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// Counts live processes whose command line matches `sleep 30[0-9]`.
+    const COUNT_SLEEPERS: &str = r#"n=0; for d in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null); case "$c" in "sleep 30"[0-9]*) n=$((n+1));; esac; done; echo $n"#;
+
+    /// "kill() tree-kills inside the container before killing the docker exec client"
+    #[tokio::test]
+    async fn kill_tree_kills_inside_the_container() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        let spawned = handle
+            .session()
+            .spawn(SandboxRunOptions::shell("sleep 301 & sleep 302; wait"))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if sh(handle.as_ref(), COUNT_SLEEPERS).await == "2" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(sh(handle.as_ref(), COUNT_SLEEPERS).await, "2");
+
+        spawned.kill().await.unwrap();
+        assert_eq!(
+            sh(handle.as_ref(), COUNT_SLEEPERS).await,
+            "0",
+            "the whole spawn tree, background children included, is gone"
+        );
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(10), spawned.wait())
+            .await
+            .expect("wait resolves after kill")
+            .unwrap();
+        assert_ne!(exit, 0);
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "abort tree-kills the spawned process inside the container"
+    #[tokio::test]
+    async fn abort_tree_kills_the_spawned_process_inside_the_container() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        let abort = adam_definitions::context::CancelToken::new();
+        let mut options = SandboxRunOptions::shell("sleep 303");
+        options.abort = Some(abort.clone());
+        let _spawned = handle.session().spawn(options).await.unwrap();
+        for _ in 0..100 {
+            if sh(handle.as_ref(), COUNT_SLEEPERS).await == "1" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(sh(handle.as_ref(), COUNT_SLEEPERS).await, "1");
+
+        abort.cancel();
+        let mut remaining = String::new();
+        for _ in 0..100 {
+            remaining = sh(handle.as_ref(), COUNT_SLEEPERS).await;
+            if remaining == "0" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(remaining, "0");
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// "maps removePath options onto rm flags": a non-forced removal of a missing path fails.
+    #[test]
+    fn maps_remove_path_options_onto_rm_flags() {
+        let argv = |force, recursive| {
+            remove_path_argv(&SandboxRemovePathOptions {
+                path: "/workspace/skills/tenant".into(),
+                force,
+                recursive,
+                abort: None,
+            })
+        };
+        assert_eq!(
+            argv(true, true),
+            ["rm", "-rf", "--", "/workspace/skills/tenant"]
+        );
+        assert_eq!(argv(false, false), ["rm", "--", "/workspace/skills/tenant"]);
+        assert_eq!(argv(true, false)[1], "-f");
+    }
+
+    /// "applies deny-all after base setup for template-less containers"
+    #[tokio::test]
+    async fn applies_deny_all_after_base_setup_for_template_less_containers() {
+        let Some(_) = require_docker().await else {
+            return;
+        };
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            network_policy: Some(SandboxNetworkPolicy::DENY_ALL),
+            ..Default::default()
+        })
+        .unwrap();
+        let session_key = format!("test-{}", uuid_like());
+        let handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let name = DockerBackend::container_name(&session_key);
+        assert_eq!(
+            networks_of(&backend, &name).await,
+            [crate::network::DENY_NETWORK]
+        );
+        // Base setup ran: bash process substitution works through /dev/fd.
+        assert_eq!(sh(handle.as_ref(), "cat <(echo fd-ok)").await, "fd-ok");
+        assert!(!DOCKER_BASE_SETUP_SCRIPT.contains("apt-get"));
+        assert!(DOCKER_BASE_SETUP_SCRIPT.contains("command -v bash"));
+
+        // "applies allow-all to a deny-all-created container by detaching none before bridge"
+        handle
+            .session()
+            .set_network_policy(SandboxNetworkPolicy::ALLOW_ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            networks_of(&backend, &name).await,
+            [crate::network::ALLOW_NETWORK]
+        );
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// `docker({ env, image, pullPolicy })`: env is baked into every container, and a missing
+    /// image under `pullPolicy: "never"` fails with guidance instead of pulling.
+    #[tokio::test]
+    async fn honors_env_image_and_pull_policy_options() {
+        let Some(_) = require_docker().await else {
+            return;
+        };
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            env: Some([("FOO".to_string(), "bar".to_string())].into()),
+            image: Some(BASE_IMAGE.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        assert_eq!(sh(handle.as_ref(), "echo \"$FOO\"").await, "bar");
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+
+        let missing = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some("adam-sandbox-test-missing:never".to_string()),
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let Err(error) = missing
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+        else {
+            panic!("a missing image under pullPolicy never must fail");
+        };
+        assert!(
+            error.to_string().contains("pullPolicy is \"never\""),
+            "{error}"
+        );
+    }
+
+    /// Different options never share a template image.
+    #[tokio::test]
+    async fn options_participate_in_the_template_tag() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let other = DockerBackend::with_options(DockerSandboxCreateOptions {
+            env: Some([("FOO".to_string(), "bar".to_string())].into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let base_id = backend.ensure_base_image().await.unwrap();
+        assert_ne!(
+            backend.template_tag("tpl", &base_id),
+            other.template_tag("tpl", &base_id)
+        );
+    }
+
+    /// Serves one fixed body over plain HTTP on the host until the test ends.
+    async fn spawn_host_http_server(body: &'static str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// Replaces eve's "rejects domain-level network policies with guidance toward the Vercel
+    /// backend": adam enforces the allow-list through the egress proxy (decision 10), so the
+    /// listed host is reachable and everything else — through the proxy or around it — is not.
+    #[tokio::test]
+    async fn enforces_a_domain_allow_list_through_the_egress_proxy() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let port = spawn_host_http_server("allowed-body").await;
+        let handle = backend
+            .create(create_input(&format!("test-{}", uuid_like()), None))
+            .await
+            .unwrap();
+        let session = handle.session();
+        let state = handle.capture_state().await.unwrap();
+        let container_id = state.metadata["containerId"].as_str().unwrap().to_string();
+        let (egress_network, relay) = crate::egress::resource_names(&container_id);
+
+        let policy = SandboxNetworkPolicy::Allow {
+            allow: [(
+                "localhost".to_string(),
+                vec![adam_definitions::sandbox::DomainRule::default()],
+            )]
+            .into(),
+        };
+        session.set_network_policy(policy.clone()).await.unwrap();
+        assert_eq!(
+            networks_of(&backend, &container_id).await,
+            std::slice::from_ref(&egress_network),
+            "the session sits on its own internal network only"
+        );
+
+        // The allow-listed host is reachable through the injected proxy env.
+        let allowed = sh(
+            handle.as_ref(),
+            &format!("curl -sS --max-time 20 --proxy \"$HTTP_PROXY\" http://localhost:{port}/"),
+        )
+        .await;
+        assert_eq!(allowed, "allowed-body");
+
+        // A host that is not on the list is refused by the proxy, over HTTP and HTTPS.
+        let denied = sh(
+            handle.as_ref(),
+            "curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://example.com/",
+        )
+        .await;
+        assert_eq!(denied, "403");
+        let denied_tls = session
+            .run(SandboxRunOptions::shell(
+                "curl -sS --max-time 20 https://example.com/",
+            ))
+            .await
+            .unwrap();
+        assert_ne!(denied_tls.exit_code, 0, "{denied_tls:?}");
+        assert!(denied_tls.stderr.contains("403"), "{denied_tls:?}");
+
+        // Bypassing the proxy gets nowhere: the session network has no route out.
+        let bypass = session
+            .run(SandboxRunOptions::shell(
+                "curl -sS --noproxy '*' --max-time 5 http://1.1.1.1/",
+            ))
+            .await
+            .unwrap();
+        assert_ne!(bypass.exit_code, 0, "{bypass:?}");
+
+        // The active allow-list is persisted for reattach.
+        let state = handle.capture_state().await.unwrap();
+        assert_eq!(
+            serde_json::from_value::<SandboxNetworkPolicy>(
+                state.metadata[NETWORK_POLICY_METADATA_KEY].clone()
+            )
+            .unwrap(),
+            policy
+        );
+
+        // Widening to allow-all tears the relay and the session network down.
+        session
+            .set_network_policy(SandboxNetworkPolicy::ALLOW_ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            networks_of(&backend, &container_id).await,
+            [crate::network::ALLOW_NETWORK]
+        );
+        assert_eq!(backend.container_running(&relay).await.unwrap(), None);
+        assert!(
+            backend
+                .docker
+                .inspect_network(&egress_network, None)
+                .await
+                .is_err()
+        );
+
+        // Narrowing again and deleting also cleans up.
+        session.set_network_policy(policy).await.unwrap();
+        assert_eq!(backend.container_running(&relay).await.unwrap(), Some(true));
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(backend.container_running(&relay).await.unwrap(), None);
+        assert!(
+            backend
+                .docker
+                .inspect_network(&egress_network, None)
+                .await
+                .is_err()
+        );
+    }
+
+    /// A stopped allow-listed session parks on the deny network and gets its proxy back on
+    /// reopen.
+    #[tokio::test]
+    async fn a_reopened_allow_listed_session_restores_its_egress() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let port = spawn_host_http_server("reopened-body").await;
+        let session_key = format!("test-{}", uuid_like());
+        let handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let policy = SandboxNetworkPolicy::Allow {
+            allow: [("localhost".to_string(), vec![Default::default()])].into(),
+        };
+        handle.session().set_network_policy(policy).await.unwrap();
+        let state = handle.capture_state().await.unwrap();
+        handle.stop().await.unwrap();
+        let container_id = state.metadata["containerId"].as_str().unwrap().to_string();
+        assert_eq!(
+            networks_of(&backend, &container_id).await,
+            [crate::network::DENY_NETWORK]
+        );
+
+        // A fresh backend (a restarted server) reattaches from the persisted metadata.
+        let restarted = DockerBackend::new().unwrap();
+        let mut input = create_input(&session_key, None);
+        input.existing_metadata = Some(state.metadata);
+        let reopened = restarted.create(input).await.unwrap();
+        let body = sh(
+            reopened.as_ref(),
+            &format!("curl -sS --max-time 20 --proxy \"$HTTP_PROXY\" http://localhost:{port}/"),
+        )
+        .await;
+        assert_eq!(body, "reopened-body");
+        reopened
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// Commits a unique single-tag image as `adam-sandbox-template:<tag>`.
+    async fn commit_template_image(backend: &DockerBackend, tag: &str) {
+        let name = format!("adam-sbx-test-commit-{}", uuid_like());
+        backend
+            .start_container(
+                &name,
+                BASE_IMAGE,
+                &SandboxNetworkPolicy::ALLOW_ALL,
+                ContainerRole::TemplateBuild,
+                None,
+            )
+            .await
+            .unwrap();
+        exec_collect(
+            &backend.docker,
+            &name,
+            vec!["touch".into(), format!("/{tag}")],
+            None,
+        )
+        .await
+        .unwrap();
+        backend
+            .docker
+            .commit_container(
+                CommitContainerOptions {
+                    container: Some(name.clone()),
+                    repo: Some(DOCKER_TEMPLATE_IMAGE_REPOSITORY.to_string()),
+                    tag: Some(tag.to_string()),
+                    ..Default::default()
+                },
+                bollard::models::ContainerConfig::default(),
+            )
+            .await
+            .unwrap();
+        remove_container_quietly(&backend.docker, &name).await;
+    }
+
+    fn set_marker_age(app_root: &str, tag: &str, epoch_ms: i64) {
+        let path = crate::templates::resolve_docker_template_marker_path(app_root, tag);
+        touch_docker_template_marker(&path, tag).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(epoch_ms as u64),
+        )
+        .unwrap();
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    /// "removes images for stale markers and keeps retained or recent ones"
+    #[tokio::test]
+    async fn prune_removes_images_for_stale_markers_and_keeps_retained_or_recent_ones() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let app_root = tempfile::tempdir().unwrap();
+        let app = app_root.path().display().to_string();
+        let now = now_ms();
+        let id = uuid_like();
+        let stale = format!("tpl-stale-{id}");
+        let retained = format!("tpl-retained-{id}");
+        let recent = format!("tpl-recent-{id}");
+        for tag in [&stale, &retained, &recent] {
+            commit_template_image(&backend, tag).await;
+        }
+        set_marker_age(&app, &stale, now - 60_000);
+        set_marker_age(&app, &retained, now - 30_000);
+        set_marker_age(&app, &recent, now);
+
+        let pruned = backend
+            .prune_templates(PruneDockerSandboxTemplatesInput {
+                app_root: app.clone(),
+                now: Some(now),
+                recent_window_ms: Some(5_000),
+                retain_count: Some(2),
+            })
+            .await
+            .unwrap();
+        assert_eq!(pruned, std::slice::from_ref(&stale));
+        assert!(
+            !backend
+                .image_exists(&docker_template_image_reference_from_tag(&stale))
+                .await
+                .unwrap()
+        );
+        let mut markers: Vec<String> = std::fs::read_dir(
+            crate::templates::resolve_docker_template_markers_directory(&app),
+        )
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+        markers.sort();
+        let mut expected = vec![recent.clone(), retained.clone()];
+        expected.sort();
+        assert_eq!(markers, expected);
+
+        for tag in [&retained, &recent] {
+            backend
+                .docker
+                .remove_image(
+                    &docker_template_image_reference_from_tag(tag),
+                    remove_image_options(),
+                    None,
+                )
+                .await
+                .ok();
+        }
+    }
+
+    /// "keeps the marker when the image is still referenced by a container"
+    #[tokio::test]
+    async fn prune_keeps_the_marker_when_the_image_is_still_referenced_by_a_container() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let app_root = tempfile::tempdir().unwrap();
+        let app = app_root.path().display().to_string();
+        let tag = format!("tpl-in-use-{}", uuid_like());
+        commit_template_image(&backend, &tag).await;
+        let user = format!("adam-sbx-test-user-{}", uuid_like());
+        backend
+            .start_container(
+                &user,
+                &docker_template_image_reference_from_tag(&tag),
+                &SandboxNetworkPolicy::ALLOW_ALL,
+                ContainerRole::Session,
+                None,
+            )
+            .await
+            .unwrap();
+        set_marker_age(&app, &tag, now_ms() - 60_000);
+
+        let pruned = backend
+            .prune_templates(PruneDockerSandboxTemplatesInput {
+                app_root: app.clone(),
+                now: Some(now_ms() + 60_000),
+                recent_window_ms: Some(1_000),
+                retain_count: Some(0),
+            })
+            .await
+            .unwrap();
+        assert!(pruned.is_empty());
+        assert!(crate::templates::resolve_docker_template_marker_path(&app, &tag).exists());
+
+        remove_container_quietly(&backend.docker, &user).await;
+        backend
+            .docker
+            .remove_image(
+                &docker_template_image_reference_from_tag(&tag),
+                remove_image_options(),
+                None,
+            )
+            .await
+            .ok();
+    }
+
+    /// The dev run id lands on the container as a tag label (`withDevelopmentSandboxTags`).
+    #[tokio::test]
+    async fn stamps_the_development_run_id_tag() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let backend = backend.with_env(Arc::new(TestEnv(HashMap::from([(
+            adam_sandbox::development::DEVELOPMENT_SANDBOX_RUN_ID_ENV.to_string(),
+            "dev-run-test".to_string(),
+        )]))));
+        let session_key = format!("test-{}", uuid_like());
+        let handle = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let labels = backend
+            .docker
+            .inspect_container(&DockerBackend::container_name(&session_key), None)
+            .await
+            .unwrap()
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        assert_eq!(
+            labels.get("adam.sandbox.tag.devRunId").map(String::as_str),
+            Some("dev-run-test")
+        );
+        assert_eq!(
+            labels.get("adam.sandbox.role").map(String::as_str),
+            Some("session")
+        );
+        handle
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
     }
 
     fn uuid_like() -> String {
