@@ -18,9 +18,9 @@ use adam_chat_adapter::chat::Concurrency;
 use adam_chat_adapter::message::Message;
 use adam_chat_adapter::thread::Thread;
 use adam_chat_adapter::{ChatAdapter, memory_state::MemoryState};
-use adam_chat_adapter_imessage::adapter::{
-    IMessageAdapterConfig, IMessageCredentialProvider, create_imessage_adapter,
-};
+/// The lazy project-credential provider [`PhotonIMessageChannelConfig::credentials`] takes.
+pub use adam_chat_adapter_imessage::adapter::IMessageCredentialProvider;
+use adam_chat_adapter_imessage::adapter::{IMessageAdapterConfig, create_imessage_adapter};
 use adam_chat_adapter_imessage::verify::{HmacWebhookVerifier, IMessageWebhookVerifier};
 use adam_protocol::UserContent;
 use async_trait::async_trait;
@@ -76,6 +76,26 @@ pub fn photon_static_credentials(
     Arc::new(move || {
         let credentials = credentials.clone();
         Box::pin(async move { Ok(credentials) })
+    })
+}
+
+/// A credential provider that resolves `(project_id, project_secret)` on each use, so rotated
+/// project credentials apply without rebuilding the channel (eve's brokered
+/// `connectPhotonCredentials(uid)`).
+pub fn photon_lazy_credentials<F, Fut>(resolve: F) -> IMessageCredentialProvider
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<(String, String), BoxError>> + Send + 'static,
+{
+    Arc::new(move || {
+        let resolved = resolve();
+        Box::pin(async move {
+            let (project_id, project_secret) = resolved.await?;
+            Ok(adam_chat_adapter_imessage::client::IMessageCredentials {
+                project_id,
+                project_secret,
+            })
+        })
     })
 }
 
