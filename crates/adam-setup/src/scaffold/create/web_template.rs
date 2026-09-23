@@ -102,7 +102,9 @@ mod tests {
         );
         let cargo_toml = &files[0].1;
         assert!(cargo_toml.contains("my-agent-web"));
-        assert!(cargo_toml.contains("adam-client = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"));
+        assert!(cargo_toml.contains(
+            "adam-client = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+        ));
         let index_html = &files[2].1;
         assert!(index_html.contains("my-agent"));
     }

@@ -15,13 +15,16 @@ fn parse_tag(args: &[String]) -> Result<String> {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--tag" => tag = Some(iter.next().context("--tag needs a value")?.clone()),
-            other => bail!("unknown argument {other:?}; usage: check-release-version [--tag vX.Y.Z]"),
+            other => {
+                bail!("unknown argument {other:?}; usage: check-release-version [--tag vX.Y.Z]")
+            }
         }
     }
     match tag {
         Some(tag) => Ok(tag),
-        None => std::env::var("GITHUB_REF_NAME")
-            .context("pass --tag vX.Y.Z (or set GITHUB_REF_NAME)"),
+        None => {
+            std::env::var("GITHUB_REF_NAME").context("pass --tag vX.Y.Z (or set GITHUB_REF_NAME)")
+        }
     }
 }
 

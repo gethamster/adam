@@ -421,11 +421,9 @@ pub async fn scaffold_base_project(
     }
 
     if options.with_web_chat {
-        for (relative_path, content) in web_app_template_files(
-            &ctx.app_name,
-            &ctx.adam_version,
-            ctx.adam_path.as_deref(),
-        )? {
+        for (relative_path, content) in
+            web_app_template_files(&ctx.app_name, &ctx.adam_version, ctx.adam_path.as_deref())?
+        {
             let file_path = target_root.join(&relative_path);
             let existed = path_exists(&file_path).await;
             write_text_file(
@@ -531,9 +529,11 @@ mod tests {
         assert!(target_root.join("README.md").exists());
         assert!(target_root.join("rust-toolchain.toml").exists());
         let cargo_toml = std::fs::read_to_string(target_root.join("Cargo.toml")).expect("read");
-        assert!(cargo_toml.contains(
-            "adam = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
-        ));
+        assert!(
+            cargo_toml.contains(
+                "adam = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+            )
+        );
         assert!(cargo_toml.contains(
             "adam-build = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
         ));
@@ -565,7 +565,10 @@ mod tests {
             .expect("read")
             .parse()
             .expect("toml");
-        for (table, name) in [("dependencies", "adam"), ("build-dependencies", "adam-build")] {
+        for (table, name) in [
+            ("dependencies", "adam"),
+            ("build-dependencies", "adam-build"),
+        ] {
             let dependency = &manifest[table][name];
             assert_eq!(
                 dependency["git"].as_str(),

@@ -75,6 +75,9 @@ pub fn resolve_official_registry_url(configured: Option<&str>) -> Result<String,
 
 /// The official registry base this process uses: [`ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV`] when set,
 /// otherwise the embedded registry.
+// The CLI-facing process environment is exactly the trust boundary this override needs (eve reads
+// `EVE_DEV_OFFICIAL_REGISTRY_URL` from `process.env` the same way); this is not a workflow body.
+#[allow(clippy::disallowed_methods)]
 pub fn official_registry_base() -> Result<String, AddressError> {
     resolve_official_registry_url(
         std::env::var(ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV)
@@ -200,12 +203,18 @@ mod tests {
     #[test]
     fn resolves_item_addresses() {
         assert_eq!(
-            item_address("channel/slack", "https://adam.dev/r"),
-            "https://adam.dev/r/channel/slack.json"
+            item_address("channel/slack", "https://registry.example.com/r"),
+            "https://registry.example.com/r/channel/slack.json"
         );
-        assert_eq!(item_address("@acme/crm", "https://adam.dev/r"), "@acme/crm");
         assert_eq!(
-            item_address("https://example.com/x.json", "https://adam.dev/r"),
+            item_address("@acme/crm", "https://registry.example.com/r"),
+            "@acme/crm"
+        );
+        assert_eq!(
+            item_address(
+                "https://example.com/x.json",
+                "https://registry.example.com/r"
+            ),
             "https://example.com/x.json"
         );
     }

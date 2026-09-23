@@ -320,7 +320,10 @@ mod tests {
     #[test]
     fn the_compose_build_forwards_the_github_token_secret() {
         let rendered = render_compose("agent", "agent:latest", 8080).expect("render");
-        assert!(rendered.contains("secrets:\n        - github_token"), "{rendered}");
+        assert!(
+            rendered.contains("secrets:\n        - github_token"),
+            "{rendered}"
+        );
         assert!(rendered.contains("environment: GITHUB_TOKEN"), "{rendered}");
     }
 

@@ -160,7 +160,9 @@ mod tests {
             assert_eq!(parsed.name, name);
             for file in &parsed.files {
                 assert!(
-                    file.content.as_deref().is_some_and(|content| !content.is_empty()),
+                    file.content
+                        .as_deref()
+                        .is_some_and(|content| !content.is_empty()),
                     "{name}: {} has no content",
                     file.target
                 );

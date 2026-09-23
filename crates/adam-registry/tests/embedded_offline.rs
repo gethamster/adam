@@ -27,7 +27,10 @@ async fn lists_the_embedded_catalog_offline() {
     assert!(names.contains(&"channel/slack"), "{names:?}");
     assert!(names.contains(&"memory/file"), "{names:?}");
     // Hidden items are filtered, exactly as for a hosted official registry.
-    assert!(!names.contains(&"experimental/self-modification"), "{names:?}");
+    assert!(
+        !names.contains(&"experimental/self-modification"),
+        "{names:?}"
+    );
 }
 
 #[tokio::test]

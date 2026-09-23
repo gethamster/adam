@@ -4,6 +4,10 @@
 //! registry-relative path to its contents through `include_str!`, so the binary serves the whole
 //! registry without a network round trip.
 
+// A build script reads its inputs from cargo's environment (`CARGO_MANIFEST_DIR`, `OUT_DIR`); the
+// workspace-wide ban on `std::env::var` targets durable workflow bodies, which this is not.
+#![allow(clippy::disallowed_methods)]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +56,7 @@ fn main() {
     }
     generated.push_str("];\n");
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("embedded_registry.rs");
+    let out =
+        PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("embedded_registry.rs");
     std::fs::write(&out, generated).expect("write the embedded registry table");
 }

@@ -418,7 +418,9 @@ pub async fn load_registry_index(
         .strip_suffix(INDEX_PATH)
         .filter(|base| base.starts_with(adam_registry::embedded::LOCAL_REGISTRY_SCHEME));
     let value: JsonValue = match adam_registry::embedded::serve(url, local_base) {
-        Some(served) => served.map_err(|error| crate::SelfModificationError::new(error.to_string()))?,
+        Some(served) => {
+            served.map_err(|error| crate::SelfModificationError::new(error.to_string()))?
+        }
         None => fetch_registry_index(url).await?,
     };
     let entries = parse_registry_index(&value);
