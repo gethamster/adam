@@ -412,6 +412,27 @@ pub async fn load_registry_index(
     {
         return Ok(cached.entries.clone());
     }
+    // The official registry is built into the binary (and a local override directory is read from
+    // disk); only a hosted override needs the network.
+    let local_base = url
+        .strip_suffix(INDEX_PATH)
+        .filter(|base| base.starts_with(adam_registry::embedded::LOCAL_REGISTRY_SCHEME));
+    let value: JsonValue = match adam_registry::embedded::serve(url, local_base) {
+        Some(served) => {
+            served.map_err(|error| crate::SelfModificationError::new(error.to_string()))?
+        }
+        None => fetch_registry_index(url).await?,
+    };
+    let entries = parse_registry_index(&value);
+    *CACHE.lock() = Some(CachedIndex {
+        entries: entries.clone(),
+        fetched_at_ms: now_ms,
+        url: url.to_string(),
+    });
+    Ok(entries)
+}
+
+async fn fetch_registry_index(url: &str) -> Result<JsonValue, crate::SelfModificationError> {
     let response = reqwest::Client::new()
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -425,17 +446,10 @@ pub async fn load_registry_index(
             response.status().as_u16()
         )));
     }
-    let value: JsonValue = response
+    response
         .json()
         .await
-        .map_err(|error| crate::SelfModificationError::new(error.to_string()))?;
-    let entries = parse_registry_index(&value);
-    *CACHE.lock() = Some(CachedIndex {
-        entries: entries.clone(),
-        fetched_at_ms: now_ms,
-        url: url.to_string(),
-    });
-    Ok(entries)
+        .map_err(|error| crate::SelfModificationError::new(error.to_string()))
 }
 
 /// Annotates each row with whether the authored tree already holds its file. Development mounts
@@ -1066,11 +1080,22 @@ mod tests {
     fn defaults_to_the_official_registry_index() {
         assert_eq!(
             resolve_registry_index_url(None).unwrap(),
-            "https://adam.dev/r/registry.json"
+            "adam://registry/registry.json"
         );
         assert_eq!(
             official_registry_index_url(),
-            "https://adam.dev/r/registry.json"
+            "adam://registry/registry.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn loads_the_embedded_registry_index_offline() {
+        let entries = load_registry_index(&official_registry_index_url(), 0)
+            .await
+            .expect("embedded index");
+        assert!(
+            entries.iter().any(|entry| entry.address == "channel/slack"),
+            "{entries:?}"
         );
     }
 
@@ -1089,7 +1114,7 @@ mod tests {
     #[test]
     fn rejects_an_override_that_is_not_a_plain_http_location() {
         assert!(matches!(
-            resolve_registry_index_url(Some("file:///tmp/r")),
+            resolve_registry_index_url(Some("ftp://example.com/r")),
             Err(AddressError::NotHttp(_))
         ));
         assert!(matches!(
@@ -1194,7 +1219,7 @@ mod tests {
         clear_registry_index_cache();
         let result = execute_search_registry(
             SearchRegistryInput::default(),
-            resolve_registry_index_url(Some("file:///tmp/r")),
+            resolve_registry_index_url(Some("ftp://example.com/r")),
             0,
             None,
         )

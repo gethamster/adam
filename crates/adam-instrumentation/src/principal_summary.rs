@@ -111,6 +111,7 @@ pub fn read_instrumentation_principals(
                 agent_name: String::new(),
                 audience: content.audience,
                 environment: content.environment,
+                ..Default::default()
             },
         )
     });

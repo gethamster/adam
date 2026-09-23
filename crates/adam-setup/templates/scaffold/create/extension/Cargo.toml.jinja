@@ -11,11 +11,11 @@ publish = false
 links = "{{ app_name }}"
 
 [build-dependencies]
-adam-build = "{{ adam_version }}"
+adam-build = {{ adam_build_dependency }}
 
 [dependencies]
-adam = "{{ adam_version }}"
-adam-macros = "{{ adam_version }}"
+adam = {{ adam_dependency }}
+adam-macros = {{ adam_macros_dependency }}
 
 [package.metadata.adam.extension]
 source = "extension"

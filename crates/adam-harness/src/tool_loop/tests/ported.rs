@@ -12,13 +12,16 @@ use adam_model::{
 mod approval_resume;
 mod attachment_staging_integration;
 mod compaction_accounting;
+mod compaction_context;
 mod dynamic_model;
 mod logging;
 mod manual_compaction;
+mod open_turn;
 mod provider_search;
 mod recovery;
 mod runtime_context;
 mod steering;
+mod stream_ordering;
 
 type Script =
     dyn Fn(&ModelRequest, usize) -> Result<Vec<ModelStreamPart>, ModelError> + Send + Sync;

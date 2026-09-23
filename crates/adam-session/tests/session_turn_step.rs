@@ -1,0 +1,1665 @@
+//! `execution/session/turn-step.test.ts` (`describe("turnStep")`).
+//!
+//! eve mocks `createExecutionNodeStep` (the harness model call), `readDurableSession` and the
+//! compiled-bundle cache. Here each case runs the real [`run_session_step`] against a real compiled
+//! bundle inside a real workflow run; only the harness model call is scripted, through the
+//! [`TurnStepDependencies::harness_step`] seam, and it runs inside the step's own context scope
+//! (eve's `loadContext()` inside the mocked step is [`adam_context::current_context`] here).
+//! eve's test channel adapters are registered as framework adapters so the bundle's adapter
+//! registry rehydrates them from the serialized context, like eve's stub `adapterRegistry`.
+
+#![allow(clippy::result_large_err)]
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
+use adam_channel::adapter_context::AdapterContext;
+use adam_channel::{BoxError, BoxFuture};
+use adam_context::keys::{
+    AUTH_KEY, CONTINUATION_TOKEN_KEY, MODE_KEY, SESSION_ID_KEY, TURN_DELIVERY_IDS_KEY,
+};
+use adam_context::{ContextContainer, ContextReaderExt};
+use adam_harness::emission_state::set_harness_emission_state;
+use adam_harness::types::{HarnessSession, StepDone, StepInput, StepNext, StepResult};
+use adam_protocol::{DeliverPayload, JsonObject, JsonValue, RunMode, SessionAuthContext};
+use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY, CompiledBundle};
+use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
+use adam_session::error::SessionResult;
+use adam_session::session::turn_step::{
+    HarnessStepCall, HarnessStepRunner, TurnStepDependencies, run_session_step,
+};
+use adam_session::session::turn_step_types::{
+    DurableStepAction, DurableStepResult, TurnStepInput, TurnStepPayload,
+};
+use parking_lot::Mutex;
+use serde_json::json;
+
+adam_context::context_key!(static THREAD_KEY: String = "test.workflow.thread");
+
+// ---------------------------------------------------------------------------------------------
+// Fixtures (eve: `createTurnStepTestBundle`, `threadContextAdapter`, `createStubSession`, ...)
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `threadContextAdapter`: stamps the thread key from `seed:` messages and prefixes every
+/// message with the thread it saw.
+struct ThreadContext;
+
+impl AdapterBehavior for ThreadContext {
+    fn has_deliver(&self) -> bool {
+        true
+    }
+    fn deliver<'a>(
+        &'a self,
+        payload: &'a DeliverPayload,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
+        Box::pin(async move {
+            let message = payload
+                .message
+                .as_ref()
+                .and_then(|message| serde_json::to_value(message).ok())
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let mut guard = ctx.ctx.lock();
+            if let Some(seed) = message.strip_prefix("seed:") {
+                guard.set(&THREAD_KEY, seed.to_string());
+            }
+            let thread = match guard.get(&THREAD_KEY).cloned() {
+                Some(thread) => thread,
+                None => {
+                    guard.set(&THREAD_KEY, "unset".to_string());
+                    "unset".to_string()
+                }
+            };
+            drop(guard);
+            if let Some(rest) = message.strip_prefix("attach:") {
+                return Ok(Some(serde_json::from_value(json!({
+                    "message": [
+                        { "text": format!("thread={thread}; user={rest}"), "type": "text" },
+                        {
+                            "data": "https://files.example/diagram.png",
+                            "filename": "diagram.png",
+                            "mediaType": "image/png",
+                            "type": "file",
+                        },
+                    ],
+                }))?));
+            }
+            Ok(Some(serde_json::from_value(
+                json!({ "message": format!("thread={thread}; user={message}") }),
+            )?))
+        })
+    }
+}
+
+/// eve's `ignore-correction` adapter: flips the reply recipient and returns nothing.
+struct IgnoreCorrection {
+    expected_auth: Mutex<Option<SessionAuthContext>>,
+}
+
+impl AdapterBehavior for IgnoreCorrection {
+    fn has_deliver(&self) -> bool {
+        true
+    }
+    fn deliver<'a>(
+        &'a self,
+        _payload: &'a DeliverPayload,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
+        Box::pin(async move {
+            let seen = ctx.ctx.lock().get(&AUTH_KEY).cloned().flatten();
+            assert_eq!(seen, self.expected_auth.lock().clone());
+            ctx.state
+                .lock()
+                .insert("reply".into(), json!({ "recipient": "bob" }));
+            Ok(None)
+        })
+    }
+}
+
+/// eve's `deliver-failure` adapter: its deliver hook throws.
+struct DeliverFailure;
+
+impl AdapterBehavior for DeliverFailure {
+    fn has_deliver(&self) -> bool {
+        true
+    }
+    fn deliver<'a>(
+        &'a self,
+        _payload: &'a DeliverPayload,
+        _ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
+        Box::pin(async { Err("deliver failed".into()) })
+    }
+}
+
+fn adapter(
+    kind: &str,
+    behavior: Arc<dyn AdapterBehavior>,
+    state: Option<JsonObject>,
+) -> ChannelAdapter {
+    ChannelAdapter {
+        kind: kind.into(),
+        state,
+        behavior,
+        activity_presentation: None,
+    }
+}
+
+fn thread_context_adapter() -> ChannelAdapter {
+    adapter("thread-context", Arc::new(ThreadContext), None)
+}
+
+fn original_auth() -> SessionAuthContext {
+    serde_json::from_value(json!({
+        "attributes": {},
+        "authenticator": "test",
+        "issuer": "test",
+        "principalId": "alice",
+        "principalType": "user",
+        "subject": "alice",
+    }))
+    .expect("auth")
+}
+
+fn correction_auth() -> SessionAuthContext {
+    serde_json::from_value(json!({
+        "attributes": {},
+        "authenticator": "test",
+        "issuer": "test",
+        "principalId": "bob",
+        "principalType": "user",
+        "subject": "bob",
+    }))
+    .expect("auth")
+}
+
+static IGNORE_CORRECTION: std::sync::LazyLock<Arc<IgnoreCorrection>> =
+    std::sync::LazyLock::new(|| {
+        Arc::new(IgnoreCorrection {
+            expected_auth: Mutex::new(None),
+        })
+    });
+
+/// One compiled bundle for the whole binary: the bundle cache is process-wide, so every test
+/// adapter is registered before the first load (eve: `createTurnStepTestBundle`).
+async fn bundle() -> CompiledBundle {
+    static BUNDLE: tokio::sync::OnceCell<CompiledBundle> = tokio::sync::OnceCell::const_new();
+    BUNDLE
+        .get_or_init(|| async {
+            adam_runtime::compiled_agent_cache::register_framework_adapter(
+                thread_context_adapter(),
+            );
+            adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
+                "ignore-correction",
+                IGNORE_CORRECTION.clone(),
+                None,
+            ));
+            adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
+                "deliver-failure",
+                Arc::new(DeliverFailure),
+                None,
+            ));
+            adam_session::node_step::install_default_model_resolver(Arc::new(NoModels));
+            test_agent_bundle().await
+        })
+        .await
+        .clone()
+}
+
+/// The harness model call is scripted, so nothing ever resolves a model.
+struct NoModels;
+
+impl adam_model::resolve::ModelResolver for NoModels {
+    fn resolve(
+        &self,
+        _reference: &adam_context::keys::RuntimeModelReference,
+        _instance: Option<&adam_definitions::agent::ModelInstance>,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        unreachable!("the scripted harness step never resolves a model")
+    }
+    fn resolve_id(
+        &self,
+        _id: &str,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        unreachable!("the scripted harness step never resolves a model")
+    }
+}
+
+/// A single-agent compiled bundle whose turn agent is `test-agent`.
+async fn test_agent_bundle() -> CompiledBundle {
+    use adam_compiler::manifest::{
+        CompiledAgentCompactionDefinition, CompiledAgentDefinition,
+        CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
+    };
+    let config = CompiledAgentDefinition {
+        build: None,
+        compaction: CompiledAgentCompactionDefinition::default(),
+        default_tools: Some(false),
+        description: None,
+        experimental: None,
+        name: "test-agent".into(),
+        output_schema: None,
+        reasoning: None,
+        limits: None,
+        source: adam_definitions::source_ref::ModuleSourceRef::new("agent", "agent.rs"),
+        tool: None,
+        model: None,
+        dynamic_model: None,
+    };
+    let binding = |logical_path: &str, runtime_entry: bool| {
+        adam_compiler::source_graph::CompiledModuleBinding {
+            backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
+                dependencies: None,
+                module_id: logical_path.into(),
+                parameters: None,
+                registry_id: "tests".into(),
+                revision: "1".into(),
+                semantic_revision: None,
+            },
+            logical_path: logical_path.into(),
+            owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+            usage: adam_compiler::source_graph::CompiledModuleUsage {
+                compile: true,
+                runtime_entry,
+            },
+        }
+    };
+    let mut bindings = indexmap::IndexMap::new();
+    bindings.insert("agent".to_string(), binding("agent.rs", false));
+    bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    let manifest = create_compiled_agent_manifest(
+        CreateCompiledAgentResourcesInput {
+            agent_root: "/app/agent".into(),
+            app_root: "/app".into(),
+            bindings,
+            sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
+                backend_name: None,
+                description: None,
+                inherits_parent: None,
+                export_name: None,
+                logical_path: "sandbox.rs".into(),
+                revalidation_key: None,
+                source_hash: "test".into(),
+                source_id: "sandbox".into(),
+                source_kind: Default::default(),
+            }),
+            ..Default::default()
+        },
+        config,
+        Vec::new(),
+    )
+    .expect("manifest");
+    let mut modules = indexmap::IndexMap::new();
+    modules.insert(
+        "sandbox".to_string(),
+        adam_compiler::namespace::ModuleNamespace::default_export(
+            adam_definitions::Export::Sandbox(Arc::new(
+                adam_definitions::sandbox::SandboxDefinition::Own(
+                    adam_definitions::sandbox::OwnSandboxDefinition {
+                        backend: None,
+                        description: None,
+                        on_session: None,
+                        bootstrap: None,
+                        revalidation_key: None,
+                    },
+                ),
+            )),
+        ),
+    );
+    let mut nodes = indexmap::IndexMap::new();
+    nodes.insert(
+        adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
+        adam_compiler::module_map::CompiledModuleNodeScope { modules },
+    );
+    adam_runtime::runtime_session::install_bundled_compiled_artifacts(
+        adam_runtime::runtime_session::BundledCompiledArtifacts {
+            manifest: Arc::new(manifest),
+            metadata: None,
+            module_map: Arc::new(adam_compiler::module_map::CompiledModuleMap { nodes }),
+        },
+    );
+    adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+        &adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource::Bundled,
+        None,
+    )
+    .await
+    .expect("the bundled agent resolves")
+}
+
+/// eve's `createStubSession`.
+fn stub_session() -> HarnessSession {
+    HarnessSession {
+        continuation_token: "test-token".into(),
+        session_id: "sess-test".into(),
+        ..Default::default()
+    }
+}
+
+/// eve's `createStubSessionState` over a prepared session (`installSessionStoreMocks`).
+fn durable_state(session: &HarnessSession) -> DurableSessionState {
+    create_durable_session_state(session)
+}
+
+fn emission(
+    sequence: u64,
+    session_started: bool,
+    step_index: u64,
+    turn_id: &str,
+) -> adam_context::emission_state::HarnessEmissionState {
+    serde_json::from_value(json!({
+        "sequence": sequence,
+        "sessionStarted": session_started,
+        "stepIndex": step_index,
+        "turnId": turn_id,
+    }))
+    .expect("emission state")
+}
+
+/// eve's `createSerializedContext(mode)`.
+async fn serialized_context(mode: RunMode) -> JsonObject {
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(&BUNDLE_KEY, bundle().await);
+    ctx.set(&CHANNEL_KEY, thread_context_adapter());
+    ctx.set(&CONTINUATION_TOKEN_KEY, "http:thread-context".to_string());
+    ctx.set(&MODE_KEY, mode);
+    ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    adam_context::serialize_context(&ctx).expect("serializes the context")
+}
+
+fn deliver(value: JsonValue) -> TurnStepPayload {
+    let mut value = value;
+    value["kind"] = json!("deliver");
+    TurnStepPayload::delivery(serde_json::from_value(value).expect("deliver payload"))
+}
+
+fn assistant(text: &str) -> adam_protocol::ModelMessage {
+    serde_json::from_value(json!({ "content": text, "role": "assistant" })).expect("message")
+}
+
+fn history_json(state: &DurableSessionState) -> JsonValue {
+    serde_json::to_value(&state.snapshot.session.history).expect("history")
+}
+
+/// Scripts one harness model call; the closure sees the live step context.
+fn script<F>(f: F) -> HarnessStepRunner
+where
+    F: Fn(HarnessSession, Option<StepInput>) -> Result<StepResult, BoxError>
+        + Send
+        + Sync
+        + 'static,
+{
+    let f = Arc::new(f);
+    Arc::new(move |call: HarnessStepCall| {
+        let f = f.clone();
+        Box::pin(async move { f(call.session, call.input) })
+    })
+}
+
+/// The live step context inside a scripted model call (eve's `loadContext()`).
+fn live<R>(read: impl FnOnce(&mut ContextContainer) -> R) -> R {
+    let ctx = adam_context::current_context().expect("the step runs inside a context scope");
+    let mut guard = ctx.lock();
+    read(&mut guard)
+}
+
+struct Step {
+    input: Option<TurnStepPayload>,
+    serialized_context: JsonObject,
+    session_state: DurableSessionState,
+    abort: Option<adam_definitions::context::CancelToken>,
+    model_calls_per_step: u32,
+    harness_step: HarnessStepRunner,
+}
+
+impl Step {
+    fn new(
+        serialized_context: JsonObject,
+        session_state: DurableSessionState,
+        harness_step: HarnessStepRunner,
+    ) -> Self {
+        Step {
+            input: None,
+            serialized_context,
+            session_state,
+            abort: None,
+            model_calls_per_step: 1,
+            harness_step,
+        }
+    }
+}
+
+/// Runs one real `turnStep` inside a workflow run (eve: `turnStep({ ... })`).
+async fn turn_step(step: Step) -> SessionResult<DurableStepResult> {
+    turn_step_with_events(step).await.0
+}
+
+/// Like [`turn_step`], also returning every event the step wrote to its session stream (eve:
+/// `workflowWritesByNamespace`).
+async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let run_id = format!("turn-step-{}", RUNS.fetch_add(1, Ordering::SeqCst));
+    let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
+    let step = Arc::new(step);
+    let slot = result.clone();
+    let (engine, outcome) = support::run_ctx(&run_id, move |ctx| {
+        let step = step.clone();
+        let slot = slot.clone();
+        async move {
+            let workflow_ctx = ctx.clone();
+            ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
+                let (step, slot, ctx) = (step.clone(), slot.clone(), workflow_ctx.clone());
+                async move {
+                    let mut deps = TurnStepDependencies::new(ctx.writable(None));
+                    deps.model_calls_per_step = step.model_calls_per_step;
+                    deps.harness_step = Some(step.harness_step.clone());
+                    let input = TurnStepInput {
+                        abort: step.abort.clone(),
+                        steering: None,
+                        input: step.input.clone(),
+                        serialized_context: step.serialized_context.clone(),
+                        session_state: step.session_state.clone(),
+                    };
+                    let result = run_session_step(&input, &deps, &ctx).await;
+                    *slot.lock() = Some(result);
+                    Ok(JsonValue::Null)
+                }
+            })
+            .await?;
+            Ok(JsonValue::Null)
+        }
+    })
+    .await;
+    outcome.expect("the harness run completes");
+    let mut events = Vec::new();
+    let store = engine.store();
+    for stream in store.list_streams(&run_id).await.expect("streams") {
+        let chunks = store
+            .stream_chunks(&run_id, &stream, 0, 10_000)
+            .await
+            .expect("chunks");
+        for chunk in chunks.chunks {
+            for line in String::from_utf8_lossy(&chunk).lines() {
+                if !line.trim().is_empty() {
+                    events.push(serde_json::from_str(line).expect("an NDJSON event"));
+                }
+            }
+        }
+    }
+    (result.lock().take().expect("the step ran"), events)
+}
+
+/// Scripts one harness model call with full access to the call (event sink, history view).
+fn script_call<F, Fut>(f: F) -> HarnessStepRunner
+where
+    F: Fn(HarnessStepCall) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<StepResult, BoxError>> + Send + 'static,
+{
+    let f = Arc::new(f);
+    Arc::new(move |call: HarnessStepCall| {
+        let f = f.clone();
+        Box::pin(async move { f(call).await })
+    })
+}
+
+fn done_output(result: &DurableStepResult) -> Option<JsonValue> {
+    match &result.action {
+        DurableStepAction::Done { output, .. } => output.clone(),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// describe("turnStep")
+// ---------------------------------------------------------------------------------------------
+
+/// eve: "resumes an interrupted turn when the channel ignores the correction".
+#[tokio::test]
+async fn resumes_an_interrupted_turn_when_the_channel_ignores_the_correction() {
+    *IGNORE_CORRECTION.expected_auth.lock() = Some(correction_auth());
+    let bundle = bundle().await;
+    let emission_state = emission(0, true, 1, "turn_0");
+    let session = set_harness_emission_state(
+        &HarnessSession {
+            history: vec![
+                serde_json::from_value(
+                    json!({ "role": "user", "kind": "user", "content": "Original request" }),
+                )
+                .unwrap(),
+            ],
+            ..stub_session()
+        },
+        &emission_state,
+    );
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, Some(original_auth()));
+    ctx.set(
+        &TURN_DELIVERY_IDS_KEY,
+        vec!["original-delivery".to_string()],
+    );
+    ctx.set(&BUNDLE_KEY, bundle);
+    let mut reply = JsonObject::new();
+    reply.insert("reply".into(), json!({ "recipient": "alice" }));
+    ctx.set(
+        &CHANNEL_KEY,
+        adapter(
+            "ignore-correction",
+            IGNORE_CORRECTION.clone(),
+            Some(reply.clone()),
+        ),
+    );
+    ctx.set(&CONTINUATION_TOKEN_KEY, "ignore-correction".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "sess-test".to_string());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_history = Arc::new(Mutex::new(None));
+    let (counter, history) = (calls.clone(), seen_history.clone());
+    let expected_reply = reply.clone();
+    let mut step = Step::new(
+        adam_context::serialize_context(&ctx).unwrap(),
+        durable_state(&session),
+        script(move |current, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            live(|ctx| {
+                assert_eq!(ctx.get(&AUTH_KEY).cloned().flatten(), Some(original_auth()));
+                assert_eq!(
+                    ctx.get(&TURN_DELIVERY_IDS_KEY).cloned(),
+                    Some(vec!["original-delivery".to_string()])
+                );
+                assert_eq!(
+                    ctx.get(&CHANNEL_KEY)
+                        .and_then(|adapter| adapter.state.clone()),
+                    Some(expected_reply.clone())
+                );
+            });
+            *history.lock() = Some(current.history.clone());
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("Original answer")),
+                current,
+            ))
+        }),
+    );
+    step.input = Some(deliver(json!({
+        "auth": correction_auth(),
+        "payloads": [{ "message": "Ignored correction" }],
+        "deliveryMetadata": [{
+            "channelKind": "ignore-correction",
+            "channelName": "ignore-correction",
+            "deliveryId": "ignored-delivery",
+            "payloadIndex": 0,
+        }],
+    })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(done_output(&result), Some(json!("Original answer")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(seen_history.lock().clone(), Some(session.history.clone()));
+    assert_eq!(result.fields.session_state.emission_state.turn_id, "turn_0");
+    assert_eq!(
+        result.fields.serialized_context.get("eve.auth"),
+        Some(&serde_json::to_value(original_auth()).unwrap())
+    );
+    assert_eq!(
+        result.fields.serialized_context.get("eve.turnDeliveryIds"),
+        Some(&json!(["original-delivery"]))
+    );
+}
+
+/// eve: "runs the configured number of model calls inside one Workflow step".
+#[tokio::test]
+async fn runs_the_configured_number_of_model_calls_inside_one_workflow_step() {
+    let inputs: Arc<Mutex<Vec<Option<StepInput>>>> = Arc::default();
+    let count = Arc::new(AtomicUsize::new(0));
+    let (seen, counter) = (inputs.clone(), count.clone());
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, input| {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            seen.lock().push(input);
+            let mut next = session.clone();
+            next.history.push(assistant(&format!("model call {n}")));
+            Ok(StepResult::new(
+                if n == 3 {
+                    StepNext::Done(StepDone::output("three calls complete"))
+                } else {
+                    StepNext::Continue
+                },
+                next,
+            ))
+        }),
+    );
+    step.model_calls_per_step = 3;
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "run the chain" }] }),
+    ));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(done_output(&result), Some(json!("three calls complete")));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    let inputs: Vec<JsonValue> = inputs
+        .lock()
+        .iter()
+        .map(|input| serde_json::to_value(input).unwrap())
+        .collect();
+    assert_eq!(
+        inputs,
+        vec![
+            json!({ "message": "thread=unset; user=run the chain" }),
+            JsonValue::Null,
+            JsonValue::Null,
+        ]
+    );
+    assert_eq!(
+        history_json(&result.fields.session_state),
+        json!([
+            { "content": "model call 1", "role": "assistant" },
+            { "content": "model call 2", "role": "assistant" },
+            { "content": "model call 3", "role": "assistant" },
+        ])
+    );
+}
+
+/// eve: "checkpoints completed batched model calls when explicit cancellation aborts the active
+/// call".
+#[tokio::test]
+async fn checkpoints_completed_batched_model_calls_when_explicit_cancellation_aborts_the_active_call()
+ {
+    let abort = adam_definitions::context::CancelToken::new();
+    let count = Arc::new(AtomicUsize::new(0));
+    let (counter, token) = (count.clone(), abort.clone());
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut next = session.clone();
+            if n == 51 {
+                live(|ctx| {
+                    ctx.set(&THREAD_KEY, "discarded call 51".to_string());
+                });
+                token.cancel();
+                next.history.push(assistant("discarded model call 51"));
+                return Ok(StepResult::new(StepNext::Continue, next));
+            }
+            live(|ctx| {
+                ctx.set(&THREAD_KEY, format!("completed call {n}"));
+            });
+            next.history.push(assistant(&format!("model call {n}")));
+            Ok(StepResult::new(StepNext::Continue, next))
+        }),
+    );
+    step.model_calls_per_step = 100;
+    step.abort = Some(abort);
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "run a long chain" }] }),
+    ));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Cancelled);
+    assert_eq!(count.load(Ordering::SeqCst), 51);
+    assert_eq!(
+        result.fields.serialized_context.get("test.workflow.thread"),
+        Some(&json!("completed call 50"))
+    );
+    let history = result.fields.session_state.snapshot.session.history.clone();
+    assert_eq!(history.len(), 50);
+    assert_eq!(history.last(), Some(&assistant("model call 50")));
+}
+
+/// eve: "keeps one model call per Workflow step by default".
+#[tokio::test]
+async fn keeps_one_model_call_per_workflow_step_by_default() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(StepResult::new(StepNext::Continue, session))
+        }),
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "one call" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Continue);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// eve: "checkpoints before continuing past a pending input request".
+#[tokio::test]
+async fn checkpoints_before_continuing_past_a_pending_input_request() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let request = serde_json::from_value(json!({
+                "action": { "callId": "call-confirm", "input": {}, "kind": "tool-call", "toolName": "confirm" },
+                "kind": "question",
+                "prompt": "Continue?",
+                "requestId": "request-confirm",
+            }))?;
+            let next = adam_harness::pending_input_batches::append_pending_input_batch(
+                &session,
+                None,
+                None,
+                vec![request],
+                None,
+                Vec::new(),
+            );
+            Ok(StepResult::new(StepNext::Continue, next))
+        }),
+    );
+    step.model_calls_per_step = 3;
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "ask first" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Continue);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// eve: "checkpoints before persisting a background-task state transition".
+#[tokio::test]
+async fn checkpoints_before_persisting_a_background_task_state_transition() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut result = StepResult::new(StepNext::Continue, session.clone());
+            result.background_tasks = Some(Vec::new());
+            result.background_task_session = Some(session);
+            Ok(result)
+        }),
+    );
+    step.model_calls_per_step = 3;
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "delegate" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Continue);
+    assert_eq!(result.fields.background_tasks, Some(Vec::new()));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// Sets one entry on a session's state map.
+fn with_state(session: HarnessSession, key: &str, value: JsonValue) -> HarnessSession {
+    let mut state = session.state.clone().unwrap_or_default();
+    state.insert(key.to_string(), value);
+    session.with_state(Some(state))
+}
+
+fn pending_question(call_id: &str, request_id: &str, kind: &str) -> adam_protocol::InputRequest {
+    serde_json::from_value(json!({
+        "action": { "callId": call_id, "input": {}, "kind": "tool-call", "toolName": "confirm" },
+        "kind": kind,
+        "prompt": if kind == "question" { "Continue?" } else { "Approve?" },
+        "requestId": request_id,
+    }))
+    .expect("input request")
+}
+
+fn with_pending_batch(
+    session: &HarnessSession,
+    request: adam_protocol::InputRequest,
+) -> HarnessSession {
+    adam_harness::pending_input_batches::append_pending_input_batch(
+        session,
+        None,
+        None,
+        vec![request],
+        None,
+        Vec::new(),
+    )
+}
+
+fn settled(output: &str) -> adam_harness::types::SettledTurn {
+    serde_json::from_value(json!({ "output": output })).expect("settled turn")
+}
+
+fn park_settled(result: &DurableStepResult) -> Option<JsonValue> {
+    match &result.action {
+        DurableStepAction::Park { settled, .. } => settled
+            .as_ref()
+            .map(|settled| serde_json::to_value(settled).unwrap()),
+        other => panic!("expected park, got {other:?}"),
+    }
+}
+
+fn cancelled() -> BoxError {
+    Box::new(adam_session::error::SessionError::TurnCancelled)
+}
+
+/// eve: "retains coalesced delivery ownership when a message steers the active turn".
+#[tokio::test]
+async fn retains_coalesced_delivery_ownership_when_a_message_steers_the_active_turn() {
+    let session = with_state(
+        stub_session(),
+        "eve.harness.emission",
+        json!({ "sequence": 1, "sessionStarted": true, "stepIndex": 0, "turnId": "turn_1" }),
+    );
+    let waiting = || {
+        script_call(|call: HarnessStepCall| async move {
+            (call.handle_event)(
+                adam_protocol::message::create_session_waiting_event("continuation_test"),
+                None,
+            )
+            .await?;
+            Ok(StepResult::new(StepNext::Park, call.session))
+        })
+    };
+    let delivery = |ids: &[&str]| {
+        deliver(json!({
+            "payloads": ids.iter().map(|id| json!({ "message": id })).collect::<Vec<_>>(),
+            "deliveryMetadata": ids.iter().enumerate().map(|(index, id)| json!({
+                "channelKind": "eve",
+                "channelName": "eve",
+                "deliveryId": id,
+                "payloadIndex": index,
+            })).collect::<Vec<_>>(),
+        }))
+    };
+    let mut first = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        waiting(),
+    );
+    first.input = Some(delivery(&["delivery-a", "delivery-b"]));
+    let (first, first_events) = turn_step_with_events(first).await;
+    let first = first.expect("first step");
+    assert_eq!(
+        first.fields.serialized_context.get("eve.turnDeliveryIds"),
+        Some(&json!(["delivery-a", "delivery-b"]))
+    );
+    let resumed = Step::new(
+        first.fields.serialized_context.clone(),
+        first.fields.session_state.clone(),
+        waiting(),
+    );
+    let (resumed, resumed_events) = turn_step_with_events(resumed).await;
+    let resumed = resumed.expect("resumed step");
+    assert_eq!(
+        resumed.fields.serialized_context.get("eve.turnDeliveryIds"),
+        Some(&json!(["delivery-a", "delivery-b"]))
+    );
+    let mut next = Step::new(
+        resumed.fields.serialized_context.clone(),
+        resumed.fields.session_state.clone(),
+        waiting(),
+    );
+    next.input = Some(delivery(&["delivery-c"]));
+    let (next, next_events) = turn_step_with_events(next).await;
+    let next = next.expect("next step");
+    assert_eq!(
+        next.fields.serialized_context.get("eve.turnDeliveryIds"),
+        Some(&json!(["delivery-a", "delivery-b", "delivery-c"]))
+    );
+    for (events, ids) in [
+        (first_events, json!(["delivery-a", "delivery-b"])),
+        (resumed_events, json!(["delivery-a", "delivery-b"])),
+        (
+            next_events,
+            json!(["delivery-a", "delivery-b", "delivery-c"]),
+        ),
+    ] {
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["type"], "session.waiting");
+        assert_eq!(events[0]["meta"]["deliveryIds"], ids);
+    }
+}
+
+/// eve: "releases the parent stream writer when the deliver hook throws". adam's writable is not
+/// a locked web stream, so what is observable is that the deliver failure propagates and nothing
+/// was written to the session stream.
+#[tokio::test]
+async fn releases_the_parent_stream_writer_when_the_deliver_hook_throws() {
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(&BUNDLE_KEY, bundle().await);
+    ctx.set(
+        &CHANNEL_KEY,
+        adapter("deliver-failure", Arc::new(DeliverFailure), None),
+    );
+    ctx.set(&CONTINUATION_TOKEN_KEY, "deliver-failure".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    let mut step = Step::new(
+        adam_context::serialize_context(&ctx).unwrap(),
+        durable_state(&stub_session()),
+        script(|_, _| unreachable!("the model is never called")),
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let (result, events) = turn_step_with_events(step).await;
+    let error = result.expect_err("the deliver hook failure propagates");
+    assert!(error.to_string().contains("deliver failed"), "{error}");
+    assert_eq!(events, Vec::<JsonValue>::new());
+}
+
+async fn deliver_time_auth(expected: Option<SessionAuthContext>) {
+    let previous: SessionAuthContext = serde_json::from_value(json!({
+        "attributes": { "user_id": "U123" },
+        "authenticator": "slack-webhook",
+        "issuer": "slack",
+        "principalId": "slack:U123",
+        "principalType": "user",
+        "subject": "U123",
+    }))
+    .unwrap();
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, Some(previous));
+    ctx.set(&BUNDLE_KEY, bundle().await);
+    ctx.set(&CHANNEL_KEY, thread_context_adapter());
+    ctx.set(&CONTINUATION_TOKEN_KEY, "http:auth-replacement".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    let observed = Arc::new(Mutex::new(None));
+    let seen = observed.clone();
+    let mut step = Step::new(
+        adam_context::serialize_context(&ctx).unwrap(),
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            *seen.lock() = Some(live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()));
+            Ok(StepResult::new(StepNext::Park, session))
+        }),
+    );
+    step.input = Some(deliver(json!({
+        "auth": expected,
+        "payloads": [{ "message": "follow up" }],
+    })));
+    turn_step(step).await.expect("turn step");
+    assert_eq!(observed.lock().clone(), Some(expected));
+}
+
+/// eve: "replaces the previous caller from deliver-time auth".
+#[tokio::test]
+async fn replaces_the_previous_caller_from_deliver_time_auth() {
+    deliver_time_auth(Some(
+        serde_json::from_value(json!({
+            "attributes": { "user_id": "U456" },
+            "authenticator": "slack-webhook",
+            "issuer": "slack",
+            "principalId": "slack:U456",
+            "principalType": "user",
+            "subject": "U456",
+        }))
+        .unwrap(),
+    ))
+    .await;
+}
+
+/// eve: "clears the previous caller from deliver-time auth".
+#[tokio::test]
+async fn clears_the_previous_caller_from_deliver_time_auth() {
+    deliver_time_auth(None).await;
+}
+
+/// eve: "keeps a session-scoped dynamic model selection when the first turn is cancelled".
+#[tokio::test]
+async fn keeps_a_session_scoped_dynamic_model_selection_when_the_first_turn_is_cancelled() {
+    let announcement = "Available skills\n- policy: Tenant policy";
+    let session = HarnessSession {
+        history: vec![
+            serde_json::from_value(
+                json!({ "role": "user", "content": announcement, "kind": "user" }),
+            )
+            .unwrap(),
+        ],
+        ..stub_session()
+    };
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.turnDeliveryIds".into(), json!(["previous-delivery"]));
+    context.insert(
+        "eve.historyState".into(),
+        json!({ "availableSkills": announcement }),
+    );
+    let mut step = Step::new(
+        context,
+        durable_state(&session),
+        script(|_, _| {
+            live(|ctx| {
+                ctx.set(
+                    &adam_context::keys::SESSION_DYNAMIC_MODEL_REFERENCE_KEY,
+                    Some(
+                        serde_json::from_value(json!({
+                            "id": "anthropic/claude-opus-4.6",
+                            "contextWindowTokens": 1_000_000,
+                            "routing": { "kind": "gateway", "target": "anthropic" },
+                        }))
+                        .unwrap(),
+                    ),
+                );
+                ctx.set(&THREAD_KEY, "discard this turn-scoped mutation".to_string());
+                ctx.delete(&adam_context::keys::HISTORY_STATE_KEY);
+            });
+            Err(cancelled())
+        }),
+    );
+    step.input = Some(deliver(json!({
+        "payloads": [{ "message": "cancel this turn" }],
+        "deliveryMetadata": [{
+            "channelKind": "eve",
+            "channelName": "eve",
+            "deliveryId": "cancelled-delivery",
+            "payloadIndex": 0,
+        }],
+    })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Cancelled);
+    let context = &result.fields.serialized_context;
+    assert_eq!(
+        context.get("eve.turnDeliveryIds"),
+        Some(&json!(["cancelled-delivery"]))
+    );
+    assert_eq!(
+        context.get("eve.historyState"),
+        Some(&json!({ "availableSkills": announcement }))
+    );
+    assert_eq!(
+        context.get("eve.sessionDynamicModelReference"),
+        Some(&json!({
+            "id": "anthropic/claude-opus-4.6",
+            "contextWindowTokens": 1_000_000,
+            "routing": { "kind": "gateway", "target": "anthropic" },
+        }))
+    );
+    assert!(!context.contains_key("test.workflow.thread"));
+    assert_eq!(
+        history_json(&result.fields.session_state),
+        json!([
+            { "role": "user", "content": announcement, "kind": "user" },
+            { "content": "thread=unset; user=cancel this turn", "kind": "user", "role": "user" },
+        ])
+    );
+}
+
+/// eve: "preserves a cancelled turn message that carries an attachment".
+#[tokio::test]
+async fn preserves_a_cancelled_turn_message_that_carries_an_attachment() {
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(|_, _| Err(cancelled())),
+    );
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "attach:look at this" }] }),
+    ));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(result.action, DurableStepAction::Cancelled);
+    let history = history_json(&result.fields.session_state);
+    assert_eq!(history.as_array().map(Vec::len), Some(1));
+    assert_eq!(history[0]["role"], "user");
+    assert_eq!(history[0]["kind"], "user");
+    assert_eq!(
+        history[0]["content"][0],
+        json!({ "text": "thread=unset; user=look at this", "type": "text" })
+    );
+    assert_eq!(history[0]["content"][1]["filename"], "diagram.png");
+    assert_eq!(history[0]["content"][1]["type"], "file");
+}
+
+/// eve: "rejects task completion while input requests remain pending".
+#[tokio::test]
+async fn rejects_task_completion_while_input_requests_remain_pending() {
+    let session = with_pending_batch(
+        &stub_session(),
+        pending_question(
+            "call-pending-approval",
+            "request-pending-approval",
+            "tool-approval",
+        ),
+    );
+    let mut step = Step::new(
+        serialized_context(RunMode::Task).await,
+        durable_state(&session),
+        script(|session, _| {
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("must not complete")),
+                session,
+            ))
+        }),
+    );
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "unrelated message" }] }),
+    ));
+    let error = turn_step(step)
+        .await
+        .expect_err("task completion is rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("Task mode cannot complete while input requests remain pending."),
+        "{error}"
+    );
+}
+
+/// eve: "refreshes the session before execution without a task-owned agent projection".
+#[tokio::test]
+async fn refreshes_the_session_before_execution_without_a_task_owned_agent_projection() {
+    let executed = Arc::new(Mutex::new(None));
+    let seen = executed.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            *seen.lock() = Some(session.clone());
+            Ok(StepResult::new(StepNext::Park, session))
+        }),
+    );
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "check background work" }] }),
+    ));
+    turn_step(step).await.expect("turn step");
+    let executed = executed.lock().clone().expect("the step executed");
+    assert_eq!(executed.continuation_token, "test-token");
+    assert_eq!(executed.session_id, "sess-test");
+}
+
+/// eve: "carries a settled turn through the typed park action when no work remains pending".
+#[tokio::test]
+async fn carries_a_settled_turn_through_the_typed_park_action_when_no_work_remains_pending() {
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(|session, _| {
+            Ok(StepResult::new(StepNext::Park, session)
+                .with_settled_turn(settled("settled answer")))
+        }),
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(
+        park_settled(&result).map(|settled| settled["output"].clone()),
+        Some(json!("settled answer"))
+    );
+}
+
+/// eve: "keeps a settled turn when cancellation arrives after its waiting boundary".
+#[tokio::test]
+async fn keeps_a_settled_turn_when_cancellation_arrives_after_its_waiting_boundary() {
+    let abort = adam_definitions::context::CancelToken::new();
+    let token = abort.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            token.cancel();
+            Ok(StepResult::new(StepNext::Park, session)
+                .with_settled_turn(settled("settled answer")))
+        }),
+    );
+    step.abort = Some(abort);
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(
+        park_settled(&result).map(|settled| settled["output"].clone()),
+        Some(json!("settled answer"))
+    );
+}
+
+fn usage_state_after_turn(
+    session: HarnessSession,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> HarnessSession {
+    with_state(
+        session,
+        "eve.harness.turnUsage",
+        json!({
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "costUsd": 0,
+            "sawCost": false,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "session": {
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "costUsd": 0,
+                "sawCost": false,
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+            },
+            "turnId": "turn_usage",
+        }),
+    )
+}
+
+/// eve: "reports each settled turn's usage as a delta, not the cumulative session totals".
+#[tokio::test]
+async fn reports_each_settled_turn_s_usage_as_a_delta_not_the_cumulative_session_totals() {
+    let mut first = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(|session, _| {
+            Ok(
+                StepResult::new(StepNext::Park, usage_state_after_turn(session, 100, 40))
+                    .with_settled_turn(settled("first answer")),
+            )
+        }),
+    );
+    first.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let first = turn_step(first).await.expect("first turn");
+    let settled_first = park_settled(&first).expect("settled");
+    assert_eq!(settled_first["output"], "first answer");
+    assert_eq!(
+        settled_first["usage"],
+        json!({ "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 100, "outputTokens": 40 })
+    );
+    let mut second = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        first.fields.session_state.clone(),
+        script(|session, _| {
+            Ok(
+                StepResult::new(StepNext::Park, usage_state_after_turn(session, 150, 60))
+                    .with_settled_turn(settled("second answer")),
+            )
+        }),
+    );
+    second.input = Some(deliver(json!({ "payloads": [{ "message": "again" }] })));
+    let second = turn_step(second).await.expect("second turn");
+    let settled_second = park_settled(&second).expect("settled");
+    assert_eq!(settled_second["output"], "second answer");
+    assert_eq!(
+        settled_second["usage"],
+        json!({ "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 50, "outputTokens": 20 })
+    );
+}
+
+/// eve: "carries a settled turn while an older input batch remains pending".
+#[tokio::test]
+async fn carries_a_settled_turn_while_an_older_input_batch_remains_pending() {
+    let session = with_pending_batch(
+        &stub_session(),
+        pending_question("call-existing-input", "request-existing-input", "question"),
+    );
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        script(|session, _| {
+            Ok(StepResult::new(StepNext::Park, session)
+                .with_settled_turn(settled("settled while approval remains open")))
+        }),
+    );
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "unrelated message" }] }),
+    ));
+    let result = turn_step(step).await.expect("turn step");
+    let value = serde_json::to_value(&result).unwrap();
+    assert_eq!(value["action"], "park");
+    assert_eq!(value["hasPendingInputBatch"], true);
+    assert_eq!(
+        park_settled(&result).map(|settled| settled["output"].clone()),
+        Some(json!("settled while approval remains open"))
+    );
+}
+
+async fn does_not_infer_settled_output_from_a_pending(
+    with_pending: fn(HarnessSession) -> HarnessSession,
+) {
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| Ok(StepResult::new(StepNext::Park, with_pending(session)))),
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(park_settled(&result), None);
+}
+
+/// eve: "does not infer settled output from a pending authorization".
+#[tokio::test]
+async fn does_not_infer_settled_output_from_a_pending_authorization() {
+    does_not_infer_settled_output_from_a_pending(|session| {
+        let challenge: adam_definitions::authorization::AuthorizationChallenge =
+            serde_json::from_value(json!({
+                "attemptId": "attempt-statuspage",
+                "challenge": {
+                    "instructions": "Sign in to continue",
+                    "url": "https://idp.example/authorize",
+                },
+                "hookUrl": "https://app.example/callback",
+                "name": "statuspage",
+                "principal": { "type": "app" },
+            }))
+            .expect("challenge");
+        let state = adam_harness::authorization::set_pending_authorization(
+            session.state.as_ref(),
+            &[challenge],
+        );
+        session.with_state(Some(state))
+    })
+    .await;
+}
+
+/// eve: "does not infer settled output from a pending input batch".
+#[tokio::test]
+async fn does_not_infer_settled_output_from_a_pending_input_batch() {
+    does_not_infer_settled_output_from_a_pending(|session| {
+        with_pending_batch(
+            &session,
+            pending_question("call-input", "request-input", "question"),
+        )
+    })
+    .await;
+}
+
+/// eve: "does not infer settled output from a pending runtime action".
+#[tokio::test]
+async fn does_not_infer_settled_output_from_a_pending_runtime_action() {
+    does_not_infer_settled_output_from_a_pending(|session| {
+        adam_harness::coordination::set_pending_coordination_batch(
+            vec![
+                serde_json::from_value(json!({
+                    "callId": "call-runtime",
+                    "input": {},
+                    "kind": "tool-call",
+                    "toolName": "runtime-tool",
+                }))
+                .expect("runtime action"),
+            ],
+            Vec::new(),
+            adam_harness::coordination::PendingCoordinationEventMetadata {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            },
+            None,
+            Vec::new(),
+            &session,
+        )
+        .expect("pending coordination batch")
+    })
+    .await;
+}
+
+/// eve: "reads the durable session from normalized turn-step input". eve spies on
+/// `readDurableSession`/`createDurableSessionState`; here the observable contract is that the
+/// step reads the session embedded in its input state and builds the result state from it.
+#[tokio::test]
+async fn reads_the_durable_session_from_normalized_turn_step_input() {
+    let session = HarnessSession {
+        continuation_token: "http:turn-step".into(),
+        session_id: "turn-step-session".into(),
+        ..stub_session()
+    };
+    let executed = Arc::new(Mutex::new(None));
+    let seen = executed.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        script(move |session, _| {
+            *seen.lock() = Some(session.session_id.clone());
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("ok")),
+                session,
+            ))
+        }),
+    );
+    step.input = Some(deliver(
+        json!({ "payloads": [{ "message": "hello from turn step" }] }),
+    ));
+    let result = turn_step(step).await.expect("turn step");
+    assert_eq!(
+        executed.lock().clone(),
+        Some("turn-step-session".to_string())
+    );
+    assert_eq!(
+        result.fields.session_state.snapshot.session.session_id,
+        "turn-step-session"
+    );
+}
+
+fn report_probe_run(turn_id: &str, outcome: Option<JsonValue>) -> JsonValue {
+    let mut task = json!({
+        "dispatchContext": { "auth": { "current": null, "initiator": null } },
+        "metadata": { "kind": "report-probe", "name": "report_probe" },
+        "taskId": "task_1",
+    });
+    if let Some(outcome) = outcome {
+        task["outcome"] = outcome;
+    }
+    json!({
+        "version": 3,
+        "runs": [{
+            "callId": "task_1",
+            "toolName": "report_probe",
+            "lifetime": "session",
+            "origin": { "turnId": turn_id, "stepIndex": 0 },
+            "address": { "runId": "run_1", "hookToken": "task-token" },
+            "task": task,
+        }],
+    })
+}
+
+fn task_phase() -> Option<JsonValue> {
+    live(|ctx| {
+        ctx.get(&adam_context::keys::TURN_TASK_DELIVERY_KEY)
+            .map(|phase| serde_json::to_value(phase).unwrap())
+    })
+}
+
+/// eve: "marks task-owned deliveries even when task state is unavailable". adam has no activity
+/// cohort yet (`ActivityRootTurnIdKey` is never written), so the activity-root half of eve's
+/// assertions is not ported; the task phases and framework message kinds are.
+#[tokio::test]
+async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
+    let session = with_state(
+        stub_session(),
+        "eve.workflowTool",
+        report_probe_run(
+            "turn-parent",
+            Some(json!({
+                "lastOutput": { "data": { "result": "done" }, "type": "result" },
+                "status": "completed",
+            })),
+        ),
+    );
+    // (task phase, step input) per model call.
+    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue)>>>;
+    let observed: Observed = Arc::default();
+    let harness = || {
+        let observed = observed.clone();
+        script(move |session, input| {
+            observed
+                .lock()
+                .push((task_phase(), serde_json::to_value(&input).unwrap()));
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("ok")),
+                session,
+            ))
+        })
+    };
+    let mut first = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        harness(),
+    );
+    first.input = Some(deliver(json!({
+        "payloads": [{ "message": "Background task task_1 is completed." }],
+        "taskDeliveryId": "task_1:ready:completed",
+    })));
+    let first = turn_step(first).await.expect("first step");
+    let mut second = Step::new(
+        first.fields.serialized_context.clone(),
+        durable_state(&session),
+        harness(),
+    );
+    second.input = Some(deliver(json!({
+        "payloads": [{ "message": "Background task task_unknown is completed." }],
+        "taskDeliveryId": "task_unknown:ready:completed",
+    })));
+    let second = turn_step(second).await.expect("second step");
+    let mut third = Step::new(
+        second.fields.serialized_context.clone(),
+        durable_state(&session),
+        harness(),
+    );
+    third.input = Some(deliver(
+        json!({ "payloads": [{ "message": "What happened?" }] }),
+    ));
+    turn_step(third).await.expect("third step");
+
+    let observed = observed.lock().clone();
+    let phases: Vec<Option<JsonValue>> = observed.iter().map(|(phase, _)| phase.clone()).collect();
+    assert_eq!(
+        phases,
+        vec![
+            Some(json!("settled")),
+            Some(json!("none")),
+            Some(json!("none"))
+        ]
+    );
+    assert_eq!(
+        observed[0].1["frameworkMessageKind"],
+        "execution.background_task"
+    );
+    assert_eq!(
+        observed[1].1["frameworkMessageKind"],
+        "execution.background_task"
+    );
+    assert!(observed[2].1.get("frameworkMessageKind").is_none());
+}
+
+async fn sets_initiating_task_phase(phase: &str) {
+    let emission_state =
+        json!({ "sequence": 0, "sessionStarted": true, "stepIndex": 1, "turnId": "turn_0" });
+    let session = with_state(
+        with_state(stub_session(), "eve.harness.emission", emission_state),
+        "eve.workflowTool",
+        report_probe_run("turn_0", None),
+    );
+    let observed = Arc::new(Mutex::new(None));
+    let seen = observed.clone();
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.turnTaskDelivery".into(), json!(phase));
+    let step = Step::new(
+        context,
+        durable_state(&session),
+        script(move |session, input| {
+            *seen.lock() = Some((task_phase(), input));
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("ok")),
+                session,
+            ))
+        }),
+    );
+    turn_step(step).await.expect("turn step");
+    let (phase, input) = observed.lock().clone().expect("the step executed");
+    assert_eq!(phase, Some(json!("initiating")));
+    assert_eq!(input, None);
+}
+
+/// eve: "sets initiating task phase (none)".
+#[tokio::test]
+async fn sets_initiating_task_phase_none() {
+    sets_initiating_task_phase("none").await;
+}
+
+/// eve: "sets initiating task phase (initiating)".
+#[tokio::test]
+async fn sets_initiating_task_phase_initiating() {
+    sets_initiating_task_phase("initiating").await;
+}
+
+/// eve: "persists onDeliver context into the next durable step".
+#[tokio::test]
+async fn persists_ondeliver_context_into_the_next_durable_step() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let messages = seen.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let harness = script(move |session, input| {
+        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+        let text = input
+            .and_then(|input| input.message)
+            .and_then(|message| serde_json::to_value(message).ok())
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default();
+        messages.lock().push(text.clone());
+        Ok(if n == 1 {
+            StepResult::new(StepNext::Park, session)
+        } else {
+            StepResult::new(StepNext::Done(StepDone::output(text)), session)
+        })
+    });
+    let mut first = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        harness.clone(),
+    );
+    first.input = Some(deliver(
+        json!({ "payloads": [{ "message": "seed:alpha" }] }),
+    ));
+    let first = turn_step(first).await.expect("first step");
+    assert!(first.is_park(), "{:?}", first.action);
+    assert_eq!(seen.lock()[0], "thread=alpha; user=seed:alpha");
+    assert_eq!(
+        first.fields.serialized_context.get("test.workflow.thread"),
+        Some(&json!("alpha"))
+    );
+    let mut second = Step::new(
+        first.fields.serialized_context.clone(),
+        first.fields.session_state.clone(),
+        harness,
+    );
+    second.input = Some(deliver(json!({ "payloads": [{ "message": "follow up" }] })));
+    let second = turn_step(second).await.expect("second step");
+    assert_eq!(seen.lock()[1], "thread=alpha; user=follow up");
+    assert_eq!(
+        done_output(&second),
+        Some(json!("thread=alpha; user=follow up"))
+    );
+    assert_eq!(
+        second.fields.serialized_context.get("test.workflow.thread"),
+        Some(&json!("alpha"))
+    );
+}
+
+/// eve: "carries session-total usage on the done result, not the final turn's". eve's fixture
+/// omits `costUsd`/`sawCost` (eve reads the state entry unchecked); adam's typed read needs the
+/// full shape every writer produces.
+#[tokio::test]
+async fn carries_session_total_usage_on_the_done_result_not_the_final_turn_s() {
+    let session = with_state(
+        stub_session(),
+        "eve.harness.turnUsage",
+        json!({
+            "turnId": "turn_1",
+            "inputTokens": 10,
+            "outputTokens": 5,
+            "cacheReadTokens": 1,
+            "cacheWriteTokens": 0,
+            "costUsd": 0,
+            "sawCost": false,
+            "session": {
+                "inputTokens": 100,
+                "outputTokens": 50,
+                "cacheReadTokens": 10,
+                "cacheWriteTokens": 5,
+                "costUsd": 0,
+                "sawCost": false,
+            },
+        }),
+    );
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        script(|session, _| {
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("final")),
+                session,
+            ))
+        }),
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "finish up" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    let DurableStepAction::Done { usage, .. } = &result.action else {
+        panic!("expected done, got {:?}", result.action);
+    };
+    assert_eq!(
+        serde_json::to_value(usage).unwrap(),
+        json!({ "cacheReadTokens": 10, "cacheWriteTokens": 5, "inputTokens": 100, "outputTokens": 50 })
+    );
+}

@@ -1,6 +1,7 @@
 //! Inbound attachment shaping and Telegram file download (eve `telegram/attachments.ts`).
 
 use adam_channel::adapter::{FetchFileContext, FetchFileResult};
+use adam_channel::attachment_error::EveAttachmentError;
 use adam_channel::upload_policy::{
     UploadPolicy, UploadPolicyViolation, evaluate_file_part, format_upload_policy_violation,
     is_media_type_allowed, is_uploads_disabled,
@@ -110,11 +111,10 @@ pub fn create_telegram_fetch_file(
             let response =
                 download_telegram_file(&client, &api, &credentials, &file.file_path).await?;
             if !response.status().is_success() {
-                return Err(format!(
+                return Err(telegram_attachment_error(format!(
                     "Telegram file fetch returned HTTP {}.",
                     response.status().as_u16()
-                )
-                .into());
+                )));
             }
 
             let media_type = response
@@ -133,11 +133,10 @@ pub fn create_telegram_fetch_file(
                 &policy,
             );
             if let Some(violation) = violation {
-                return Err(format!(
+                return Err(telegram_attachment_error(format!(
                     "Telegram file rejected — {}",
                     format_upload_policy_violation(&violation)
-                )
-                .into());
+                )));
             }
 
             Ok(Some(FetchFileResult {
@@ -303,6 +302,14 @@ fn decode_uri_component(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A model-safe `resolver-threw` failure tagged with the `telegram` adapter kind.
+fn telegram_attachment_error(message: String) -> BoxError {
+    Box::new(EveAttachmentError::resolver_threw(
+        Some("telegram"),
+        message,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +465,10 @@ mod tests {
         assert!(message.contains("HTTP 403"));
         assert!(!message.contains("PRIVATE_FILE_ID"));
         assert!(!message.contains("123456:PRIVATE"));
+        let error = error
+            .downcast_ref::<EveAttachmentError>()
+            .expect("telegram resolver failures are EveAttachmentErrors");
+        assert_eq!(error.adapter_kind.as_deref(), Some("telegram"));
+        assert_eq!(error.message, "Telegram file fetch returned HTTP 403.");
     }
 }

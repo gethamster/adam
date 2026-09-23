@@ -285,11 +285,10 @@ impl ExecutionInstrumentation {
     ) -> InstrumentationHooks {
         self.runtime
             .hooks
-            .for_trace(TraceCaptureContext {
-                agent_name: self.bound.agent_name.clone(),
-                audience: session_context.conversation.audience,
-                environment: session_context.conversation.environment,
-            })
+            .for_trace(TraceCaptureContext::new(
+                self.bound.agent_name.clone(),
+                &session_context.conversation,
+            ))
             .unwrap_or_else(|| self.runtime.hooks.clone())
     }
 
@@ -444,11 +443,7 @@ impl ExecutionInstrumentation {
         let started = start_channel_deliveries(
             &self.runtime.hooks,
             &already_active,
-            TraceCaptureContext {
-                agent_name: self.bound.agent_name.clone(),
-                audience: session_context.conversation.audience,
-                environment: session_context.conversation.environment,
-            },
+            TraceCaptureContext::new(self.bound.agent_name.clone(), &session_context.conversation),
             &self.bound.agent_name,
             Some(&self.bound.agent_name),
             session_context
@@ -922,19 +917,25 @@ impl InstrumentationStepScope {
             .unwrap_or(base)
     }
 
-    /// `resolveRuntimeContext`.
+    /// Whether a runtime-context resolver may read this step's model input: the trace captures
+    /// content and at least one resolver is registered.
+    pub fn captures_model_input(&self) -> bool {
+        self.captures_runtime_context_input && !self.runtime_context_resolvers.is_empty()
+    }
+
+    /// `resolveRuntimeContext`. `model_input` is eve's `{ instructions, messages }`; resolvers
+    /// only see it when the trace captures content.
     pub fn resolve_runtime_context(
         &self,
         emission_state: &adam_context::emission_state::HarnessEmissionState,
         session_id: &str,
+        model_input: Option<&JsonValue>,
     ) -> JsonObject {
         crate::runtime_context::build_telemetry_runtime_context(
             crate::runtime_context::BuildTelemetryRuntimeContextInput {
                 agent_name: Some(&self.execution.bound.agent_name),
                 captures_content: self.captures_runtime_context_input,
-                // The harness hands this runtime only the instruction text and message count, so
-                // resolvers see eve's withheld `{ messages: [] }` shape for now.
-                model_input: None,
+                model_input,
                 context: Some(&self.runtime_context_snapshot),
                 adam_version: &self.adam_version,
                 emission_state,
@@ -1012,11 +1013,7 @@ pub fn resolve_step_instrumentation_decision(
     if let Some(persisted) = persisted {
         return Some(persisted);
     }
-    let trace = TraceCaptureContext {
-        agent_name: agent_name.to_string(),
-        audience: conversation.audience,
-        environment: conversation.environment,
-    };
+    let trace = TraceCaptureContext::new(agent_name, conversation);
     if let Some(seed) = trace_seed {
         return Some(resolve_trace_policy_decision(
             is_sampled_trace(seed.trace_flags).into(),

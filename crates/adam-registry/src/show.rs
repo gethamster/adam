@@ -1,6 +1,6 @@
 //! Port of `cli/commands/registry.ts`'s `getRegistryItemManifest`/`runRegistryViewCommand`.
 
-use crate::address::{item_address, resolve_fetch_url, resolve_official_registry_url};
+use crate::address::{item_address, official_registry_base, resolve_fetch_url};
 use crate::config::RegistryConfig;
 use crate::error::RegistryError;
 use crate::io::Io;
@@ -13,7 +13,7 @@ pub async fn show(
     item: &str,
 ) -> Result<RegistryItem, RegistryError> {
     let config = &crate::config::with_built_in_registries(config.clone());
-    let official_base = resolve_official_registry_url(None)?;
+    let official_base = official_registry_base()?;
     let address = item_address(item, &official_base);
     let url = resolve_fetch_url(&address, config)?;
     let document = io.fetch_json(&url).await.map_err(|error| match error {
@@ -34,7 +34,7 @@ mod tests {
     #[tokio::test]
     async fn resolves_an_official_item() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/channel/slack.json"),
             json!({"name": "channel/slack", "type": "registry:channel", "files": []}),

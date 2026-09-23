@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::ask::{SetupWireQuestion, setup_question_to_wire};
 use crate::error::SetupPrerequisite;
-use crate::registry_setup::protocol::RegistrySetupIssue;
+use crate::registry_setup::protocol::{RegistrySetupBlocker, RegistrySetupIssue};
 use crate::{SetupError, SetupResult};
 
 /// Answers keyed by question key, in the order `BTreeMap` gives them.
@@ -207,34 +207,159 @@ impl HeadlessIntegrationSetupEvent {
     }
 }
 
-/// The `blocked` event eve's non-interactive setup commands emit for the three
-/// signals a driver can act on — a required question with no answer
-/// (`InteractionRequired`), an answer that failed validation
-/// (`InvalidAnswerError`, with an `invalid_answer` issue), and a missing
-/// prerequisite (`SetupPrerequisiteRequired`). `None` for every other error,
-/// which the caller reports as a plain failure (exit 1, not 2).
-pub fn blocked_event_for(error: &SetupError) -> Option<HeadlessIntegrationSetupEvent> {
-    let blocker = match error {
-        SetupError::InteractionRequired(question) => HeadlessBlocker::InputRequired {
+impl From<RegistrySetupBlocker> for HeadlessBlocker {
+    fn from(blocker: RegistrySetupBlocker) -> Self {
+        match blocker {
+            RegistrySetupBlocker::InputRequired { question, issue } => {
+                Self::InputRequired { question, issue }
+            }
+            RegistrySetupBlocker::PrerequisiteRequired { prerequisite } => {
+                Self::PrerequisiteRequired { prerequisite }
+            }
+        }
+    }
+}
+
+/// The registry-setup blocker for the three signals a driver can act on — a
+/// required question with no answer (`InteractionRequired`), an answer that
+/// failed validation (`InvalidAnswerError`, with an `invalid_answer` issue),
+/// and a missing prerequisite (`SetupPrerequisiteRequired`). `None` for every
+/// other error, which callers report as a plain failure.
+pub fn registry_blocker_for(error: &SetupError) -> Option<RegistrySetupBlocker> {
+    Some(match error {
+        SetupError::InteractionRequired(question) => RegistrySetupBlocker::InputRequired {
             question: setup_question_to_wire(question).ok()?,
             issue: None,
         },
-        SetupError::InvalidAnswer { question, message } => HeadlessBlocker::InputRequired {
+        SetupError::InvalidAnswer { question, message } => RegistrySetupBlocker::InputRequired {
             question: setup_question_to_wire(question).ok()?,
             issue: Some(RegistrySetupIssue {
                 code: "invalid_answer".to_string(),
                 message: message.clone(),
             }),
         },
-        SetupError::PrerequisiteRequired(prerequisite) => HeadlessBlocker::PrerequisiteRequired {
-            prerequisite: (**prerequisite).clone(),
-        },
+        SetupError::PrerequisiteRequired(prerequisite) => {
+            RegistrySetupBlocker::PrerequisiteRequired {
+                prerequisite: (**prerequisite).clone(),
+            }
+        }
         _ => return None,
-    };
+    })
+}
+
+/// The `blocked` event eve's non-interactive setup commands emit for the
+/// errors [`registry_blocker_for`] recognizes. `None` for every other error,
+/// which the caller reports as a plain failure (exit 1, not 2).
+pub fn blocked_event_for(error: &SetupError) -> Option<HeadlessIntegrationSetupEvent> {
+    let blocker = registry_blocker_for(error)?;
     Some(HeadlessIntegrationSetupEvent::Blocked {
         version: 1,
-        blocker: Box::new(blocker),
+        blocker: Box::new(blocker.into()),
     })
+}
+
+/// eve `HeadlessSetupEvent`: the NDJSON lines `adam add --non-interactive`
+/// writes while it installs a registry item and runs its declared setups
+/// (`progress` and `completed` on stdout, `blocked` and `failed` on stderr).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HeadlessSetupEvent {
+    Progress {
+        version: u8,
+        message: String,
+    },
+    Completed {
+        version: u8,
+        item: String,
+        #[serde(rename = "completedItems")]
+        completed_items: Vec<String>,
+        #[serde(rename = "deploymentRequired", skip_serializing_if = "Option::is_none")]
+        deployment_required: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<HeadlessSetupCommand>,
+    },
+    Blocked {
+        version: u8,
+        item: String,
+        installed: bool,
+        #[serde(rename = "completedItems")]
+        completed_items: Vec<String>,
+        #[serde(flatten)]
+        blocker: Box<HeadlessBlocker>,
+        next: HeadlessSetupCommand,
+    },
+    Failed {
+        version: u8,
+        item: String,
+        #[serde(rename = "completedItems")]
+        completed_items: Vec<String>,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<HeadlessSetupCommand>,
+    },
+}
+
+impl HeadlessSetupEvent {
+    pub fn progress(message: impl Into<String>) -> Self {
+        Self::Progress {
+            version: 1,
+            message: message.into(),
+        }
+    }
+
+    /// eve `reportHeadlessSetupCompletion`'s event: a completion that needs a
+    /// deploy says so and points at `adam deploy`.
+    pub fn completed(item: impl Into<String>, deployment_required: bool) -> Self {
+        let item = item.into();
+        Self::Completed {
+            version: 1,
+            completed_items: vec![item.clone()],
+            item,
+            deployment_required: deployment_required.then_some(true),
+            next: deployment_required.then(|| HeadlessSetupCommand {
+                command: "adam".to_string(),
+                args: vec!["deploy".to_string()],
+            }),
+        }
+    }
+
+    /// A declared setup stopped on `blocker`; `next` resumes it with every
+    /// answer so far (eve `runDeclaredSetups`' blocked branch).
+    pub fn blocked(
+        item: &str,
+        installed: bool,
+        answers: &SetupAnswerMap,
+        blocker: RegistrySetupBlocker,
+    ) -> Self {
+        let question = match &blocker {
+            RegistrySetupBlocker::InputRequired { question, .. } => Some(question.clone()),
+            RegistrySetupBlocker::PrerequisiteRequired { .. } => None,
+        };
+        Self::Blocked {
+            version: 1,
+            item: item.to_string(),
+            installed,
+            completed_items: Vec::new(),
+            next: headless_setup_continuation(item, installed, answers, question.as_ref()),
+            blocker: Box::new(blocker.into()),
+        }
+    }
+
+    /// A declared setup failed outright (eve `runDeclaredSetups`' catch).
+    pub fn failed(item: &str, message: impl Into<String>, answers: &SetupAnswerMap) -> Self {
+        Self::Failed {
+            version: 1,
+            item: item.to_string(),
+            completed_items: Vec::new(),
+            message: message.into(),
+            next: Some(headless_setup_continuation(item, true, answers, None)),
+        }
+    }
+
+    /// eve `serializeHeadlessSetupEvent`.
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
 }
 
 /// The exit code eve's non-interactive setup commands use for a blocked run.
@@ -469,6 +594,81 @@ mod tests {
         assert_eq!(
             HeadlessIntegrationSetupEvent::completed("slack").to_line(),
             r#"{"type":"completed","version":1,"item":"slack"}"#
+        );
+    }
+
+    #[test]
+    fn registry_completion_names_the_item_and_a_required_deploy() {
+        let line: Value =
+            serde_json::from_str(&HeadlessSetupEvent::completed("channel/web", false).to_line())
+                .expect("json");
+        assert_eq!(
+            line,
+            json!({"version": 1, "type": "completed", "item": "channel/web", "completedItems": ["channel/web"]})
+        );
+        let line: Value =
+            serde_json::from_str(&HeadlessSetupEvent::completed("channel/web", true).to_line())
+                .expect("json");
+        assert_eq!(
+            line,
+            json!({
+                "version": 1,
+                "type": "completed",
+                "item": "channel/web",
+                "completedItems": ["channel/web"],
+                "deploymentRequired": true,
+                "next": {"command": "adam", "args": ["deploy"]}
+            })
+        );
+    }
+
+    #[test]
+    fn a_blocked_registry_setup_resumes_with_skip_install_and_its_answers() {
+        let answers = parse_all(&[r#"mode="portable""#]);
+        let blocker = registry_blocker_for(&SetupError::InteractionRequired(Box::new(select())))
+            .expect("blocker");
+        let line: Value = serde_json::from_str(
+            &HeadlessSetupEvent::blocked("channel/web", true, &answers, blocker).to_line(),
+        )
+        .expect("json");
+        assert_eq!(line["type"], json!("blocked"));
+        assert_eq!(line["item"], json!("channel/web"));
+        assert_eq!(line["installed"], json!(true));
+        assert_eq!(line["completedItems"], json!([]));
+        assert_eq!(line["status"], json!("input_required"));
+        assert_eq!(
+            line["next"],
+            json!({
+                "command": "adam",
+                "args": [
+                    "add", "channel/web", "--non-interactive", "--skip-install",
+                    "--answer", "mode=\"portable\"",
+                    "--answer", format!("{}=<JSON value>", line["question"]["key"].as_str().unwrap())
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_registry_setup_carries_the_message_and_a_resume_command() {
+        let line: Value = serde_json::from_str(
+            &HeadlessSetupEvent::failed("channel/web", "boom", &SetupAnswerMap::new()).to_line(),
+        )
+        .expect("json");
+        assert_eq!(
+            line,
+            json!({
+                "version": 1,
+                "type": "failed",
+                "item": "channel/web",
+                "completedItems": [],
+                "message": "boom",
+                "next": {"command": "adam", "args": ["add", "channel/web", "--non-interactive", "--skip-install"]}
+            })
+        );
+        assert_eq!(
+            HeadlessSetupEvent::progress("Installed channel/web").to_line(),
+            r#"{"type":"progress","version":1,"message":"Installed channel/web"}"#
         );
     }
 }

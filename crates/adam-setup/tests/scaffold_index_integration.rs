@@ -247,7 +247,10 @@ async fn scaffolds_a_byok_agent_project_under_a_target_directory() {
     assert!(agent_rs.contains("OPENAI_API_KEY"));
     assert!(agent_rs.contains("reasoning: \"high\""));
     let cargo_toml = std::fs::read_to_string(project_root.join("Cargo.toml")).expect("read");
-    assert!(cargo_toml.contains("adam = \"2.0.0\""));
+    assert!(
+        cargo_toml
+            .contains("adam = { git = \"https://github.com/gethamster/adam\", tag = \"v2.0.0\" }")
+    );
     assert!(project_root.join("web/Cargo.toml").exists());
     assert!(scaffold::is_adam_project(&project_root).await);
 }
@@ -306,8 +309,13 @@ async fn scaffolds_an_extension_project() {
     assert!(target_root.join("extension/extension.rs").exists());
     let cargo_toml = std::fs::read_to_string(target_root.join("Cargo.toml")).expect("read");
     assert!(cargo_toml.contains("[package.metadata.adam.extension]"));
-    assert!(cargo_toml.contains("adam = \"1.5.0\""));
-    assert!(cargo_toml.contains("adam-macros = \"1.5.0\""));
+    assert!(
+        cargo_toml
+            .contains("adam = { git = \"https://github.com/gethamster/adam\", tag = \"v1.5.0\" }")
+    );
+    assert!(cargo_toml.contains(
+        "adam-macros = { git = \"https://github.com/gethamster/adam\", tag = \"v1.5.0\" }"
+    ));
 }
 
 #[tokio::test]

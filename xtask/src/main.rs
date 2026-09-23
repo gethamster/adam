@@ -31,6 +31,7 @@ use cargo_metadata::{MetadataCommand, Package};
 mod ci_e2e;
 mod extension_fixtures;
 mod matrix;
+mod release;
 
 mod soak;
 
@@ -282,11 +283,14 @@ fn main() -> Result<()> {
             std::env::args().nth(2).as_deref(),
             &std::env::args().skip(3).collect::<Vec<_>>(),
         ),
+        "check-release-version" => {
+            release::check_release_version(&std::env::args().skip(2).collect::<Vec<_>>())
+        }
         "prepare-extensions" => {
             extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
         }
         _ => bail!(
-            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions>"
+            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions|check-release-version>"
         ),
     }
 }

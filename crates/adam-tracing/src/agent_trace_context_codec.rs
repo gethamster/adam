@@ -30,7 +30,9 @@ pub const AGENT_TRACE_CONTEXT_KEY: &str = "eve.harness.agentTrace";
 pub struct AgentTraceContextState {
     pub action_anchors: HashMap<String, AgentActionTraceState>,
     pub actions: HashMap<String, AgentActionTraceState>,
-    pub invocations: HashMap<String, AgentInvocationTraceState>,
+    /// Insertion-ordered, as eve's plain-object record is: parallel invocations read back in the
+    /// order they were recorded.
+    pub invocations: indexmap::IndexMap<String, AgentInvocationTraceState>,
     pub sessions: HashMap<String, AgentSessionTraceState>,
     pub turns: HashMap<String, AgentTurnTraceState>,
 }
@@ -53,7 +55,10 @@ pub fn serialize_agent_trace_context_state(state: &AgentTraceContextState) -> Va
     })
 }
 
-fn serialize_map<T>(map: &HashMap<String, T>, serialize: impl Fn(&T) -> Value) -> Value {
+fn serialize_map<'a, T: 'a>(
+    map: impl IntoIterator<Item = (&'a String, &'a T)>,
+    serialize: impl Fn(&T) -> Value,
+) -> Value {
     let mut object = Map::new();
     for (key, value) in map {
         object.insert(key.clone(), serialize(value));
@@ -255,17 +260,17 @@ pub fn deserialize_agent_trace_context_state(data: &Value) -> AgentTraceContextS
     }
 }
 
-fn deserialize_record<T>(
+fn deserialize_record<T, M: Default + Extend<(String, T)>>(
     value: Option<&Value>,
     deserialize: impl Fn(&Value) -> Option<T>,
-) -> HashMap<String, T> {
-    let mut result = HashMap::new();
+) -> M {
+    let mut result = M::default();
     let Some(object) = value.and_then(Value::as_object) else {
         return result;
     };
     for (key, entry) in object {
         if let Some(parsed) = deserialize(entry) {
-            result.insert(key.clone(), parsed);
+            result.extend([(key.clone(), parsed)]);
         }
     }
     result

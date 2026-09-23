@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use adam_channel::adapter::{FetchFileContext, FetchFileFn, FetchFileResult};
+use adam_channel::attachment_error::EveAttachmentError;
 use adam_channel::upload_policy::{
     UploadPolicy, UploadPolicyInput, evaluate_file_part, format_upload_policy_violation,
     is_uploads_disabled, merge_upload_policy,
@@ -139,20 +140,31 @@ pub fn create_teams_fetch_file(policy: TeamsFilesPolicy, api: TeamsApiOptions) -
             if !policy.enabled || !is_allowed_url(&url, &policy.allowed_hosts) {
                 return Ok(None);
             }
-            let (status, final_host, bytes, content_type) =
-                fetch_teams_file(&url, &policy.allowed_hosts, &api).await?;
-            if !(200..300).contains(&status) {
-                return Err(format!(
-                    "Teams file fetch returned HTTP {status} for host {final_host}."
-                )
-                .into());
-            }
-            Ok(Some(FetchFileResult {
-                bytes: bytes.into(),
-                media_type: content_type,
-                filename: None,
-            }))
+            fetch_allowed_teams_file(&url, &policy.allowed_hosts, &api)
+                .await
+                .map(Some)
         })
+    })
+}
+
+/// The body of [`create_teams_fetch_file`] once `url` has passed the allowlist gate: fetches the
+/// bytes and raises a model-safe error on a non-2xx response.
+async fn fetch_allowed_teams_file(
+    url: &str,
+    allowed_hosts: &TeamsAllowedHosts,
+    api: &TeamsApiOptions,
+) -> Result<FetchFileResult, BoxError> {
+    let (status, final_host, bytes, content_type) =
+        fetch_teams_file(url, allowed_hosts, api).await?;
+    if !(200..300).contains(&status) {
+        return Err(attachment_error(format!(
+            "Teams file fetch returned HTTP {status} for host {final_host}."
+        )));
+    }
+    Ok(FetchFileResult {
+        bytes: bytes.into(),
+        media_type: content_type,
+        filename: None,
     })
 }
 
@@ -203,35 +215,41 @@ async fn fetch_teams_file(
             ));
         }
         if redirect_count == MAX_FILE_REDIRECTS {
-            return Err(
-                format!("Teams file fetch exceeded {MAX_FILE_REDIRECTS} redirects.").into(),
-            );
+            return Err(attachment_error(format!(
+                "Teams file fetch exceeded {MAX_FILE_REDIRECTS} redirects."
+            )));
         }
         let location = response
             .headers()
             .get("location")
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| {
-                format!(
+                attachment_error(format!(
                     "Teams file fetch redirect from host {} had no location.",
                     current_url.host_str().unwrap_or_default()
-                )
+                ))
             })?
             .to_string();
         let next_url = current_url
             .join(&location)
             .map_err(|error| format!("invalid Teams file redirect location: {error}"))?;
         if !is_allowed_url(next_url.as_str(), allowed_hosts) {
-            return Err(format!(
+            return Err(attachment_error(format!(
                 "Teams file fetch redirect to host {} is not allowed.",
                 next_url.host_str().unwrap_or_default()
-            )
-            .into());
+            )));
         }
         current_url = next_url;
     }
 
-    Err(format!("Teams file fetch exceeded {MAX_FILE_REDIRECTS} redirects.").into())
+    Err(attachment_error(format!(
+        "Teams file fetch exceeded {MAX_FILE_REDIRECTS} redirects."
+    )))
+}
+
+/// A model-safe `resolver-threw` failure tagged with the `teams` adapter kind.
+fn attachment_error(message: String) -> BoxError {
+    Box::new(EveAttachmentError::resolver_threw(Some("teams"), message))
 }
 
 fn to_teams_file_part(
@@ -495,25 +513,78 @@ mod tests {
     // and `recognizes_all_bot_connector_hosts` (the fixed host set) above, and
     // `rejects_disallowed_redirects_before_requesting` below for the allowlist re-check itself.
 
+    /// Asserts `error` is a model-safe Teams `EveAttachmentError` and returns its message.
+    fn teams_attachment_error_message(error: &BoxError) -> String {
+        let error = error
+            .downcast_ref::<EveAttachmentError>()
+            .expect("teams resolver failures are EveAttachmentErrors");
+        assert_eq!(
+            error.kind,
+            adam_channel::attachment_error::EveAttachmentErrorKind::ResolverThrew
+        );
+        assert_eq!(error.adapter_kind.as_deref(), Some("teams"));
+        error.message.clone()
+    }
+
+    /// eve `attachments.test.ts` "rejects disallowed redirects before requesting %s" (all four
+    /// `it.each` locations). The source is the plain-HTTP mock host (eve uses the Connector host);
+    /// none of the locations is on its allowlist, so only the first hop is requested.
     #[tokio::test]
     async fn rejects_disallowed_redirects_before_requesting() {
-        let source = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("location", "https://files.example.com/redirected"),
-            )
-            .mount(&source)
-            .await;
-        let source_host = source.address().to_string();
+        for location in [
+            "https://files.example.com/redirected",
+            "http://smba.trafficmanager.net/attachments/image",
+            "https://smba.trafficmanager.net:8443/attachments/image",
+            "https://smba.trafficmanager.net.evil.example/attachments/image",
+        ] {
+            let source = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(302).insert_header("location", location))
+                .mount(&source)
+                .await;
+            let source_host = source.address().to_string();
 
-        let result = fetch_teams_file(
-            &format!("http://{source_host}/attachments/image"),
-            &TeamsAllowedHosts::List(vec![source_host]),
+            let result = fetch_teams_file(
+                &format!("http://{source_host}/attachments/image"),
+                &TeamsAllowedHosts::List(vec![source_host]),
+                &token_api(),
+            )
+            .await;
+            let message = teams_attachment_error_message(&result.unwrap_err());
+            assert!(message.contains("not allowed"), "{location}: {message}");
+            assert_eq!(source.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    /// eve `attachments.test.ts` "reports the status and host without leaking signed URL query
+    /// parameters". Adapted: the 401 comes from the allowlisted plain-HTTP mock host rather than
+    /// the (HTTPS-only) Connector host, so the reported host is the mock's. The resolver's
+    /// `https`-only allowlist gate is bypassed by calling its post-gate body directly.
+    #[tokio::test]
+    async fn reports_the_status_and_host_without_leaking_signed_url_query_parameters() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let address = server.address();
+
+        let error = fetch_allowed_teams_file(
+            &format!("http://{address}/attachments/image?sig=SECRET"),
+            &TeamsAllowedHosts::List(vec![address.to_string()]),
             &token_api(),
         )
-        .await;
-        assert!(result.unwrap_err().to_string().contains("not allowed"));
+        .await
+        .unwrap_err();
+        let message = teams_attachment_error_message(&error);
+        assert_eq!(
+            message,
+            format!(
+                "Teams file fetch returned HTTP 401 for host {}.",
+                address.ip()
+            )
+        );
+        assert!(!error.to_string().contains("SECRET"));
     }
 
     #[test]

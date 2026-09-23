@@ -24,6 +24,7 @@ use std::path::PathBuf;
 
 use minijinja::{Environment, context};
 
+use crate::scaffold::distribution::adam_crate_dependency;
 use crate::{SetupError, SetupResult};
 
 const WEB_CARGO_TOML_TEMPLATE: &str =
@@ -41,9 +42,13 @@ pub const WEB_LIB_RS_PATH: &str = "web/src/lib.rs";
 pub const WEB_INDEX_HTML_PATH: &str = "web/index.html";
 
 /// Renders the Web Chat client's file set for `app_name`, in write order.
+///
+/// `adam_path` is the local-checkout override ([`crate::scaffold::distribution`]): `adam-client`
+/// becomes a path dependency under it instead of the release-tagged git dependency.
 pub fn web_app_template_files(
     app_name: &str,
     adam_version: &str,
+    adam_path: Option<&str>,
 ) -> SetupResult<Vec<(String, String)>> {
     let mut env = Environment::new();
     for (name, source) in [
@@ -54,7 +59,10 @@ pub fn web_app_template_files(
         env.add_template(name, source)
             .map_err(|error| SetupError::message(format!("{name}: {error}")))?;
     }
-    let ctx = context! { app_name => app_name, adam_version => adam_version };
+    let ctx = context! {
+        app_name => app_name,
+        adam_client_dependency => adam_crate_dependency("adam-client", adam_version, adam_path),
+    };
     let render = |name: &str| -> SetupResult<String> {
         env.get_template(name)
             .and_then(|template| template.render(&ctx))
@@ -72,8 +80,9 @@ pub fn web_app_template_files(
 pub fn web_app_template_file_map(
     app_name: &str,
     adam_version: &str,
+    adam_path: Option<&str>,
 ) -> SetupResult<BTreeMap<PathBuf, String>> {
-    Ok(web_app_template_files(app_name, adam_version)?
+    Ok(web_app_template_files(app_name, adam_version, adam_path)?
         .into_iter()
         .map(|(path, content)| (PathBuf::from(path), content))
         .collect())
@@ -85,7 +94,7 @@ mod tests {
 
     #[test]
     fn renders_every_file_with_the_app_name_stamped_in() {
-        let files = web_app_template_files("my-agent", "1.2.3").expect("render");
+        let files = web_app_template_files("my-agent", "1.2.3", None).expect("render");
         let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(
             paths,
@@ -93,7 +102,9 @@ mod tests {
         );
         let cargo_toml = &files[0].1;
         assert!(cargo_toml.contains("my-agent-web"));
-        assert!(cargo_toml.contains("adam-client = \"1.2.3\""));
+        assert!(cargo_toml.contains(
+            "adam-client = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+        ));
         let index_html = &files[2].1;
         assert!(index_html.contains("my-agent"));
     }
