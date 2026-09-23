@@ -17,7 +17,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use adam_context::container::{ContextContainer, SharedContext, scoped, share};
-use adam_context::keys::SESSION_TRACE_SEED_KEY;
+use adam_context::keys::{ACTIVE_CHANNEL_DELIVERIES_KEY, SESSION_TRACE_SEED_KEY};
+use adam_context::serialize::{deserialize_context, serialize_context};
 use adam_definitions::BoxFuture;
 use adam_instrumentation::dispatch::{
     CreateInstrumentationHooksOptions, InstrumentationHooks, create_instrumentation_hooks,
@@ -25,12 +26,16 @@ use adam_instrumentation::dispatch::{
 use adam_instrumentation::lifecycle::{
     InstrumentationEvent, InstrumentationSessionStartedEvent, InstrumentationTurnStartedEvent,
 };
+use adam_instrumentation::state::{
+    InstrumentationActionCorrelation, remember_instrumentation_action_scope,
+    remember_instrumentation_background_task, take_instrumentation_action_scope_for_task,
+};
 use adam_instrumentation::trace_policy::{
     TraceCaptureContext, TraceCapturePolicy, TracePolicyDecision,
 };
 use adam_instrumentation_runtime::{
-    AgentOtelInstrumentation, AgentOtelInstrumentationInput, InstrumentationOperation,
-    create_agent_otel_instrumentation,
+    AgentOtelInstrumentation, AgentOtelInstrumentationInput, ContextAgentTraceStateStore,
+    InstrumentationOperation, create_agent_otel_instrumentation,
 };
 use adam_protocol::conversation::{
     ConversationChannel, ConversationEnvironment, InstrumentationChannelKind,
@@ -2990,4 +2995,988 @@ async fn resolves_execution_context_by_attempt_identity_across_a_scope_snapshot(
             .await
             .is_some()
     );
+}
+
+// --- channel deliveries -----------------------------------------------------------------------
+
+fn active_deliveries(ctx: &SharedContext, deliveries: Value) {
+    ctx.lock().set(
+        &ACTIVE_CHANNEL_DELIVERIES_KEY,
+        serde_json::from_value(deliveries).expect("active channel deliveries"),
+    );
+}
+
+fn in_memory_store() -> (
+    Arc<InMemoryAgentTraceStateStore>,
+    Arc<dyn AgentTraceStateStore>,
+) {
+    let store = Arc::new(InMemoryAgentTraceStateStore::new());
+    let shared: Arc<dyn AgentTraceStateStore> = store.clone();
+    (store, shared)
+}
+
+#[tokio::test]
+async fn maps_one_channel_delivery_onto_its_activation_with_an_http_request_link() {
+    let runtime = create_runtime(Options::default());
+    let ctx = share(ContextContainer::new());
+    let request_trace_context = json!({
+        "spanId": "2222222222222222",
+        "traceFlags": 1,
+        "traceId": "22222222222222222222222222222222",
+    });
+    let delivery = json!({
+        "channelAudience": "public",
+        "channelKind": "channel:slack",
+        "channelName": "slack",
+        "deliveryId": "delivery-1",
+        "requestId": "iad1::request-1",
+        "requestTraceContext": request_trace_context,
+    });
+    let started = json!({
+        "agentName": "support",
+        "delivery": delivery,
+        "idempotencyKey": "channel-delivery:session-1:delivery-1",
+        "input": { "message": "private" },
+        "rootSessionId": "session-1",
+        "sequence": 0,
+        "sessionId": "session-1",
+        "turnId": "turn_0",
+        "type": "channel.delivery.started",
+    });
+    let completed = json!({
+        "agentName": "support",
+        "delivery": delivery,
+        "idempotencyKey": "channel-delivery:session-1:delivery-1",
+        "outcome": "completed",
+        "rootSessionId": "session-1",
+        "sequence": 0,
+        "sessionId": "session-1",
+        "turnId": "turn_0",
+        "type": "channel.delivery.completed",
+    });
+    let session_event = json!({
+        "agentName": "support",
+        "channelAudience": "public",
+        "channelKind": "channel:slack",
+        "idempotencyKey": session_key("session-1"),
+        "rootSessionId": "session-1",
+        "sessionId": "session-1",
+        "type": "session.started",
+    });
+    let turn_event = json!({
+        "idempotencyKey": turn_key("session-1", "turn_0"),
+        "rootSessionId": "session-1",
+        "sequence": 0,
+        "sessionId": "session-1",
+        "turnId": "turn_0",
+        "type": "turn.started",
+    });
+    scoped(ctx.clone(), async {
+        runtime.prepare_session_trace(session_event.clone()).await;
+        runtime.prepare_turn_trace(turn_event.clone()).await;
+        publish(&runtime.hooks, started).await;
+        publish(&runtime.hooks, session_event).await;
+        publish(&runtime.hooks, turn_event).await;
+        active_deliveries(
+            &ctx,
+            json!([{
+                "agentName": "support",
+                "delivery": delivery,
+                "policyAgentName": "support",
+                "rootSessionId": "session-1",
+                "sequence": 0,
+                "sessionId": "session-1",
+                "turnId": "turn_0",
+            }]),
+        );
+        publish(&runtime.hooks, completed).await;
+        complete_turn(&runtime.hooks, "session-1", "turn_0").await;
+    })
+    .await;
+
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent support")[0];
+    assert!(by_name(&spans, "agent.channel.delivery").is_empty());
+    assert!(!has_parent(turn));
+    let mut expected_link = request_trace_context.clone();
+    expected_link["isRemote"] = json!(false);
+    let links = links_of(turn);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].0["spanId"], expected_link["spanId"]);
+    assert_eq!(links[0].0["traceId"], expected_link["traceId"]);
+    assert_eq!(links[0].0["traceFlags"], expected_link["traceFlags"]);
+    assert_eq!(
+        links[0].1,
+        vec![("eve.link.type".to_string(), "channel.request".to_string())]
+    );
+    for (key, value) in [
+        ("agent.channel.delivery.id", json!("delivery-1")),
+        (
+            "agent.channel.delivery.input",
+            json!(json!({ "message": "private" }).to_string()),
+        ),
+        ("agent.channel.kind", json!("channel:slack")),
+        ("agent.channel.name", json!("slack")),
+        ("agent.channel.request.id", json!("iad1::request-1")),
+        ("agent.turn.id", json!("turn_0")),
+        ("agent.turn.sequence", json!(0)),
+        ("gen_ai.conversation.id", json!("session-1")),
+    ] {
+        assert_eq!(attr(turn, key), Some(value), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn does_not_emit_delivery_spans_when_remote_deliveries_fan_in_before_the_session_event() {
+    let runtime = create_runtime(Options::default());
+    let ctx = share(ContextContainer::new());
+    let parent = json!({
+        "isRemote": true,
+        "spanId": "2222222222222222",
+        "traceFlags": 1,
+        "traceId": "11111111111111111111111111111111",
+    });
+    let deliveries: Vec<Value> = ["first", "second"]
+        .iter()
+        .map(|suffix| {
+            json!({
+                "channelKind": "http",
+                "channelName": "eve",
+                "deliveryId": format!("delivery-remote-{suffix}"),
+            })
+        })
+        .collect();
+    let session_event = json!({
+        "agentName": "weather",
+        "channelKind": "http",
+        "idempotencyKey": session_key("remote-session"),
+        "parentTraceContext": parent,
+        "rootSessionId": "parent-session",
+        "sessionId": "remote-session",
+        "type": "session.started",
+    });
+    let turn_event = json!({
+        "idempotencyKey": turn_key("remote-session", "turn-remote"),
+        "parentTraceContext": parent,
+        "rootSessionId": "parent-session",
+        "sequence": 0,
+        "sessionId": "remote-session",
+        "turnId": "turn-remote",
+        "type": "turn.started",
+    });
+    scoped(ctx.clone(), async {
+        for delivery in &deliveries {
+            publish(
+                &runtime.hooks,
+                json!({
+                    "delivery": delivery,
+                    "idempotencyKey": format!("channel-delivery:remote-session:{}", delivery["deliveryId"].as_str().unwrap()),
+                    "parentTraceContext": parent,
+                    "rootSessionId": "parent-session",
+                    "sequence": 0,
+                    "sessionId": "remote-session",
+                    "turnId": "turn-remote",
+                    "type": "channel.delivery.started",
+                }),
+            )
+            .await;
+        }
+        runtime.prepare_session_trace(session_event.clone()).await;
+        runtime.prepare_turn_trace(turn_event.clone()).await;
+        publish(&runtime.hooks, session_event).await;
+        publish(&runtime.hooks, turn_event).await;
+        active_deliveries(
+            &ctx,
+            Value::Array(
+                deliveries
+                    .iter()
+                    .map(|delivery| {
+                        json!({
+                            "agentName": "weather",
+                            "delivery": delivery,
+                            "policyAgentName": "weather",
+                            "rootSessionId": "parent-session",
+                            "sequence": 0,
+                            "sessionId": "remote-session",
+                            "turnId": "turn-remote",
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        for delivery in &deliveries {
+            publish(
+                &runtime.hooks,
+                json!({
+                    "delivery": delivery,
+                    "idempotencyKey": format!("channel-delivery:remote-session:{}", delivery["deliveryId"].as_str().unwrap()),
+                    "outcome": "completed",
+                    "rootSessionId": "parent-session",
+                    "sequence": 0,
+                    "sessionId": "remote-session",
+                    "turnId": "turn-remote",
+                    "type": "channel.delivery.completed",
+                }),
+            )
+            .await;
+        }
+        complete_turn(&runtime.hooks, "remote-session", "turn-remote").await;
+    })
+    .await;
+
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    assert!(by_name(&spans, "agent.session").is_empty());
+    assert!(by_name(&spans, "agent.channel.delivery").is_empty());
+    assert!(!has_parent(turn));
+    assert_eq!(links_of(turn), dispatch_link(&parent, true));
+    assert_ne!(
+        turn.span_context.trace_id().to_string(),
+        parent["traceId"].as_str().unwrap()
+    );
+    assert_eq!(
+        attr(turn, "gen_ai.conversation.id"),
+        Some(json!("parent-session"))
+    );
+    assert_eq!(
+        attr(turn, "gen_ai.operation.name"),
+        Some(json!("invoke_agent"))
+    );
+    assert_eq!(attr(turn, "agent.channel.delivery.id"), None);
+}
+
+#[tokio::test]
+async fn uses_canonical_root_session_metadata_after_a_delivery_arrives_first() {
+    let (store, shared) = in_memory_store();
+    let runtime = create_runtime(Options {
+        state_store: shared,
+        ..Default::default()
+    });
+    let ctx = share(ContextContainer::new());
+    let parent = json!({
+        "isRemote": true,
+        "spanId": "2222222222222222",
+        "traceFlags": 1,
+        "traceId": "11111111111111111111111111111111",
+    });
+    let session_id = "session-canonical-metadata";
+    let session_event = json!({
+        "agentName": "weather",
+        "channelAudience": "public",
+        "channelType": "http",
+        "idempotencyKey": session_key(session_id),
+        "parentTraceContext": parent,
+        "rootSessionId": session_id,
+        "scheduleId": "sched-1",
+        "sessionId": session_id,
+        "title": "Investigate the incident",
+        "type": "session.started",
+    });
+    let turn_event = json!({
+        "idempotencyKey": turn_key(session_id, "turn_0"),
+        "parentTraceContext": parent,
+        "rootSessionId": session_id,
+        "sequence": 0,
+        "sessionId": session_id,
+        "turnId": "turn_0",
+        "type": "turn.started",
+    });
+    scoped(ctx, async {
+        publish(
+            &runtime.hooks,
+            json!({
+                "delivery": {
+                    "channelAudience": "public",
+                    "channelKind": "http",
+                    "channelName": "eve",
+                    "deliveryId": "delivery-first",
+                },
+                "idempotencyKey": "channel-delivery:session-canonical-metadata:delivery-first",
+                "parentTraceContext": parent,
+                "rootSessionId": session_id,
+                "sequence": 0,
+                "sessionId": session_id,
+                "turnId": "turn_0",
+                "type": "channel.delivery.started",
+            }),
+        )
+        .await;
+        assert!(store.get_session(session_id).await.is_none());
+
+        runtime.prepare_session_trace(session_event.clone()).await;
+        runtime.prepare_turn_trace(turn_event.clone()).await;
+        let session = store.get_session(session_id).await.expect("session state");
+        assert_eq!(session.channel_type.as_deref(), Some("http"));
+        assert_eq!(session.schedule_id.as_deref(), Some("sched-1"));
+        assert_eq!(session.title.as_deref(), Some("Investigate the incident"));
+
+        publish(&runtime.hooks, session_event).await;
+        publish(&runtime.hooks, turn_event).await;
+        complete_turn(&runtime.hooks, session_id, "turn_0").await;
+    })
+    .await;
+
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    assert_eq!(attr(turn, "agent.channel.kind"), Some(json!("http")));
+    assert_eq!(attr(turn, "agent.schedule.id"), Some(json!("sched-1")));
+    assert_eq!(
+        attr(turn, "agent.session.title"),
+        Some(json!("Investigate the incident"))
+    );
+}
+
+#[tokio::test]
+async fn stores_canonical_parent_lineage_after_a_delivery_arrives_first() {
+    let (store, shared) = in_memory_store();
+    let runtime = create_runtime(Options {
+        state_store: shared,
+        ..Default::default()
+    });
+    let session_id = "session-canonical-lineage";
+    let parent_lineage = json!({
+        "callId": "call-1",
+        "sessionId": "parent-session",
+        "subagentName": "reviewer",
+        "turnId": "turn_0",
+    });
+    let session_event = json!({
+        "agentName": "reviewer",
+        "channelAudience": "public",
+        "channelType": "http",
+        "idempotencyKey": session_key(session_id),
+        "parentLineage": parent_lineage,
+        "rootSessionId": "parent-session",
+        "sessionId": session_id,
+        "type": "session.started",
+    });
+    publish(
+        &runtime.hooks,
+        json!({
+            "delivery": {
+                "channelAudience": "public",
+                "channelKind": "http",
+                "channelName": "eve",
+                "deliveryId": "delivery-first",
+            },
+            "idempotencyKey": "channel-delivery:session-canonical-lineage:delivery-first",
+            "rootSessionId": "parent-session",
+            "sequence": 0,
+            "sessionId": session_id,
+            "turnId": "turn_0",
+            "type": "channel.delivery.started",
+        }),
+    )
+    .await;
+    assert!(store.get_session(session_id).await.is_none());
+
+    runtime.prepare_session_trace(session_event.clone()).await;
+    publish(&runtime.hooks, session_event).await;
+
+    let session = store.get_session(session_id).await.expect("session state");
+    assert_eq!(session.channel_type.as_deref(), Some("http"));
+    assert_eq!(
+        serde_json::to_value(session.parent_lineage).unwrap(),
+        parent_lineage
+    );
+}
+
+// --- one bounded activation -------------------------------------------------------------------
+
+#[tokio::test]
+async fn emits_one_bounded_activation_trace_rooted_at_invoke_agent() {
+    use opentelemetry::context::FutureExt as _;
+    use opentelemetry::trace::{Span as _, SpanKind, Tracer as _};
+
+    let runtime = create_runtime(Options::default());
+    let tracer = runtime.provider.tracer("eve.agent");
+    let mut delivery = tracer.start("workflow.delivery");
+    let delivery_context = delivery.span_context().clone();
+    let active =
+        opentelemetry::Context::current().with_remote_span_context(delivery_context.clone());
+    emit_attempt(&runtime, "session-1", "turn-1", 0, Attempt::default())
+        .with_context(active)
+        .await;
+    delivery.end();
+
+    let spans = runtime.spans();
+    let turn = by_name(&spans, "invoke_agent weather")[0];
+    let step = by_name(&spans, "agent.step")[0];
+    let model = by_name(&spans, "chat claude-test")[0];
+    let action = by_name(&spans, "agent.action")[0];
+    let tool = by_name(&spans, "execute_tool weather")[0];
+
+    assert!(by_name(&spans, "agent.session").is_empty());
+    assert!(!has_parent(turn));
+    assert_eq!(step.parent_span_id, span_id_of(turn));
+    let step_links = links_of(step);
+    assert_eq!(step_links.len(), 1);
+    assert_eq!(
+        step_links[0].0["spanId"],
+        json!(delivery_context.span_id().to_string())
+    );
+    assert_eq!(
+        step_links[0].1,
+        vec![("eve.link.type".to_string(), "workflow.delivery".to_string())]
+    );
+    assert_eq!(model.parent_span_id, span_id_of(step));
+    assert_eq!(model.span_kind, SpanKind::Client);
+    // eve also spies on `context.with` to see the model call execute inside the model span; adam's
+    // bridge-free `emit_attempt` runs no model body, which the attempt-identity case covers.
+    assert_eq!(action.parent_span_id, span_id_of(step));
+    assert_eq!(tool.parent_span_id, span_id_of(action));
+    assert_eq!(attr(turn, "agent.channel.audience"), Some(json!("public")));
+    for span in [step, model, action, tool] {
+        assert_eq!(attr(span, "agent.channel.audience"), None, "{}", span.name);
+    }
+    for span in [turn, step, model, action, tool] {
+        assert_eq!(
+            attr(span, "gen_ai.conversation.id"),
+            Some(json!("session-1")),
+            "{}",
+            span.name
+        );
+    }
+    assert!(by_name(&spans, "ai.streamText").is_empty());
+    let traces: HashSet<_> = spans
+        .iter()
+        .filter(|span| span.name != "workflow.delivery")
+        .map(|span| span.span_context.trace_id())
+        .collect();
+    assert_eq!(traces.len(), 1);
+    let turn_events: Vec<&str> = turn.events.iter().map(|e| e.name.as_ref()).collect();
+    assert_eq!(turn_events, vec!["turn.started", "turn.completed"]);
+    assert_eq!(turn.span_kind, SpanKind::Internal);
+    for (key, value) in [
+        ("agent.name", json!("weather")),
+        ("agent.usage.input_tokens", json!(10)),
+        ("agent.usage.output_tokens", json!(5)),
+        ("gen_ai.agent.name", json!("weather")),
+        ("gen_ai.conversation.id", json!("session-1")),
+        ("gen_ai.operation.name", json!("invoke_agent")),
+    ] {
+        assert_eq!(attr(turn, key), Some(value), "{key}");
+    }
+    assert!(turn.start_time <= step.start_time);
+    assert!(turn.end_time + std::time::Duration::from_millis(1) >= step.end_time);
+    for (key, value) in [
+        ("agent.framework.name", json!("eve")),
+        ("agent.model.id", json!("claude-test")),
+        ("agent.model.provider", json!("anthropic")),
+        ("agent.usage.cache_read_tokens", json!(4)),
+        ("agent.usage.cache_write_tokens", json!(2)),
+        ("agent.usage.input_tokens", json!(10)),
+        ("agent.usage.output_tokens", json!(5)),
+    ] {
+        assert_eq!(attr(step, key), Some(value), "{key}");
+    }
+    for (key, value) in [
+        ("gen_ai.response.id", json!("response-1")),
+        ("gen_ai.response.model", json!("claude-response")),
+        ("gen_ai.usage.cache_write.input_tokens", json!(2)),
+        ("gen_ai.usage.cache_read.input_tokens", json!(4)),
+        ("gen_ai.usage.input_tokens", json!(10)),
+        ("gen_ai.usage.output_tokens", json!(5)),
+    ] {
+        assert_eq!(attr(model, key), Some(value), "{key}");
+    }
+    for (key, value) in [
+        ("agent.action.kind", json!("tool-call")),
+        ("agent.action.name", json!("weather")),
+        ("agent.framework.name", json!("eve")),
+    ] {
+        assert_eq!(attr(action, key), Some(value), "{key}");
+    }
+    assert_eq!(tool.span_kind, SpanKind::Internal);
+    for (key, value) in [
+        ("gen_ai.agent.name", json!("weather")),
+        ("gen_ai.operation.name", json!("execute_tool")),
+        ("gen_ai.tool.call.id", json!("tool-1")),
+        ("gen_ai.tool.name", json!("weather")),
+        ("gen_ai.tool.type", json!("function")),
+    ] {
+        assert_eq!(attr(tool, key), Some(value), "{key}");
+    }
+}
+
+// --- durable reconstruction in a replacement worker ---------------------------------------------
+
+fn context_store_options() -> Options {
+    Options {
+        state_store: Arc::new(ContextAgentTraceStateStore::new()),
+        ..Default::default()
+    }
+}
+
+/// `deserializeContext(await serializeContext(context))`: the durable context a replacement
+/// worker resumes from.
+async fn reload(ctx: &SharedContext) -> SharedContext {
+    let data = serialize_context(&ctx.lock()).expect("serialize context");
+    share(
+        deserialize_context(data)
+            .await
+            .expect("deserialize context"),
+    )
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[tokio::test]
+async fn reconstructs_a_durable_action_span_in_a_replacement_worker() {
+    let first = create_runtime(context_store_options());
+    let ctx = share(ContextContainer::new());
+    let scope = scope_json("session-1", "turn-1", None, false);
+    let action = action_key("session-1", "turn-1", "tool-1");
+    let tool = "tool:session-1:turn-1:0:0:tool-1:0";
+    scoped(ctx.clone(), async {
+        publish_turn_started(&first.hooks, "session-1", "turn-1", 0, TurnStart::default()).await;
+        start_attempt(&first.hooks, &scope).await;
+        publish(
+            &first.hooks,
+            json!({ "callId": "tool-1", "idempotencyKey": action, "input": { "secret": "value" }, "kind": "tool-call", "name": "weather", "scope": scope, "type": "action.started" }),
+        )
+        .await;
+        complete_attempt(&first.hooks, &scope).await;
+    })
+    .await;
+    let first_spans = first.spans();
+    let step = by_name(&first_spans, "agent.step")[0];
+
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let accepted_at_ms = now_ms() + 1_000;
+    let restored = reload(&ctx).await;
+    let replacement = create_runtime(context_store_options());
+    let mut replacement_scope = scope.clone();
+    replacement_scope["attemptId"] = json!("session-1:turn-2:0:0");
+    replacement_scope["turnId"] = json!("turn-2");
+    scoped(restored, async {
+        // Approval-resumed tools can execute before the replacement worker emits a new step
+        // start. The persisted action context is still their parent.
+        publish(
+            &replacement.hooks,
+            json!({ "callId": "tool-1", "idempotencyKey": tool, "input": {}, "scope": replacement_scope, "toolName": "weather", "type": "tool.call.started" }),
+        )
+        .await;
+        publish(
+            &replacement.hooks,
+            json!({ "idempotencyKey": tool, "output": { "output": "ok", "type": "result" }, "scope": replacement_scope, "type": "tool.call.completed" }),
+        )
+        .await;
+        publish(
+            &replacement.hooks,
+            json!({
+                "acceptedAtMs": accepted_at_ms,
+                "idempotencyKey": action,
+                "outcome": "completed",
+                "output": { "output": { "temperature": 72 }, "type": "result" },
+                "scope": scope,
+                "type": "action.completed",
+            }),
+        )
+        .await;
+    })
+    .await;
+
+    let spans = replacement.spans();
+    let action = by_name(&spans, "agent.action")[0];
+    let tool = by_name(&spans, "execute_tool weather")[0];
+    assert_eq!(tool.parent_span_id, span_id_of(action));
+    assert_eq!(action.parent_span_id, span_id_of(step));
+    assert_eq!(attr(action, "agent.action.kind"), Some(json!("tool-call")));
+    assert_eq!(attr(action, "agent.action.name"), Some(json!("weather")));
+    assert!(
+        attr(action, "gen_ai.tool.call.arguments")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .is_some_and(|v| v.contains("secret"))
+    );
+    assert!(
+        attr(action, "gen_ai.tool.call.result")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .is_some_and(|v| v.contains("temperature"))
+    );
+    assert!(action.end_time > action.start_time);
+    assert_eq!(
+        action.end_time,
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(accepted_at_ms)
+    );
+}
+
+#[tokio::test]
+async fn reconstructs_a_durable_approval_span_in_a_replacement_worker() {
+    let first = create_runtime(context_store_options());
+    let ctx = share(ContextContainer::new());
+    let scope = scope_json("session-1", "turn-1", None, false);
+    let action = action_key("session-1", "turn-1", "tool-1");
+    let input = input_key("session-1", "turn-1", "approval-1");
+    scoped(ctx.clone(), async {
+        publish_turn_started(&first.hooks, "session-1", "turn-1", 0, TurnStart::default()).await;
+        publish(
+            &first.hooks,
+            json!({ "callId": "tool-1", "idempotencyKey": action, "input": { "city": "SF" }, "kind": "tool-call", "name": "weather", "scope": scope, "type": "action.started" }),
+        )
+        .await;
+        publish(
+            &first.hooks,
+            json!({
+                "action": { "callId": "tool-1", "name": "weather" },
+                "idempotencyKey": input,
+                "kind": "tool-approval",
+                "request": { "prompt": "Approve weather?" },
+                "requestId": "approval-1",
+                "scope": scope,
+                "type": "input.requested",
+            }),
+        )
+        .await;
+    })
+    .await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let restored = reload(&ctx).await;
+    let replacement = create_runtime(context_store_options());
+    scoped(restored, async {
+        publish(
+            &replacement.hooks,
+            json!({
+                "idempotencyKey": input,
+                "kind": "tool-approval",
+                "outcome": "approved",
+                "requestId": "approval-1",
+                "response": { "optionId": "approve" },
+                "scope": scope,
+                "type": "input.resolved",
+            }),
+        )
+        .await;
+        publish(
+            &replacement.hooks,
+            json!({ "idempotencyKey": action, "outcome": "completed", "output": { "output": { "temperature": 72 }, "type": "result" }, "scope": scope, "type": "action.completed" }),
+        )
+        .await;
+    })
+    .await;
+
+    let spans = replacement.spans();
+    let approval = by_name(&spans, "agent.approval")[0];
+    let action = by_name(&spans, "agent.action")[0];
+    assert_eq!(approval.parent_span_id, span_id_of(action));
+    assert_eq!(approval.status, Status::Unset);
+    for (key, value) in [
+        ("agent.action.call_id", json!("tool-1")),
+        ("agent.action.name", json!("weather")),
+        ("agent.approval.kind", json!("tool-approval")),
+        ("agent.approval.outcome", json!("approved")),
+        ("agent.approval.request_id", json!("approval-1")),
+        ("operation.name", json!("agent.approval")),
+        ("resource.name", json!("agent.approval")),
+        ("gen_ai.conversation.id", json!("session-1")),
+        ("agent.step.index", json!(0)),
+        ("agent.turn.id", json!("turn-1")),
+    ] {
+        assert_eq!(attr(approval, key), Some(value), "{key}");
+    }
+    for (key, needle) in [
+        ("agent.approval.request", "Approve weather?"),
+        ("agent.approval.response", "approve"),
+    ] {
+        let value = attr(approval, key).unwrap_or_else(|| panic!("{key}"));
+        assert!(value.as_str().unwrap().contains(needle), "{key}: {value}");
+    }
+    assert!(approval.end_time > approval.start_time);
+}
+
+/// Records the channel audience each span's parent context carries at `onStart`.
+#[derive(Debug, Default)]
+struct AudienceRecorder(Mutex<std::collections::HashMap<String, ChannelAudience>>);
+
+impl SpanProcessor for AudienceRecorder {
+    fn on_start(&self, span: &mut opentelemetry_sdk::trace::Span, cx: &opentelemetry::Context) {
+        if let Some(data) = span.exported_data() {
+            self.0
+                .lock()
+                .insert(data.name.to_string(), channel_audience_from_context(cx));
+        }
+    }
+    fn on_end(&self, _span: SpanData) {}
+    fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(
+        &self,
+        _timeout: std::time::Duration,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn carries_the_channel_audience_on_reconstructed_durable_span_contexts() {
+    // Destination export policies read the audience from the parent context at onStart; a bare
+    // wrapped span context would surface "unknown" and let a policy apply the wrong export or
+    // redaction decision.
+    let recorder = Arc::new(AudienceRecorder::default());
+    let runtime = create_runtime(Options {
+        extra: vec![recorder.clone()],
+        ..Default::default()
+    });
+    let ctx = share(ContextContainer::new());
+    let scope = scope_json("session-1", "turn-1", Some("private"), true);
+    let action = action_key("session-1", "turn-1", "tool-1");
+    let input = input_key("session-1", "turn-1", "approval-1");
+    let delivery = json!({
+        "channelAudience": "private",
+        "channelKind": "channel:slack",
+        "channelName": "slack",
+        "deliveryId": "delivery-1",
+        "requestId": "iad1::request-1",
+    });
+    scoped(ctx, async {
+        publish_turn_started(
+            &runtime.hooks,
+            "session-1",
+            "turn-1",
+            0,
+            TurnStart {
+                channel_audience: Some("private"),
+                ..Default::default()
+            },
+        )
+        .await;
+        for event in [
+            json!({ "agentName": "weather", "delivery": delivery, "idempotencyKey": "channel-delivery:session-1:delivery-1", "input": { "message": "hi" }, "rootSessionId": "session-1", "sessionId": "session-1", "type": "channel.delivery.started" }),
+            json!({ "callId": "tool-1", "idempotencyKey": action, "input": { "city": "SF" }, "kind": "tool-call", "name": "weather", "scope": scope, "type": "action.started" }),
+            json!({ "action": { "callId": "tool-1", "name": "weather" }, "idempotencyKey": input, "kind": "tool-approval", "request": { "prompt": "Approve weather?" }, "requestId": "approval-1", "scope": scope, "type": "input.requested" }),
+            json!({ "idempotencyKey": input, "kind": "tool-approval", "outcome": "approved", "requestId": "approval-1", "scope": scope, "type": "input.resolved" }),
+            json!({ "idempotencyKey": action, "outcome": "completed", "output": { "output": { "temperature": 72 }, "type": "result" }, "scope": scope, "type": "action.completed" }),
+            json!({ "agentName": "weather", "delivery": delivery, "idempotencyKey": "channel-delivery:session-1:delivery-1", "outcome": "completed", "rootSessionId": "session-1", "sequence": 0, "sessionId": "session-1", "turnId": "turn-1", "type": "channel.delivery.completed" }),
+        ] {
+            publish(&runtime.hooks, event).await;
+        }
+        complete_turn(&runtime.hooks, "session-1", "turn-1").await;
+    })
+    .await;
+
+    let audiences = recorder.0.lock();
+    assert_eq!(
+        audiences.get("agent.approval"),
+        Some(&ChannelAudience::Private)
+    );
+    assert!(!audiences.contains_key("agent.channel.delivery"));
+    assert_eq!(
+        audiences.get("invoke_agent weather"),
+        Some(&ChannelAudience::Private)
+    );
+}
+
+#[tokio::test]
+async fn keeps_a_background_action_open_after_its_initiating_turn_is_cancelled() {
+    let runtime = create_runtime(Options::default());
+    let ctx = share(ContextContainer::new());
+    let scope = scope_json("session-1", "turn-1", None, false);
+    let action = action_key("session-1", "turn-1", "tool-1");
+    scoped(ctx.clone(), async {
+        publish_turn_started(&runtime.hooks, "session-1", "turn-1", 0, TurnStart::default()).await;
+        start_attempt(&runtime.hooks, &scope).await;
+        remember_instrumentation_action_scope(&action, serde_json::from_value(scope.clone()).unwrap());
+        publish(
+            &runtime.hooks,
+            json!({ "callId": "tool-1", "idempotencyKey": action, "input": { "report": "weekly" }, "kind": "tool-call", "name": "publish", "scope": scope, "type": "action.started" }),
+        )
+        .await;
+        remember_instrumentation_background_task(
+            "task-1",
+            InstrumentationActionCorrelation {
+                idempotency_key: action.clone(),
+                scope: serde_json::from_value(scope.clone()).unwrap(),
+            },
+        );
+        complete_attempt(&runtime.hooks, &scope).await;
+        publish(
+            &runtime.hooks,
+            json!({ "idempotencyKey": turn_key("session-1", "turn-1"), "sessionId": "session-1", "turnId": "turn-1", "type": "turn.cancelled" }),
+        )
+        .await;
+    })
+    .await;
+    assert!(by_name(&runtime.spans(), "agent.action").is_empty());
+
+    // eve restores only the retained task's observability state
+    // (`preserveSerializedBackgroundTaskObservabilityState`); the whole durable context carries
+    // the same correlation here.
+    let restored = reload(&ctx).await;
+    let accepted_at_ms = now_ms() + 1_000;
+    scoped(restored, async {
+        let correlation =
+            take_instrumentation_action_scope_for_task("task-1").expect("task correlation");
+        publish(
+            &runtime.hooks,
+            json!({
+                "acceptedAtMs": accepted_at_ms,
+                "idempotencyKey": correlation.idempotency_key,
+                "outcome": "completed",
+                "output": { "output": { "reportId": "report-1" }, "type": "result" },
+                "scope": correlation.scope,
+                "type": "action.completed",
+            }),
+        )
+        .await;
+    })
+    .await;
+
+    let spans = runtime.spans();
+    let action = by_name(&spans, "agent.action")[0];
+    assert_eq!(
+        attr(action, "agent.action.outcome"),
+        Some(json!("completed"))
+    );
+    assert!(
+        attr(action, "gen_ai.tool.call.result")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .is_some_and(|v| v.contains("report-1"))
+    );
+    assert_eq!(
+        action.end_time,
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(accepted_at_ms)
+    );
+}
+
+// --- composed workflows -----------------------------------------------------------------------
+
+fn nested_invocation(
+    anchor: &AgentActionTraceState,
+    call_id: &str,
+    kind: adam_tracing::agent_trace_state::AgentInvocationKind,
+    span_id: char,
+    terminal: adam_tracing::agent_trace_state::AgentActionTraceTerminalState,
+) -> AgentInvocationTraceState {
+    let mut parent = anchor.parent.clone();
+    parent.span_id = anchor.span_id.clone();
+    AgentInvocationTraceState {
+        attempt_index: anchor.attempt_index,
+        call_id: call_id.into(),
+        channel_audience: anchor.channel_audience,
+        kind,
+        parent,
+        parent_action_call_id: "workflow".into(),
+        record_outputs: None,
+        root_session_id: anchor.root_session_id.clone(),
+        session_id: anchor.session_id.clone(),
+        span_id: span_id.to_string().repeat(16),
+        start_time_ms: anchor.start_time_ms,
+        step_index: anchor.step_index,
+        terminal: Some(terminal),
+        turn_id: anchor.turn_id.clone(),
+    }
+}
+
+#[tokio::test]
+async fn keeps_a_composed_workflow_intact_while_emitting_independent_nested_callers() {
+    use adam_instrumentation::lifecycle::InstrumentationActionOutcome;
+    use adam_tracing::agent_trace_state::{AgentActionTraceTerminalState, AgentInvocationKind};
+
+    let (store, shared) = in_memory_store();
+    let runtime = create_runtime(Options {
+        state_store: shared,
+        ..Default::default()
+    });
+    let scope = scope_json("session-nested", "turn-1", None, true);
+    let action = action_key("session-nested", "turn-1", "workflow");
+    let tool = "tool:session-nested:turn-1:0:0:workflow:0";
+    publish_turn_started(
+        &runtime.hooks,
+        "session-nested",
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    start_attempt(&runtime.hooks, &scope).await;
+    for event in [
+        json!({ "callId": "workflow", "idempotencyKey": action, "input": {}, "isWorkflowTool": true, "kind": "tool-call", "name": "coordinate", "scope": scope, "type": "action.started" }),
+        json!({ "callId": "workflow", "idempotencyKey": tool, "input": {}, "scope": scope, "toolName": "coordinate", "type": "tool.call.started" }),
+        json!({ "idempotencyKey": tool, "output": { "output": "done", "type": "result" }, "scope": scope, "type": "tool.call.completed" }),
+    ] {
+        publish(&runtime.hooks, event).await;
+    }
+
+    let mut anchor = store.get_action(&action).await.expect("action state");
+    anchor.workflow_name = Some("coordinate".into());
+    store.set_action(&action, anchor.clone()).await;
+    store.set_action_anchor(&action, anchor.clone()).await;
+    store
+        .set_invocation(
+            &action_key("session-nested", "turn-1", "workflow:first"),
+            nested_invocation(
+                &anchor,
+                "workflow:first",
+                AgentInvocationKind::SubagentCall,
+                'b',
+                AgentActionTraceTerminalState {
+                    accepted_at_ms: None,
+                    error: None,
+                    outcome: InstrumentationActionOutcome::Completed,
+                    usage: None,
+                },
+            ),
+        )
+        .await;
+    store
+        .set_invocation(
+            &action_key("session-nested", "turn-1", "workflow:second"),
+            nested_invocation(
+                &anchor,
+                "workflow:second",
+                AgentInvocationKind::RemoteAgentCall,
+                'd',
+                AgentActionTraceTerminalState {
+                    accepted_at_ms: None,
+                    error: Some(json!({ "message": "review failed", "name": "Error" })),
+                    outcome: InstrumentationActionOutcome::Failed,
+                    usage: None,
+                },
+            ),
+        )
+        .await;
+    publish(
+        &runtime.hooks,
+        json!({ "idempotencyKey": action, "outcome": "completed", "output": { "output": "done", "type": "result" }, "scope": scope, "type": "action.completed" }),
+    )
+    .await;
+    complete_attempt(&runtime.hooks, &scope).await;
+    complete_turn(&runtime.hooks, "session-nested", "turn-1").await;
+
+    let spans = runtime.spans();
+    let outer = by_name(&spans, "invoke_workflow coordinate")[0];
+    let tool = by_name(&spans, "execute_tool coordinate")[0];
+    let call = |call_id: &str| {
+        spans
+            .iter()
+            .find(|span| attr(span, "agent.action.call_id") == Some(json!(call_id)))
+            .unwrap_or_else(|| panic!("{call_id}"))
+    };
+    let first = call("workflow:first");
+    let second = call("workflow:second");
+    assert_eq!(by_name(&spans, "agent.action").len(), 2);
+    for (key, value) in [
+        ("agent.action.call_id", "workflow"),
+        ("agent.action.kind", "tool-call"),
+        ("agent.action.name", "coordinate"),
+        ("gen_ai.operation.name", "invoke_workflow"),
+        ("gen_ai.workflow.name", "coordinate"),
+        ("operation.name", "invoke_workflow"),
+        ("resource.name", "invoke_workflow coordinate"),
+    ] {
+        assert_eq!(attr(outer, key), Some(json!(value)), "{key}");
+    }
+    assert_eq!(attr(first, "gen_ai.operation.name"), None);
+    assert_eq!(attr(second, "gen_ai.operation.name"), None);
+    assert_eq!(tool.parent_span_id, span_id_of(outer));
+    assert_eq!(first.parent_span_id, span_id_of(outer));
+    assert_eq!(second.parent_span_id, span_id_of(outer));
+    assert!(matches!(second.status, Status::Error { .. }));
 }

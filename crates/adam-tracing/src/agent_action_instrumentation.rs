@@ -463,6 +463,11 @@ impl AgentActionInstrumentation {
         }
         let parent_cx = context_from_trace_context(parent, state.channel_audience());
         let mut span = builder.start_with_context(&self.input.tracer, &parent_cx);
+        // eve starts every action as `agent.action` (what a sampler sees) and renames a workflow
+        // tool's span to `invoke_workflow <name>` afterwards (`updateSpanName`).
+        if workflow_name.is_some() {
+            opentelemetry::trace::Span::update_name(&mut span, span_name);
+        }
         if !invocation && let Some(input_attribute) = state.input_attribute() {
             opentelemetry::trace::Span::set_attribute(
                 &mut span,
