@@ -44,7 +44,12 @@ use adam_workflow::worker::WorkerHandle;
 use adam_workflow::{Engine, EngineConfig, RunStatus, SqliteStore, WorkflowRegistry};
 use futures::StreamExt;
 
+pub mod memory_sandbox;
+pub mod slow_stream_store;
+
 pub use adam_session::tools::workflow::start::workflow_tool_run_workflow_id;
+pub use memory_sandbox::MemorySandboxBackend;
+pub use slow_stream_store::SlowStreamStore;
 
 /// eve's `TEST_DEFAULT_MODEL_ID`.
 pub const TEST_DEFAULT_MODEL_ID: &str = "openai/gpt-5.4";
@@ -74,7 +79,12 @@ pub struct TestApp {
     pub modules: Vec<ProgrammaticAgentModule>,
     /// Answers every model call; defaults to eve's deterministic authored mock model.
     pub model_override: Option<SharedModel>,
+    /// Wraps the world's store (eve's `vi.spyOn(world.streams, …)` seams).
+    pub store_wrapper: Option<StoreWrapper>,
 }
+
+/// Wraps the SQLite store a [`TestRuntime`] runs on.
+pub type StoreWrapper = Box<dyn FnOnce(SharedStore) -> SharedStore + Send>;
 
 impl TestApp {
     pub fn named(name: impl Into<String>) -> Self {
@@ -86,7 +96,16 @@ impl TestApp {
             tools: Vec::new(),
             modules: Vec::new(),
             model_override: None,
+            store_wrapper: None,
         }
+    }
+
+    pub fn with_store(
+        mut self,
+        wrap: impl FnOnce(SharedStore) -> SharedStore + Send + 'static,
+    ) -> Self {
+        self.store_wrapper = Some(Box::new(wrap));
+        self
     }
 
     pub fn with_tool(mut self, name: impl Into<String>, definition: ToolDefinition) -> Self {
@@ -191,6 +210,8 @@ fn framework_channels(slot: &str) -> Option<Export> {
 /// A materialized test app on a live in-process deployment.
 pub struct TestRuntime {
     pub engine: Arc<Engine>,
+    /// The app's in-memory sandbox backend (eve's `TEST_SANDBOX_BACKEND`).
+    pub sandbox: Arc<MemorySandboxBackend>,
     pub runtime: Arc<SessionRuntime>,
     pub artifacts: BundledCompiledArtifacts,
     worker: Option<WorkerHandle>,
@@ -209,7 +230,7 @@ impl TestRuntime {
         input.name = Some(app.name.clone());
         input.app_root = Some("/virtual/adam-test-app".into());
         input.agent_root = Some("/virtual/adam-test-app/agent".into());
-        input.limits = app.limits.clone();
+        input.limits = app.limits;
         input.output_schema = app.output_schema.clone();
         input.grammar = Some(grammar.clone());
         let ext = grammar.primary_extension;
@@ -218,6 +239,31 @@ impl TestRuntime {
             input.modules.push(ProgrammaticAgentModule::default_export(
                 format!("tools/{name}{ext}"),
                 move || Ok(Export::Tool(definition.clone())),
+            ));
+        }
+        // eve's harness installs an in-memory sandbox so no test depends on a host backend.
+        let sandbox = MemorySandboxBackend::new();
+        {
+            let backend: Arc<dyn adam_definitions::sandbox::SandboxBackend> = sandbox.clone();
+            input.modules.push(ProgrammaticAgentModule::default_export(
+                format!("sandbox{ext}"),
+                move || {
+                    Ok(Export::Sandbox(Arc::new(
+                        adam_definitions::sandbox::SandboxDefinition::Own(
+                            adam_definitions::sandbox::OwnSandboxDefinition {
+                                backend: Some(
+                                    adam_definitions::sandbox::SandboxBackendSource::Value(
+                                        backend.clone(),
+                                    ),
+                                ),
+                                description: None,
+                                on_session: None,
+                                bootstrap: None,
+                                revalidation_key: None,
+                            },
+                        ),
+                    )))
+                },
             ));
         }
         input.modules.extend(app.modules);
@@ -234,7 +280,11 @@ impl TestRuntime {
         )));
         adam_session::workflow_callback_url::install_deployment_origin(TEST_DEPLOYMENT_ORIGIN);
 
-        let store: SharedStore = Arc::new(SqliteStore::in_memory().await.expect("sqlite store"));
+        let mut store: SharedStore =
+            Arc::new(SqliteStore::in_memory().await.expect("sqlite store"));
+        if let Some(wrap) = app.store_wrapper {
+            store = wrap(store);
+        }
         let registry = WorkflowRegistry::new();
         adam_session::register_session_workflows(&registry);
         adam_session::register_framework_workflow_tools();
@@ -276,6 +326,7 @@ impl TestRuntime {
         let worker = engine.spawn_worker();
         Self {
             engine,
+            sandbox,
             runtime,
             artifacts,
             worker: Some(worker),

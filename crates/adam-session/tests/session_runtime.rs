@@ -844,9 +844,10 @@ mod entry_integration {
     //! `execution/session/entry.integration.test.ts` (`describe("workflowEntry integration")`).
     //!
     //! Not ported: `describe("deployment handoff")` (adam has no deployment handoff; see
-    //! `adam-session/src/lib.rs`), the authored-hook cases (`session.started` counting and
-    //! `session.completed` sandbox deletion need a hooks module this bundle does not install),
-    //! and the authorization / delegated / HITL cases (covered by the fixture evals).
+    //! `adam-session/src/lib.rs`). The cases that need eve's full test runtime (authored hooks,
+    //! the flush window, interactive authorization, delegated callers, the agent-declared task
+    //! output schema, the subagent `$eve.trigger`) are ported on `adam-test-runtime` in
+    //! `crates/adam-test-runtime/tests/session_entry.rs`.
 
     use super::*;
     use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};

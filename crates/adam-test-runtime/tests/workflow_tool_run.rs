@@ -356,7 +356,7 @@ impl<'a> Start<'a> {
         self.request_input = true;
         self
     }
-    fn as_user_1(mut self) -> Self {
+    fn by_user_1(mut self) -> Self {
         self.auth = Some(user_1());
         self
     }
@@ -1111,7 +1111,7 @@ async fn resolves_a_user_token_inside_a_step(background: bool) {
             "Run deploy_service with service \"preauthorized\"",
             "http:step-token",
         )
-        .as_user_1(),
+        .by_user_1(),
     )
     .await;
     let events = read_turns_until(&mut session, 5, |events| {
@@ -1147,7 +1147,7 @@ async fn parks_on_its_own_callback_and_resumes_the_step(background: bool, servic
             "http:step-auth",
         )
         .requesting_input()
-        .as_user_1(),
+        .by_user_1(),
     )
     .await;
     let mut events = read_turns_until(&mut session, 5, |events| {
@@ -1264,7 +1264,7 @@ async fn closes_authorization_on(disposition: &str, background: bool) {
             "http:step-auth-failure",
         )
         .requesting_input()
-        .as_user_1(),
+        .by_user_1(),
     )
     .await;
     let mut events = read_turns_until(&mut session, 5, |events| {
