@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
 use adam_channel::adapter_context::AdapterContext;
 use adam_channel::{BoxError, BoxFuture};
-use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_context::keys::{AUTH_KEY, CONTINUATION_TOKEN_KEY, MODE_KEY, SESSION_ID_KEY};
+use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_definitions::dynamic::{DynamicEvent, DynamicResolveContext, DynamicResolver};
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
 use adam_harness::types::{HarnessSession, StepDone, StepInput, StepNext, StepResult};
@@ -43,6 +43,9 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 adam_context::context_key!(static THREAD_KEY: String = "test.workflow.thread");
+
+/// What a scripted harness call recorded, read back after the step.
+type Observed<T> = Arc<Mutex<Option<T>>>;
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures
@@ -99,7 +102,11 @@ impl AdapterBehavior for ProjectionFailure {
         _ctx: &'a AdapterContext,
     ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
         PROJECTION_FAILURE_DELIVERS.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(Some(serde_json::from_value(json!({ "message": "delivered" }))?)) })
+        Box::pin(async {
+            Ok(Some(serde_json::from_value(
+                json!({ "message": "delivered" }),
+            )?))
+        })
     }
 }
 
@@ -226,7 +233,10 @@ where
 }
 
 fn done(session: HarnessSession) -> Result<StepResult, BoxError> {
-    Ok(StepResult::new(StepNext::Done(StepDone::output("ok")), session))
+    Ok(StepResult::new(
+        StepNext::Done(StepDone::output("ok")),
+        session,
+    ))
 }
 
 struct Step {
@@ -245,10 +255,7 @@ async fn turn_step(
     step: Step,
 ) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
-    let run_id = format!(
-        "turn-step-authored-{}",
-        RUNS.fetch_add(1, Ordering::SeqCst)
-    );
+    let run_id = format!("turn-step-authored-{}", RUNS.fetch_add(1, Ordering::SeqCst));
     let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
     let step = Arc::new(step);
     let slot = result.clone();
@@ -339,7 +346,10 @@ fn replayable_tool(description: &str) -> Arc<ToolDefinition> {
             Box::pin(async { Ok(ToolOutcome::Value(json!({ "ok": true }))) })
         });
     definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
-        execute: Some(StampedDurableDynamicCallback::new(execute, JsonObject::new())),
+        execute: Some(StampedDurableDynamicCallback::new(
+            execute,
+            JsonObject::new(),
+        )),
         ..Default::default()
     });
     Arc::new(definition)
@@ -363,11 +373,13 @@ fn current_runtime_revision(bundle: &CompiledBundle) -> String {
 async fn prepares_resumed_session_history_before_dynamic_runtime_refresh() {
     let tool_seen: Arc<Mutex<Vec<Vec<ModelMessage>>>> = Arc::default();
     let subagent_seen: Arc<Mutex<Vec<Vec<ModelMessage>>>> = Arc::default();
-    let runtime = start(TestApp::named("test-agent").with_module(dynamic_tools_module(
-        "tools/runtime.rs",
-        &[DynamicEvent::SessionStarted],
-        recording(tool_seen.clone(), DynamicToolResult::None),
-    )))
+    let runtime = start(
+        TestApp::named("test-agent").with_module(dynamic_tools_module(
+            "tools/runtime.rs",
+            &[DynamicEvent::SessionStarted],
+            recording(tool_seen.clone(), DynamicToolResult::None),
+        )),
+    )
     .await;
     let bundle = with_dynamic_subagent_resolver(
         &runtime.bundle().await,
@@ -378,16 +390,15 @@ async fn prepares_resumed_session_history_before_dynamic_runtime_refresh() {
             adam_definitions::subagent::DynamicSubagentResult::None,
         ),
     );
-    let hidden = message(
-        json!({ "content": "HIDE_FROM_RUNTIME_REFRESH", "kind": "user", "role": "user" }),
-    );
+    let hidden =
+        message(json!({ "content": "HIDE_FROM_RUNTIME_REFRESH", "kind": "user", "role": "user" }));
     let mut session = started(stub_session());
     session.history = vec![
         message(json!({ "content": "first", "kind": "user", "role": "user" })),
         hidden.clone(),
         message(json!({ "content": "second", "role": "assistant" })),
     ];
-    let observed: Arc<Mutex<Option<(Vec<ModelMessage>, Vec<ModelMessage>)>>> = Arc::default();
+    let observed: Observed<(Vec<ModelMessage>, Vec<ModelMessage>)> = Arc::default();
     let seen = observed.clone();
     let (result, _) = turn_step(
         &runtime,
@@ -446,11 +457,13 @@ async fn fails_history_projection_before_authored_delivery_or_runtime_callbacks_
         counter.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(DynamicToolResult::None) })
     });
-    let runtime = start(TestApp::named("test-agent").with_module(dynamic_tools_module(
-        "tools/failure.rs",
-        &[DynamicEvent::SessionStarted],
-        handler,
-    )))
+    let runtime = start(
+        TestApp::named("test-agent").with_module(dynamic_tools_module(
+            "tools/failure.rs",
+            &[DynamicEvent::SessionStarted],
+            handler,
+        )),
+    )
     .await;
     let bundle = runtime.bundle().await;
     let mut session = stub_session();
@@ -485,10 +498,7 @@ async fn fails_history_projection_before_authored_delivery_or_runtime_callbacks_
     .await;
 
     let error = result.expect_err("the projection failure fails the step");
-    assert!(
-        error.to_string().contains("projection failed"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("projection failed"), "{error}");
     assert_eq!(
         PROJECTION_FAILURE_DELIVERS.load(Ordering::SeqCst),
         delivers_before
@@ -600,11 +610,13 @@ async fn refreshes_session_scoped_dynamic_tools_from_the_current_deployment() {
             })
         })
     };
-    let runtime = start(TestApp::named("test-agent").with_module(dynamic_tools_module(
-        "tools/current.rs",
-        &[DynamicEvent::SessionStarted],
-        handler,
-    )))
+    let runtime = start(
+        TestApp::named("test-agent").with_module(dynamic_tools_module(
+            "tools/current.rs",
+            &[DynamicEvent::SessionStarted],
+            handler,
+        )),
+    )
     .await;
     let bundle = runtime.bundle().await;
     let session = started(stub_session());
@@ -749,7 +761,7 @@ async fn auth_resume(with_memory: bool, input_kind: AuthInput) {
         },
     }));
 
-    let observed: Arc<Mutex<Option<(bool, Option<StepInput>)>>> = Arc::default();
+    let observed: Observed<(bool, Option<StepInput>)> = Arc::default();
     let seen = observed.clone();
     let (result, _) = turn_step(
         &runtime,
@@ -824,9 +836,8 @@ async fn auth_resume(with_memory: bool, input_kind: AuthInput) {
     assert_eq!(tool_calls.len(), 1);
     let mut expected_tool_messages = vec![visible.clone()];
     if with_memory {
-        expected_tool_messages.push(
-            json!({ "content": "Recalled context", "kind": "memory.load", "role": "user" }),
-        );
+        expected_tool_messages
+            .push(json!({ "content": "Recalled context", "kind": "memory.load", "role": "user" }));
     }
     expected_tool_messages.extend(expected_input.iter().cloned());
     assert_eq!(shape(&tool_calls[0]), expected_tool_messages);

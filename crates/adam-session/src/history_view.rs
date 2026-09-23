@@ -16,7 +16,10 @@ use crate::error::{SessionError, SessionResult};
 /// runs first (`identityHistoryViewProjector`), which `turn-step.test.ts` mocks to hide messages
 /// or to fail.
 pub type HistoryIdentityStage = Arc<
-    dyn Fn(&[ModelMessage], Option<&JsonObject>) -> Result<Vec<ModelMessage>, adam_channel::BoxError>
+    dyn Fn(
+            &[ModelMessage],
+            Option<&JsonObject>,
+        ) -> Result<Vec<ModelMessage>, adam_channel::BoxError>
         + Send
         + Sync,
 >;

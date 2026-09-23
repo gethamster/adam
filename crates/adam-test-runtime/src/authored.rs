@@ -22,7 +22,10 @@ use adam_definitions::tool::DynamicToolResult;
 use adam_definitions::{BoxError, BoxFuture, Export};
 use adam_runtime::runtime_context_keys::CompiledBundle;
 
-fn dynamic<R: 'static>(events: &[DynamicEvent], handler: DynamicResolver<R>) -> DynamicDefinition<R> {
+fn dynamic<R: 'static>(
+    events: &[DynamicEvent],
+    handler: DynamicResolver<R>,
+) -> DynamicDefinition<R> {
     DynamicDefinition::new(
         events
             .iter()
@@ -108,7 +111,10 @@ pub fn with_dynamic_subagent_resolver(
     subagent_registry.dynamic_resolvers.push(
         adam_runtime::subagent_registry::ResolvedDynamicSubagentResolver {
             dynamic: adam_runtime::types::ResolvedDynamicSubagentDefinition {
-                event_names: events.iter().map(|event| event.as_str().to_string()).collect(),
+                event_names: events
+                    .iter()
+                    .map(|event| event.as_str().to_string())
+                    .collect(),
                 definition: Arc::new(dynamic(events, handler)),
                 source: ModuleSourceRef::new(format!("test:{name}"), logical_path.clone()),
             },
@@ -137,12 +143,14 @@ pub fn with_dynamic_subagent_resolver(
     if let Some(entry) = graph.nodes_by_node_id.get_mut(&node.node_id) {
         *entry = Arc::clone(&node);
     }
-    Arc::new(adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
-        adapter_registry: bundle.adapter_registry.clone(),
-        compiled_artifacts_source: bundle.compiled_artifacts_source.clone(),
-        graph,
-        module_map: bundle.module_map.clone(),
-        node_id: bundle.node_id.clone(),
-        node,
-    })
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: bundle.adapter_registry.clone(),
+            compiled_artifacts_source: bundle.compiled_artifacts_source.clone(),
+            graph,
+            module_map: bundle.module_map.clone(),
+            node_id: bundle.node_id.clone(),
+            node,
+        },
+    )
 }
