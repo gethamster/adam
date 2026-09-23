@@ -25,7 +25,14 @@ inventory::submit! {
 /// probe and this call) surfaces from the first `create`/`prewarm` call instead of a panic,
 /// via [`FailedDockerBackend`].
 fn build_docker_backend() -> Arc<dyn SandboxBackend> {
-    match DockerBackend::new() {
+    build_docker_backend_with(crate::options::DockerSandboxCreateOptions::default())
+}
+
+/// [`build_docker_backend`] with `docker(opts)` options.
+pub(crate) fn build_docker_backend_with(
+    options: crate::options::DockerSandboxCreateOptions,
+) -> Arc<dyn SandboxBackend> {
+    match DockerBackend::with_options(options) {
         Ok(backend) => Arc::new(backend),
         Err(error) => Arc::new(FailedDockerBackend {
             error: error.to_string(),
