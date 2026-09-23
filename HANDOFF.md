@@ -1,238 +1,224 @@
-# adam handoff — status as of 2026-09-21 (second session)
+# adam handoff — status as of 2026-09-22 (main at `a2ddfbf`, PR #92)
 
 `adam` is a Rust reimplementation of Vercel's `eve` agent framework (https://github.com/vercel/eve), built in this
 cargo workspace to the plan in `docs/PLAN.md`. Non-negotiable constraints from the project owner: **full feature
 parity with eve, zero TypeScript in the repo, wire names stay `eve`** (`/eve/v1/*`, `x-eve-*`, context keys `eve.*`,
 workflow ids `workflow//eve//…`), self-hosted single binary with SQLite or Postgres, one crate per eve component.
 
-**Repo:** https://github.com/gethamster/adam (private), `main` branch. README.md at the root has the crate map and
-quick start; `docs/PARITY.md` is a first-pass parity checklist (partially evidenced — see its own caveats).
+**Repo:** https://github.com/gethamster/adam (private), `main` branch. README.md has the crate map, install and
+quick start. Status documents:
 
-The eve reference checkout used for porting is a scratchpad clone (not part of this repo); re-clone with
+- `docs/PARITY.md`: feature parity, one row per eve feature with evidence and a verify command.
+- `docs/TEST-PARITY.md`: every eve `*.test.ts` mapped to the adam test that ports it. Its Summary table is generated
+  (`cargo xtask parity-summary`) and checked in CI.
+- This file: what's done, how to run the gates, the rules, and what's left.
+
+The eve reference checkout used for porting is a scratchpad clone, not part of this repo. Re-clone it with
 `git clone --depth 1 https://github.com/vercel/eve.git` and set `ADAM_EVE_CLONE` for the tests that gate on it.
+`gh`/`cargo` may be missing from a fresh shell's `PATH`; check `/opt/homebrew/bin` and `~/.cargo/bin`.
 
-## Gates (run these before trusting anything)
+## Where things stand
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo deny check
-cargo run -p xtask -- check-deps      # import-direction guard (decision 14 in docs/PLAN.md)
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo run -p xtask -- e2e             # builds every e2e/fixtures/* agent and runs its evals (mock model)
-cargo run -p xtask -- e2e --world postgres   # needs ADAM_TEST_POSTGRES_URL
-cargo run -p xtask -- soak --minutes 5
-cargo run -p xtask -- ci              # all of the above in CI order (.github/workflows/ci.yml mirrors it)
-```
+- **CI is green on main with an empty known-failures list.** The last completed main run, at `fda4809` (#87),
+  passed. Later main pushes cancelled each other's runs under the concurrency group, and the run for `a2ddfbf`
+  was still pending when this was written. `.github/e2e-known-failures.txt` has had no entries since #80, so every
+  one of the 43 `e2e/fixtures/*` passes on the SQLite world with the mock model. The only skipped
+  evals are ones eve also skips in a mock world (`real-model` tags, dev-only schedule dispatch, non-routable fixture
+  endpoints). The Postgres world was swept fixture by fixture in #7 and showed no Postgres-specific failure.
+- **Test parity:** 437 of 1056 eve test files are `ported`, 239 `partial`, 257 `missing`, and 119 `adapted`
+  (Vercel/bundler/React-family). That is 5924 of 9523 eve cases matched by name. The method under-reports: it
+  misses consolidated tests. See `docs/TEST-PARITY.md`.
+- **No release has been cut.** No `v*` tag exists, so `adam init` projects cannot yet resolve their default git-tag
+  dependency (see "User-owned steps").
 
-Status at the end of this session on the final tree: fmt, clippy `-D warnings`, rustdoc, `cargo deny check` and
-check-deps (143 crates) all green; `cargo test --workspace` green except two tests that fail only under the
-full parallel workspace run and pass alone (`adam-sandbox-docker backend::tests::create_run_and_delete_round_trip`,
-`adam-evals cli::eval_client::tests::a_remote_target_without_a_token_stays_anonymous` — likely shared-env/docker
-contention; make them hermetic). `xtask e2e` was
-NOT re-run across all 39 fixtures this session (individual fixtures were run by the agents that touched them; see
-below). `gh`/`cargo` may be missing from a fresh shell's `PATH`; check `/opt/homebrew/bin` and `~/.cargo/bin`.
+## Done, by area
 
-## Done this session (all on `main`)
+PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 
 | Area | What landed |
 |---|---|
-| Background-task parent layer | eve `execution/tasks/parent/*` ported: `delegate`, `dispatch`, `run_parent`, `control_shared`, `task_cancel`, `subagent_task_projection`, `hitl_proxy_steps`, `tasks/workflow_target` (`crates/adam-session/src/tasks/parent/`). `WorkflowBodyContext::agents()` returns the live declared-agent snapshot. `task_cancel` is dispatched; `task.inputRequests`/`task.authorizationEvents` are routed to the child runtime. |
-| Workflow program runtime | New `crates/adam-workflow-program` (QuickJS via `rquickjs`): eve's `execution/dynamic-workflow/*` + code-mode sandbox, signed continuations, `maxSubagents`, cancellation, limits; wired into `adam-tools`' `workflow` tool. eve's tests ported. |
-| Authored instrumentation providers | `agent/instrumentation/<name>.rs` discovered, compiled to `instrumentation/*` bindings, codegen'd, re-exported from `adam::instrumentation`. |
-| Runtime fixes | Session-create `operationId` idempotency actually converges (continuation-token namespacing bug); `ADAM_LOCAL_BASE_URL` exported by `serve` and by adam-evals' spawner; Linq/Photon default webhook verifier is Vercel OIDC (was accept-all); IPv4-mapped loopback etc. from the prior session remain. |
-| CLI/TUI/setup | adam-cli wires real adam-setup/adam-tui bridges, eve's TUI `dev` flags, `invoke --resume/--json-schema`, `init` non-empty-dir confirm + staged `init-git` flow + `adam dev --onboard` handoff; TUI `/login /add /deploy` SetupBridge implemented in adam-cli (`setup_tui_bridge.rs`). Setup answers: JSON `--answer key=<value>` (eve `parseSetupAnswer`) with headless `completed`/`blocked` NDJSON events (exit 2) on `integration setup`, `link` and `init` (`adam-setup/src/setup_answers.rs`); `adam link` ports eve's preconditions and prompt-free `--project` path onto the four self-host targets (`adam-cli/src/link.rs`); `integration setup web` scaffolds the real Web Chat client instead of a placeholder module. |
-| Extensions | `adam-extension` detects the `state` capability (`context_key!`) and scans `dynamic!` with a `syn` AST walk; `build_extension` mirrors the source tree into `dist` (dist-only extensions were unmountable before). |
-| e2e | New fixtures: `agent-channels`, `agent-openapi-swagger`, `agent-authored-bundling`, `fixture-tasks`, `extensions`, `dist-extensions`, `gadget-extension`, `gizmo-extension`, `toolkit-extension`, `js-only-extension(-src)`; shared `e2e/e2e-config` crate (`ADAM_E2E_MODEL`, `ADAM_E2E_WORKFLOW_WORLD`, `e2e_model()` etc.); `xtask e2e/conformance --model <id>` accept real models; `.github/workflows/nightly-evals.yml` (Postgres world + real-model job). Un-skipped and passing: agent-router, hidden-subagents, disabled-subagent-tool, deploy-service.wait, fanout-deploy, session-create-idempotency, sandbox fanout/cli-install/subagent-sharing, docs client snippets. |
-| Docs/tests | adam-tracing/instrumentation-runtime trace-store tests fully ported (durable store already existed); rustdoc clean on late crates; README, docs/PARITY.md. |
+| Session / execution engine | Session bodies never await store I/O outside `ctx.step`; child-session runtime calls, boot, and `settleCancelledTurn` run as journaled steps (#29, #35, #38). Nested steps run inline, which fixed replay-divergence hangs (#77). Session-inbox lifetime pump, latched reader failure, and durable release (#48). eve's terminal `session.failed` (#52). `routeProxiedDeliverStep` with the full envelope, task-controller answers, and metadata reindexing; task settlement (#62). Activity cohort (#70). Run-context and named-mount callback fixes (#83). Session-activity projection, workflow-owner background, and `entry.integration` ports (#90). |
+| Background tasks | Parent layer (`delegate`, `dispatch`, `task_cancel` with eve's settle-then-hard-cancel watchdog, HITL proxy steps), child notify, and eve's task tests (#3, #5, #19, #21, #24). `fixture-tasks` goes 22/24 with 2 eve-equivalent skips (#32, #77). |
+| Harness / tool loop | JSON-Schema tool-input validation with AI SDK wording (#8, #10). Tool-loop ports: steering, compaction accounting, approval resume, recovery, dynamic model, telemetry/trace propagation, resumed tool results (#46, #50, #57, #61, #89). Workflow tool calls serialize as eve's plain tool-call (#89). Fallible `OnCompactionFn` and runtime context (#57, #61). |
+| Workflow tools | `createWebhook` and the public webhook route; `step`; agent-workflow-tools 15/15 (#16). `adam-workflow-program` (QuickJS) for dynamic workflow programs. |
+| Subagents / remote agents | Local and remote dispatch. Dynamic remote agents: runtime credential resolution, callback base URL fallback, and task-event callback forwarding (#66). Remote credentials survive a restart; agent-subagents remote evals (#77). Turn-step and subagent ports through a `harness_step` seam (#56). |
+| Channels | eve's channel suites ported: upload policy, auth, telegram, discord, photon, teams, linear, chat-sdk, linq, github, slack, mcp, `eve.test.ts`, channel-dispatch, `defineChannel`, attachments (#36, #39, #55, #74). Attachment resolvers raise `EveAttachmentError` (#61). MCP: a generic streamable-HTTP server (#67), eve's `WorkflowAgentInvocationExecution` (#88), and the full scenario over real HTTP (#92). Every channel is re-exported as `adam::channels::<name>` behind `channel-<name>` features, all on by default (#92). Host request spans (`agent.channel.request`) (#79). |
+| Model / model auth | Dev broker in `adam dev`, Codex token broker, per-request provider credentials, ChatGPT endpoint state (#54). Gateway `http-referer` and overloaded-stream retry (#46). Programmatic mock `adam::models::mock_fn` (#14). The mock model's context-only filter and default context window (#12, #65, #82). |
+| Tracing / instrumentation / evals | Trace store, OTel spans, `agent-otel-provider` 67/67, `RuntimeTraceContext.isRemote`, fail-closed malformed seeds (#40, #49, #53, #63, #72, #79). Eval timeouts as in eve (#26, #81). Authored instrumentation providers. |
+| Sandbox | Docker: domain allow-lists through the egress proxy, `docker(opts)`, pid-wrapper exec with tree kill, template pruning, app-wide boot prewarm (#51). Process-backend network enforcement, sandbox shutdown on server exit, prewarm.scenario 14/14 (#71). Templates keyed by build procedure and base image (#26). |
+| CLI / setup | `adam init` remainder (#9, #13, #75). Setup answers (`--answer` JSON, headless NDJSON events, exit 2) and eve's `link` (#58). `adam add` runs declared setups; `init --agents` (#59). Managed channel setups store credentials in the agent vault (#82). CLI smoke test as a new user (#31, #75). Setup-test ports: scaffold index, model-login, deploy-project, vercel-project, resolve-provisioning (#85). |
+| Dev TUI | Live terminal input, mid-turn keys, HITL keys, `/model` catalog, resize reflow (#15, #18, #20). Connected to the running agent through `ClientTurnSource` (#27). Subagent sections, connection-auth panels, idle session follow, registry handoff, full-screen `/traces` (#37). eve TUI test ports with parity fixes (#78). Setup panel, setup-command envelope, startup draft, output diagnostics (#87). |
+| Multi-agent workspaces | `adam-build` links `agents/<name>/agent`; `--agent` on every agent-scoped command (#69). `adam dev` SIGTERM/SIGHUP teardown, workspace watch set, member module-path error (#73). `serve --workspace` mounts every member under `/eve/<name>` behind a landing page; `adam build/start/deploy` at a workspace root (#86). |
+| Registry / extensions | 79 of eve's 106 registry items (45 connections, 13 tools, 8 instrumentation, telegram/twilio), with setups run through the installed `adam` binary (#68). Embedded registry (#60). Extension mount config at runtime (#11). Extension fixtures build a missing `dist/` (#13, #72). |
+| Distribution | Git-tag scaffold dependencies, `ADAM_LOCAL_PATH`, BuildKit token secret, embedded registry, `release.yml` (#60). See "Distribution setup". |
+| CI / infra | Split CI jobs, disk freeing, build economy (#4, #33). Known-failures list with XFAIL/XPASS reporting, now empty (#80). Flaky-test fixes (#91). `cargo xtask parity-summary --check` in the lint job (this PR). |
 
-Closed by verification (no code needed): Slack socket mode does not exist in eve; the durable
-`AgentTraceStateStore` (`ContextAgentTraceStateStore`) already existed and is installed at boot.
+In flight (open PRs): #93 (setup tests: provider, chatgpt-auth, connector, file-memory, slackbot, run-pnpm,
+run-vercel) and #94 (glob/read-file/attachments/json/web-fetch/normalize-sandbox/session-routes/workspace/CLI-telemetry
+tests with parity fixes).
 
-## Known gaps / next work (in priority order)
+## Gates
 
-1. **`agent-cancellation/generated-program-child-hitl`** is un-gated and matches eve's eval 1:1 (send →
-   requireInputRequest → respond → assertions). The frequent "`workflow` never recorded" failure went away with the
-   content-addressed per-session mock selection (f4765bd) and the context-only mock filter (#12). The rare
-   nested-hook-resume hang had the same root cause as #23's session-end deadlock: the session workflow body awaited
-   store I/O directly (every `ChildSessionRuntime` call — proxying the child's question onto the parent stream,
-   the `agent-settled` `resume_hook`, routing, cancellation — plus the workflow-tool-run report / subagent.completed
-   writes and the cancelled-turn settlement). The executor only polls the body between its own durable operations,
-   so a body future holding the SQLite writer permit or a pooled connection could be left unpolled while the
-   executor waited on the same resource. `adam_session::child_session_steps::StepChildSessionRuntime` (installed by
-   the session entry) now runs every child-runtime operation as a journaled step, as eve's `*Step` functions are;
-   `SessionStateCursor::emit_session_event_step` covers the workflow-tool-run report / subagent.completed writes
-   (#29 moved the boot and `settleCancelledTurn` into steps). The eval also went
-   from ~5.5s to ~1s (the body-level I/O used to stall until the executor's next wake-up). Rule for new code: a
-   workflow body must never await `Engine`/store/`RunWritable` I/O outside `ctx.step`.
-2. **eve's tasks tests, partially ported**: `crates/adam-session/tests/{support/mod.rs,tasks_parent_delegate.rs,
-   tasks_parent_dispatch.rs,tasks_parent_hitl_proxy_steps.rs}` port delegate (5/5), the portable dispatch and
-   record-task-input-request cases, on a real Engine+MemoryStore harness (WorkflowCtx has no public constructor).
-   Not yet: `recordTerminalTaskViewsStep`, `tool-execution.integration.test.ts`, `cancel-notification.integration
-   .test.ts`, `child/notify.test.ts`. Real parity gaps found: eve's `cancelOwnedTask` has timer/watchdog machinery
-   (hard-cancel after N seconds, retry after inbox closed) that adam's `tasks/parent/{dispatch,task_cancel}.rs`
-   lacks; the child-side task machinery is now ported (`crates/adam-session/src/tasks/child/notify.rs`, tests in
-   `tests/tasks_child_notify.rs`) and `BackgroundOwner` now notifies through `tasks::child::notify_task_parent` (journaled step), but
-   `emit_task_activity_step` still has no caller and fixture-tasks' 21 skipped evals still stall: e.g.
-   `task.lifecycle.fail.accepted-nonterminal` passes all 96 pre-terminal gates then the task never reaches
-   `failed` within 30s — the child's terminal outcome never reaches the parent; trace run_background_owner's
-   outcome path (child turn end → owner `handle_report`/outcome → parent inbox) with a live run.
-3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
-   fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
-   the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
-   skipped: both runtime gaps are fixed — bundled sources now seed from the resolved app root and `SkillsProvider` binds
-   `AUTHORED_SKILLS_KEY` each step — but the eval itself still needs its mock.json entry (a scripted
-   `load_skill("local-guide")` then `bash` of the sibling script) and a run; also re-check
-   `e2e/goldens/agent-skills/skills/auto-invocation.ndjson` with `xtask conformance`.) agent-workflow-tools 15/15 (no skips).
-4. **Mock model**: framework-authored user messages (skills/agents reminders) no longer count toward the scripted
-   step index (adam-model mock.rs), which made authored skills work end to end: agent-skills 5/6 (`prompt-prefix`
-   still gets no `capture_prompt` call — check its queue against the injected prefix message), extensions 10/10,
-   agent-tools 22/22. The scripted catalog also matches `whenUserMessageIncludes` markers against any user message in
-   the session and never shares position state across sessions (multi-turn-session, cancel-turn etc. fixed). Still
-   open: `agent-cancellation/queued-request-identity` (count-based index drifts when one marker group emits more
-   tool results than others), `unified-http-session-operations` and `reset-channel-session` (pre-existing,
-   non-mock assertions), `agent-tools` is 22/22 runnable evals green (dynamic-tool durable stamping now covers to_model_output/approval,
-   channel metadata is projected onto new sessions, narrower dynamic-tool scopes shadow wider ones); and the evals eve runs against a programmatic `mockModel({respond})`
-   (`agent-evaluate/*`, `agent-memory/file-provider`, `workflow-agent-metadata`) which need an authored
-   programmatic-mock seam.
-5. **TUI**: setup panels/pickers are painted and key-driven from a real terminal. Landed: planner batch navigation
-   (back/skip), model-picker page gating (fixed/pick, external routing, custom tier), provider-default reasoning tier
-   and known-vs-unknown capabilities, the provider picker's cancellable async key-validation phase and two-stage Esc,
-   key buffering between questions, scenario snapshots for all of these (#15 and before), and the setup bridge in
-   `crates/adam-cli/src/setup_tui_bridge.rs` no longer uses `unsafe` (a channel of renderer calls served inside the
-   bridge call). The live input path is wired too: `run_loop.rs` opens stdout plus raw mode/bracketed paste
-   (`screen::HostTerminalMode`) and spawns a reader over `crossterm`'s `EventStream` (`terminal_input.rs`,
-   `TerminalRenderer::attach_input`, eve's `#attachInput`/`#feedRaw`) that queues keys for whichever reader is
-   active — the prompt editor, or the setup pump while `/login`, `/add`, `/deploy`, `/model` or the `--onboard`
-   wizard has a question parked. `next_key` now awaits the next key on a live source (no 10ms idle give-up), and
-   the idle pump also wakes when a question parks (`TuiPrompter::question_opened`); covered by
-   `a_live_terminal_drives_model_selection_through_the_setup_pump` (injected event stream, not `push_key`) (#18).
-   #20 added key input during turns (steer/queue/Esc+Ctrl+C cancel), y/n tool approvals and keyboard question
-   answers, the AI Gateway catalog behind bare `/model`, and transcript reflow on resize.
-   **The TUI is now connected to the running agent**: `crates/adam-tui/src/client_turns.rs` ports eve's runner
-   session plumbing (`#streamTurn`, `#createTUIStreamResult`, `#requestTurnCancellation` with 8×250ms retries,
-   `#recoverFailedSession`, `#resetCurrentSession`) and `eveEventsToTUIStream` as `ClientTurnSource` +
-   `EveStreamTranslator` over an `adam-client` `ClientSession` (create → `send` with `turnPolicy: "queue"` →
-   `respond` for approvals/questions, mid-turn `steer` through `SteeringStream`); `TurnSource::stream_respond`
-   streams resumed turns live. `AdamTuiBridge::tui_options` hands it the supervisor's public proxy URL (fixed
-   across rebuild/swap, so a structural rebuild is invisible to the session), builds a Remote target for a
-   non-loopback `adam dev <url>` (no `/login /add /deploy`), and backs `/traces` with the local spool
-   (`crates/adam-cli/src/tui_trace_store.rs`). `adam init`'s dev handoff now passes the project via cwd/`--cwd`
-   (it used to pass the path as the URL positional). Tests: 18 translator/session tests in
-   `client_turns_tests.rs` (eve's `runner.test.ts` failure-cascade, reused-step-index, replay-guard,
-   rejected-result, gateway-hint cases plus create/queue, session.failed recovery, approval round trip, reset,
-   resume over a scripted transport), and `crates/adam-cli/tests/dev_tui_live.rs` (`#[ignore]`d: real `adam dev`
-   on `hello` asserting the mock reply in the transcript, and on `agent-tools-hitl` approving `guarded-echo`
-   with `y`; `DevOptions::worker_env` passes `ADAM_MOCK_SCRIPT`/`ADAM_DB` to the worker).
-   The runner's session plumbing is now complete: the translator reports `subagent.*`,
-   `authorization.*`, background receipts and registry handoffs through `client_turns::StreamObserver` to
-   `session_hooks::SessionHooks` (eve's `#subagentPump`, `#connectionAuthRuns` /
-   `#enterPendingConnectionAuthorization`, `#pendingRegistrySetups`), so subagent sections stream their
-   child sessions through `SubagentPump` → `TerminalRenderer`'s `SubagentView` (proxied child approvals are
-   answered through the parent session's `respond`); authorization panels render eve's
-   `formatConnectionAuthContent` text and a turn parked on a framework-owned OAuth callback keeps following
-   the session (`TurnSource::stream_current`) until `authorization.completed`; while the prompt is open,
-   `run_loop::follow_idle_session` (eve's `#followIdleSession`, over `TurnSource::follow_idle`) renders
-   server-initiated turns via `render_idle_stream` and suspends the prompt for a parked approval/question;
-   a `needs-terminal` registry result (root `selfmod__registry_add` or the `self-modification__agent`
-   child's `registry_add`) opens `/add <address>` between prompts (local targets only); and `/traces` opens
-   the full-screen alt-screen viewer (`TraceViewerSession` wired into `TerminalRenderer` as a
-   `TraceViewerRenderer`). Tests: 12 runner cases in `run_loop_session_tests.rs` over a scripted transport
-   and scenario snapshots (tui-traces.ts port, idle wake/suspension). Remote vs local is still a loopback
-   heuristic, not eve's `isActiveDevelopmentServerForApp` probe; the viewer's copy-to-clipboard uses the
-   native clipboard command only (the `Screen` seam has no raw write for OSC 52).
-6. **`adam init`**: install-diagnostics, failure-policy cleanup, agent-instructions text and the
-   `scaffold_base_project` scaffold are ported (#9, #13); `--channel-web` and `--non-interactive --answer` for the
-   non-empty-directory questions landed with the setup-answers PR. `init --agents <names>` and `adam add` running
-   declared setups (`--non-interactive`/`--answer`/`-y`, blocked exit 2) landed in `claude/cli-add-agents`.
-   Workspaces compile since `claude/multi-agent-workspace`: `adam_build::agent()` at a workspace root links every
-   member into one binary (`__adam_agent_<i>_<name>` modules, `ADAM_WORKSPACE_AGENTS`), the binary selects a member
-   by `--agent`/app root (`adam::entry::main_workspace`), and eve's `agentCommand` `--agent <name>` is on every
-   agent-scoped command (`adam-cli/src/agent_command.rs`); `adam build` at a workspace root builds all members.
-   Workspace-peer subagents (`subagent_workspace! { name: "b" }`) compile: the loader also indexes peers' linked
-   modules. Since `claude/dev-followups`: a member's code that names `crate::__adam_modules` gets a `compile_error!`
-   naming the file, line and its real path `crate::__adam_agent_<i>_<name>::__adam_modules` (relative `super::`
-   paths work in both layouts); `adam dev` in a member also watches the workspace package's `src/`, `Cargo.toml`,
-   `build.rs`, env files and `Cargo.lock`s (eve's `resolveAuthoredWatchPaths` rules, `dev/watcher.rs`
-   `resolve_watch_set`); `adam dev` stops on SIGTERM/SIGHUP and drains its worker's process group; `adam deploy`
-   refuses a member (eve wording). **Workspace deploy landed in `claude/multi-agent-serve`** (eve
-   `internal/vercel/build-agent-workspace.ts`, `build-multi-agent-landing-page.ts`, `cli/commands/build.ts`
-   workspace branch). eve deploys a workspace as one Vercel Services project with a service per member, so adam
-   keeps process isolation literally: `<bin> serve --workspace` (`adam/src/workspace_serve.rs`) spawns the same
-   binary once per member (`--agent <name> serve` on a loopback port, member app root, `ADAM_DB` suffixed
-   `.<name>`, `EVE_PUBLIC_ROUTE_PREFIX=/eve/<name>`, shared `ADAM_PUBLIC_URL`) and serves
-   `adam-host/src/workspace_gateway.rs` on the public address: eve's two route transforms per member
-   (`^/eve/<name>/v1/(.*)$` → `/eve/v1/$1`, `^/eve/<name>/?$` → `/`), the landing page at `/`
-   (`buildHomePageHtml` with "eve agents" / "N agents are up and accepting messages."), 404 otherwise; bodies
-   stream both ways. A member exit stops the set; SIGTERM drains every member. Callback, remote-child and OAuth
-   URLs join a named mount compactly (`/eve/<name>/v1/...`, `joinEveRoutePath`) in
-   `adam-session/src/workflow_callback_url.rs` and `adam-oauth/src/routes.rs`; `serve.rs` prefixes the
-   subagent callback base and OAuth origin. `adam build` at a root writes `<root>/.adam/agent-summary.json`
-   (`createMultiAgentSummary`; `summaryPath` points at each member's frozen manifest, adam having no per-agent
-   summary). `adam start` at a root (no `--agent`) runs `serve --workspace`. `adam deploy` at a root: docker's
-   Dockerfile copies `agents/` (owned by the service user) and runs `serve --workspace`, `.dockerignore` drops
-   `**/.adam/`; the systemd/ssh unit runs `serve --workspace`; fly reuses the Dockerfile. The eve refusal of a
-   `vercel.json` service graph maps to an existing `compose.yaml` declaring other services or a `fly.toml` with
-   `[processes]`. Client/CLI `--url http://host/eve/<name>` already worked (`adam-client/src/url.rs`).
-   Still open: WebSocket upgrades are not proxied by the gateway; `adam dev` at a workspace root still runs one
-   member.
-7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
-   (`agent-tools/schema-validation`).
-8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound
-   at hydration (`adam-runtime/src/resolve_agent_graph.rs` → `extension_config::bind_extension_mount_configs`,
-   `commit 321aca0`, #11) and read via `ctx.extension_config::<C>()` (`adam-extension/src/config_access.rs`).
-   `lazy_backend.rs:128`'s `seed_files: vec![]` is the `delegates_prewarm_and_create` unit-test fixture; production
-   prewarm passes real seeds from `adam-session/src/sandbox_provider.rs` `collect_seed_files` (`commit 8515ea4`).
-   Stale templates built before seeding are now rotated by `adam_sandbox::template_build`
-   (`SANDBOX_TEMPLATE_BUILD_VERSION`, base-image identity, docker seed-hash label).
-9. `e2e/goldens/{agent-agent-tool-controls,agent-basic-runtime,agent-subagents,agent-tools-sandbox}` were recorded by
-   agents this session but left **untracked** (stability unverified) — re-record deliberately with `xtask conformance`.
-10. `docs/PARITY.md` needs the sub-audit evidence folded in (channels, connections, catalog, authoring, runtime core,
-    evals/tracing/client/sandbox audits all came back "ported" except the items above).
+`cargo xtask` is a `.cargo/config.toml` alias for `cargo run --quiet --package xtask --`. The CI jobs map 1:1 onto
+`cargo xtask ci <group>`:
 
-## Conventions the next person should keep
+```bash
+cargo xtask ci lint     # fmt --check, clippy -D warnings, cargo deny check, xtask check-deps,
+                        # xtask parity-summary --check, cargo doc -D warnings
+cargo xtask ci test     # cargo test --workspace --no-fail-fast
+cargo xtask ci e2e      # every fixture's cargo test + sqlite/mock evals; CI shards it with --shard K/6.
+                        # Evals listed in .github/e2e-known-failures.txt report XFAIL; a listed one that
+                        # passes reports XPASS (delete its line)
+cargo xtask ci          # all three in order
+```
 
-- Commit per crate/milestone once `cargo test -p`, `clippy -D warnings`, `fmt` and `check-deps` pass; trailer
-  `Co-Authored-By: Claude <model> <noreply@anthropic.com>` naming the model that wrote it.
-- New crate dirs must get `Cargo.toml` + `src/lib.rs` (or `main.rs`) in the same step — a half-scaffolded member
-  breaks `cargo metadata` for every concurrent session.
-- Agents/automation: one worker per crate, **no nested fan-out** (this session's nested agents multiplied the task
-  count to 30+ and starved the shared target-dir lock), foreground builds, commit each slice as soon as it is green.
-- Fixture evals by hand: pass `ADAM_DB=<fresh file>` like `xtask` does.
-- `gh`/other Homebrew tools may not be on a fresh shell's `PATH`; check `/opt/homebrew/bin` explicitly.
+The postgres CI job (`cargo test -p adam-workflow` against a live Postgres) only runs locally when
+`ADAM_TEST_POSTGRES_URL` is set. `nightly-evals.yml` runs `cargo xtask e2e --world postgres` and the real-model
+conformance job at 03:00 UTC.
 
-### Build economy
+Other entry points:
 
-`target/` grows fast with ~40 fixture crates in the workspace (incremental caches alone hit 41 GB in one week).
-`[profile.dev]`/`[profile.test]` in the root `Cargo.toml` now set `debug = "line-tables-only"` so backtraces still
-resolve without paying for full DWARF. On top of that:
+```bash
+cargo xtask check-deps                         # crate DAG / import-direction rules (PLAN.md decision 14)
+cargo xtask parity-summary [--check]           # regenerate docs/TEST-PARITY.md's Summary from its rows
+cargo xtask e2e [--fixture <f>] [--world postgres] [--model <id>]
+cargo xtask conformance --fixture <f>          # re-record / compare e2e/goldens
+cargo xtask soak --minutes 5
+cargo xtask check-release-version --tag vX.Y.Z
+# One fixture's evals by hand (from the fixture dir, fresh DB each run):
+cd e2e/fixtures/<f> && ADAM_DB=/tmp/x.db cargo run -q -p <f>-evals [eval-id]
+```
 
-- Export `CARGO_INCREMENTAL=0` for agent sessions — incremental caches are the single largest contributor to
-  `target/` size and buy little for one-shot `-p <crate>` builds.
-- `rm -rf target/debug/incremental` is always safe to run; it only deletes incremental caches, never build output.
-- Run `cargo clean -p <fixture>-agent` between sweeps of the fixture crates instead of a workspace-wide
-  `cargo clean` (which forces every crate, including deps, to rebuild for the next session).
-- Watch for stalled, zero-CPU `rustc` processes holding the build lock (a crashed/killed agent shell leaves these
-  behind) — `ps aux | grep rustc` and `kill` any that are idle; they block every other session's build until
-  cleared.
-- `.cargo/config.toml` already exists and does not set `incremental = false` — several sessions' fixture-eval
-  loops (`cargo run -q -p <f>-evals`) rely on incremental rebuilds staying fast, so don't add it there. Prefer
-  `CARGO_INCREMENTAL=0` per-session (above) when disk is tight instead of disabling incremental workspace-wide.
+For a per-crate change, run `cargo fmt -p <c> -- --check`, `cargo clippy -p <c> --all-targets -- -D warnings`,
+`cargo test -p <c>`, `RUSTDOCFLAGS="-D warnings" cargo doc -p <c> --no-deps` and `cargo xtask check-deps`.
 
-## Postgres e2e world triage — complete (2026-09-22)
+## CI and PR rules
 
-Every e2e fixture (except `agent-background-tools` and `fixture-tasks`, owned elsewhere) was run
-against a fresh `postgres:16` database (`ADAM_POSTGRES_URL`, one `CREATE DATABASE` per fixture) and
-every failure was re-run against a fresh sqlite `ADAM_DB`. **No Postgres-specific failure was
-found**: each fixture that fails on Postgres fails identically on sqlite, and every fixture that
-passes on sqlite passes on Postgres (row counts confirmed the Postgres store was really in use).
-The per-fixture Postgres-vs-sqlite table lives in PR #7. The remaining failures were shared
-runtime/fixture gaps, not store bugs. Several are already fixed on main: agent-evaluate boot
-(dynamic-model `modelContextWindowTokens` config rejection, #14; agent-tools-hitl and
-agent-tools-hitl-openai hit the same boot error), extensions/dist-extensions build
-(#13, `xtask prepare-extensions`), agent-schedules `schedules.N.binding` info-route error (#17), and
-agent-memory `custom-provider` (#12/#14). Still open as shared (non-store) gaps at triage time:
-compaction envelope/measured, session token-limit, session-timeout rollover, subagents-hitl,
-agent-model `catalog-cache`, agent-cancellation's four evals, agent-tools-sandbox `hook-stop`. `xtask conformance --world postgres`'s
-first-fixture JSON-parse EOF was not investigated (out of scope).
+- Branch from `main` as `claude/<slug>`. Commit small, gate-clean slices with the `Co-Authored-By:` trailer naming
+  the model, and push after every commit. No work lives only on one machine.
+- Open a PR with `gh pr create`. Write the body to a scratch file named after your branch, never a shared filename.
+  The body lists what was ported (eve file → adam file), the tests, gate results, and what is not done.
+- After opening a PR, wait for `gh pr checks` to finish. Do **not** merge `origin/main` into an open PR unless
+  GitHub reports it as `CONFLICTING`. Every merge restarts the ~2-hour CI run.
+- Once a PR is open, never rebase or force-push it. To resolve a conflict, `git fetch origin main && git merge
+  origin/main`, keep both sides' intent, and re-run the gates.
+- When a PR touches a `docs/TEST-PARITY.md` row, run `cargo xtask parity-summary` and commit the result. The lint
+  job fails otherwise. Remove rows from "Cheapest next ports" once they are ported; the check rejects stale ones.
+- A fixture eval that starts failing on main goes into `.github/e2e-known-failures.txt` with a gap below, never a
+  silent skip.
+- Agents: one worker per crate and **no nested fan-out**. Run fixture evals one at a time, since concurrent runs
+  starve each other into timeouts. Keep builds in the foreground and bound every wait.
+- New crate directories need `Cargo.toml` plus `src/lib.rs` (or `main.rs`) in the same step. A half-scaffolded
+  member breaks `cargo metadata` for every concurrent session.
+- `clippy.toml` bans wall-clock, env, and random access outside injected seams. Crate-level allows need a
+  justification.
+
+## Distribution setup (#60)
+
+- **Git-tag dependencies.** `adam init` writes `adam = { git = "https://github.com/gethamster/adam", tag =
+  "v<CARGO_PKG_VERSION>" }` (and `adam-build`, `adam-client`, and extension crates the same way) through
+  `adam_setup::scaffold::distribution`. The CLI built from tag `vX.Y.Z` therefore scaffolds against that same tag.
+  `adam add` resolves `adam-*` item dependencies from the project's own adam source.
+- **`ADAM_LOCAL_PATH`** (or `--adam-path`) switches every scaffolded adam dependency to `{ path =
+  "<checkout>/crates/<name>" }`. Relative paths are made absolute, and a Web Chat client follows the checkout
+  (#75). Use it to develop against a local checkout and in the `#[ignore]`d CLI smoke tests
+  (`adam-cli/tests/{distribution,new_user_smoke,integration_channels_compile,registry_items_compile}.rs`).
+- **Private repo auth.** Cargo fetches the private repo through git (`CARGO_NET_GIT_FETCH_WITH_CLI=true`). In CI, a
+  read-only token is injected with `GIT_CONFIG_COUNT/KEY/VALUE` `insteadOf` rewriting (README "Install", step 2).
+- **BuildKit token secret.** The generated `Dockerfile` (`# syntax=docker/dockerfile:1`) reads the token with `RUN
+  --mount=type=secret,id=github_token,required=false`, applied only through `GIT_CONFIG_*` env for that one RUN, so
+  the token is never in ENV, ARG, `git config`, or image history. `compose.yaml` forwards `secrets: [github_token]`
+  from `GITHUB_TOKEN`; fly uses `--build-secret github_token=...`.
+- **Embedded registry.** `crates/adam-registry/registry/` (`registry.json` plus item files) is embedded by
+  `build.rs` and served as `adam://registry/...` with no network. `ADAM_DEV_OFFICIAL_REGISTRY_URL` overrides it with
+  an `https://` URL or a local registry directory.
+- **`release.yml`** runs on `v*` tags. `verify` runs `cargo xtask check-release-version`, which fails if any crate
+  version differs from the tag. `build` produces `adam-<tag>-<target>.tar.gz` plus `.sha256` for
+  `aarch64/x86_64-apple-darwin` (macos-14) and `x86_64/aarch64-unknown-linux-gnu` (ubuntu-22.04 and
+  ubuntu-22.04-arm, natively). `release` runs `gh release create --verify-tag --generate-notes` with a combined
+  `SHA256SUMS`. A tag containing `-` publishes a pre-release. The workflow has never run.
+
+## User-owned steps
+
+These need the repo owner's accounts or decisions:
+
+1. **Create a read-only PAT** (fine-grained, *Contents: read* on `gethamster/adam`, or a GitHub App token). Store it
+   as an Actions secret (the README uses `ADAM_REPO_TOKEN`) in any repository whose CI builds an adam project,
+   and use it locally for Docker builds (`GITHUB_TOKEN=... docker build --secret id=github_token,env=GITHUB_TOKEN`).
+2. **Check arm64 runners.** `release.yml` builds `aarch64-unknown-linux-gnu` on `ubuntu-22.04-arm`, which needs
+   arm64 hosted runners on the org's plan. If they are unavailable, switch that matrix row to `os: ubuntu-22.04`
+   and `cross build`, as the workflow header describes.
+3. **Cut v0.1.0.** Confirm `[workspace.package] version = "0.1.0"`, run `cargo xtask check-release-version --tag
+   v0.1.0`, then `git tag v0.1.0 && git push origin v0.1.0`. Until this tag exists, a default `adam init` project
+   cannot resolve its adam dependency. Then verify: `gh release download`, check the sha256, run `adam init`
+   without `ADAM_LOCAL_PATH`, and `cargo build` with the PAT configured.
+
+## Known gaps (priority order)
+
+Drawn from the "not done / still open" notes of PRs #50–#92, re-checked against main. Items later PRs closed are
+left out: `init --agents` (#59), workspace compile and deploy (#69, #86), routeProxiedDeliverStep and activity cohort
+(#62, #70), `agent-otel-provider` (#72), MCP invocation, invocation run attributes and the facade export (#88,
+#92), channel template compile and
+symlinked roots (#75), the Teams lookalike-URL case (#67), and the shell-backend egress note (the shell backend has
+no network at all).
+
+1. **Model-auth persistence (#54).** `/login` never writes `~/.adam/connection.json` or `EVE_MODEL_CONNECTION`.
+   `adam_model::model_auth::store::write_default_connection` exists but has no caller, and adam's `/login` collapses
+   eve's five connections into three rungs. The ChatGPT refresh lock covers only one process, where eve uses a
+   cross-process `mkdir` lock. `adam serve` installs no keychain store, so ChatGPT credentials outside `adam dev`
+   need `codex`. Also not ported: the Gateway evaluation-model client, `vercel-team.ts` display metadata, and
+   `available-models.ts`.
+2. **Workspace serving (#86).** The workspace gateway does not proxy WebSocket upgrades, so `ws()` channel routes
+   are unreachable through `/eve/<name>`. `adam dev` at a workspace root runs only one member.
+   `multi-agent-callback-routing.scenario` (4 cases) is not ported.
+3. **Dev TUI wiring (#87, #78).** The `adam-cli` setup bridge still reports coarse `SetupOutcome`s instead of
+   driving the structured `TuiSetupFlows`. The dev supervisor never calls the renderer's `capture_output` or
+   `set_diagnostics`. `runner.test.ts` is at 29/107 and needs a fake client/session harness. Remote versus local
+   targets are decided by a loopback heuristic, not eve's `isActiveDevelopmentServerForApp` probe (#81), and
+   `/traces` copy uses the native clipboard only (no OSC 52).
+4. **Managed channel credentials (#82, #75).** Credentials are resolved once, when the channel module is
+   constructed, so rotating a stored credential takes a restart. Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a
+   manual next step. The Photon validation skip covers only adopting an existing project.
+5. **Terminal-event instrumentation (#52).** Terminal session events (`adam-session/src/terminal_session_event.rs`)
+   bypass `bindSessionInstrumentation(...).createHandleEvent`, so they get no terminal span or flush. The installer
+   seam that turn steps use is the way in. (#88 closed the other half of #52's note: runs now carry
+   `$eve.invocation_owner`/`$eve.invocation_token`.)
+6. **Task/step leftovers.** `adam_session::tasks::child::emit_task_activity_step` has no production caller.
+   `create_hook`/`set_attributes` called inside a step still journal (#77). `shared/serialized-observability-state`
+   (`preserveSerializedBackgroundTaskObservabilityState`) is not ported (#72).
+7. **Sandbox housekeeping (#51, #71).** eve's `stopDevelopmentSandboxResources` (dev-run container cleanup and crash
+   reconciliation) is not ported, and `adam dev` mints no run id. Stopped session containers accumulate. A bundled
+   artifacts source scopes sandbox keys by `hash("bundled")` (`adam-runtime/src/artifacts_source.rs`), so every adam
+   binary on a host shares one template/session key scope, and apps with equal node/source ids could collide. The
+   Linux deny-all (`unshare`) paths have only run in CI.
+8. **MCP channel (#67).** No SSE response mode: every response is a single JSON body. `DELETE` is a no-op 204.
+9. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
+   (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
+   never run against live vendor MCP servers. The CLI does not wire `add_suggestions` for not-found items. pnpm
+   build policy and install-rollback reporting have no cargo equivalent. `adam add --skip-install` skips the
+   `meta.adam.requires` check.
+10. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
+    - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
+    - `workflow-tool-run.integration` (16) and the remaining `turnStep` cases (#57, #70). They need eve's
+      `createTestRuntime` equivalent and Rust resolver fixtures.
+    - `workflow-runtime.test.ts` (16, #79).
+    - The package-level `eve/test` suite (64 files missing).
+    - The setup rows #93 is porting.
+11. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+    placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
+    no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
+    **adapted** (self-host targets; `adam::connections::broker_authorization`).
+
+## Build economy
+
+`target/` grows fast with ~43 fixture crates in the workspace. `[profile.dev]`/`[profile.test]` set `debug =
+"line-tables-only"`. For agent sessions, also:
+
+- Export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` and a low `CARGO_BUILD_JOBS` on
+  a shared machine. Prefer `-p <crate>` builds.
+- `rm -rf target/debug/incremental` is always safe. Use `cargo clean -p <fixture>-agent` instead of a
+  workspace-wide `cargo clean`.
+- Stalled zero-CPU `rustc` processes left by killed shells hold the build lock. Find them with `ps aux | grep rustc`
+  and kill them.
+- Don't set `incremental = false` in `.cargo/config.toml`, because fixture-eval loops rely on it. Set it per session
+  instead.
