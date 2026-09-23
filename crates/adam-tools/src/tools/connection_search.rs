@@ -578,3 +578,7 @@ mod tests {
         assert_eq!(tokenize("a the_in-x.y/zz"), vec!["the", "in", "zz"]);
     }
 }
+
+#[cfg(test)]
+#[path = "connection_search_tests.rs"]
+mod connection_search_tests;

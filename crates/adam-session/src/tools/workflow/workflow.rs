@@ -173,6 +173,7 @@ async fn run_background_owner(
         parent_session_id: input.session.id.clone(),
         answer_hooks: std::collections::HashMap::new(),
         update_index: 0,
+        consumed_reports: 0,
         view,
     };
     // The claimed owner reports the task's `work.started` to its activity observer.
@@ -199,7 +200,7 @@ async fn run_background_owner(
                 return Err(error);
             }
         };
-        let disposition = match owner.handle_command(&payload, &abort).await {
+        let disposition = match owner.handle_command(&payload, &abort, false).await {
             Ok(disposition) => disposition,
             Err(error) => {
                 commands.dispose();
@@ -214,9 +215,6 @@ async fn run_background_owner(
         }
     };
     if !admitted || abort.is_cancelled() {
-        if owner.view.status().is_terminal() {
-            owner.notify_view().await?;
-        }
         commands.dispose();
         owner_channel.dispose();
         return Ok(JsonValue::Null);
@@ -228,14 +226,28 @@ async fn run_background_owner(
     };
     let body = execute_workflow_body(&ctx, &body_input, abort.clone()).fuse();
     let mut body = std::pin::pin!(body);
+    let mut body_result: Option<crate::tools::workflow::body::WorkflowBodyResult> = None;
+    // The body's outcome settles the task only once every report it persisted has been delivered
+    // (`consumedReports >= bodyResult.reportCount`).
     let result = loop {
+        if body_result
+            .as_ref()
+            .is_some_and(|result| owner.consumed_reports >= result.report_count)
+        {
+            break body_result.take().expect("checked above");
+        }
         let mut next_command = commands.next().fuse();
         let mut next_owner = owner_channel.next().fuse();
+        let mut body_next = if body_result.is_none() {
+            futures::future::Either::Left(&mut body)
+        } else {
+            futures::future::Either::Right(futures::future::pending().fuse())
+        };
         futures::select_biased! {
-            outcome = body => break outcome,
+            outcome = body_next => body_result = Some(outcome),
             payload = next_command => {
                 if let Ok(payload) = payload {
-                    owner.handle_command(&payload, &abort).await?;
+                    owner.handle_command(&payload, &abort, true).await?;
                 }
             }
             payload = next_owner => {
@@ -290,6 +302,8 @@ struct BackgroundOwner {
     /// answer to one resumes that hook directly instead of a child session.
     answer_hooks: std::collections::HashMap<String, String>,
     update_index: u64,
+    /// Body reports delivered so far (`consumedReports`).
+    consumed_reports: u64,
     view: TaskView,
 }
 
@@ -305,16 +319,22 @@ impl BackgroundOwner {
     }
 
     /// One task inbox payload: the owner's control cancel, a task command, or an answer.
+    /// `admitted` is whether the parent already acknowledged dispatch: a later duplicate `ready`
+    /// or `reject-dispatch` is ignored.
     async fn handle_command(
         &mut self,
         payload: &JsonValue,
         abort: &CancelToken,
+        admitted: bool,
     ) -> Result<CommandDisposition, WorkflowError> {
         if is_workflow_tool_run_control_message(payload) {
             self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Cancel {
                 usage: None,
             }));
             abort.cancel();
+            if !admitted && self.view.status().is_terminal() {
+                self.notify_view().await?;
+            }
             return Ok(CommandDisposition::Stop);
         }
         let Ok(payload) = serde_json::from_value::<TaskRunInboundPayload>(payload.clone()) else {
@@ -322,8 +342,14 @@ impl BackgroundOwner {
         };
         Ok(match payload {
             TaskRunInboundPayload::Command(command) => match command.command {
+                TaskCommand::Ready | TaskCommand::RejectDispatch { .. } if admitted => {
+                    CommandDisposition::Continue
+                }
                 TaskCommand::Ready => {
                     if self.view.status().is_terminal() {
+                        // Work cancelled before admission settles now, once the parent can
+                        // record it.
+                        self.notify_view().await?;
                         CommandDisposition::Stop
                     } else {
                         CommandDisposition::Start
@@ -333,11 +359,13 @@ impl BackgroundOwner {
                     self.apply_transition(TaskTransitionCommand::Command(command.command));
                     CommandDisposition::Stop
                 }
+                // A pre-admission cancel waits for the parent's `ready` (or `reject-dispatch`)
+                // before the run ends, like any other command.
                 TaskCommand::Cancel { .. } => {
                     if self.apply_transition(TaskTransitionCommand::Command(command.command)) {
                         abort.cancel();
                     }
-                    CommandDisposition::Stop
+                    CommandDisposition::Continue
                 }
                 other => {
                     self.apply_transition(TaskTransitionCommand::Command(other));
@@ -444,6 +472,7 @@ impl BackgroundOwner {
     }
 
     async fn handle_report(&mut self, report: WorkflowToolRunReport) -> Result<(), WorkflowError> {
+        self.consumed_reports += 1;
         let index = self.update_index;
         self.update_index += 1;
         if self.view.metadata.kind != "subagent" || self.view.status().is_terminal() {
@@ -478,17 +507,24 @@ impl BackgroundOwner {
                     .get("type")
                     .and_then(JsonValue::as_str)
                     .unwrap_or_default();
+                // `deliverWorkflowAuthorization`: the run's own sign-in events are forwarded, then
+                // acknowledged; a child agent's events reuse the invocation reply channel, which
+                // is not an event acknowledgement.
+                let own_event = event.child_session_id == message.from.run_id;
                 // A cancelled workflow may still need to close its own displayed prompt.
-                let closes_prompt = event.child_session_id == message.from.run_id
-                    && event_type == "authorization.completed";
-                if self.view.status().is_terminal() && !closes_prompt {
-                    return Ok(());
+                let closes_prompt = own_event && event_type == "authorization.completed";
+                let reply_to = message.reply_to.clone();
+                if !self.view.status().is_terminal() || closes_prompt {
+                    self.notify_parent(TaskParentNotification::Request {
+                        task_id,
+                        request: message,
+                    })
+                    .await?;
                 }
-                self.notify_parent(TaskParentNotification::Request {
-                    task_id,
-                    request: message,
-                })
-                .await
+                if own_event {
+                    resume_hook_step(&self.ctx, &reply_to, JsonValue::Null).await?;
+                }
+                Ok(())
             }
             WorkflowToolRequest::Ask { .. }
             | WorkflowToolRequest::Input(_)
