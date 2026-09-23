@@ -367,6 +367,7 @@ dependencies = [
  "chrono",
  "futures",
  "http",
+ "jsonschema",
  "pretty_assertions",
  "regex",
  "rmcp",
