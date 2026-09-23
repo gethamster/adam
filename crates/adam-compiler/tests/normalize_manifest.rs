@@ -1103,7 +1103,6 @@ fn experimental_workflow_settings_survive_the_manifest_round_trip() {
     let test = TestEnvironment::eve();
     let mut definition = AgentDefinition::new("openai/gpt-5.4");
     definition.experimental = Some(Experimental {
-        tasks: None,
         workflow: Some(WorkflowConfig {
             model_calls_per_step: Some(4),
             retention: Some(adam_definitions::agent::WorkflowRetention::Zero),

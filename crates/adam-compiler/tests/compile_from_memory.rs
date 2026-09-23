@@ -162,7 +162,6 @@ fn round_trips_a_real_compiled_graph_through_the_serialized_schema() {
     let test = TestEnvironment::eve();
     let mut agent = AgentDefinition::new("openai/gpt-5.4");
     agent.experimental = Some(Experimental {
-        tasks: None,
         workflow: Some(WorkflowConfig {
             model_calls_per_step: Some(4),
             retention: Some(WorkflowRetention::Zero),

@@ -129,11 +129,40 @@ fn limit_expr(value: Option<&ConfigValue>) -> syn::Result<TokenStream> {
                 ));
             }
             None => {
+                if is_numeric_literal(value) && !is_positive_literal(value) {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        "a limit is a positive number or `false` (disabled)",
+                    ));
+                }
                 let expr = value.expr()?;
                 quote!(::std::option::Option::Some(::adam::Limit::Value(#expr)))
             }
         },
     })
+}
+
+/// A numeric literal, optionally negated (`0`, `1.5`, `-1`).
+fn is_numeric_literal(value: &ConfigValue) -> bool {
+    match value.expr() {
+        Ok(syn::Expr::Lit(lit)) => matches!(lit.lit, syn::Lit::Int(_) | syn::Lit::Float(_)),
+        Ok(syn::Expr::Unary(unary)) => matches!(unary.op, syn::UnOp::Neg(_)),
+        _ => false,
+    }
+}
+
+/// A numeric literal greater than zero.
+fn is_positive_literal(value: &ConfigValue) -> bool {
+    match value.expr() {
+        Ok(syn::Expr::Lit(lit)) => match &lit.lit {
+            syn::Lit::Int(int) => int.base10_parse::<u128>().is_ok_and(|n| n > 0),
+            syn::Lit::Float(float) => float
+                .base10_parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n > 0.0),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn limits_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
@@ -174,11 +203,9 @@ fn compaction_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
 }
 
 fn experimental_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
-    object.reject_unknown(&["tasks", "workflow"], "experimental")?;
-    let tasks = option_verbatim(object.get("tasks"))?;
+    object.reject_unknown(&["workflow"], "experimental")?;
     let workflow = nested(object.get("workflow"), workflow_expr)?;
     Ok(quote!(::adam::Experimental {
-        tasks: #tasks,
         workflow: #workflow,
     }))
 }
@@ -188,7 +215,24 @@ fn workflow_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
         &["model_calls_per_step", "retention", "world"],
         "experimental.workflow",
     )?;
+    if let Some(value) = object.get("model_calls_per_step")
+        && !is_positive_literal(value)
+        && is_numeric_literal(value)
+    {
+        return Err(syn::Error::new(
+            value.span(),
+            "\"experimental.workflow.modelCallsPerStep\" must be a positive integer",
+        ));
+    }
     let calls = option_verbatim(object.get("model_calls_per_step"))?;
+    if let Some(lit) = object.get("world").and_then(ConfigValue::as_str_lit)
+        && lit.value().trim().is_empty()
+    {
+        return Err(syn::Error::new(
+            lit.span(),
+            "\"experimental.workflow.world\" must be a non-empty package name",
+        ));
+    }
     let world = option_into(object.get("world"))?;
     let retention = match object.get("retention") {
         None => quote!(::std::option::Option::None),
@@ -201,7 +245,7 @@ fn workflow_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
             (Some(lit), _) => {
                 return Err(syn::Error::new(
                     lit.span(),
-                    "retention is `0` (purge on completion) or \"default\"",
+                    "\"experimental.workflow.retention\" must be 0 or \"default\"",
                 ));
             }
             (None, Ok(syn::Expr::Lit(lit))) if matches!(&lit.lit, syn::Lit::Int(int) if int.base10_digits() == "0") =>

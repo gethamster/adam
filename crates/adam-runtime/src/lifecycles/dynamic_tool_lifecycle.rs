@@ -947,6 +947,14 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
 mod approval_resume_tests;
 
 #[cfg(test)]
+#[path = "dynamic_tool_lifecycle_parity_tests.rs"]
+mod parity_tests;
+
+#[cfg(test)]
+#[path = "dynamic_tool_transform_parity_tests.rs"]
+mod transform_parity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::lifecycles::test_support::*;
