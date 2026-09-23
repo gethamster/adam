@@ -10,13 +10,25 @@ pub const PUBLIC_ROUTE_PREFIX_ENV: &str = "EVE_PUBLIC_ROUTE_PREFIX";
 
 /// Resolves the base URL used for framework-owned workflow callbacks.
 pub fn resolve_workflow_callback_base_url(metadata_url: &str) -> String {
-    let configured = std::env::var(PUBLIC_URL_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let resolved = configured.unwrap_or_else(|| metadata_url.to_string());
-    let base = resolved.trim_end_matches('/').to_string();
-    match normalize_public_route_prefix(std::env::var(PUBLIC_ROUTE_PREFIX_ENV).ok().as_deref()) {
+    resolve_workflow_callback_base_url_from(
+        metadata_url,
+        std::env::var(PUBLIC_URL_ENV).ok().as_deref(),
+        std::env::var(PUBLIC_ROUTE_PREFIX_ENV).ok().as_deref(),
+    )
+}
+
+/// [`resolve_workflow_callback_base_url`] over explicit settings: the configured public URL
+/// (eve's local-world base URL) wins over the run metadata URL, the trailing slash is dropped, and
+/// a named mount's public route prefix is appended.
+pub fn resolve_workflow_callback_base_url_from(
+    metadata_url: &str,
+    public_url: Option<&str>,
+    public_route_prefix: Option<&str>,
+) -> String {
+    let configured = public_url.map(str::trim).filter(|value| !value.is_empty());
+    let resolved = configured.unwrap_or(metadata_url);
+    let base = resolved.strip_suffix('/').unwrap_or(resolved).to_string();
+    match normalize_public_route_prefix(public_route_prefix) {
         None => base,
         Some(prefix) => format!("{base}{prefix}"),
     }
@@ -25,11 +37,11 @@ pub fn resolve_workflow_callback_base_url(metadata_url: &str) -> String {
 /// Builds a framework-owned callback URL from a resolved base URL.
 ///
 /// `callback_path` is appended to the full base URL rather than resolved against it: the base may
-/// carry a public route prefix path, which URL resolution would drop for absolute paths.
+/// carry a public route prefix path, which URL resolution would drop for absolute paths. A named
+/// mount's prefix (`/eve/<name>`) stands in for the `/eve` segment of an eve protocol route, and
+/// the callback's query string is kept.
 pub fn create_workflow_callback_url(base_url: &str, callback_path: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    let path = callback_path.trim_start_matches('/');
-    format!("{base}/{path}")
+    adam_harness::authorization::create_workflow_callback_url(base_url, callback_path)
 }
 
 /// The parent-derived callback URL a remote task child answers input through
@@ -102,6 +114,106 @@ mod tests {
         assert_eq!(
             normalize_public_route_prefix(Some("/agents/one")),
             Some("/agents/one".to_string())
+        );
+    }
+
+    // --- eve `execution/workflow-callback-url.test.ts` ------------------------------------------
+    //
+    // adam has no Vercel deployment URLs or protection-bypass secret, so the
+    // `resolveVercelProductionCallbackBaseUrl` cases, the bypass-query cases and the
+    // stable-production-URL precedence cases have no subject (see the module docs).
+    // `ADAM_PUBLIC_URL` plays the part of eve's `WORKFLOW_LOCAL_BASE_URL`.
+
+    #[test]
+    fn uses_workflow_metadata_when_no_callback_override_is_configured() {
+        assert_eq!(
+            resolve_workflow_callback_base_url_from("http://localhost:3000/", Some(""), None),
+            "http://localhost:3000"
+        );
+    }
+
+    #[test]
+    fn prefers_the_active_local_world_base_url_and_removes_its_trailing_slash() {
+        assert_eq!(
+            resolve_workflow_callback_base_url_from(
+                "http://localhost:3000",
+                Some("http://127.0.0.1:2000/"),
+                None
+            ),
+            "http://127.0.0.1:2000"
+        );
+    }
+
+    #[test]
+    fn appends_the_configured_public_route_prefix_to_the_resolved_base() {
+        assert_eq!(
+            resolve_workflow_callback_base_url_from(
+                "https://deployment.example.com/",
+                None,
+                Some("/eve/support")
+            ),
+            "https://deployment.example.com/eve/support"
+        );
+    }
+
+    #[test]
+    fn ignores_a_public_route_prefix_resolving_to_the_root_route() {
+        assert_eq!(
+            resolve_workflow_callback_base_url_from("http://localhost:3000", None, Some("/")),
+            "http://localhost:3000"
+        );
+    }
+
+    #[test]
+    fn preserves_a_public_route_prefix_carried_by_the_base_url() {
+        assert_eq!(
+            create_workflow_callback_url(
+                "https://agent.example.com/eve/support",
+                "/eve/v1/callback/eve%3Aparent-token"
+            ),
+            "https://agent.example.com/eve/support/v1/callback/eve%3Aparent-token"
+        );
+    }
+
+    /// eve: "preserves the prefix when adding the Vercel bypass query param"; without a bypass
+    /// secret the prefix and the callback's own query survive.
+    #[test]
+    fn preserves_the_prefix_and_the_callback_query() {
+        assert_eq!(
+            create_workflow_callback_url(
+                "https://agent.example.com/eve/support",
+                "/eve/v1/connections/linear/callback/tok123?code=abc"
+            ),
+            "https://agent.example.com/eve/support/v1/connections/linear/callback/tok123?code=abc"
+        );
+        assert_eq!(
+            create_workflow_callback_url(
+                "https://agent.example.com",
+                "/eve/v1/connections/linear/callback/tok123?code=abc"
+            ),
+            "https://agent.example.com/eve/v1/connections/linear/callback/tok123?code=abc"
+        );
+    }
+
+    #[test]
+    fn does_not_disclose_the_bypass_to_an_external_remote_host() {
+        assert_eq!(
+            create_remote_task_input_callback_url(
+                "https://remote.example",
+                "/eve/v1/task-input/token"
+            ),
+            "https://remote.example/eve/v1/task-input/token"
+        );
+    }
+
+    #[test]
+    fn does_not_add_the_vercel_bypass_to_loopback_http() {
+        assert_eq!(
+            create_remote_task_input_callback_url(
+                "http://127.0.0.1:3000",
+                "/eve/v1/task-input/token"
+            ),
+            "http://127.0.0.1:3000/eve/v1/task-input/token"
         );
     }
 }
