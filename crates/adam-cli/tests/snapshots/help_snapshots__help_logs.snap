@@ -7,6 +7,7 @@ Inspect local `adam dev` diagnostic logs (.adam/logs)
 Usage: adam logs [OPTIONS] [LOGID] [COMMAND]
 
 Commands:
+  show  Print one diagnostic log (the most recent when logid is omitted)
   ls    List diagnostic logs, most recent first
   help  Print this message or the help of the given subcommand(s)
 

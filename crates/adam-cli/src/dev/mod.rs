@@ -39,7 +39,11 @@ use crate::project::{
 /// `resolveTuiDisplayOptions`.
 #[derive(Clone, Debug, Default)]
 pub struct DevOptions {
+    /// `--url <url>`, already normalized by
+    /// [`crate::url_target::parse_development_server_url`].
     pub url: Option<String>,
+    /// The bare positional URL (`adam dev https://...`); exclusive with [`Self::url`].
+    pub bare_url: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub headers: Vec<(String, String)>,
@@ -59,6 +63,59 @@ pub struct DevOptions {
     /// test seam: e.g. `ADAM_MOCK_SCRIPT`/`ADAM_DB` for a fixture run without mutating this
     /// process's own environment).
     pub worker_env: Vec<(String, String)>,
+    /// The current terminal cannot run the interactive UI (eve `!hasInteractiveTerminal()`):
+    /// `dev` runs headless as if `--no-ui` were passed. `false` (the default) treats the
+    /// terminal as interactive.
+    pub non_interactive_terminal: bool,
+}
+
+/// Whether `adam dev` launches the terminal UI or keeps only the server running (`DevUiMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevUiMode {
+    Tui,
+    Headless,
+}
+
+/// `resolveDevUiMode` (`cli/dev/ui-options.ts`): `--no-ui` or a non-interactive terminal forces
+/// headless.
+#[must_use]
+pub fn resolve_dev_ui_mode(no_ui: bool, interactive: bool) -> DevUiMode {
+    if no_ui || !interactive {
+        DevUiMode::Headless
+    } else {
+        DevUiMode::Tui
+    }
+}
+
+/// `resolveDevelopmentUrlTarget` (`cli/dev/url-target.ts`): the remote target named by `--url`
+/// or a bare URL, with URL userinfo lowered to a Basic `Authorization` header that explicit
+/// `-H` headers override. `None` for a local run, where `-H` is rejected.
+pub fn resolve_dev_url_target(
+    options: &DevOptions,
+) -> anyhow::Result<Option<crate::url_target::UrlTarget>> {
+    if options.url.is_some() && options.bare_url.is_some() {
+        anyhow::bail!("Pass either --url or a bare URL, not both.");
+    }
+    let Some(url) = options.url.as_deref().or(options.bare_url.as_deref()) else {
+        if !options.headers.is_empty() {
+            anyhow::bail!("The --header option can only be used with --url or a bare URL.");
+        }
+        return Ok(None);
+    };
+    if options.host.is_some() {
+        anyhow::bail!("The --host option cannot be used with --url.");
+    }
+    if options.port.is_some() {
+        anyhow::bail!("The --port option cannot be used with --url.");
+    }
+    if options.no_ui {
+        anyhow::bail!("The --no-ui option cannot be used with --url.");
+    }
+    let url = crate::url_target::parse_development_server_url(url)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    crate::url_target::resolve_development_url_target(&url, &options.headers)
+        .map(Some)
+        .map_err(|error| anyhow::anyhow!(error))
 }
 
 /// `resolveTuiDisplayOptions` (`cli/dev/ui-options.ts`): `adam dev`'s own defaults —
@@ -117,16 +174,25 @@ pub async fn run(
 ) -> anyhow::Result<i32> {
     let _ = setup; // `dev` itself never reaches the setup bridge; kept for a uniform call shape.
     let display = resolve_tui_display_options(&options);
-    if let Some(url) = &options.url {
+    let remote_target = resolve_dev_url_target(&options)?;
+    let mode = resolve_dev_ui_mode(options.no_ui, !options.non_interactive_terminal);
+    if options.input.is_some() && mode == DevUiMode::Headless {
+        anyhow::bail!("--input requires the interactive UI.");
+    }
+    if let Some(target) = remote_target {
+        if mode == DevUiMode::Headless {
+            println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
+            return Ok(0);
+        }
         tui.attach(&TuiAttachOptions {
             app_root: PathBuf::from(root),
-            server_url: url.clone(),
+            remote: !crate::bridge::is_loopback_url(&target.server_url),
+            server_url: target.server_url,
             initial_input: options.input.clone(),
             name: options.name.clone(),
-            headers: options.headers.clone(),
+            headers: target.headers,
             display: display.clone(),
             onboard: options.onboard,
-            remote: !crate::bridge::is_loopback_url(url),
         })
         .await?;
         return Ok(0);
@@ -171,7 +237,10 @@ pub async fn run(
     // `--no-ui` skips the TUI bridge entirely (a plain banner + signal wait) rather than
     // delegating to a bridge implementation that, once `adam-tui` is wired in, would otherwise
     // always try to paint a screen.
-    if options.no_ui {
+    if mode == DevUiMode::Headless {
+        if !options.no_ui {
+            println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
+        }
         println!("[dev] server listening at {server_url}");
         loop {
             tokio::select! {
