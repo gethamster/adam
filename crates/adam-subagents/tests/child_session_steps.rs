@@ -347,6 +347,23 @@ async fn harness() -> (Arc<Engine>, Arc<SessionRuntime>) {
     (engine, runtime)
 }
 
+/// Starts a reset dispatch on its own task. A reset answers only once the retiring session has
+/// released its inbox (eve's `waitForHookRelease`, `SessionRuntime::dispatch`), so the session
+/// has to be driven while the dispatch is pending.
+fn spawn_reset(
+    runtime: &Arc<SessionRuntime>,
+    session_id: &str,
+) -> tokio::task::JoinHandle<Result<adam_protocol::SessionCommandResult, adam_definitions::BoxError>>
+{
+    let runtime = runtime.clone();
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        runtime
+            .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
+            .await
+    })
+}
+
 fn run_input(message: &str, token: &str) -> RunInput {
     RunInput {
         continuation_token: Some(token.into()),
@@ -422,11 +439,15 @@ async fn a_replayed_session_body_does_not_re_execute_its_child_calls() {
         .await
         .expect("drive the second turn");
 
-    runtime
-        .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
-        .await
-        .expect("reset");
-    engine.drive(&session_id).await.expect("drive the reset");
+    let reset = spawn_reset(&runtime, &session_id);
+    for _ in 0..200 {
+        if reset.is_finished() {
+            break;
+        }
+        engine.drive(&session_id).await.expect("drive the reset");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    reset.await.expect("join").expect("reset");
 
     let types = event_types(&runtime, &session_id).await;
     assert_eq!(
@@ -462,10 +483,9 @@ async fn a_session_ends_while_the_compiled_bundle_is_still_loading() {
         .drive(&session_id)
         .await
         .expect("drive the first turn");
-    runtime
-        .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
-        .await
-        .expect("reset");
+    // The reset is delivered at once but only answers after the session below ran to its end.
+    let reset = spawn_reset(&runtime, &session_id);
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // The cache goes cold and one caller starts reloading it; the load stays in flight until
     // `release` fires.
@@ -511,6 +531,11 @@ async fn a_session_ends_while_the_compiled_bundle_is_still_loading() {
         .await
         .expect("the reset settles once the load does")
         .expect("driver");
+    tokio::time::timeout(Duration::from_secs(10), reset)
+        .await
+        .expect("the reset answers once the session released its inbox")
+        .expect("join")
+        .expect("reset");
 
     let run = engine.get_run(&session_id).get().await.expect("run");
     assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
