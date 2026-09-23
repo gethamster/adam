@@ -25,9 +25,23 @@ fn join(root: &str, logical_path: &str) -> String {
     }
 }
 
+/// `path` with every symlink resolved, when it exists on this machine. Link roots come from
+/// `CARGO_MANIFEST_DIR` while discovery walks whatever path the process was started with, and
+/// the two disagree whenever the project sits behind a symlink (macOS's `/var` ->
+/// `/private/var` temp dirs, a symlinked checkout), so both sides meet on the canonical path.
+pub(crate) fn canonical_path(path: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let canonical = canonical.to_str()?;
+    (canonical != path).then(|| canonical.to_string())
+}
+
 fn index_node(node: &LinkedNode, modules: &mut BTreeMap<String, fn() -> Export>) {
+    let canonical_root = canonical_path(node.root);
     for module in node.modules {
         modules.insert(join(node.root, module.logical_path), module.export);
+        if let Some(root) = &canonical_root {
+            modules.insert(join(root, module.logical_path), module.export);
+        }
     }
     for extension in node.extensions {
         for package_node in extension.package.nodes {
@@ -50,9 +64,12 @@ impl LinkedLoader {
         self.modules.keys().map(String::as_str)
     }
 
-    /// The constructor for one absolute source path.
+    /// The constructor for one absolute source path, matched as given or with its symlinks
+    /// resolved.
     pub fn constructor(&self, source_path: &str) -> Option<fn() -> Export> {
-        self.modules.get(source_path).copied()
+        self.modules.get(source_path).copied().or_else(|| {
+            canonical_path(source_path).and_then(|path| self.modules.get(&path).copied())
+        })
     }
 }
 
@@ -62,7 +79,7 @@ impl AuthoredModuleLoader for LinkedLoader {
         source_path: &str,
         _options: AuthoredModuleLoadOptions<'_>,
     ) -> CompileResult<ModuleNamespace> {
-        let constructor = self.modules.get(source_path).ok_or_else(|| {
+        let constructor = self.constructor(source_path).ok_or_else(|| {
             compile_err!(
                 "The authored module \"{source_path}\" is not linked into this binary. Rebuild the agent so build.rs links every slot under agent/."
             )
@@ -80,4 +97,80 @@ pub fn linked_modules(manifest: &LinkedManifest) -> Vec<(String, &'static Linked
         }
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn leak(value: String) -> &'static str {
+        Box::leak(value.into_boxed_str())
+    }
+
+    fn manifest(root: &'static str) -> LinkedManifest {
+        let modules: &'static [LinkedModule] = Box::leak(Box::new([LinkedModule {
+            logical_path: "tools/get_weather.rs",
+            export: || Export::DisabledTool,
+        }]));
+        let nodes: &'static [LinkedNode] = Box::leak(Box::new([LinkedNode {
+            root,
+            logical_path: "",
+            modules,
+            resources: &[],
+            extensions: &[],
+        }]));
+        LinkedManifest {
+            generator: ("adam-build", "0.0.0"),
+            discovery_json: "{}",
+            module_map_source: "",
+            packages: &[],
+            nodes,
+        }
+    }
+
+    /// A symlinked project root and its real path, like macOS's `/var/folders` temp dirs.
+    fn symlinked_root() -> (tempfile::TempDir, String, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real-agent");
+        std::fs::create_dir_all(real.join("agent/tools")).expect("mkdir");
+        std::fs::write(real.join("agent/tools/get_weather.rs"), "").expect("write");
+        let link = dir.path().join("linked-agent");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let real = std::fs::canonicalize(real.join("agent")).expect("canonical");
+        let real = real.to_str().expect("utf-8").to_string();
+        let link = link.join("agent").to_str().expect("utf-8").to_string();
+        (dir, real, link)
+    }
+
+    #[test]
+    fn a_module_linked_under_the_real_root_loads_through_a_symlinked_path() {
+        let (_dir, real, link) = symlinked_root();
+        let loader = LinkedLoader::new(&manifest(leak(real.clone())));
+        assert!(
+            loader
+                .constructor(&format!("{link}/tools/get_weather.rs"))
+                .is_some()
+        );
+        assert!(
+            loader
+                .constructor(&format!("{real}/tools/get_weather.rs"))
+                .is_some()
+        );
+        assert!(
+            loader
+                .constructor(&format!("{link}/tools/missing.rs"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_module_linked_under_a_symlinked_root_loads_through_the_real_path() {
+        let (_dir, real, link) = symlinked_root();
+        let loader = LinkedLoader::new(&manifest(leak(link)));
+        assert!(
+            loader
+                .constructor(&format!("{real}/tools/get_weather.rs"))
+                .is_some()
+        );
+    }
 }

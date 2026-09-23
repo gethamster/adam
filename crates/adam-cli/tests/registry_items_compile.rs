@@ -54,13 +54,9 @@ fn every_category_has_an_installable_item() {
 #[ignore = "compiles the full adam crate graph"]
 fn embedded_registry_items_compile_in_a_generated_project() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // Canonical, so the paths build.rs links match the paths discovery walks (macOS temp dirs
-    // sit behind the /var -> /private/var symlink).
-    let target = dir
-        .path()
-        .canonicalize()
-        .expect("canonical tempdir")
-        .join("registry-agent");
+    // Not canonicalized: on macOS the temp dir sits behind the /var -> /private/var symlink,
+    // which the build must handle.
+    let target = dir.path().join("registry-agent");
     let init = Command::new(env!("CARGO_BIN_EXE_adam"))
         .arg("init")
         .arg(&target)

@@ -106,6 +106,13 @@ pub fn dependency_packages() -> BTreeMap<String, String> {
     packages
 }
 
+/// `dir` with its symlinks resolved, so the roots linked into the binary are the same canonical
+/// paths the in-binary discovery resolves to however the project is reached (macOS temp dirs sit
+/// behind `/var` -> `/private/var`). Falls back to `dir` when it cannot be resolved.
+fn canonical_dir(dir: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
 fn emit(quiet: bool, line: &str) {
     if !quiet {
         println!("{line}");
@@ -114,10 +121,10 @@ fn emit(quiet: bool, line: &str) {
 
 /// Runs discovery and writes `adam_modules.rs`.
 pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
-    let manifest_dir = match &options.manifest_dir {
+    let manifest_dir = canonical_dir(match &options.manifest_dir {
         Some(dir) => dir.clone(),
         None => env_path("CARGO_MANIFEST_DIR")?,
-    };
+    });
     let out_dir = match &options.out_dir {
         Some(dir) => dir.clone(),
         None => env_path("OUT_DIR")?,
@@ -164,10 +171,10 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
 
 /// Runs discovery over the extension's source root and writes `adam_extension.rs`.
 pub fn extension_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
-    let manifest_dir = match &options.manifest_dir {
+    let manifest_dir = canonical_dir(match &options.manifest_dir {
         Some(dir) => dir.clone(),
         None => env_path("CARGO_MANIFEST_DIR")?,
-    };
+    });
     let out_dir = match &options.out_dir {
         Some(dir) => dir.clone(),
         None => env_path("OUT_DIR")?,
