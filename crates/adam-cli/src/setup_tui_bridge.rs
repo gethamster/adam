@@ -1164,14 +1164,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setup_issues_flags_a_missing_environment_file() {
+    async fn setup_issues_defer_model_diagnosis_without_runtime_info() {
+        // eve's boot detections classify only `/info` evidence; the bridge has none, so it
+        // reports nothing (eve: "defers model diagnosis while runtime info is unavailable").
         let dir = tempfile::tempdir().expect("tempdir");
         let bridge = AdamSetupTuiBridge::new(dir.path());
-        let issues = SetupBridge::setup_issues(&bridge).await;
-        assert!(
-            issues
-                .iter()
-                .any(|issue| issue == &SetupIssue::attention("Environment file", "/login"))
-        );
+        let issues: Vec<SetupIssue> = SetupBridge::setup_issues(&bridge).await;
+        assert!(issues.is_empty());
     }
 }
