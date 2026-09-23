@@ -338,8 +338,9 @@ enum Command {
         #[arg(long)]
         reasoning: Option<String>,
     },
-    /// Build the agent and serve it in the foreground. At an agents/ workspace root without
-    /// --agent, serve every agent under /eve/<name> behind one listener.
+    // At an agents/ workspace root without --agent, `start` serves every agent under /eve/<name>
+    // behind one listener (`start::run_workspace`).
+    /// Build the agent and serve it in the foreground.
     Start {
         /// Select an agent from an agents/ workspace
         #[arg(long, value_name = "name")]
