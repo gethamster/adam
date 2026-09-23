@@ -17,6 +17,7 @@ mod logging;
 mod manual_compaction;
 mod provider_search;
 mod recovery;
+mod runtime_context;
 mod steering;
 
 type Script =
