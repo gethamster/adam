@@ -52,8 +52,13 @@ fn the_registry_lists_every_built_in_integration_in_canonical_order() {
 }
 
 #[tokio::test]
-async fn runs_web_setup_end_to_end_and_writes_the_channel_file() {
+async fn runs_web_setup_end_to_end_and_writes_the_web_chat_client() {
     let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"acme-agent\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
     let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
     let mut options = RunIntegrationSetupOptions::new(dir.path().to_path_buf(), Arc::new(plain));
     options.asker = Some(headless_asker());
@@ -63,7 +68,10 @@ async fn runs_web_setup_end_to_end_and_writes_the_channel_file() {
         .await
         .expect("web setup runs");
     assert!(matches!(result, IntegrationSetupResult::Done(_)));
-    assert!(dir.path().join("agent/channels/web.rs").exists());
+    // eve `ensureChannel({ kind: "web" })`: the Web Chat client crate, registered as a
+    // workspace member; no placeholder channel module.
+    assert!(dir.path().join("web/Cargo.toml").exists());
+    assert!(!dir.path().join("agent/channels/web.rs").exists());
 }
 
 #[tokio::test]

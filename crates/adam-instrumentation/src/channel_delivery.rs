@@ -188,29 +188,39 @@ pub async fn settle_channel_deliveries(
             record_outputs: captures_outputs,
         };
         let _ = record;
+        // The terminal's `type` follows its outcome (`channel.delivery.${outcome}`).
+        let terminal = match outcome {
+            InstrumentationChannelDeliveryOutcome::Cancelled => {
+                InstrumentationEvent::ChannelDeliveryCancelled
+            }
+            InstrumentationChannelDeliveryOutcome::Completed => {
+                InstrumentationEvent::ChannelDeliveryCompleted
+            }
+            InstrumentationChannelDeliveryOutcome::Failed => {
+                InstrumentationEvent::ChannelDeliveryFailed
+            }
+        };
         bound_hooks
-            .publish(InstrumentationEvent::ChannelDeliveryCompleted(
-                InstrumentationChannelDeliveryTerminalEvent {
-                    agent_name: item.agent_name.clone(),
-                    delivery: item.delivery.clone(),
-                    idempotency_key: channel_delivery_idempotency_key(
-                        &item.session_id,
-                        &item.delivery.delivery_id,
-                    ),
-                    root_session_id: item.root_session_id.clone(),
-                    sequence: include_turn.then_some(item.sequence),
-                    session_id: item.session_id.clone(),
-                    trace_seed: None,
-                    turn_id: include_turn.then(|| item.turn_id.clone()),
-                    error: if captures_outputs {
-                        error.clone()
-                    } else {
-                        None
-                    },
-                    error_code: error_code.clone(),
-                    outcome,
+            .publish(terminal(InstrumentationChannelDeliveryTerminalEvent {
+                agent_name: item.agent_name.clone(),
+                delivery: item.delivery.clone(),
+                idempotency_key: channel_delivery_idempotency_key(
+                    &item.session_id,
+                    &item.delivery.delivery_id,
+                ),
+                root_session_id: item.root_session_id.clone(),
+                sequence: include_turn.then_some(item.sequence),
+                session_id: item.session_id.clone(),
+                trace_seed: None,
+                turn_id: include_turn.then(|| item.turn_id.clone()),
+                error: if captures_outputs {
+                    error.clone()
+                } else {
+                    None
                 },
-            ))
+                error_code: error_code.clone(),
+                outcome,
+            }))
             .await;
     }
 }

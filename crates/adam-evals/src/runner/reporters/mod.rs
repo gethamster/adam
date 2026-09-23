@@ -22,3 +22,7 @@ pub use datadog::{
 };
 pub use junit::{JUnit, JUnitReporterConfig, render_junit};
 pub use types::{EvalCompleteContext, EvalReporter, EvalSessionStartEvent, EvalStartEvent};
+#[cfg(test)]
+mod datadog_eve_ports;
+#[cfg(test)]
+mod eve_ports;

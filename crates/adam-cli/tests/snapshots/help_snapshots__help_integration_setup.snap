@@ -10,9 +10,9 @@ Arguments:
   <KIND>  
 
 Options:
-      --cwd <CWD>        Project directory (defaults to the current directory)
-  -y, --yes              
-      --force            Overwrite files created by setup
-      --non-interactive  Run without interactive prompts
-      --answer <ANSWER>  Answer a setup question; requires --non-interactive
-  -h, --help             Print help
+      --cwd <CWD>           Project directory (defaults to the current directory)
+  -y, --yes                 
+      --force               Overwrite files created by setup
+      --non-interactive     Run without interactive prompts
+      --answer <key=value>  Answer a setup question; requires --non-interactive
+  -h, --help                Print help

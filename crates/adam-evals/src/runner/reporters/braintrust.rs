@@ -243,23 +243,20 @@ pub fn build_event(result: &EvalResult, evaluation: Option<&Eval>) -> JsonValue 
         .map(|evaluation| evaluation.metadata.clone())
         .unwrap_or_default();
     metadata.insert(
-        "adamSessionId".into(),
+        "eveSessionId".into(),
         optional_string(&result.result.session_id),
     );
     metadata.insert(
-        "adamStatus".into(),
+        "eveStatus".into(),
         JsonValue::String(result.result.status.to_string()),
     );
     metadata.insert(
-        "adamVerdict".into(),
+        "eveVerdict".into(),
         JsonValue::String(result.verdict.to_string()),
     );
+    metadata.insert("eveSkipReason".into(), optional_string(&result.skip_reason));
     metadata.insert(
-        "adamSkipReason".into(),
-        optional_string(&result.skip_reason),
-    );
-    metadata.insert(
-        "adamToolCalls".into(),
+        "eveToolCalls".into(),
         JsonValue::Array(
             result
                 .result
@@ -271,7 +268,7 @@ pub fn build_event(result: &EvalResult, evaluation: Option<&Eval>) -> JsonValue 
         ),
     );
     metadata.insert(
-        "adamSubagentCalls".into(),
+        "eveSubagentCalls".into(),
         JsonValue::Array(
             result
                 .result
@@ -283,7 +280,7 @@ pub fn build_event(result: &EvalResult, evaluation: Option<&Eval>) -> JsonValue 
         ),
     );
     metadata.insert(
-        "adamParked".into(),
+        "eveParked".into(),
         JsonValue::Bool(result.result.derived.parked),
     );
     if !result.result.trace_contexts.is_empty() {
@@ -295,22 +292,22 @@ pub fn build_event(result: &EvalResult, evaluation: Option<&Eval>) -> JsonValue 
             .collect();
         trace_ids.dedup();
         metadata.insert(
-            "adamTraceIds".into(),
+            "eveTraceIds".into(),
             JsonValue::Array(trace_ids.into_iter().map(JsonValue::String).collect()),
         );
         metadata.insert(
-            "adamTraceContexts".into(),
+            "eveTraceContexts".into(),
             serde_json::to_value(&result.result.trace_contexts).unwrap_or(JsonValue::Null),
         );
     }
     if !failed_assertions.is_empty() {
         metadata.insert(
-            "adamFailedAssertions".into(),
+            "eveFailedAssertions".into(),
             serde_json::to_value(&failed_assertions).unwrap_or(JsonValue::Null),
         );
     }
     if let Some(code) = &result.result.derived.failure_code {
-        metadata.insert("adamFailureCode".into(), JsonValue::String(code.clone()));
+        metadata.insert("eveFailureCode".into(), JsonValue::String(code.clone()));
     }
 
     let metrics = json_map([
@@ -371,7 +368,7 @@ fn optional_string(value: &Option<String>) -> JsonValue {
 }
 
 fn resolve_tags(evaluations: &[Eval], target: &Target) -> Vec<String> {
-    let mut tags: Vec<String> = vec!["adam".to_string(), format!("target:{}", target.kind)];
+    let mut tags: Vec<String> = vec!["eve".to_string(), format!("target:{}", target.kind)];
     for evaluation in evaluations {
         let scoped = format!("eval:{}", evaluation.id);
         if !tags.contains(&scoped) {
@@ -389,7 +386,7 @@ fn resolve_tags(evaluations: &[Eval], target: &Target) -> Vec<String> {
 fn resolve_experiment_metadata(evaluations: &[Eval], target: &Target) -> adam_protocol::JsonObject {
     json_map([
         (
-            "adamEvalIds".into(),
+            "eveEvalIds".into(),
             JsonValue::Array(
                 evaluations
                     .iter()
@@ -398,15 +395,12 @@ fn resolve_experiment_metadata(evaluations: &[Eval], target: &Target) -> adam_pr
             ),
         ),
         (
-            "adamTargetKind".into(),
+            "eveTargetKind".into(),
             JsonValue::String(target.kind.to_string()),
         ),
+        ("eveTargetUrl".into(), JsonValue::String(target.url.clone())),
         (
-            "adamTargetUrl".into(),
-            JsonValue::String(target.url.clone()),
-        ),
-        (
-            "adamTimestamp".into(),
+            "eveTimestamp".into(),
             JsonValue::String(crate::runner::now_iso8601()),
         ),
     ])
@@ -680,10 +674,7 @@ mod tests {
         assert_eq!(event["input"], serde_json::json!("a description"));
         assert_eq!(event["tags"], serde_json::json!(["smoke"]));
         assert_eq!(event["output"], serde_json::json!("hello"));
-        assert_eq!(
-            event["metadata"]["adamVerdict"],
-            serde_json::json!("passed")
-        );
+        assert_eq!(event["metadata"]["eveVerdict"], serde_json::json!("passed"));
         assert_eq!(event["metrics"]["toolCallCount"], serde_json::json!(0));
     }
 
@@ -696,13 +687,13 @@ mod tests {
             ),
             None,
         );
-        assert!(event["metadata"]["adamFailedAssertions"].is_array());
+        assert!(event["metadata"]["eveFailedAssertions"].is_array());
     }
 
     #[test]
     fn tags_cover_the_run_and_every_eval() {
         let tags = resolve_tags(&[evaluation("a"), evaluation("b")], &target());
-        assert_eq!(tags, ["adam", "target:local", "eval:a", "smoke", "eval:b"]);
+        assert_eq!(tags, ["eve", "target:local", "eval:a", "smoke", "eval:b"]);
     }
 
     #[tokio::test]

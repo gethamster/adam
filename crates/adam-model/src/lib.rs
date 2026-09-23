@@ -24,6 +24,7 @@ pub mod gateway_models;
 pub mod http;
 pub mod mock;
 pub mod model;
+pub mod model_auth;
 pub mod pricing;
 pub mod prompt_cache;
 pub mod providers;

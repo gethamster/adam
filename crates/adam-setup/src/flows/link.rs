@@ -316,6 +316,131 @@ pub async fn run_link_flow(options: LinkFlowOptions) -> SetupResult<LinkFlowResu
     })
 }
 
+/// Options for the prompt-free link (eve `VercelProjectCliOptions` +
+/// `runNonInteractiveLink`).
+#[derive(Clone)]
+pub struct NonInteractiveLinkOptions {
+    pub app_root: PathBuf,
+    /// `--target`; defaults to the target the directory is already linked to.
+    pub target: Option<DeployTargetKind>,
+    /// `--project <name>`: the deployment name to bind (eve's Vercel project
+    /// name or ID). Required, as in eve.
+    pub project: Option<String>,
+    /// `--answer key=<JSON>` values for the target's link questions.
+    pub answers: crate::setup_answers::SetupAnswerMap,
+    pub env: SharedEnv,
+}
+
+impl NonInteractiveLinkOptions {
+    pub fn new(app_root: impl Into<PathBuf>) -> Self {
+        Self {
+            app_root: app_root.into(),
+            target: None,
+            project: None,
+            answers: crate::setup_answers::SetupAnswerMap::new(),
+            env: crate::env::system_env(),
+        }
+    }
+}
+
+/// The deploy target slugs, for the refusal messages.
+pub fn deploy_target_slugs() -> String {
+    DeployTargetKind::ALL
+        .iter()
+        .map(|kind| kind.slug())
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// eve `runNonInteractiveLink`: binds a named deployment without a prompt.
+///
+/// eve runs `vercel link --project <name> --yes` and then `vercel env pull`.
+/// adam's link record is `adam.toml [deploy]`, so this resolves the target's
+/// link questions from `--answer` values (falling back to each question's
+/// recommended value; a required question with neither raises
+/// [`SetupError::InteractionRequired`]), writes the record, and reads it back
+/// exactly like the link box does. There is no environment to pull: model
+/// credentials stay in the shell or a dotenv file (see [`resolve_credential`]).
+///
+/// # Errors
+/// A missing `--project`/`--target`, an unknown or invalid answer, a missing
+/// required answer, or a link that does not read back.
+pub async fn run_non_interactive_link(
+    options: NonInteractiveLinkOptions,
+) -> SetupResult<crate::deploy::DeployLink> {
+    let NonInteractiveLinkOptions {
+        app_root,
+        target,
+        project,
+        answers,
+        env,
+    } = options;
+    let Some(name) = project.filter(|name| !name.trim().is_empty()) else {
+        return Err(SetupError::message(
+            "`adam link --non-interactive` requires `--project <name>`.",
+        ));
+    };
+    let target = match target {
+        Some(target) => target,
+        None => match crate::deploy::read_deploy_link(&app_root)? {
+            Some(existing) => existing.target,
+            None => {
+                return Err(SetupError::message(format!(
+                    "`adam link --non-interactive` requires `--target <{}>` when the directory is not linked yet.",
+                    deploy_target_slugs()
+                )));
+            }
+        },
+    };
+
+    let driver = crate::deploy::driver::driver_for(target);
+    let questions = driver.link_questions(&name);
+    let known: Vec<&str> = questions
+        .iter()
+        .map(|question| question.key.as_str())
+        .collect();
+    crate::setup_answers::reject_unknown_answer_keys(
+        &answers,
+        &known,
+        &format!("adam link --target {}", target.slug()),
+    )?;
+
+    let asker = with_answers(
+        with_policy(crate::ask::headless_asker(), AnswerPolicy::Assume),
+        answers,
+        env,
+    );
+    let mut resolved = std::collections::BTreeMap::new();
+    for question in &questions {
+        match asker.ask(question).await {
+            Ok(Value::Null) | Err(SetupError::Skipped(_)) => {}
+            Ok(value) => {
+                resolved.insert(question.key.clone(), value);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let link = crate::deploy::DeployLink {
+        target,
+        name: name.clone(),
+        config: driver.config_from_answers(&resolved)?,
+    };
+    crate::deploy::write_deploy_link(&app_root, &link)?;
+
+    let resolution = crate::project_resolution::detect_deploy_resolution(
+        &app_root,
+        &DeployOperationOptions::default(),
+    )
+    .await?;
+    if resolution.name() != Some(name.as_str()) {
+        return Err(SetupError::message(format!(
+            "The linked deployment does not match the selected one: expected {name}, found {}.",
+            resolution.name().unwrap_or("nothing")
+        )));
+    }
+    Ok(link)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,5 +573,157 @@ mod tests {
         let printed = lines.lock().expect("lock").join("\n");
         assert!(printed.contains("not linked"));
         assert!(printed.contains(".env.local"));
+    }
+
+    // ---- run_non_interactive_link (eve `runNonInteractiveLink`) ----------
+
+    fn answers(pairs: &[(&str, Value)]) -> crate::setup_answers::SetupAnswerMap {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
+            .collect()
+    }
+
+    fn non_interactive(
+        root: &Path,
+        target: Option<DeployTargetKind>,
+        project: Option<&str>,
+        pairs: &[(&str, Value)],
+    ) -> NonInteractiveLinkOptions {
+        NonInteractiveLinkOptions {
+            app_root: root.to_path_buf(),
+            target,
+            project: project.map(str::to_string),
+            answers: answers(pairs),
+            env: Arc::new(MapEnv::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_link_requires_a_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Docker),
+            None,
+            &[],
+        ))
+        .await
+        .expect_err("no project");
+        assert_eq!(
+            error.to_string(),
+            "`adam link --non-interactive` requires `--project <name>`."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_link_requires_a_target_until_the_directory_is_linked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = run_non_interactive_link(non_interactive(dir.path(), None, Some("agent"), &[]))
+            .await
+            .expect_err("no target");
+        assert!(
+            error
+                .to_string()
+                .contains("requires `--target <docker|systemd|fly|ssh>`"),
+            "{error}"
+        );
+
+        run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Docker),
+            Some("agent"),
+            &[],
+        ))
+        .await
+        .expect("links docker");
+        // Re-linking without --target keeps the linked target.
+        let relinked =
+            run_non_interactive_link(non_interactive(dir.path(), None, Some("renamed"), &[]))
+                .await
+                .expect("relinks");
+        assert_eq!(relinked.target, DeployTargetKind::Docker);
+        assert_eq!(relinked.name, "renamed");
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_link_takes_answers_then_recommended_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let link = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Docker),
+            Some("support"),
+            &[("deploy.docker.port", Value::from("3000"))],
+        ))
+        .await
+        .expect("links");
+        assert_eq!(link.config.image.as_deref(), Some("support:latest"));
+        assert_eq!(link.config.port, Some(3000));
+        let written = crate::deploy::read_deploy_link(dir.path())
+            .expect("reads")
+            .expect("linked");
+        assert_eq!(written, link);
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_link_refuses_unknown_keys_and_invalid_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Ssh),
+            Some("agent"),
+            &[("hots", Value::from("me@box"))],
+        ))
+        .await
+        .expect_err("typo");
+        assert_eq!(
+            error.to_string(),
+            "Unknown setup answer \"hots\" for `adam link --target ssh`; expected one of: deploy.ssh.host, deploy.ssh.path."
+        );
+
+        let error = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Ssh),
+            Some("agent"),
+            &[("deploy.ssh.host", Value::from("not a host"))],
+        ))
+        .await
+        .expect_err("invalid");
+        assert!(matches!(error, SetupError::InvalidAnswer { .. }), "{error}");
+        assert!(
+            crate::deploy::read_deploy_link(dir.path())
+                .expect("reads")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_link_blocks_on_a_required_question_without_an_answer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Ssh),
+            Some("agent"),
+            &[],
+        ))
+        .await
+        .expect_err("host required");
+        assert!(
+            matches!(error, SetupError::InteractionRequired(_)),
+            "{error}"
+        );
+        let event = crate::setup_answers::blocked_event_for(&error).expect("blocked");
+        assert!(event.to_line().contains(r#""key":"deploy.ssh.host""#));
+
+        let link = run_non_interactive_link(non_interactive(
+            dir.path(),
+            Some(DeployTargetKind::Ssh),
+            Some("agent"),
+            &[("deploy.ssh.host", Value::from("deploy@example.com"))],
+        ))
+        .await
+        .expect("links");
+        assert_eq!(link.config.host.as_deref(), Some("deploy@example.com"));
+        assert_eq!(link.config.path.as_deref(), Some("/opt/adam/agent"));
     }
 }

@@ -248,3 +248,41 @@ fn excludes_workflow_instrumentation_from_an_agent_trace() {
     assert_eq!(child.started(), 1);
     assert_eq!(child.ended(), 0);
 }
+
+/// Port of eve's `tracing/agent-trace-retention.test.ts` "unpins completed activation traces
+/// only after the writer flushes".
+#[test]
+fn unpins_completed_activation_traces_only_after_the_writer_flushes() {
+    let harness = Harness::new(Vec::new());
+    let tracer = harness.provider.tracer("test");
+    for index in 0..1000_u128 {
+        let trace = TraceId::from(index + 1);
+        let parent = Context::new().with_remote_span_context(SpanContext::new(
+            trace,
+            SpanId::from_hex("00000000000000aa").unwrap(),
+            TraceFlags::SAMPLED,
+            true,
+            TraceState::default(),
+        ));
+        let mut span = tracer.build_with_context(
+            tracer
+                .span_builder("invoke_agent test")
+                .with_attributes(vec![
+                    KeyValue::new("gen_ai.conversation.id", "session"),
+                    KeyValue::new("agent.turn.id", format!("turn-{index}")),
+                    KeyValue::new("gen_ai.operation.name", "invoke_agent"),
+                ]),
+            &parent,
+        );
+        span.end();
+        assert!(
+            harness
+                .processor
+                .active_trace_ids()
+                .contains(&format!("{trace:032x}"))
+        );
+        SpanProcessor::force_flush(harness.processor.as_ref()).unwrap();
+        harness.processor.release_completed_traces();
+        assert!(harness.processor.active_trace_ids().is_empty());
+    }
+}

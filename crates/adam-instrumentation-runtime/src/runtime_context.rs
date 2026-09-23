@@ -57,10 +57,15 @@ pub fn snapshot_instrumentation_runtime_context(
 /// `BuildTelemetryRuntimeContextInput`.
 pub struct BuildTelemetryRuntimeContextInput<'a> {
     pub agent_name: Option<&'a str>,
+    /// Whether the bound trace captures content; `false` withholds `model_input` from resolvers.
+    pub captures_content: bool,
     pub context: Option<&'a InstrumentationRuntimeContextSnapshot>,
     pub adam_version: &'a str,
     pub emission_state: &'a HarnessEmissionState,
     pub environment: &'a str,
+    /// The model call's `{ instructions, messages }`, shown to resolvers only when
+    /// `captures_content` allows it.
+    pub model_input: Option<&'a JsonValue>,
     pub provider_resolvers: &'a [RuntimeContextResolver],
     pub session_id: &'a str,
 }
@@ -119,10 +124,30 @@ pub fn build_telemetry_runtime_context(input: BuildTelemetryRuntimeContextInput<
 /// ones on key collision.
 fn resolve_provider_runtime_context(input: &BuildTelemetryRuntimeContextInput<'_>) -> JsonObject {
     let mut merged = JsonObject::new();
+    let channel = input.context.and_then(|c| c.channel.as_ref());
+    let as_json =
+        |auth: Option<&SessionAuthContext>| auth.and_then(|auth| serde_json::to_value(auth).ok());
+    let withheld = serde_json::json!({ "messages": [] });
     let resolver_input = InstrumentationRuntimeContextInput {
         agent_name: input.agent_name.map(str::to_string),
         session_id: Some(input.session_id.to_string()),
         turn_id: Some(input.emission_state.turn_id.clone()),
+        turn_sequence: Some(input.emission_state.sequence),
+        step_index: Some(input.emission_state.step_index),
+        channel_kind: Some(
+            InstrumentationChannelKind::normalize(channel.map(|channel| channel.kind.as_str()))
+                .as_str()
+                .to_string(),
+        ),
+        channel_metadata: channel
+            .map(|channel| channel.metadata.clone())
+            .unwrap_or_default(),
+        current_auth: as_json(input.context.and_then(|c| c.current_auth.as_ref())),
+        initiator_auth: as_json(input.context.and_then(|c| c.initiator_auth.as_ref())),
+        model_input: match input.model_input {
+            Some(model_input) if input.captures_content => model_input.clone(),
+            _ => withheld,
+        },
     };
     for resolver in input.provider_resolvers {
         let result =
@@ -185,6 +210,8 @@ mod tests {
     fn no_resolvers_contributes_nothing() {
         let built = build_telemetry_runtime_context(BuildTelemetryRuntimeContextInput {
             agent_name: Some("agent"),
+            captures_content: false,
+            model_input: None,
             context: None,
             adam_version: "0.1.0",
             emission_state: &emission_state(),
@@ -205,6 +232,8 @@ mod tests {
         });
         let built = build_telemetry_runtime_context(BuildTelemetryRuntimeContextInput {
             agent_name: Some("agent"),
+            captures_content: false,
+            model_input: None,
             context: None,
             adam_version: "0.1.0",
             emission_state: &emission_state(),

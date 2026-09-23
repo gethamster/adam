@@ -339,7 +339,7 @@ fn to_evaluation_questions(
             } => {
                 if criteria.len() < 2 {
                     return Err(format!(
-                        "Judge question \"{id}\" needs at least two rubric rungs."
+                        "Judge question \"{id}\": score criteria must contain at least two ordered levels."
                     ));
                 }
                 EvaluationQuestion::Score {

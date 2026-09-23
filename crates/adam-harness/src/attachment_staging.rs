@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use adam_channel::adapter::{ChannelAdapter, FetchFileContext, FetchFileResult, get_adapter_kind};
+use adam_channel::attachment_error::EveAttachmentError;
 use adam_context::key_names::CHANNEL_CONTEXT_KEY_NAME;
 use adam_context::keys::SANDBOX_KEY;
 use adam_context::{ContextReader, ContextReaderExt, SharedContext, current_context};
@@ -450,12 +451,15 @@ async fn try_fetch_file(
     let context = FetchFileContext {
         state: adapter.state.clone().unwrap_or_default(),
     };
+    // A channel-authored `EveAttachmentError` carries a model-safe message; any other failure may
+    // quote URLs or credentials, so it degrades to a channel-neutral note.
     fetch(url.to_string(), Some(context))
         .await
-        .map_err(|cause| {
-            HarnessError::message(format!(
-                "Attachment retrieval failed in the \"{adapter_kind}\" channel. {cause}"
-            ))
+        .map_err(|cause| match cause.downcast::<EveAttachmentError>() {
+            Ok(safe) => HarnessError::message(safe.message),
+            Err(_) => HarnessError::message(format!(
+                "Attachment retrieval failed in the \"{adapter_kind}\" channel."
+            )),
         })
 }
 

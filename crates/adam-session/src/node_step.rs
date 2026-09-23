@@ -81,7 +81,7 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
     config.history_view = input.history_view;
     config.instrumentation = input.instrumentation;
     config.tasks_enabled = input.tasks_enabled;
-    config.on_compaction = Some(Arc::new(preserve_framework_state_on_compaction));
+    config.on_compaction = Some(Arc::new(|| Ok(preserve_framework_state_on_compaction())));
     config.runtime_identity = Some(build_runtime_identity(&input.node, &input.turn_agent));
     if let Some(lifecycles) = &input.lifecycles {
         lifecycles.install(&mut config);

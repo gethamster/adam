@@ -36,6 +36,7 @@ adam-extension.workspace = true
 adam-catalog.workspace = true
 adam-evals.workspace = true
 adam-setup.workspace = true
+adam-model.workspace = true
 adam-tui.workspace = true
 adam-oauth.workspace = true
 clap.workspace = true

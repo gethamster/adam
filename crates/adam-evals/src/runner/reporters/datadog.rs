@@ -288,7 +288,7 @@ impl DatadogReporter {
                         None
                     },
                     metadata: json_map([(
-                        "adamEvalId".into(),
+                        "eveEvalId".into(),
                         JsonValue::String(result.id.clone()),
                     )]),
                 }
@@ -383,9 +383,9 @@ impl EvalReporter for DatadogReporter {
             .unwrap_or_else(default_experiment_name);
         let mut metadata = resolve_experiment_metadata(evaluations, target);
         if let Some(sha) = &git.sha {
-            metadata.insert("adamGitCommit".into(), JsonValue::String(sha.clone()));
+            metadata.insert("eveGitCommit".into(), JsonValue::String(sha.clone()));
             metadata.insert(
-                "adamGitBranch".into(),
+                "eveGitBranch".into(),
                 match &git.branch {
                     None => JsonValue::Null,
                     Some(branch) => JsonValue::String(branch.clone()),
@@ -477,10 +477,10 @@ impl EvalReporter for DatadogReporter {
 
 const EXPECTED_OUTPUT_METADATA_KEYS: [&str; 3] = ["expectedOutput", "expected", "expected_output"];
 const BUILT_IN_METRIC_LABELS: [&str; 4] = [
-    "adam_tool_call_count",
-    "adam_subagent_call_count",
-    "adam_message_count",
-    "adam_reasoning_block_count",
+    "eve_tool_call_count",
+    "eve_subagent_call_count",
+    "eve_message_count",
+    "eve_reasoning_block_count",
 ];
 
 fn resolve_project_name(config: &DatadogReporterConfig, evaluations: &[Eval]) -> String {
@@ -501,7 +501,7 @@ fn default_experiment_name() -> String {
 
 fn resolve_experiment_tags(config: &DatadogReporterConfig, target: &Target) -> TagMap {
     let mut tags = TagMap::new();
-    tags.insert("source".into(), "adam".into());
+    tags.insert("source".into(), "eve".into());
     tags.insert("target_kind".into(), target.kind.to_string());
     for (key, value) in &config.tags {
         tags.insert(key.clone(), value.clone());
@@ -512,7 +512,7 @@ fn resolve_experiment_tags(config: &DatadogReporterConfig, target: &Target) -> T
 fn resolve_experiment_metadata(evaluations: &[Eval], target: &Target) -> JsonObject {
     let mut metadata = json_map([
         (
-            "adamEvalIds".into(),
+            "eveEvalIds".into(),
             JsonValue::Array(
                 evaluations
                     .iter()
@@ -521,16 +521,16 @@ fn resolve_experiment_metadata(evaluations: &[Eval], target: &Target) -> JsonObj
             ),
         ),
         (
-            "adamTargetKind".into(),
+            "eveTargetKind".into(),
             JsonValue::String(target.kind.to_string()),
         ),
         (
-            "adamTimestamp".into(),
+            "eveTimestamp".into(),
             JsonValue::String(crate::runner::now_iso8601()),
         ),
     ]);
     if let Some(origin) = resolve_target_origin(&target.url) {
-        metadata.insert("adamTargetOrigin".into(), JsonValue::String(origin));
+        metadata.insert("eveTargetOrigin".into(), JsonValue::String(origin));
     }
     metadata
 }
@@ -592,29 +592,29 @@ fn resolve_result_metadata(
         }
     }
     metadata.insert(
-        "adamSessionId".into(),
+        "eveSessionId".into(),
         match &result.result.session_id {
             None => JsonValue::Null,
             Some(id) => JsonValue::String(id.clone()),
         },
     );
     metadata.insert(
-        "adamStatus".into(),
+        "eveStatus".into(),
         JsonValue::String(result.result.status.to_string()),
     );
     metadata.insert(
-        "adamVerdict".into(),
+        "eveVerdict".into(),
         JsonValue::String(result.verdict.to_string()),
     );
     metadata.insert(
-        "adamSkipReason".into(),
+        "eveSkipReason".into(),
         match &result.skip_reason {
             None => JsonValue::Null,
             Some(reason) => JsonValue::String(reason.clone()),
         },
     );
     metadata.insert(
-        "adamToolCalls".into(),
+        "eveToolCalls".into(),
         JsonValue::Array(
             result
                 .result
@@ -626,7 +626,7 @@ fn resolve_result_metadata(
         ),
     );
     metadata.insert(
-        "adamSubagentCalls".into(),
+        "eveSubagentCalls".into(),
         JsonValue::Array(
             result
                 .result
@@ -638,7 +638,7 @@ fn resolve_result_metadata(
         ),
     );
     metadata.insert(
-        "adamParked".into(),
+        "eveParked".into(),
         JsonValue::Bool(result.result.derived.parked),
     );
     if record_assertion_details {
@@ -660,11 +660,11 @@ fn resolve_result_metadata(
             })
             .collect();
         if !failed.is_empty() {
-            metadata.insert("adamFailedAssertions".into(), JsonValue::Array(failed));
+            metadata.insert("eveFailedAssertions".into(), JsonValue::Array(failed));
         }
     }
     if let Some(code) = &result.result.derived.failure_code {
-        metadata.insert("adamFailureCode".into(), JsonValue::String(code.clone()));
+        metadata.insert("eveFailureCode".into(), JsonValue::String(code.clone()));
     }
     metadata
 }
@@ -700,17 +700,14 @@ fn resolve_evaluation_metrics(
     }
 
     for (label, value) in [
+        ("eve_tool_call_count", result.result.derived.tool_call_count),
         (
-            "adam_tool_call_count",
-            result.result.derived.tool_call_count,
-        ),
-        (
-            "adam_subagent_call_count",
+            "eve_subagent_call_count",
             result.result.derived.subagent_call_count,
         ),
-        ("adam_message_count", result.result.derived.message_count),
+        ("eve_message_count", result.result.derived.message_count),
         (
-            "adam_reasoning_block_count",
+            "eve_reasoning_block_count",
             result.result.derived.reasoning_block_count,
         ),
     ] {
@@ -1212,7 +1209,7 @@ mod tests {
         );
         let labels: Vec<&str> = metrics.iter().map(|m| m.label.as_str()).collect();
         assert_eq!(labels[0], "gate_succeeded");
-        assert!(labels.contains(&"adam_tool_call_count"));
+        assert!(labels.contains(&"eve_tool_call_count"));
         assert_eq!(labels.len(), 5);
         assert_eq!(metrics[0].tags["assertion_severity"], "gate");
         assert!(!metrics[0].tags.contains_key("assertion_name"));

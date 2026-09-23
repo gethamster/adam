@@ -688,8 +688,8 @@ async fn reserved_route_collision_cannot_be_shadowed_by_a_channel() {
 /// Port of eve's `toOwnedSource(manifest, schedule)` projection: a schedule's `sourceKind` comes
 /// from the compiled schedule itself, so a module-authored schedule (which carries a compiled
 /// binding) is projected as `"module"` while a markdown schedule stays unbound `"markdown"`.
-#[test]
-fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
+#[tokio::test]
+async fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
     use adam_compiler::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
 
     let mut manifest = (*test_manifest()).clone();
@@ -731,7 +731,8 @@ fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
         },
     ];
 
-    let info = adam_host::agent_info::build_agent_info_response(&manifest, HostMode::Production);
+    let info =
+        adam_host::agent_info::build_agent_info_response(&manifest, HostMode::Production).await;
     let schedules = info["schedules"].as_array().expect("schedules array");
     assert_eq!(schedules[0]["sourceKind"], "module");
     assert_eq!(

@@ -1646,3 +1646,700 @@ async fn records_every_delivery_it_routed() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "slack:C_HARNESS:1700000000.000600");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Remaining `slackChannel() inbound mention pipeline`, `onMessage`, `generic Events API pipeline`
+// and `inbound direct message pipeline` cases.
+// ---------------------------------------------------------------------------------------------
+
+fn created_message(fired: &FiredPost, index: usize) -> String {
+    match fired.runtime.create_calls.lock()[index]
+        .input
+        .message
+        .clone()
+    {
+        Some(UserContent::Text(message)) => message,
+        other => panic!("expected a text message, got {other:?}"),
+    }
+}
+
+fn requests_to_path(requests: &[wiremock::Request], operation: &str) -> usize {
+    requests
+        .iter()
+        .filter(|request| request.url.path() == format!("/api/{operation}"))
+        .count()
+}
+
+fn on_mention_auth_null() -> crate::slack_channel::SlackMessageHandler {
+    on_mention(|_ctx, _message| async { Ok(Some(SlackMentionOutcome::default())) })
+}
+
+#[tokio::test]
+async fn attributes_the_inbound_message_without_adding_a_separate_context_entry() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some(on_mention_auth_null()),
+        ..config(&server)
+    });
+    let (body, _, _) = mention_body(MentionOverrides::default());
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+    assert_eq!(fired.runtime.create_calls.lock()[0].input.context, None);
+    let message = created_message(&fired, 0);
+    assert!(message.contains("sender_id: U01"), "{message}");
+    assert!(message.contains("message_ts:"), "{message}");
+    assert_eq!(
+        fired.runtime.create_calls.lock()[0].title.as_deref(),
+        Some("hello")
+    );
+}
+
+#[tokio::test]
+async fn includes_the_receiving_bot_user_id_in_the_inbound_model_message() {
+    let server = slack_server().await;
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some({
+            let seen = seen.clone();
+            on_mention(move |_ctx, message| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().push(message.text.clone());
+                    Ok(Some(SlackMentionOutcome::default()))
+                }
+            })
+        }),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({
+            "channel": "C01",
+            "event_ts": "1700000000.000001",
+            "text": "<@U_BOT> Could you investigate?",
+            "ts": "1700000000.000001",
+            "type": "app_mention",
+            "user": "U_REQUESTER",
+        }),
+        Some(json!([{ "user_id": "U_BOT" }])),
+        "T01",
+    );
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+    assert_eq!(
+        *seen.lock(),
+        vec!["<@U_BOT> Could you investigate?".to_string()]
+    );
+    let message = created_message(&fired, 0);
+    let expected = [
+        "<slack_message>",
+        "sender_type: user",
+        "sender_id: U_REQUESTER",
+        "bot_user_id: U_BOT",
+        "is_mentioned: true",
+        "channel_id: C01",
+        "thread_ts: 1700000000.000001",
+        "message_ts: 1700000000.000001",
+        "team_id: T01",
+        "<content>",
+        "<@U_BOT> Could you investigate?",
+        "</content>",
+        "</slack_message>",
+    ]
+    .join("\n");
+    assert!(message.contains(&expected), "{message}");
+}
+
+#[tokio::test]
+async fn marks_an_accepted_unmentioned_direct_message_as_not_mentioned() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_direct_message: Some(on_mention_auth_null()),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({
+            "channel": "D01",
+            "channel_type": "im",
+            "event_ts": "1700000000.000002",
+            "text": "Could you investigate?",
+            "ts": "1700000000.000002",
+            "type": "message",
+            "user": "U_REQUESTER",
+        }),
+        Some(json!([{ "is_bot": true, "user_id": "U_BOT" }])),
+        "T01",
+    );
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+    let message = created_message(&fired, 0);
+    assert!(message.contains("bot_user_id: U_BOT"), "{message}");
+    assert!(message.contains("is_mentioned: false"), "{message}");
+}
+
+#[tokio::test]
+async fn uses_an_opaque_run_title_for_private_channel_mentions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/conversations.info"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "ok": true, "channel": { "is_private": true } })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "ok": true, "messages": [] })),
+        )
+        .mount(&server)
+        .await;
+    let is_private: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some({
+            let is_private = is_private.clone();
+            on_mention(move |ctx, _message| {
+                let is_private = is_private.clone();
+                async move {
+                    *is_private.lock() = Some(ctx.is_dm_or_private_channel().await);
+                    Ok(Some(SlackMentionOutcome {
+                        title: Some("sensitive message".to_string()),
+                        ..Default::default()
+                    }))
+                }
+            })
+        }),
+        ..config(&server)
+    });
+    let (body, _, _) = mention_body(MentionOverrides {
+        text: Some("sensitive message"),
+        ..Default::default()
+    });
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(*is_private.lock(), Some(true));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests_to_path(&requests, "conversations.info"), 1);
+    assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+    let title = fired.runtime.create_calls.lock()[0].title.clone();
+    assert_eq!(
+        title.as_deref(),
+        Some(crate::slack_channel::PRIVATE_SLACK_RUN_TITLE)
+    );
+    assert_eq!(
+        fired.runtime.created_slack_states()[0].audience,
+        Some(ChannelAudience::Private)
+    );
+    assert!(!title.unwrap_or_default().contains("sensitive message"));
+    let message = created_message(&fired, 0);
+    assert!(
+        message.contains("<content>\nsensitive message\n</content>"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn uses_only_this_apps_reply_as_the_incremental_thread_context_boundary() {
+    let thread_ts = "1700000000.000001";
+    let current_ts = "1700000000.000006";
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/conversations.replies"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [
+                { "user": "U_ROOT", "text": "root", "ts": thread_ts, "thread_ts": thread_ts },
+                {
+                    "app_id": "A01",
+                    "bot_id": "B_AGENT",
+                    "text": "What changed?",
+                    "ts": "1700000000.000002",
+                    "thread_ts": thread_ts,
+                    "user": "U_BOT",
+                },
+                {
+                    "user": "U_BACKEND",
+                    "text": "I changed the API.",
+                    "ts": "1700000000.000003",
+                    "thread_ts": thread_ts,
+                },
+                {
+                    "app_id": "A_OTHER",
+                    "bot_id": "B_OTHER",
+                    "text": "Other bot follow-up.",
+                    "ts": "1700000000.000004",
+                    "thread_ts": thread_ts,
+                    "user": "U_OTHER_BOT",
+                },
+                {
+                    "user": "U_FRONTEND",
+                    "text": "I changed the UI.",
+                    "ts": "1700000000.000005",
+                    "thread_ts": thread_ts,
+                },
+                {
+                    "user": "U_CURRENT",
+                    "text": "Summarize ownership.",
+                    "ts": current_ts,
+                    "thread_ts": thread_ts,
+                },
+            ],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "ok": true, "ts": "1700000001.000001" })),
+        )
+        .mount(&server)
+        .await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some(on_mention_auth_null()),
+        thread_context: Some(crate::thread::LoadThreadContextMessagesOptions {
+            since: Some(crate::thread::ThreadContextSince::LastAgentReply),
+        }),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({
+            "channel": "C01",
+            "event_ts": current_ts,
+            "text": "Summarize ownership.",
+            "thread_ts": thread_ts,
+            "ts": current_ts,
+            "type": "app_mention",
+            "user": "U_CURRENT",
+        }),
+        Some(json!([{ "is_bot": true, "user_id": "U_BOT" }])),
+        "T01",
+    );
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    let message = created_message(&fired, 0);
+    assert!(message.contains("<slack_thread_context>"), "{message}");
+    assert!(message.contains("sender_id: U_BACKEND"), "{message}");
+    assert!(message.contains("sender_id: U_OTHER_BOT"), "{message}");
+    assert!(message.contains("sender_id: U_FRONTEND"), "{message}");
+    assert!(message.contains("sender_id: U_CURRENT"), "{message}");
+    assert!(!message.contains("sender_id: U_ROOT"), "{message}");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests_to_path(&requests, "conversations.replies"), 1);
+    assert_eq!(requests_to_path(&requests, "users.info"), 0);
+}
+
+#[tokio::test]
+async fn awaits_an_async_on_app_mention_before_deciding_whether_to_dispatch() {
+    let server = slack_server().await;
+    let run_order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some({
+            let run_order = run_order.clone();
+            on_mention(move |_ctx, _message| {
+                let run_order = run_order.clone();
+                async move {
+                    run_order.lock().push("onAppMention:start");
+                    tokio::task::yield_now().await;
+                    run_order.lock().push("onAppMention:end");
+                    Ok(Some(SlackMentionOutcome::default()))
+                }
+            })
+        }),
+        ..config(&server)
+    });
+    let (body, _, _) = mention_body(MentionOverrides::default());
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(
+        *run_order.lock(),
+        vec!["onAppMention:start", "onAppMention:end"]
+    );
+    assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn allows_a_simple_mention_or_subscription_policy() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_message: Some(on_mention(|ctx, _message| async move {
+            let accepted = ctx.is_bot_mentioned() || ctx.is_subscribed().await.unwrap_or(false);
+            Ok(accepted.then(SlackMentionOutcome::default))
+        })),
+        ..config(&server)
+    });
+    let reply = event_body(
+        json!({
+            "channel": "C01",
+            "channel_type": "channel",
+            "text": "continue",
+            "thread_ts": "1700000000.000100",
+            "ts": "1700000000.000200",
+            "type": "message",
+            "user": "U01",
+        }),
+        Some(json!([{ "is_bot": true, "user_id": "U_BOT" }])),
+        "T01",
+    );
+
+    // eve's `firePost` resolves every address to a live session, so the thread is subscribed.
+    let fired = fire_post_with(
+        &channel,
+        signed_event_request(&reply),
+        &["C01:1700000000.000100"],
+    )
+    .await;
+
+    let sent = sent_messages(&fired);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "slack:C01:1700000000.000100");
+    assert!(matches!(sent[0].1, UserContent::Text(_)));
+}
+
+/// eve's `it.each` "drops the app's own message identified by %s": bot user id, app id when
+/// user is absent, and bot user id in a direct message.
+#[tokio::test]
+async fn drops_the_apps_own_message_identified_by_bot_user_or_app_id() {
+    let cases = [
+        json!({
+            "bot_id": "B01",
+            "channel": "C01",
+            "text": "agent reply",
+            "ts": "1700000000.000200",
+            "type": "message",
+            "user": "U_BOT",
+        }),
+        json!({
+            "app_id": "A01",
+            "bot_id": "B01",
+            "channel": "C01",
+            "text": "agent reply",
+            "ts": "1700000000.000200",
+            "type": "message",
+        }),
+        json!({
+            "bot_id": "B01",
+            "channel": "D01",
+            "channel_type": "im",
+            "text": "agent reply",
+            "ts": "1700000000.000200",
+            "type": "message",
+            "user": "U_BOT",
+        }),
+    ];
+    for event in cases {
+        let server = slack_server().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let channel = slack_channel(SlackChannelConfig {
+            on_message: Some({
+                let calls = calls.clone();
+                on_mention(move |_ctx, _message| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Some(SlackMentionOutcome::default())) }
+                })
+            }),
+            ..config(&server)
+        });
+        let body = event_body(
+            event.clone(),
+            Some(json!([{ "is_bot": true, "user_id": "U_BOT" }])),
+            "T01",
+        );
+
+        let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{event}");
+        assert!(fired.runtime.create_calls.lock().is_empty(), "{event}");
+        assert!(sent_messages(&fired).is_empty(), "{event}");
+    }
+}
+
+#[tokio::test]
+async fn cancels_a_targeted_slack_thread_from_on_event() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(on_event(|ctx, _event| async move {
+            ctx.cancel(
+                &SlackSessionTarget {
+                    channel_id: "C01".to_string(),
+                    thread_ts: "1700000000.000001".to_string(),
+                },
+                Some("turn_observed".to_string()),
+            )
+            .await?;
+            Ok(())
+        })),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({ "type": "reaction_added", "user": "U01" }),
+        None,
+        "T01",
+    );
+
+    let fired = fire_post_with(
+        &channel,
+        signed_event_request(&body),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+
+    let dispatched = fired.runtime.dispatch_calls.lock();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].0, "slack:C01:1700000000.000001");
+    let adam_protocol::SessionCommand::Cancel(cancel) = &dispatched[0].1 else {
+        panic!("expected a cancel command, got {:?}", dispatched[0].1);
+    };
+    assert_eq!(cancel.turn_id.as_deref(), Some("turn_observed"));
+}
+
+#[tokio::test]
+async fn binds_slack_session_state_and_title_when_a_generic_event_send_creates() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(on_event(|ctx, _event| async move {
+            ctx.send(
+                "follow up",
+                SlackEventSendOptions {
+                    auth: None,
+                    target: SlackReceiveTarget {
+                        channel_id: "C01".to_string(),
+                        thread_ts: Some("1700000000.000001".to_string()),
+                        ..Default::default()
+                    },
+                    title: Some("Reaction follow-up".to_string()),
+                },
+            )
+            .await?;
+            Ok(())
+        })),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({ "type": "reaction_added", "user": "U01" }),
+        None,
+        "T_WORKSPACE",
+    );
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    let created = fired.runtime.create_calls.lock();
+    assert_eq!(created.len(), 1);
+    assert_eq!(
+        created[0].continuation_token.as_deref(),
+        Some("slack:C01:1700000000.000001")
+    );
+    assert_eq!(created[0].auth, None);
+    assert_eq!(created[0].title.as_deref(), Some("Reaction follow-up"));
+    assert_eq!(
+        created[0].input.message,
+        Some(UserContent::Text("follow up".to_string()))
+    );
+    drop(created);
+    let state = fired.runtime.created_states()[0].clone();
+    assert_eq!(state.get("channelId"), Some(&json!("C01")));
+    assert_eq!(
+        state
+            .get("installationTeamId")
+            .cloned()
+            .unwrap_or(JsonValue::Null),
+        JsonValue::Null
+    );
+    assert_eq!(state.get("teamId"), Some(&json!("T_WORKSPACE")));
+    assert_eq!(state.get("threadTs"), Some(&json!("1700000000.000001")));
+    assert_eq!(state.get("triggeringUserId"), Some(&json!("U01")));
+}
+
+#[tokio::test]
+async fn resets_a_targeted_slack_thread_from_on_event() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(on_event(|ctx, _event| async move {
+            ctx.reset(
+                &SlackSessionTarget {
+                    channel_id: "C01".to_string(),
+                    thread_ts: "1700000000.000001".to_string(),
+                },
+                Some("Reaction requested a fresh conversation".to_string()),
+            )
+            .await?;
+            Ok(())
+        })),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({ "type": "reaction_added", "user": "U01" }),
+        None,
+        "T01",
+    );
+
+    let fired = fire_post_with(
+        &channel,
+        signed_event_request(&body),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+
+    let dispatched = fired.runtime.dispatch_calls.lock();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].0, "slack:C01:1700000000.000001");
+    let adam_protocol::SessionCommand::Reset(reset) = &dispatched[0].1 else {
+        panic!("expected a reset command, got {:?}", dispatched[0].1);
+    };
+    assert_eq!(
+        reset.reason.as_deref(),
+        Some("Reaction requested a fresh conversation")
+    );
+}
+
+fn recording_on_event(
+    seen: Arc<Mutex<Vec<JsonValue>>>,
+) -> crate::slack_channel::SlackEventFallbackHandler {
+    on_event(move |_ctx, event| {
+        let seen = seen.clone();
+        async move {
+            seen.lock().push(serde_json::to_value(&event)?);
+            Ok(())
+        }
+    })
+}
+
+#[tokio::test]
+async fn uses_on_event_instead_of_the_dm_default_when_no_on_direct_message_is_authored() {
+    let server = slack_server().await;
+    let seen: Arc<Mutex<Vec<JsonValue>>> = Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(recording_on_event(seen.clone())),
+        ..config(&server)
+    });
+    let (body, _, _) = direct_message_body(DirectMessageOverrides::default());
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    let seen = seen.lock().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["channel_type"], "im");
+    assert_eq!(seen[0]["type"], "message");
+    assert!(fired.runtime.create_calls.lock().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn gives_an_authored_on_direct_message_precedence_over_on_event() {
+    let server = slack_server().await;
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_direct_message: Some({
+            let calls = calls.clone();
+            on_mention(move |_ctx, _message| {
+                calls.lock().push("on_direct_message");
+                async { Ok(None) }
+            })
+        }),
+        on_event: Some({
+            let calls = calls.clone();
+            on_event(move |_ctx, _event| {
+                calls.lock().push("on_event");
+                async { Ok(()) }
+            })
+        }),
+        ..config(&server)
+    });
+    let (body, _, _) = direct_message_body(DirectMessageOverrides::default());
+
+    fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(*calls.lock(), vec!["on_direct_message"]);
+}
+
+#[tokio::test]
+async fn routes_dms_rejected_by_the_specialized_filter_to_on_event() {
+    let server = slack_server().await;
+    let direct_messages = Arc::new(AtomicUsize::new(0));
+    let seen: Arc<Mutex<Vec<JsonValue>>> = Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_direct_message: Some({
+            let direct_messages = direct_messages.clone();
+            on_mention(move |_ctx, _message| {
+                direct_messages.fetch_add(1, Ordering::SeqCst);
+                async { Ok(None) }
+            })
+        }),
+        on_event: Some(recording_on_event(seen.clone())),
+        ..config(&server)
+    });
+    let (body, _, _) = direct_message_body(DirectMessageOverrides {
+        bot_id: Some("B01"),
+        ..Default::default()
+    });
+
+    fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(direct_messages.load(Ordering::SeqCst), 0);
+    let seen = seen.lock();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["bot_id"], "B01");
+    assert_eq!(seen[0]["type"], "message");
+}
+
+#[tokio::test]
+async fn filters_the_apps_own_dm_by_its_authorized_bot_user_id() {
+    let server = slack_server().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let channel = slack_channel(SlackChannelConfig {
+        on_direct_message: Some({
+            let calls = calls.clone();
+            on_mention(move |_ctx, _message| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some(SlackMentionOutcome::default())) }
+            })
+        }),
+        ..config(&server)
+    });
+    let body = event_body(
+        json!({
+            "channel": "D01",
+            "channel_type": "im",
+            "text": "agent reply",
+            "ts": "1700000000.000200",
+            "type": "message",
+            "user": "U_BOT",
+        }),
+        Some(json!([{ "is_bot": true, "user_id": "U_BOT" }])),
+        "T01",
+    );
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(fired.runtime.create_calls.lock().is_empty());
+}
+
+#[tokio::test]
+async fn logs_and_drops_the_dm_when_on_direct_message_throws() {
+    let server = slack_server().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let channel = slack_channel(SlackChannelConfig {
+        on_direct_message: Some({
+            let calls = calls.clone();
+            on_mention(move |_ctx, _message| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err("bad handler".into()) }
+            })
+        }),
+        ..config(&server)
+    });
+    let (body, _, _) = direct_message_body(DirectMessageOverrides::default());
+
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(fired.runtime.create_calls.lock().is_empty());
+}

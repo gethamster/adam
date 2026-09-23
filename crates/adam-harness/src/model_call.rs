@@ -342,6 +342,49 @@ pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) 
     }
 }
 
+/// `logToolExecutionError`: logs a failed tool execution with its full source chain (the model
+/// later sees only the message) and returns that message.
+fn log_tool_execution_error(tool_name: &str, tool_call_id: &str, error: &ToolError) -> String {
+    let message = error.to_string();
+    tracing::error!(
+        tool_name,
+        tool_call_id,
+        error.message = %message,
+        error.detail = %format_error_detail(error),
+        error.error_id = %crate::error::create_error_id(),
+        "tool execution failed"
+    );
+    message
+}
+
+/// The error with its `source()` chain, eve's `formatError` `detail`.
+fn format_error_detail(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut detail = format!("{error:?}");
+    let mut source = error.source();
+    while let Some(cause) = source {
+        detail.push_str(&format!("\n[cause]: {cause}"));
+        source = cause.source();
+    }
+    detail
+}
+
+/// The agent's `onError`: a provider stream error keeps its raw dump unless it is a recognized
+/// configuration failure (gateway auth, missing key), whose one-line summary the terminal
+/// failure path already logs.
+fn log_stream_error(error: &HarnessError) {
+    if crate::semantic_errors::summarize_known_error(error)
+        .is_some_and(|summary| summary.has_tag(crate::semantic_errors::SemanticErrorTag::Config))
+    {
+        return;
+    }
+    tracing::error!(
+        error.message = %error,
+        error.detail = %format!("{error:?}"),
+        error.error_id = %crate::error::create_error_id(),
+        "tool-loop stream error"
+    );
+}
+
 struct ToolTask {
     tool_call_id: String,
     tool_name: String,
@@ -366,10 +409,10 @@ fn spawn_tool(
         let outcome = (execute)(input.clone(), options).await;
         let finished = match outcome {
             Err(error) => Executed::Error(StepToolError {
+                error: log_tool_execution_error(&tool_name, &tool_call_id, &error),
                 tool_call_id: tool_call_id.clone(),
                 tool_name: tool_name.clone(),
                 input: input.clone(),
-                error: error.to_string(),
                 provider_executed: false,
             }),
             Ok(NormalizedToolOutcome::Value(value)) => Executed::Result(StepToolResult {
@@ -404,10 +447,10 @@ fn spawn_tool(
                 }
                 match failure {
                     Some(error) => Executed::Error(StepToolError {
+                        error: log_tool_execution_error(&tool_name, &tool_call_id, &error),
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
                         input: input.clone(),
-                        error: error.to_string(),
                         provider_executed: false,
                     }),
                     None => Executed::Result(StepToolResult {
@@ -630,6 +673,7 @@ async fn drive(
             Ok(part) => part,
             Err(error) => {
                 let error = HarnessError::from(error);
+                log_stream_error(&error);
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
                 stream_error = Some(error);
                 break;
@@ -940,6 +984,7 @@ async fn drive(
                     error_type,
                     ..Default::default()
                 });
+                log_stream_error(&error);
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
                 stream_error = Some(error);
             }

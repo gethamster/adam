@@ -16,6 +16,7 @@ adam-channel.workspace = true
 adam-channel-auth.workspace = true
 adam-channel-eve.workspace = true
 adam-runtime.workspace = true
+adam-model.workspace = true
 adam-workflow.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

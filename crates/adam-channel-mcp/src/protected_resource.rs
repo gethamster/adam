@@ -70,6 +70,37 @@ mod tests {
         );
     }
 
+    // Cases ported 1:1 from eve `internal/mcp/protected-resource.test.ts`.
+
+    #[test]
+    fn builds_rfc_9728_metadata() {
+        let servers = vec!["https://issuer.example".to_string()];
+        let scopes = vec!["agent:invoke".to_string()];
+        assert_eq!(
+            create_mcp_protected_resource_metadata(McpProtectedResourceMetadataOptions {
+                authorization_servers: &servers,
+                resource: "https://agent.example/mcp",
+                scopes_supported: Some(&scopes),
+            }),
+            json!({
+                "authorization_servers": ["https://issuer.example"],
+                "resource": "https://agent.example/mcp",
+                "scopes_supported": ["agent:invoke"],
+            })
+        );
+    }
+
+    #[test]
+    fn challenges_with_the_metadata_url() {
+        assert_eq!(
+            create_mcp_resource_challenge(
+                "https://agent.example/.well-known/oauth-protected-resource",
+                Some(&["agent:invoke".to_string()]),
+            ),
+            "Bearer resource_metadata=\"https://agent.example/.well-known/oauth-protected-resource\", scope=\"agent:invoke\""
+        );
+    }
+
     #[test]
     fn builds_a_bearer_challenge_with_scopes() {
         let challenge = create_mcp_resource_challenge(
