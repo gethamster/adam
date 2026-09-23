@@ -572,21 +572,14 @@ impl EveAcpAdapter {
         self.retire_session(&session).await
     }
 
+    /// Retires every session of the closing connection. Like eve's `Promise.allSettled`, cleanup
+    /// is best-effort: one session's failed reset never fails the connection's close.
     pub async fn close(&self) -> Result<(), BoxError> {
         let sessions: Vec<Arc<AcpSession>> =
             self.sessions.lock().await.drain().map(|(_, v)| v).collect();
-        let mut first_error: Option<BoxError> = None;
-        for session in sessions {
-            if let Err(error) = self.retire_session(&session).await
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
-        }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        futures::future::join_all(sessions.iter().map(|session| self.retire_session(session)))
+            .await;
+        Ok(())
     }
 
     async fn retire_session(&self, session: &AcpSession) -> Result<(), BoxError> {
@@ -1069,6 +1062,10 @@ async fn race<T>(
         _ = b.cancelled() => Err(RequestError::request_cancelled(JsonValue::Null)),
     }
 }
+
+#[cfg(test)]
+#[path = "adapter_eve_tests.rs"]
+mod eve_tests;
 
 #[cfg(test)]
 mod tests {
