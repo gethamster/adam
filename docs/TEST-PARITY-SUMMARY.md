@@ -19,7 +19,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
 | eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 59 | 38 | 37 | 10 | 1086 | 654 |
+| eve/execution | 144 | 67 | 33 | 34 | 10 | 1086 | 679 |
 | eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
 | eve/instrumentation | 22 | 13 | 1 | 6 | 2 | 191 | 137 |
 | eve/internal | 142 | 26 | 12 | 42 | 62 | 1107 | 487 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 495 | 209 | 231 | 121 | 9523 | 6739 |
+| **all** | 1056 | 503 | 204 | 228 | 121 | 9523 | 6764 |
