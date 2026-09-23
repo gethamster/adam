@@ -1218,7 +1218,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/framework-next-build.scenario.test.ts` | 3 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/framework-nuxt-build.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/framework-sveltekit-build.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `eve/test/scenarios/hooks-end-to-end.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/hooks-end-to-end.scenario.test.ts` | 3 | `adam-runtime/tests/hooks_end_to_end_scenario.rs` | 3 | ported | this branch: all 3 cases ported by name through disk-compiled artifacts (`tests/common/disk_app.rs`) |
 | `eve/test/scenarios/hostless-agent-workspace.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/load-agent-info-data.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/mounted-extension-authored-source.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
