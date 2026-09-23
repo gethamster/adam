@@ -184,7 +184,7 @@ no network at all).
 5. **Task/step leftovers.** `adam_session::tasks::child::emit_task_activity_step` has no production caller.
    `create_hook`/`set_attributes` called inside a step still journal (#77). `shared/serialized-observability-state`
    (`preserveSerializedBackgroundTaskObservabilityState`) is not ported (#72).
-6. **Sandbox housekeeping (#51, #71, PR_NUMBER).** Dev-run cleanup is ported: `adam dev` mints a run id
+6. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
    `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
