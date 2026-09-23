@@ -33,6 +33,17 @@ pub async fn send_json(
     builder: reqwest::RequestBuilder,
     abort: Option<&CancelToken>,
 ) -> ModelResult<reqwest::Response> {
+    let response = send_raw(provider, builder, abort).await?;
+    project_response(provider, response).await
+}
+
+/// Sends a request without projecting a non-success status, so a caller can inspect a `401`
+/// before deciding to replay (`internal/model-auth/transport.ts`).
+pub async fn send_raw(
+    provider: &str,
+    builder: reqwest::RequestBuilder,
+    abort: Option<&CancelToken>,
+) -> ModelResult<reqwest::Response> {
     let send = builder.send();
     let response = match abort {
         Some(token) => {
@@ -43,10 +54,17 @@ pub async fn send_json(
         }
         None => send.await,
     };
-    let response = response.map_err(|error| ModelError::Network {
+    response.map_err(|error| ModelError::Network {
         provider: provider.to_string(),
         message: error.to_string(),
-    })?;
+    })
+}
+
+/// Passes a success response through and projects any other status into [`ModelError`].
+pub async fn project_response(
+    provider: &str,
+    response: reqwest::Response,
+) -> ModelResult<reqwest::Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);

@@ -59,11 +59,9 @@ fn parse_server_url(raw: &str) -> Result<String, String> {
     adam_cli::url_target::parse_development_server_url(raw)
 }
 
-fn parse_answer(raw: &str) -> Result<(String, String), String> {
-    let (key, value) = raw
-        .split_once('=')
-        .ok_or_else(|| format!("expected key=value, got {raw:?}"))?;
-    Ok((key.to_string(), value.to_string()))
+/// `parseSetupAnswer` (`cli/commands/setup-answers.ts`): one `--answer key=<JSON value>`.
+fn parse_answer(raw: &str) -> Result<(String, serde_json::Value), String> {
+    adam_setup::setup_answers::parse_setup_answer(raw)
 }
 
 /// `parseDisplayMode` (`cli/option-parsers.ts`): `--tools`/`--reasoning`/`--subagents`/
@@ -97,6 +95,15 @@ fn parse_context_size(raw: &str) -> Result<u64, String> {
     Ok(size as u64)
 }
 
+/// `adam init --agents` names (eve `parseAgentNamesOption`), wrapped so clap treats the list as
+/// one value.
+#[derive(Clone, Debug)]
+struct AgentNames(Vec<String>);
+
+fn parse_agent_names(raw: &str) -> Result<AgentNames, String> {
+    adam_cli::init_agent_workspace::parse_agent_names_option(raw).map(AgentNames)
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create a new adam agent, or add one to an existing project directory.
@@ -117,6 +124,18 @@ enum Command {
         /// Skip interactive prompts (refuses instead of guessing where a prompt is required)
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Add the Web Chat client (eve: --channel-web-nextjs)
+        #[arg(long = "channel-web")]
+        channel_web: bool,
+        /// Create an agents/ workspace with comma-separated agent names
+        #[arg(long, value_name = "names", value_parser = parse_agent_names)]
+        agents: Option<AgentNames>,
+        /// Run without interactive prompts; answer them with --answer
+        #[arg(long)]
+        non_interactive: bool,
+        /// Answer a setup question with JSON (init-target, init-target-name); requires --non-interactive; repeatable.
+        #[arg(long = "answer", value_name = "key=value", value_parser = parse_answer)]
+        answer: Vec<(String, serde_json::Value)>,
     },
     /// Start the adam development server, or connect to an existing URL.
     #[command(
@@ -186,14 +205,20 @@ enum Command {
         #[arg(short = 'y', long)]
         yes: bool,
     },
-    /// Link this directory to a deploy target (docker or systemd).
+    /// Link this directory to a deploy target (docker, systemd, fly or ssh).
     Link {
-        /// Deploy target: docker or systemd
-        #[arg(long)]
-        target: Option<String>,
         /// Run without interactive prompts
         #[arg(long)]
         non_interactive: bool,
+        /// Deployment name to bind (eve: Vercel project name or ID)
+        #[arg(long, value_name = "name")]
+        project: Option<String>,
+        /// Deploy target: docker, systemd, fly or ssh
+        #[arg(long)]
+        target: Option<String>,
+        /// Answer a link question with JSON; requires --non-interactive; repeatable.
+        #[arg(long = "answer", value_name = "key=value", value_parser = parse_answer)]
+        answer: Vec<(String, serde_json::Value)>,
     },
     /// Run evals against an adam agent.
     Eval {
@@ -333,9 +358,9 @@ enum Command {
         /// Run without interactive prompts
         #[arg(long)]
         non_interactive: bool,
-        /// Answer a setup question (key=value); requires --non-interactive; repeatable.
-        #[arg(long = "answer", value_parser = parse_answer)]
-        answer: Vec<(String, String)>,
+        /// Answer a setup question with JSON; requires --non-interactive; repeat for multiple answers.
+        #[arg(long = "answer", value_name = "key=value", value_parser = parse_answer)]
+        answer: Vec<(String, serde_json::Value)>,
         /// Run setup and accept its recommended defaults.
         #[arg(short = 'y', long)]
         yes: bool,
@@ -471,8 +496,8 @@ enum IntegrationAction {
         #[arg(long)]
         non_interactive: bool,
         /// Answer a setup question; requires --non-interactive.
-        #[arg(long = "answer", value_parser = parse_answer)]
-        answer: Vec<(String, String)>,
+        #[arg(long = "answer", value_name = "key=value", value_parser = parse_answer)]
+        answer: Vec<(String, serde_json::Value)>,
     },
     /// List built-in integrations.
     List {
@@ -530,6 +555,9 @@ fn main() {
                     name: None,
                     adam_path: None,
                     non_interactive: false,
+                    with_web_chat: false,
+                    agents: None,
+                    answers: Default::default(),
                 })
             }
         }
@@ -540,6 +568,10 @@ fn main() {
             name,
             adam_path,
             yes,
+            channel_web,
+            agents,
+            non_interactive,
+            answer,
         }) => init::run(init::InitOptions {
             root: root.clone(),
             target,
@@ -547,7 +579,10 @@ fn main() {
             reasoning,
             name,
             adam_path,
-            non_interactive: yes,
+            non_interactive: yes || non_interactive,
+            with_web_chat: channel_web,
+            agents: agents.map(|names| names.0),
+            answers: answer,
         }),
         Some(Command::Dev {
             url,
@@ -607,25 +642,33 @@ fn main() {
             ),
         },
         Some(Command::Link {
-            target,
             non_interactive,
+            project,
+            target,
+            answer,
         }) => {
             let target = match target {
                 Some(raw) => match DeployTargetKind::parse(&raw) {
                     Some(kind) => Some(kind),
                     None => {
-                        eprintln!("unknown --target {raw:?}; expected docker or systemd.");
+                        eprintln!(
+                            "unknown --target {raw:?}; expected docker, systemd, fly or ssh."
+                        );
                         finish(Ok(1))
                     }
                 },
                 None => None,
             };
-            setup_bridge.link(
+            adam_cli::link::run_link_command(
                 std::path::Path::new(&root),
+                setup_bridge.as_ref(),
                 &LinkOptions {
                     target,
+                    project,
                     non_interactive,
+                    answers: SetupAnswers(answer),
                 },
+                adam_cli::link::has_interactive_terminal,
             )
         }
         Some(Command::Eval {

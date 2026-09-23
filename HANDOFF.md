@@ -42,7 +42,7 @@ below). `gh`/`cargo` may be missing from a fresh shell's `PATH`; check `/opt/hom
 | Workflow program runtime | New `crates/adam-workflow-program` (QuickJS via `rquickjs`): eve's `execution/dynamic-workflow/*` + code-mode sandbox, signed continuations, `maxSubagents`, cancellation, limits; wired into `adam-tools`' `workflow` tool. eve's tests ported. |
 | Authored instrumentation providers | `agent/instrumentation/<name>.rs` discovered, compiled to `instrumentation/*` bindings, codegen'd, re-exported from `adam::instrumentation`. |
 | Runtime fixes | Session-create `operationId` idempotency actually converges (continuation-token namespacing bug); `ADAM_LOCAL_BASE_URL` exported by `serve` and by adam-evals' spawner; Linq/Photon default webhook verifier is Vercel OIDC (was accept-all); IPv4-mapped loopback etc. from the prior session remain. |
-| CLI/TUI/setup | adam-cli wires real adam-setup/adam-tui bridges, eve's TUI `dev` flags, `invoke --resume/--json-schema`, `init` non-empty-dir confirm + staged `init-git` flow + `adam dev --onboard` handoff; TUI `/login /add /deploy` SetupBridge implemented in adam-cli (`setup_tui_bridge.rs`). |
+| CLI/TUI/setup | adam-cli wires real adam-setup/adam-tui bridges, eve's TUI `dev` flags, `invoke --resume/--json-schema`, `init` non-empty-dir confirm + staged `init-git` flow + `adam dev --onboard` handoff; TUI `/login /add /deploy` SetupBridge implemented in adam-cli (`setup_tui_bridge.rs`). Setup answers: JSON `--answer key=<value>` (eve `parseSetupAnswer`) with headless `completed`/`blocked` NDJSON events (exit 2) on `integration setup`, `link` and `init` (`adam-setup/src/setup_answers.rs`); `adam link` ports eve's preconditions and prompt-free `--project` path onto the four self-host targets (`adam-cli/src/link.rs`); `integration setup web` scaffolds the real Web Chat client instead of a placeholder module. |
 | Extensions | `adam-extension` detects the `state` capability (`context_key!`) and scans `dynamic!` with a `syn` AST walk; `build_extension` mirrors the source tree into `dist` (dist-only extensions were unmountable before). |
 | e2e | New fixtures: `agent-channels`, `agent-openapi-swagger`, `agent-authored-bundling`, `fixture-tasks`, `extensions`, `dist-extensions`, `gadget-extension`, `gizmo-extension`, `toolkit-extension`, `js-only-extension(-src)`; shared `e2e/e2e-config` crate (`ADAM_E2E_MODEL`, `ADAM_E2E_WORKFLOW_WORLD`, `e2e_model()` etc.); `xtask e2e/conformance --model <id>` accept real models; `.github/workflows/nightly-evals.yml` (Postgres world + real-model job). Un-skipped and passing: agent-router, hidden-subagents, disabled-subagent-tool, deploy-service.wait, fanout-deploy, session-create-idempotency, sandbox fanout/cli-install/subagent-sharing, docs client snippets. |
 | Docs/tests | adam-tracing/instrumentation-runtime trace-store tests fully ported (durable store already existed); rustdoc clean on late crates; README, docs/PARITY.md. |
@@ -142,9 +142,12 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    and scenario snapshots (tui-traces.ts port, idle wake/suspension). Remote vs local is still a loopback
    heuristic, not eve's `isActiveDevelopmentServerForApp` probe; the viewer's copy-to-clipboard uses the
    native clipboard command only (the `Screen` seam has no raw write for OSC 52).
-6. **`adam init`**: install-diagnostics (`init-install.ts`), failure-policy cleanup (`init-recovery.ts`), and the
-   coding-agent-aware "next steps" text (`agent-instructions.ts`) are not ported; scaffold still uses adam-cli's
-   hand-rolled `--adam-path` path rather than `adam_setup::api::init`.
+6. **`adam init`**: install-diagnostics, failure-policy cleanup, agent-instructions text and the
+   `scaffold_base_project` scaffold are ported (#9, #13); `--channel-web` and `--non-interactive --answer` for the
+   non-empty-directory questions landed with the setup-answers PR. `init --agents <names>` and `adam add` running
+   declared setups (`--non-interactive`/`--answer`/`-y`, blocked exit 2) landed in `claude/cli-add-agents`. Still
+   open: `adam_build::agent()` cannot build an `agents/` workspace root and there is no `--agent <name>` selector, so
+   a scaffolded workspace does not compile yet.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
 8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound

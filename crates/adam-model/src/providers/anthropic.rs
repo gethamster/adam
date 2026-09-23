@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
+use crate::model_auth::transport::{ModelAuth, send_authenticated};
 use crate::providers::convert::{
     FileSource, anthropic_finish_reason, anthropic_thinking_budget, file_source, parse_tool_input,
     provider_option, tool_result_is_error, tool_result_text,
@@ -32,7 +33,7 @@ const PROVIDER: &str = "anthropic.messages";
 #[derive(Clone)]
 pub struct AnthropicModel {
     model_id: String,
-    api_key: String,
+    auth: ModelAuth,
     base_url: String,
     headers: BTreeMap<String, String>,
 }
@@ -47,10 +48,10 @@ impl std::fmt::Debug for AnthropicModel {
 }
 
 impl AnthropicModel {
-    pub fn new(model_id: impl Into<String>, api_key: impl Into<String>) -> Self {
+    pub fn new(model_id: impl Into<String>, api_key: impl Into<ModelAuth>) -> Self {
         Self {
             model_id: model_id.into(),
-            api_key: api_key.into(),
+            auth: api_key.into(),
             base_url: ANTHROPIC_DEFAULT_BASE_URL.to_string(),
             headers: BTreeMap::new(),
         }
@@ -417,16 +418,20 @@ impl LanguageModel for AnthropicModel {
                 return Err(ModelError::Aborted);
             }
             let body = self.build_body(&request)?;
-            let mut builder = http::client()
-                .post(format!("{}/messages", self.base_url))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", ANTHROPIC_VERSION)
-                .header("accept", "text/event-stream")
-                .json(&body);
-            for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                builder = builder.header(name, value);
-            }
-            let response = http::send_json(PROVIDER, builder, request.abort.as_ref()).await?;
+            let response =
+                send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
+                    let mut builder = http::client()
+                        .post(format!("{}/messages", self.base_url))
+                        .header("x-api-key", &credential.token)
+                        .header("anthropic-version", ANTHROPIC_VERSION)
+                        .header("accept", "text/event-stream")
+                        .json(&body);
+                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                        builder = builder.header(name, value);
+                    }
+                    builder
+                })
+                .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
             Ok(parse_stream(events, request.abort.clone()))
         })

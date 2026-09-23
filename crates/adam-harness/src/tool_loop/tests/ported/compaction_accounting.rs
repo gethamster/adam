@@ -476,3 +476,38 @@ async fn does_not_count_a_capability_filtered_tool_that_the_provider_never_sees(
     let turn = turn_requests(&model);
     assert!(!turn[0].tools.iter().any(|tool| tool.name() == "hidden"));
 }
+
+#[tokio::test]
+async fn propagates_a_compaction_callback_failure_without_treating_it_as_a_model_failure() {
+    let model = accounting_model("summary", vec![done(10)]);
+    let calls = StdArc::new(PlMutex::new(0u32));
+    let counter = StdArc::clone(&calls);
+    let collector = EventCollector::new();
+    let mut cfg = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    cfg.on_compaction = Some(Arc::new(move || {
+        *counter.lock() += 1;
+        Err(HarnessError::Message("memory recall failed".into()))
+    }));
+    let harness = ToolLoopHarness::new(cfg);
+    let mut session = accounting_session(0, 100);
+    session.history = vec![ModelMessage::user_text("history ".repeat(1_000))];
+
+    let Err(error) = harness
+        .run_step(session, Some(user_input("continue")))
+        .await
+    else {
+        panic!("the callback failure rejects the step");
+    };
+
+    assert!(
+        matches!(&error, HarnessError::Message(message) if message == "memory recall failed"),
+        "{error:?}"
+    );
+    assert_eq!(*calls.lock(), 1);
+    assert!(turn_requests(&model).is_empty());
+}

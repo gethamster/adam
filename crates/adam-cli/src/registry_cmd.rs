@@ -4,8 +4,7 @@
 use std::path::Path;
 
 use adam_registry::{
-    AddOptions, RealIo, RegistryConfig, add_item, add_registry_mappings, list,
-    read_registry_config, search, show,
+    RealIo, RegistryConfig, add_registry_mappings, list, read_registry_config, search, show,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -26,20 +25,18 @@ async fn config_for(
 
 /// `adam add` options (`registerRegistryCommands`' `add` flags).
 ///
-/// `non_interactive`, `yes` and `answers` are validated and accepted so eve's documented
-/// coding-agent invocation (`adam add <item> --non-interactive [--yes] [--answer k=v]`) parses,
-/// but adam does not yet run an item's declared setup commands itself: they are listed for the
-/// caller to run (`adam integration setup <kind>` for the built-in flows).
+/// Runs through [`crate::registry_add::run_add_command`], which installs the item and runs its
+/// declared setups (`--non-interactive` / `-y` / `--answer` as in eve).
 #[derive(Clone, Debug, Default)]
 pub struct AddCliOptions {
     pub overwrite: bool,
-    /// List the item's declared setup again without reinstalling its files.
+    /// Run the item's declared setup again without reinstalling its files.
     pub skip_install: bool,
-    /// Install the files without listing the item's declared setup.
+    /// Install the files without running the item's declared setup.
     pub skip_setup: bool,
     pub non_interactive: bool,
     pub yes: bool,
-    pub answers: Vec<(String, String)>,
+    pub answers: Vec<(String, serde_json::Value)>,
 }
 
 /// Maximum `registry search --limit` (`MAX_SEARCH_LIMIT`).
@@ -59,7 +56,6 @@ pub fn parse_search_limit(value: &str) -> Result<usize, String> {
 }
 
 pub async fn add(root: &str, item: String, options: AddCliOptions) -> anyhow::Result<i32> {
-    let theme = Theme::detect();
     if !options.answers.is_empty() && !options.non_interactive {
         eprintln!("--answer requires --non-interactive.");
         return Ok(1);
@@ -67,59 +63,28 @@ pub async fn add(root: &str, item: String, options: AddCliOptions) -> anyhow::Re
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let (io, config, cargo_toml) = config_for(app_root).await?;
-
-    let declared_setups = if options.skip_install {
-        match show(&io, &config, &item).await {
-            Ok(manifest) => adam_registry::metadata::adam_metadata_from_registry_item(&manifest)
-                .and_then(|metadata| metadata.setup)
-                .unwrap_or_default(),
-            Err(error) => {
-                eprintln!("{error}");
-                return Ok(1);
-            }
-        }
-    } else {
-        match add_item(
-            &io,
-            &config,
-            app_root,
-            &cargo_toml,
-            &item,
-            AddOptions {
-                overwrite: options.overwrite,
-                host_adam_version: env!("CARGO_PKG_VERSION").to_string(),
-            },
-        )
-        .await
-        {
-            Ok(outcome) => {
-                println!(
-                    "{}",
-                    render_tagged_line(
-                        &theme,
-                        "add",
-                        Tone::Success,
-                        &format!(
-                            "installed {item} ({} file(s))",
-                            outcome.installed_files.len()
-                        )
-                    )
-                );
-                outcome.declared_setups
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                return Ok(1);
-            }
-        }
+    let deps = crate::registry_add::DefaultAddDependencies {
+        app_root: app_root.to_path_buf(),
+        io,
+        config,
+        cargo_toml,
     };
-
-    if !options.skip_setup {
-        for setup in &declared_setups {
-            println!("  setup: {setup:?}");
-        }
-    }
-    Ok(0)
+    let options = crate::registry_add::AddCommandOptions {
+        skip_install: options.skip_install,
+        overwrite: options.overwrite,
+        skip_setup: options.skip_setup,
+        yes: options.yes,
+        non_interactive: options.non_interactive,
+        answers: adam_setup::setup_answers::collect_setup_answers(options.answers),
+        setup_authorized: false,
+    };
+    Ok(crate::registry_add::run_add_command(
+        &crate::registry_add::StdioLogger,
+        &item,
+        &options,
+        &deps,
+    )
+    .await)
 }
 
 pub async fn registry_add_mapping(root: &str, mappings: Vec<String>) -> anyhow::Result<i32> {

@@ -20,6 +20,13 @@ struct ChannelScaffold {
     /// Internal scaffolder kind; the catalog's `eve` web-chat channel is
     /// surfaced as [`ChannelKind::Adam`].
     kind: ChannelKind,
+    /// Canonical item in the official registry. Wire names stay eve's, so the
+    /// web-chat channel is `channel/web` even though its kind is `Adam`.
+    registry_item: &'static str,
+    /// Picker label.
+    label: &'static str,
+    /// Optional picker hint.
+    hint: Option<&'static str>,
 }
 
 /// Scaffolder overlays in picker display order. Picker order is a CLI
@@ -30,10 +37,17 @@ const CHANNEL_SCAFFOLDS: &[ChannelScaffold] = &[
     ChannelScaffold {
         slug: "eve",
         kind: ChannelKind::Adam,
+        registry_item: "channel/web",
+        label: "Web Chat",
+        // eve: "Next.js app"; adam's Web Chat client is a Rust/WASM crate.
+        hint: Some("Rust/WASM app"),
     },
     ChannelScaffold {
         slug: "slack",
         kind: ChannelKind::Slack,
+        registry_item: "channel/slack",
+        label: "Slack",
+        hint: Some("Slack app mentions and DMs"),
     },
 ];
 
@@ -48,6 +62,8 @@ pub struct ScaffoldableChannel {
     pub registry_item: String,
     /// Picker label.
     pub label: &'static str,
+    /// Optional picker hint.
+    pub hint: Option<&'static str>,
 }
 
 fn build_scaffoldable_channels() -> Vec<ScaffoldableChannel> {
@@ -72,8 +88,9 @@ fn build_scaffoldable_channels() -> Vec<ScaffoldableChannel> {
         channels.push(ScaffoldableChannel {
             slug: scaffold.slug,
             kind: scaffold.kind,
-            registry_item: format!("channel/{}", scaffold.kind.slug()),
-            label: scaffold.kind.label(),
+            registry_item: scaffold.registry_item.to_string(),
+            label: scaffold.label,
+            hint: scaffold.hint,
         });
     }
 
@@ -157,9 +174,30 @@ mod tests {
         assert_eq!(
             pairs,
             vec![
-                (ChannelKind::Adam, "channel/adam"),
+                (ChannelKind::Adam, "channel/web"),
                 (ChannelKind::Slack, "channel/slack"),
             ]
         );
+    }
+
+    #[test]
+    fn leads_the_picker_with_web_chat_and_its_hint() {
+        let rows: Vec<(&str, Option<&str>)> = SCAFFOLDABLE_CHANNELS
+            .iter()
+            .map(|channel| (channel.label, channel.hint))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Web Chat", Some("Rust/WASM app")),
+                ("Slack", Some("Slack app mentions and DMs")),
+            ]
+        );
+        // The overlay label agrees with the catalog's own name for the channel.
+        let eve = catalog()
+            .by_kind(IntegrationKind::Channel)
+            .find(|entry| entry.slug == "eve")
+            .expect("catalog eve channel");
+        assert_eq!(eve.name, SCAFFOLDABLE_CHANNELS[0].label);
     }
 }
