@@ -54,8 +54,8 @@ fn decodes_data_url_base64_payloads() {
 /// "decodes data-URL percent-encoded UTF-8 payloads"
 #[test]
 fn decodes_data_url_percent_encoded_utf8_payloads() {
-    let buffer = file_data_to_bytes(&FileData::Text("data:text/plain,hello%20world".into()))
-        .expect("bytes");
+    let buffer =
+        file_data_to_bytes(&FileData::Text("data:text/plain,hello%20world".into())).expect("bytes");
     assert_eq!(String::from_utf8(buffer).unwrap(), "hello world");
 }
 
