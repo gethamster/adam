@@ -43,6 +43,7 @@ pub mod flows;
 pub mod human_action;
 pub mod init_recovery;
 pub mod integrations;
+pub mod model_auth_store;
 pub mod models;
 pub mod package_manager;
 pub mod path_exists;

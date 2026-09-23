@@ -618,6 +618,7 @@ dependencies = [
  "adam-discover",
  "adam-evals",
  "adam-extension",
+ "adam-model",
  "adam-oauth",
  "adam-protocol",
  "adam-registry",
