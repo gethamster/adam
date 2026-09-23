@@ -285,11 +285,10 @@ impl ExecutionInstrumentation {
     ) -> InstrumentationHooks {
         self.runtime
             .hooks
-            .for_trace(TraceCaptureContext {
-                agent_name: self.bound.agent_name.clone(),
-                audience: session_context.conversation.audience,
-                environment: session_context.conversation.environment,
-            })
+            .for_trace(TraceCaptureContext::new(
+                self.bound.agent_name.clone(),
+                &session_context.conversation,
+            ))
             .unwrap_or_else(|| self.runtime.hooks.clone())
     }
 
@@ -444,11 +443,7 @@ impl ExecutionInstrumentation {
         let started = start_channel_deliveries(
             &self.runtime.hooks,
             &already_active,
-            TraceCaptureContext {
-                agent_name: self.bound.agent_name.clone(),
-                audience: session_context.conversation.audience,
-                environment: session_context.conversation.environment,
-            },
+            TraceCaptureContext::new(self.bound.agent_name.clone(), &session_context.conversation),
             &self.bound.agent_name,
             Some(&self.bound.agent_name),
             session_context
@@ -1012,11 +1007,7 @@ pub fn resolve_step_instrumentation_decision(
     if let Some(persisted) = persisted {
         return Some(persisted);
     }
-    let trace = TraceCaptureContext {
-        agent_name: agent_name.to_string(),
-        audience: conversation.audience,
-        environment: conversation.environment,
-    };
+    let trace = TraceCaptureContext::new(agent_name, conversation);
     if let Some(seed) = trace_seed {
         return Some(resolve_trace_policy_decision(
             is_sampled_trace(seed.trace_flags).into(),

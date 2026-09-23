@@ -71,6 +71,7 @@ fn conversation(audience: ChannelAudience) -> TraceCaptureContext {
         agent_name: "test-agent".into(),
         audience,
         environment: ConversationEnvironment::Production,
+        ..Default::default()
     }
 }
 
@@ -253,6 +254,7 @@ async fn uses_delivery_start_context_when_a_bound_turn_publishes_the_terminal() 
             agent_name: "Weather Display Name".into(),
             audience: ChannelAudience::Public,
             environment: ConversationEnvironment::Production,
+            ..Default::default()
         }
     );
 }

@@ -773,6 +773,7 @@ impl AgentOtelState {
                     agent_name: String::new(),
                     audience,
                     environment: self.input.environment,
+                    ..Default::default()
                 },
             )
         };

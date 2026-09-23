@@ -200,6 +200,7 @@ mod tests {
                 agent_name: "test-agent".to_string(),
                 audience: ChannelAudience::Private,
                 environment: ConversationEnvironment::Development,
+                ..Default::default()
             })
             .expect("root hooks support binding to a trace");
         (bound_hooks, events)

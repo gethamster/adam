@@ -87,6 +87,7 @@ mod tests {
             agent_name: "agent".into(),
             audience: ChannelAudience::Private,
             environment: ConversationEnvironment::Production,
+            ..Default::default()
         });
         assert_eq!(decision, Ok(TracePolicyDecision::AudienceAware));
     }
