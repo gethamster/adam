@@ -7,6 +7,8 @@ pub mod execute_eval;
 pub mod execute_task;
 #[cfg(test)]
 mod execute_task_eve_ports;
+#[cfg(test)]
+mod execute_task_scripted_eve_ports;
 pub mod reporters;
 pub mod resolve_git_metadata;
 pub mod run_evals;
