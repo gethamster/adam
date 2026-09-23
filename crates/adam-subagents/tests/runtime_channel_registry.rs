@@ -31,6 +31,9 @@ use adam_subagents::adapter::register_subagent_adapter;
 use adam_subagents::adapter_state::SUBAGENT_ADAPTER_KIND;
 use serde_json::json;
 
+/// `ChannelActivityPresentation::destination`.
+type Destination = Arc<dyn Fn(Option<&JsonObject>) -> JsonObject + Send + Sync>;
+
 /// eve's `makeChannelDefinition(adapter, overrides)`.
 fn channel_definition(
     adapter: ChannelAdapter,
@@ -174,8 +177,7 @@ fn rehydrates_non_enumerable_activity_renderer_behavior() {
     state.insert("channelId".into(), JsonValue::Null);
     let mut adapter = ChannelAdapter::bare("slack");
     adapter.state = Some(state);
-    let destination: Arc<dyn Fn(Option<&JsonObject>) -> JsonObject + Send + Sync> =
-        Arc::new(|_| JsonObject::new());
+    let destination: Destination = Arc::new(|_| JsonObject::new());
     let renderer: Arc<dyn ChannelActivityRenderer> = Arc::new(StatusRenderer);
     attach_channel_activity_presentation(
         &mut adapter,
