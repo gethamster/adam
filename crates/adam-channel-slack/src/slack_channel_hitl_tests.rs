@@ -40,7 +40,7 @@ fn config(server: &MockServer) -> SlackChannelConfig {
     SlackChannelConfig {
         credentials: SlackChannelCredentials {
             bot_token: Some(SlackBotToken::from("xoxb-test")),
-            signing_secret: Some(SIGNING_SECRET.to_string()),
+            signing_secret: Some(SIGNING_SECRET.into()),
             webhook_verifier: None,
         },
         transport: test_transport(server),

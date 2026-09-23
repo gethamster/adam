@@ -18,7 +18,7 @@ use crate::error::{SessionError, SessionResult};
 use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::finalization::{
     SessionFinalizationContext, SessionTerminalOutcome, finalize_session,
-    safe_outer_workflow_error, terminal_error_payload,
+    safe_outer_workflow_error, terminal_error_payload, terminate_child_sessions_step,
 };
 use crate::session::input_queue::{SessionControl, SessionInputQueue};
 use crate::session::next_input::{NextTurnInstruction, NextTurnOptions, next_turn_delivery};
@@ -90,6 +90,7 @@ pub async fn run_prepared_session(
 
     match loop_outcome {
         Ok(outcome) => {
+            terminate_child_sessions_step(ctx, &mut cursor, children.as_ref()).await?;
             let result = finalize_session(
                 &outcome,
                 SessionFinalizationContext {
@@ -100,6 +101,7 @@ pub async fn run_prepared_session(
                     mode: boot.mode,
                     session_writable: &boot.session_writable,
                     children: children.as_ref(),
+                    children_terminated: true,
                 },
             )
             .await?;
@@ -109,6 +111,19 @@ pub async fn run_prepared_session(
         Err(error) => {
             if !progress.terminal_emitted {
                 let payload = crate::workflow_errors::normalize_serializable_session_error(&error);
+                let children_terminated = match terminate_child_sessions_step(
+                    ctx,
+                    &mut cursor,
+                    children.as_ref(),
+                )
+                .await
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::error!(%error, "failed to terminate the children of a failed session");
+                        false
+                    }
+                };
                 finalize_session(
                     &SessionTerminalOutcome::Failed {
                         error: payload,
@@ -122,6 +137,7 @@ pub async fn run_prepared_session(
                         mode: boot.mode,
                         session_writable: &boot.session_writable,
                         children: children.as_ref(),
+                        children_terminated,
                     },
                 )
                 .await?;
@@ -160,6 +176,7 @@ pub async fn fail_session(
             mode,
             session_writable,
             children,
+            children_terminated: false,
         },
     )
     .await

@@ -79,7 +79,7 @@ Cancelled workflow runs get eve's 30 s cleanup window. CLI telemetry is ported (
 `EVE_TELEMETRY_ENDPOINT` is set.
 
 Also merged: #100 (workspace gateway proxies WebSocket upgrades; `adam dev` TUI targets the workspace root with the
-selected member; `multi-agent-callback-routing.scenario`), #101 (sandbox dev-run cleanup, see gap 3), #102
+selected member; `multi-agent-callback-routing.scenario`), #101 (sandbox dev-run cleanup, see gap 5), #102
 (terminal-event instrumentation, step-mode hooks/attributes, serialized observability state), #103 (10 authored
 `turnStep` cases; redeploy refresh of session dynamic tools, projection failure fails the step), #104 (MCP SSE and
 stateless DELETE, `adam add` suggestions and `requires` with `--skip-install`, vault-backed credential rotation),
@@ -232,31 +232,55 @@ left out: the dev TUI runner harness and setup/diagnostics wiring (#96), `workfl
 symlinked roots (#75), the Teams lookalike-URL case (#67), the shell-backend egress note (the shell backend has
 no network at all),, the MCP channel's SSE response mode and stateless `DELETE`, `adam add`'s not-found suggestions and
 `--skip-install` `requires` check, managed channel credential rotation (#104), workspace WebSocket proxying and the
-callback-routing scenario (#100), terminal-event instrumentation and step-mode hooks (#102), and the local-dev
-capability wiring (`adam dev`'s control plane and proxy own the runtime-artifacts suspend/resume routes and stamp
-signed client addresses, `serve --dev` under `adam dev` publishes the capability, development hosts run channel
-handlers in the local-dev request scope).
+callback-routing scenario (#100), and terminal-event instrumentation and step-mode hooks (#102).
 
-1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
-   adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
-   `adam dev` workers get `EVE_MODEL_CONNECTION` only through the supervisor broker, not their spawn env.
-   `EvaluationModel::Default` is still the session's model rather than `typesafe-ai/jev`. The gateway
-   evaluation request sends only the headers eve's test asserts.
-2. **Managed channel credentials (#82, #75).** Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a manual next step.
-   The Photon validation skip covers only adopting an existing project. Stored credentials now resolve on each use
-   (the vault is re-read when its files change), except the two webhook secrets a channel takes only as a plain
-   string (Slack's signing secret, Photon's webhook secret): those are still read when the module is constructed.
+1. **Model-auth leftovers (#54, #98, claude/model-auth-3).** `available-models.ts` and `vercel-team.ts` are ported
+   (`adam-model/src/model_auth/{available_models,vercel_team}.rs`). `/model` lists a helper connection's own
+   models, and the TUI's `/login` runs `run_model_login`'s picker: ChatGPT, Claude, AI Gateway key, OpenAI key and
+   Anthropic key. `adam dev` passes `EVE_MODEL_CONNECTION` in each worker's spawn env. `EvaluationModel::Default`
+   is `typesafe-ai/jev` through the gateway whenever a gateway connection exists, and the evaluation request
+   sends `@ai-sdk/gateway` 4.x's headers. What remains:
+   - eve's `vercel` connection (Vercel OAuth device login and team choice, `loginVercelModel`) is **adapted**:
+     adam's `/login` never offers it or `vercel-cli` / `ai-gateway-project`. The runtime still honours them when
+     `EVE_MODEL_CONNECTION` is set by hand. `remember_model_team_slug` has no caller, since nothing signs in to
+     Vercel.
+   - `applyConnection`'s authored-model rewrite is not ported ("Choose an available model", which rewrites
+     `agent.rs` to a model the new connection can reach). After switching to an OpenAI or Anthropic key, the user
+     changes the model with `/model`.
+   - `adam-tui`'s `VercelStatusTracker` has a production team-slug resolver (`AccountModelTeamSlug`), but nothing
+     constructs the tracker yet.
+   - With no gateway connection, `EvaluationModel::Default` still falls back to the session's model (LLM-as-judge).
+     eve would fail there. Explicit `EvaluationModel::Id`s outside `adam dev` still resolve as language models.
+   - The gateway's per-request `ai-o11y-request-id` (from Vercel's request context) and the SDK's
+     `ai-sdk/gateway/<version>` user-agent suffix are not sent.
+2. **Managed channel credentials (#82, #75).** Stored credentials resolve on each use (the vault is re-read when
+   its files change), including Slack's signing secret and Photon's webhook secret, which now take a lazy
+   `adam::channels::credential(..).secret(..)` handle as well as a plain string (claude/secrets-and-prune). When the
+   deploy target already has a public URL, the Photon setup registers the webhook through Spectrum's API
+   (`POST /projects/{id}/webhooks/`, the only response that carries the signing secret) and stores
+   `IMESSAGE_WEBHOOK_SECRET`; eve leaves this manual because its managed path uses a Connect trigger. What remains:
+   - Before the first deploy the webhook is still a manual step (or a second `adam integration setup photon` run
+     that adopts the existing project once the agent is deployed).
+   - The Photon validation skip covers only adopting an existing project.
+   - **Suspected parity bug, not verified against Photon:** `adam-setup/src/integrations/photon/management.rs` calls
+     endpoints eve does not (`spectrum.photon.codes/oauth/device/code`, `/api/v1/projects`, `/dedicated_lines`,
+     bearer auth). eve's `management.ts` uses `app.photon.codes/api/auth/device/{code,token}`, `/api/projects`,
+     `/api/projects/{id}/regenerate-secret`, and Spectrum `/projects/{id}/users/` and `/projects/{id}/lines/route`
+     with basic auth. The new webhook registration follows Photon's published API reference (basic auth), not
+     `management.rs`.
 3. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
-   `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
+   `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background,
+   and the shell and process backends' template directories with eve's just-bash rules (retain 5, 15-minute window,
+   stale `.tmp` builds removed); those backends now build a template in a `.tmp` sibling, rename it into place and
+   touch it on reuse (`adam-sandbox/src/local_template_prune.rs`, claude/secrets-and-prune).
    Bundled sandbox session keys are scoped by `bundled:<root agent>:<sha256(app root)>`
    (`adam-runtime/src/sandbox_keys.rs`). Template keys keep eve's content-addressed scope, so identical content shares
    one template across deploy roots, as eve's prewarm scenario requires.
    What remains:
    - Stopped session containers still accumulate. eve has no retention policy either and removes a container only on
      an explicit session delete.
-   - The shell and process backends' directory templates are not pruned. eve's just-bash backend prunes its own.
    - The Linux deny-all (`unshare`) paths have only run in CI.
 4. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were

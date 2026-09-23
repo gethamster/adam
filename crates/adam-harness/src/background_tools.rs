@@ -134,6 +134,53 @@ pub fn ensure_workflow_tool_background_execute(
     ));
 }
 
+/// What [`create_workflow_tool_harness_definition`] lowers
+/// (`WorkflowToolHarnessDefinitionInput`).
+pub struct WorkflowToolHarnessDefinitionInput {
+    pub definition: crate::execute_tool::HarnessToolDefinition,
+    pub execute_input: Option<ExecuteInputFn>,
+    /// Selected agent definition's runtime graph id; absent for authored workflow tools.
+    pub node_id: Option<String>,
+    pub workflow_id: String,
+}
+
+/// Lowers a workflow-backed tool onto its harness definition
+/// (`execution/tools/workflow/background.ts` `createWorkflowToolHarnessDefinition`): the
+/// definition keeps its agent identity and workflow id, a blocking tool loses its inline
+/// executor (the coordination step starts its run), and a background tool gets the placeholder
+/// executor the harness admits its call through.
+pub fn create_workflow_tool_harness_definition(
+    input: WorkflowToolHarnessDefinitionInput,
+) -> crate::execute_tool::HarnessToolDefinition {
+    let mut definition = input.definition;
+    definition.execute_input = input.execute_input;
+    definition.node_id = input.node_id;
+    definition.workflow_id = Some(input.workflow_id.clone());
+    definition.execute = if definition.is_background() {
+        Some(create_workflow_tool_background_execute(
+            &definition.name,
+            &input.workflow_id,
+        ))
+    } else {
+        None
+    };
+    definition
+}
+
+/// The JSON object a workflow-backed tool's run receives as its input
+/// (`execution/tools/workflow/background.ts` `parseWorkflowToolInput`): anything else cannot
+/// cross the run boundary, and the error names the tool.
+pub fn parse_workflow_tool_input(
+    tool_input: &JsonValue,
+    tool_name: &str,
+) -> Result<adam_protocol::JsonObject, ToolError> {
+    adam_protocol::json_parse::parse_json_object(tool_input).map_err(|_| {
+        ToolError::message(format!(
+            "Tool \"{tool_name}\" is a workflow, so its parsed input must be a JSON object."
+        ))
+    })
+}
+
 pub fn create_background_tool_call_batch() -> BackgroundToolCallBatch {
     BackgroundToolCallBatch::new()
 }
@@ -219,4 +266,60 @@ pub fn current_background_tool_executor() -> Option<Arc<dyn BackgroundToolExecut
     let ctx = adam_context::current_context()?;
     let guard = ctx.lock();
     adam_context::ContextReaderExt::get(&*guard, &BACKGROUND_TOOL_EXECUTOR_KEY).cloned()
+}
+
+#[cfg(test)]
+mod workflow_tool_definition_tests {
+    //! `execution/tools/workflow/background.test.ts`.
+
+    use super::*;
+    use crate::execute_tool::{HarnessToolDefinition, ToolExecutionMode};
+    use serde_json::json;
+
+    #[test]
+    fn preserves_agent_identity_on_workflow_backed_tools() {
+        let mut definition = HarnessToolDefinition::new(
+            "research",
+            "Delegate research.",
+            json!({ "type": "object" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        definition.execution = Some(ToolExecutionMode::Background);
+        let lowered = create_workflow_tool_harness_definition(WorkflowToolHarnessDefinitionInput {
+            definition,
+            execute_input: None,
+            node_id: Some("subagents/research".into()),
+            workflow_id: "workflow//eve//subagentToolExecuteWorkflow".into(),
+        });
+        assert_eq!(lowered.node_id.as_deref(), Some("subagents/research"));
+        assert_eq!(
+            lowered.workflow_id.as_deref(),
+            Some("workflow//eve//subagentToolExecuteWorkflow")
+        );
+        assert!(lowered.execute.is_some());
+    }
+
+    #[test]
+    fn passes_a_json_object_through() {
+        assert_eq!(
+            parse_workflow_tool_input(&json!({ "service": "api" }), "deploy").unwrap(),
+            json!({ "service": "api" }).as_object().cloned().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_an_input_that_cannot_cross_the_run_boundary_naming_the_tool() {
+        // eve also rejects `new Date(0)` and `undefined`, which have no JSON value to arrive as.
+        for input in [json!("api"), json!(42), JsonValue::Null, json!(["api"])] {
+            let error = parse_workflow_tool_input(&input, "deploy").expect_err("not an object");
+            assert!(
+                error.to_string().contains(
+                    "Tool \"deploy\" is a workflow, so its parsed input must be a JSON object"
+                ),
+                "{error}"
+            );
+        }
+    }
 }

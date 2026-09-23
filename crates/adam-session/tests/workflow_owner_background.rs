@@ -735,3 +735,51 @@ async fn drains_background_yields_before_delivering_the_return_value_without_pro
     let payload = h.notification_payloads()[0].to_string();
     assert!(payload.contains("\"done\""), "{payload}");
 }
+
+/// `execution/tools/workflow/workflow.test.ts`: "applies cancellation buffered during the last
+/// report delivery before publishing completion". The body's last report and a cancel command
+/// land together; the buffered cancel must be applied before the completed outcome is published.
+#[tokio::test]
+async fn applies_cancellation_buffered_during_the_last_report_delivery_before_publishing_completion()
+ {
+    const ID: &str = "workflow//owner//buffered-cancel";
+    let body: WorkflowToolExecuteFn = Arc::new(|_input, ctx| {
+        Box::pin(async move {
+            let webhook = open_release(ID, &ctx).await?;
+            webhook.next().await?;
+            let stream = futures::stream::iter([Ok(json!("finished"))]);
+            Ok(ToolOutcome::Stream(Box::pin(stream)))
+        })
+    });
+    let h = Harness::start(ID, body, "subagent").await;
+    h.command(ready()).await;
+    let release = RELEASE_TOKENS.lock().unwrap()[ID].clone();
+    h.world
+        .engine
+        .resume_hook(
+            &release,
+            json!({ "method": "POST", "url": "https://example.com/release" }),
+        )
+        .await
+        .expect("releases the body");
+    h.world
+        .engine
+        .resume_hook(
+            TASK_TOKEN,
+            json!({ "kind": "task-command", "command": cancel() }),
+        )
+        .await
+        .expect("buffers the cancel");
+    h.settle().await;
+    assert!(h.owner_terminal().await);
+    let notifications = h.notifications();
+    assert_eq!(
+        notifications.last().map(String::as_str),
+        Some("task-1:ready:cancelled"),
+        "{notifications:?}"
+    );
+    assert!(
+        !notifications.iter().any(|id| id.ends_with(":completed")),
+        "{notifications:?}"
+    );
+}

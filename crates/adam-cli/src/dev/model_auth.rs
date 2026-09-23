@@ -150,6 +150,17 @@ impl DevModelAuthBroker {
     }
 }
 
+/// The saved `/login` connection as worker spawn environment (`EVE_MODEL_CONNECTION`, and
+/// `EVE_MODEL_KEY_SOURCE` for a key connection). A variable the saved connection leaves unset is
+/// not passed, so the supervisor's own environment stands; nothing here is a credential.
+pub fn model_connection_worker_env(app_root: &Path) -> Vec<(String, String)> {
+    model_connection_environment(app_root)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| value.map(|value| (name.to_string(), value)))
+        .collect()
+}
+
 /// The environment the supervisor resolves credentials in: this process's, marked as an `adam
 /// dev` host (eve's dev server sets `EVE_DEV ??= "1"` in-process), with `EVE_MODEL_CONNECTION` /
 /// `EVE_MODEL_KEY_SOURCE` taken from the connection `/login` saved for the app, re-read on every
@@ -290,6 +301,41 @@ mod tests {
         .unwrap();
         assert_eq!(env.get("EVE_MODEL_CONNECTION").as_deref(), Some("chatgpt"));
         assert_eq!(env.get("EVE_MODEL_KEY_SOURCE"), None);
+    }
+
+    /// eve's worker spawn environment carries the connection `/login` saved.
+    #[tokio::test]
+    async fn passes_the_saved_connection_in_the_worker_spawn_env() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(model_connection_worker_env(dir.path()).is_empty());
+        adam_setup::provider_settings::write_provider_selection(
+            dir.path(),
+            adam_setup::provider_settings::ProviderSelection::GatewayKey,
+            Some(adam_setup::provider_settings::KeySource::Secret),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            model_connection_worker_env(dir.path()),
+            vec![
+                (
+                    "EVE_MODEL_CONNECTION".to_string(),
+                    "ai-gateway-key".to_string()
+                ),
+                ("EVE_MODEL_KEY_SOURCE".to_string(), "secret".to_string()),
+            ]
+        );
+        adam_setup::provider_settings::write_provider_selection(
+            dir.path(),
+            adam_setup::provider_settings::ProviderSelection::ChatGpt,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            model_connection_worker_env(dir.path()),
+            vec![("EVE_MODEL_CONNECTION".to_string(), "chatgpt".to_string())]
+        );
     }
 
     #[tokio::test]

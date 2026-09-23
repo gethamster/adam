@@ -33,6 +33,7 @@ pub mod start_remote;
 pub mod stream_proxy;
 pub mod submit_activity;
 pub mod task_input_route;
+pub mod terminate_child_sessions;
 #[cfg(test)]
 mod test_support;
 pub mod token_budget;

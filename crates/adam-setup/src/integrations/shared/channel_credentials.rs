@@ -14,9 +14,10 @@
 //!    (`<app_root>/.adam/oauth.db`, layout in [`adam_oauth::channel_credentials`]);
 //! 4. the generated module reads each value with `adam::channels::credential("<provider>")
 //!    .secret("<ENV_VAR>")` ([`credential_secret_expr`]), a lazy handle the channel resolves on
-//!    each use (re-reading the vault when it changed), or with `.value("<ENV_VAR>")`
-//!    ([`credential_value_expr`]) for the few fields a channel takes only as a plain string.
-//!    Both fall back to that environment variable when the vault does not hold it.
+//!    each use (re-reading the vault when it changed), including Slack's signing secret and
+//!    Photon's webhook secret. [`credential_value_expr`] (`.value("<ENV_VAR>")`) remains for a
+//!    field a channel takes only as a plain string. Both fall back to that environment variable
+//!    when the vault does not hold it.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -19,6 +19,7 @@ use adam_harness::turn_tag_state::{
     TokenUsageDelta, accumulate_session_usage, get_turn_usage_state, set_turn_usage_state,
 };
 use adam_harness::types::HarnessSession;
+use adam_protocol::JsonObject;
 use adam_protocol::activity::ActivityWorkIdentityV1;
 use adam_protocol::stable_workflow_names::workflow_entry_workflow_id;
 use adam_protocol::{
@@ -27,7 +28,9 @@ use adam_protocol::{
     SubagentRemoteInfo, create_subagent_called_event,
 };
 use adam_runtime::runtime_context_keys::CompiledBundle;
-use adam_tasks::workflow_tool_runs::find_background_workflow_tool_run;
+use adam_tasks::workflow_tool_runs::{
+    TaskAgentDispatchContext, find_background_workflow_tool_run, read_workflow_task_view,
+};
 
 use crate::agent_handle_errors::{
     AGENT_BUSY, AGENT_MISMATCH, AGENT_UNREACHABLE, format_agent_busy_message,
@@ -118,6 +121,101 @@ pub fn task_activity_work_identity(
         return None;
     }
     entry.task.activity_work_identity
+}
+
+/// Whether a task-owned invocation may dispatch, and the creator snapshot it plans under
+/// (`dispatchTaskAgentInvocationStep`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskAgentInvocationAdmission {
+    /// The owning task is no longer indexed, or already recorded its outcome.
+    NotAdmitted,
+    Admitted {
+        /// The receiving context with the task's captured dispatch context applied; `None` when
+        /// the invocation is not task-owned (plan under the receiving context itself).
+        planning_context: Option<JsonObject>,
+        /// The task's recorded work identity, for a generated subagent task.
+        activity_work_identity: Option<ActivityWorkIdentityV1>,
+    },
+}
+
+/// Admits one invocation owned by `task_id` (`dispatchTaskAgentInvocationStep`): the invocation
+/// plans under the auth and dynamic subagent selections the task captured at creation, never the
+/// receiving turn's. A registry entry that cannot be read (for instance one missing its creator
+/// context) fails before anything is dispatched.
+pub fn admit_task_agent_invocation(
+    session: &HarnessSession,
+    task_id: Option<&str>,
+    serialized_context: &JsonObject,
+) -> Result<TaskAgentInvocationAdmission, String> {
+    let Some(task_id) = task_id else {
+        return Ok(TaskAgentInvocationAdmission::Admitted {
+            planning_context: None,
+            activity_work_identity: None,
+        });
+    };
+    let Some(entry) = find_background_workflow_tool_run(session.state.as_ref(), task_id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(TaskAgentInvocationAdmission::NotAdmitted);
+    };
+    if read_workflow_task_view(&entry.task)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Ok(TaskAgentInvocationAdmission::NotAdmitted);
+    }
+    let activity_work_identity = if entry.task.metadata.kind == "subagent" {
+        entry.task.activity_work_identity.clone()
+    } else {
+        None
+    };
+    Ok(TaskAgentInvocationAdmission::Admitted {
+        planning_context: Some(apply_task_dispatch_context(
+            serialized_context,
+            &entry.task.dispatch_context,
+        )),
+        activity_work_identity,
+    })
+}
+
+/// Overlays a task's captured dispatch context on the receiving context
+/// (`applyTaskDispatchContext`).
+pub fn apply_task_dispatch_context(
+    parent: &JsonObject,
+    task: &TaskAgentDispatchContext,
+) -> JsonObject {
+    let mut context = parent.clone();
+    let to_json = |value: &Option<adam_protocol::SessionAuthContext>| {
+        serde_json::to_value(value).unwrap_or(JsonValue::Null)
+    };
+    context.insert(
+        adam_context::keys::AUTH_KEY.name().to_string(),
+        to_json(&task.auth.current),
+    );
+    context.insert(
+        adam_context::keys::INITIATOR_AUTH_KEY.name().to_string(),
+        to_json(&task.auth.initiator),
+    );
+    for (key, value) in [
+        (
+            adam_context::keys::SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY.name(),
+            &task.session_dynamic_subagent_selections,
+        ),
+        (
+            adam_context::keys::TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY.name(),
+            &task.turn_dynamic_subagent_selections,
+        ),
+    ] {
+        match value {
+            None => {
+                context.remove(key);
+            }
+            Some(value) => {
+                context.insert(key.to_string(), JsonValue::Object(value.clone()));
+            }
+        }
+    }
+    context
 }
 
 /// The observer a task-owned child reports to (`dispatchAgentInvocation`'s
@@ -634,6 +732,10 @@ const _: fn() = || {
     }
     let _ = assert;
 };
+
+#[cfg(test)]
+#[path = "invoke_step_eve_tests.rs"]
+mod eve_tests;
 
 #[cfg(test)]
 mod tests {
