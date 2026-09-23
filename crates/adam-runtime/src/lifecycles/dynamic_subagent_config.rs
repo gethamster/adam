@@ -16,6 +16,7 @@ use adam_model::catalog::RuntimeModelCatalog;
 use adam_protocol::routes::EVE_SESSION_ROUTE_PATH;
 
 use crate::BoxError;
+use crate::dynamic_remote_credentials::register_remote_agent_definition_credentials;
 use crate::model::{SelectionDurability, resolve_runtime_model_selection};
 
 fn message(name: &str) -> String {
@@ -118,33 +119,37 @@ async fn normalize_durable_model_selection(
 
 /// `normalizeDynamicRemoteAgentConfig`.
 ///
-/// adam has no compiled `credentialsStepId` equivalent yet, so a dynamic remote agent that
-/// carries `auth` or `headers` is rejected with eve's message rather than silently persisting
-/// credentials into durable workflow state.
+/// `auth`/`headers` never reach durable state: a definition built by
+/// [`define_remote_agent`](adam_definitions::subagent::define_remote_agent) carries its call
+/// site's `credentials_step_id`, and the live functions are registered under that id in
+/// [`crate::dynamic_remote_credentials`] for dispatch to re-read. A definition with credentials
+/// but no step id (assembled by hand) is rejected with eve's message.
 pub async fn normalize_dynamic_remote_agent_config(
     name: &str,
     definition: &RemoteAgentDefinition,
 ) -> Result<DynamicRemoteAgentConfig, BoxError> {
     let message = message(name);
-    if definition.auth.is_some() || definition.headers.is_some() {
-        return Err(format!(
-            "{message} Dynamic remote auth and headers must be compiled by adam so credentials stay out of durable workflow state."
-        )
-        .into());
-    }
     let url = definition.url.resolve().await?;
     if url.is_empty() {
         return Err(
             format!("{message} The \"url\" field must resolve to a non-empty string.").into(),
         );
     }
+    let has_credentials = definition.auth.is_some() || definition.headers.is_some();
+    if has_credentials && definition.credentials_step_id.is_none() {
+        return Err(format!(
+            "{message} Dynamic remote auth and headers must be compiled by adam so credentials stay out of durable workflow state."
+        )
+        .into());
+    }
+    let credentials_step_id = register_remote_agent_definition_credentials(definition);
     let path = if definition.path.is_empty() {
         EVE_SESSION_ROUTE_PATH.to_string()
     } else {
         definition.path.clone()
     };
     Ok(DynamicRemoteAgentConfig {
-        credentials_step_id: None,
+        credentials_step_id,
         description: definition.description.clone(),
         forward_principal: definition.forward_principal,
         output_schema: definition.output_schema.clone(),

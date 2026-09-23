@@ -343,6 +343,7 @@ impl AgentOtelSessionContext {
                     agent_name: event.agent_name.unwrap_or("").to_string(),
                     audience,
                     environment,
+                    ..Default::default()
                 },
             ));
         }
@@ -353,6 +354,7 @@ impl AgentOtelSessionContext {
                     agent_name: event.agent_name.unwrap_or("").to_string(),
                     audience,
                     environment,
+                    ..Default::default()
                 },
             ));
         }
@@ -364,6 +366,7 @@ impl AgentOtelSessionContext {
                         agent_name: String::new(),
                         audience,
                         environment,
+                        ..Default::default()
                     },
                 )
             } else {
@@ -377,7 +380,15 @@ impl AgentOtelSessionContext {
             &TraceCaptureContext {
                 agent_name: event.agent_name.unwrap_or("").to_string(),
                 audience,
+                channel: adam_protocol::conversation::ConversationChannel {
+                    kind: adam_protocol::conversation::InstrumentationChannelKind::normalize(
+                        event.channel_kind.or(event.channel_type),
+                    ),
+                    name: None,
+                },
                 environment,
+                mode: adam_protocol::RunMode::Conversation,
+                principal_type: "unknown".to_string(),
             },
             |_error| {},
         ))

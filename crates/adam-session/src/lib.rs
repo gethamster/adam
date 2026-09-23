@@ -59,6 +59,7 @@ pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
 pub mod skills_provider;
+pub mod task_event_callback;
 pub mod task_input_capability;
 pub mod tasks;
 pub mod terminal_session_event;

@@ -456,10 +456,10 @@ pub async fn dispatch_agent_invocation(
     let remote = match &address {
         adam_harness::handles::store::AgentAddress::Remote { url, .. } => {
             Some(SubagentRemoteInfo {
-                resolver_id: Some(match &dynamic_remote_agent {
-                    None => node_id.clone(),
-                    Some(dynamic) => dynamic.credentials_step_id.clone().unwrap_or_default(),
-                }),
+                resolver_id: match &dynamic_remote_agent {
+                    None => Some(node_id.clone()),
+                    Some(dynamic) => dynamic.credentials_step_id.clone(),
+                },
                 url: url.clone(),
             })
         }

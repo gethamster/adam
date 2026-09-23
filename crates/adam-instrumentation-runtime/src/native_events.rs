@@ -290,6 +290,7 @@ async fn settle_deliveries_for_terminal(
             agent_name: policy_agent_name.to_string(),
             audience,
             environment,
+            ..Default::default()
         },
         outcome,
         include_turn,
