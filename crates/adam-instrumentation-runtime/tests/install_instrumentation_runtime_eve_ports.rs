@@ -192,6 +192,7 @@ async fn isolates_authored_state_from_an_internal_provider_with_the_same_name() 
             agent_name: "weather".into(),
             audience: ChannelAudience::Unknown,
             environment: ConversationEnvironment::Production,
+            ..Default::default()
         })
         .expect("binds");
     let key = turn_idempotency_key("session-1", "turn-1");

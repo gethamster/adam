@@ -68,6 +68,7 @@ fn recording_hooks(events: &Recorded) -> InstrumentationHooks {
         agent_name: "agent".into(),
         audience: ChannelAudience::Private,
         environment: ConversationEnvironment::Production,
+        ..Default::default()
     })
     .expect("root hooks bind")
 }
@@ -235,6 +236,7 @@ async fn publishes_native_lifecycle_transitions_after_durable_handling() {
         agent_name: "weather".into(),
         audience: ChannelAudience::Unknown,
         environment: ConversationEnvironment::Production,
+        ..Default::default()
     })
     .expect("binds");
     let durable = order.clone();
