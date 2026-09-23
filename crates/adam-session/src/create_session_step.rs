@@ -3,7 +3,7 @@
 //! Ports every case of eve's `execution/create-session-step.test.ts`. eve mocks
 //! `getCompiledRuntimeAgentBundle` to control `resolvedAgent.config.limits`/`turnAgent` and
 //! inspects the session `createSessionStep` returns; the tests here call the same two functions
-//! that seam replaces ([`resolve_authored_session_limits`] then [`create_session`]) directly, so
+//! that seam replaces (`resolve_authored_session_limits` then [`create_session`]) directly, so
 //! no compiled-bundle/context plumbing is needed to exercise the identical resolution and
 //! session-creation logic. None are JS/npm/Vercel-only, so none are marked "adapted".
 
