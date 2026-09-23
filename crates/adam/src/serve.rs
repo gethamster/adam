@@ -442,6 +442,7 @@ pub fn spawn_sandbox_prewarm(source: RuntimeCompiledArtifactsSource, app_root: S
             compiled_artifacts_source: source,
             resolve_backend,
             log: Some(Arc::new(|message: &str| tracing::info!("{message}"))),
+            dispatch: None,
             clock: Arc::new(adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock),
         })
         .await;

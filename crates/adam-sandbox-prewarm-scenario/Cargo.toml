@@ -1,0 +1,28 @@
+[package]
+name = "adam-sandbox-prewarm-scenario"
+description = "Test-only compiled app for the sandbox prewarm scenario tests (execution/sandbox/prewarm.scenario.test.ts): a root agent and a researcher subagent, each with a sandbox and skills, linked by adam-build and compiled per test into temporary app roots."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+adam.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+adam-compiler.workspace = true
+adam-definitions.workspace = true
+adam-sandbox.workspace = true
+bytes.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tempfile = "3"
