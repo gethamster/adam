@@ -118,7 +118,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
-| `eve-catalog/src/index.test.ts` | 27 | — | 0 | missing | no adam module cites this source |
+| `eve-catalog/src/index.test.ts` | 27 | `adam-catalog/src/index_eve_tests.rs` | 27 | ported | this branch: all 27 cases ported by name against the embedded `catalog.toml` |
 
 ### eve/acp
 
@@ -875,14 +875,14 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/channels/twilio/verify.test.ts` | 6 | `adam-channel-slack/src/verify.rs`, `adam-channel-twilio/src/verify.rs` | 6 | ported | hand-checked: `builds_signature_base_with_exact_url_and_sorted_params`, `sign_twilio_request_matches_direct_hmac_sha1_base64`, `rejects_signature_computed_with_another_token` |
 | `public/channels/upload-policy.test.ts` | 33 | `adam-channel/src/upload_policy.rs` | 30 | ported | this branch: 30 of 33; unrepresentable in Rust: "rejects non-finite maxBytes" / "rejects negative maxBytes" (`u64`), "is frozen so consumers cannot mutate the shared default" (no shared mutable default) |
 | `public/definitions/channel.test.ts` | 25 | `adam-channel/src/define_channel_eve_tests.rs`, `adam-definitions/src/channel.rs` | 21 | ported | this branch: 20 runtime cases ported plus the existing CORS case; 5 TS type-level cases (`@ts-expect-error` metadata/state inference, Slack/Twilio wrapper metadata) are enforced by Rust signatures; the deprecation `console.warn` assertion is not captured (adam logs it via `tracing`) |
-| `public/definitions/connections/dynamic.test.ts` | 1 | `adam-connections/src/definitions/dynamic.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "creates the shared dynamic sentinel" |
-| `public/definitions/connections/mcp.test.ts` | 4 | `adam-connections/src/validate_authorization.rs` | 2 | partial | missing: "preserves context-aware auth resolvers for runtime resolution"; "accepts application-provided tool arguments" |
-| `public/definitions/connections/openapi.test.ts` | 6 | `adam-connections/src/definitions/openapi.rs`, `adam-connections/src/validate_authorization.rs` | 3 | partial | missing: "preserves context-aware auth resolvers for runtime resolution"; "accepts an inline spec object"; "accepts application-provided operation arguments" |
-| `public/definitions/exact.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
-| `public/definitions/extension.test.ts` | 9 | `adam-definitions/src/extension.rs`, `adam-runtime/src/extension_config.rs` | 5 | partial | missing: "exposes the declared schema"; "rejects a config schema that validates asynchronously"; "has an empty config and undefined schema with no config declared"; "types the config reader from the schema" |
+| `public/definitions/connections/dynamic.test.ts` | 1 | `adam-connections/src/definitions/definition_eve_tests.rs`, `adam-connections/src/definitions/dynamic.rs` | 1 | ported | this branch: "creates the shared dynamic sentinel" ported (the sentinel is the event-keyed `DynamicDefinition`) |
+| `public/definitions/connections/mcp.test.ts` | 4 | `adam-connections/src/validate_authorization.rs`, `adam-connections/src/definitions/definition_eve_tests.rs` | 4 | ported | this branch: the context-aware auth resolver and application-provided tool-argument cases ported |
+| `public/definitions/connections/openapi.test.ts` | 6 | `adam-connections/src/definitions/openapi.rs`, `adam-connections/src/validate_authorization.rs`, `adam-connections/src/definitions/definition_eve_tests.rs` | 6 | ported | this branch: context-aware auth resolver, inline spec object and application-provided operation-argument cases ported |
+| `public/definitions/exact.test.ts` | 7 | — | 0 | adapted | this branch, triaged: every case is an `expectTypeOf`/`@ts-expect-error` check of TypeScript's `ExactDefinition` inference (literal inference, generator/async executor return types, background receipts, Zod 3 input inference, hook event-map alignment); Rust definition structs and signatures enforce the same shapes at compile time |
+| `public/definitions/extension.test.ts` | 9 | `adam-definitions/src/extension.rs`, `adam-runtime/src/extension_config.rs` | 5 | ported | this branch, triaged: the 4 unmatched cases are adapted — "exposes the declared schema" and "has an empty config and undefined schema with no config declared" read a runtime Standard Schema object (adam's config schema is the serde type itself), "rejects a config schema that validates asynchronously" needs an async Standard Schema validator, and "types the config reader from the schema" is a `tsc` check whose runtime half (defaults applied on read) `binds_and_reads_the_typed_mount_value` covers |
 | `public/definitions/skill.test.ts` | 1 | `adam-definitions/src/skill.rs` | 1 | ported | this branch |
-| `public/definitions/state.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
-| `public/definitions/workspace-agent.test.ts` | 6 | `adam-definitions/src/subagent.rs` | 0 | missing | source ported, tests not |
+| `public/definitions/state.test.ts` | 6 | `adam-context/src/state.rs` | 6 | ported | this branch: all 6 cases ported by name; fixed: eve's public `defineState` (`eve/context`) had no adam counterpart — added as `adam::context::define_state` |
+| `public/definitions/workspace-agent.test.ts` | 6 | `adam-definitions/src/subagent.rs`, `adam-definitions/src/workspace_agent_eve_tests.rs` | 4 | ported | this branch: 4 cases ported (the route-namespace rows through the new pure `resolve_workspace_agent_url`); 2 adapted: the Vercel deployment-URL + OIDC trusted-token cases (adam's default transport reads `ADAM_PUBLIC_URL`, no Vercel OIDC) |
 | `public/instrumentation/index.test.ts` | 5 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "compares instrumentation input to the compiler-stamped channel identity"; "returns false when the instrumentation channel kind does not match"; "accepts the DynamicResolveContext.channel shape (optional kind)"; "recognizes a separately evaluated copy of the authored channel"; "returns false for DynamicResolveContext.channel with undefined kind" |
 | `public/instrumentation/provider.test.ts` | 11 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "brands a provider-shaped declaration"; "preserves a provider trace policy"; "infers terminal handler events from union-typed discriminants"; "exposes durable input request and resolution events"; "exposes channel delivery lifecycle events"; +6 more |
 | `public/memory/file/backends/default.test.ts` | 12 | `adam-memory/src/file/backends/default.rs` | 2 | partial | missing: "caches the lazily selected backend for one provider"; "defers Vercel Blob selection until the first operation"; "uses Vercel Blob with a read-write token"; "prefers namespaced read-write credentials over generic Blob credentials"; "uses namespaced store identity with Vercel OIDC"; +5 more |
@@ -924,7 +924,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `runtime/agent/bootstrap.test.ts` | 6 | `adam-runtime/tests/bootstrap.rs` | 6 | ported | this branch: 1:1; the "omits" cases assert the absence of the `Agent messaging` block (eve's "Pass `agentId`" marker is stale and never present) |
-| `runtime/agent/mock-model-adapter.test.ts` | 26 | `adam-model/src/resolve.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "activates for the explicit spawned-server test seam"; "emits a message-only input for delegated agent calls"; "reports a task notification instead of re-calling the named tool"; "activates a matching skill when the available skill line includes a skill path"; "does not treat the available skills menu as a prompt-layer label"; +21 more |
+| `runtime/agent/mock-model-adapter.test.ts` | 26 | `adam-model/src/mock_authored.rs`, `adam-model/src/mock_authored_eve_tests.rs` | 26 | ported | this branch: all 26 cases ported by name; fixed: the authored-model mock under `EVE_MOCK_AUTHORED_MODELS=1`/`NODE_ENV=test` only echoed `Mock reply: <message>` — eve's heuristic adapter (skill loading, subagent delegation, named-tool calls with derived inputs, the `lookup-step` chain, `final_output` samples, fixture tokens, `Bootstrap reply` labels) is now ported as `MockAuthoredModel` |
 | `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` | 3 | ported | this branch: against a loopback catalog server; the 401 case asserts the structured `ModelError::ApiCall { status: 401 }` rather than eve's message text |
 | `runtime/agent/resolve-model.test.ts` | 12 | `adam-runtime/src/lifecycles/dynamic_model_lifecycle.rs` | 1 | partial | missing: "retains reasoning for a %s selection"; "rejects invalid reasoning before resolving model metadata"; "does not resolve a source-free eve mock model without the test seam"; "resolves a source-free eve mock model through the explicit test seam"; "loads resolver-only definitions and normalizes explicit metadata"; +6 more |
 | `runtime/attributes/emit.drift.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
@@ -1196,7 +1196,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `eve/test/bin-bootstrap.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
 | `eve/test/build-profile-report.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `eve/test/client.test.ts` | 30 | — | 0 | missing | no adam module cites this source |
+| `eve/test/client.test.ts` | 30 | `adam-client/src/client_test_eve_ports.rs` | 30 | ported | this branch: all 30 cases ported by name over an in-memory fetch mock; fixed: a `MessageResponse` could be consumed more than once (eve throws `MessageResponse has already been consumed.`), and `HandleMessageStreamEvent` was not exported |
 | `eve/test/default-backend.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `eve/test/dev-request-headers.test.ts` | 11 | — | 0 | missing | no adam module cites this source |
 | `eve/test/dev-send-message.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
@@ -1206,7 +1206,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `eve/test/eve-run-stream-channel.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/file-tool-compaction.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/glob-tool.test.ts` | 20 | — | 0 | missing | no adam module cites this source |
-| `eve/test/grep-tool.test.ts` | 29 | — | 0 | missing | no adam module cites this source |
+| `eve/test/grep-tool.test.ts` | 29 | `adam-tools/tests/grep_tool.rs` | 29 | ported | this branch: all 29 cases ported by name against `execute_grep_on_sandbox` with the shared fake sandbox |
 | `eve/test/normalize-sandbox.test.ts` | 16 | `adam-sandbox/src/definition.rs` | 1 | partial | missing: "accepts an empty definition"; "accepts a definition that names a backend factory result"; "accepts the vercel factory result"; "accepts a custom inline backend"; "accepts bootstrap, onSession, and description fields"; +10 more |
 | `eve/test/package-identity.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/read-file-tool.test.ts` | 18 | — | 0 | missing | no adam module cites this source |
@@ -1223,7 +1223,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `eve/test/scenarios/bin-build-output.scenario.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/bundle-module-evaluation.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/cli.scenario.test.ts` | 17 | — | 0 | missing | no adam module cites this source |
-| `eve/test/scenarios/compile-agent.scenario.test.ts` | 26 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/compile-agent.scenario.test.ts` | 26 | `adam-compiler/tests/compile_agent_scenario.rs` | 15 | partial | this branch: 15 cases ported against a memory project + linked-module loader; 8 adapted (Node module-map import, `tsc` declaration check, bundler aliases, cjs/cts formats, and four untyped-config shape rejections the Rust type system enforces); not yet ported: the provided `sleep` workflow tool, mounted-extension tools, extension-variant fixture app |
 | `eve/test/scenarios/compiled-artifacts-bootstrap.scenario.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/compiled-vendor-assets.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/compiler-model-catalog.scenario.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
