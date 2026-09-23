@@ -1,0 +1,162 @@
+//! `describe("eveChannel — stream cursor")`.
+
+// Bounded waits on a test HTTP body (eve races the first chunk against a timer); never workflow code.
+#![allow(clippy::disallowed_methods)]
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use adam_channel::http::{ChannelRequest, ChannelResponse, ResponseBody};
+use adam_protocol::{StreamEvent, create_message_completed_event};
+use bytes::Bytes;
+use futures::StreamExt;
+use http::{Method, StatusCode};
+
+use crate::support::{Harness, none_input};
+
+fn event(sequence: u64) -> StreamEvent {
+    StreamEvent {
+        body: create_message_completed_event(None, Some(format!("m{sequence}")), sequence, 0, "t"),
+        meta: None,
+    }
+}
+
+fn into_stream(
+    response: ChannelResponse,
+) -> futures::stream::BoxStream<'static, Result<Bytes, adam_channel::BoxError>> {
+    match response.body {
+        ResponseBody::Stream(stream) => stream,
+        ResponseBody::Bytes(_) => panic!("expected a streamed body"),
+    }
+}
+
+/// Reads the whole body; the durable stream must end on its own.
+async fn text(response: ChannelResponse) -> String {
+    let chunks: Vec<Bytes> = tokio::time::timeout(
+        Duration::from_secs(5),
+        into_stream(response).map(|chunk| chunk.unwrap()).collect(),
+    )
+    .await
+    .expect("the replay closes on its own");
+    chunks
+        .iter()
+        .map(|chunk| std::str::from_utf8(chunk).unwrap().to_string())
+        .collect()
+}
+
+fn sequences(body: &str) -> Vec<u64> {
+    body.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["data"]["sequence"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect()
+}
+
+/// "establishes the NDJSON body before the first durable event"
+#[tokio::test]
+async fn establishes_the_ndjson_body_before_the_first_durable_event() {
+    let harness = Harness::new(none_input());
+    let response = harness.stream("").await;
+    let mut stream = into_stream(response);
+    let first = tokio::time::timeout(Duration::from_millis(250), stream.next())
+        .await
+        .expect("Timed out waiting for the NDJSON response body")
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, Bytes::from_static(b"\n"));
+}
+
+/// "cancels the durable stream when the request aborts"
+#[tokio::test]
+async fn cancels_the_durable_stream_when_the_request_aborts() {
+    let harness = Harness::new(none_input());
+    let request = ChannelRequest::new(
+        Method::GET,
+        "https://eve.test/eve/v1/session/test-session-id/stream"
+            .parse()
+            .unwrap(),
+    );
+    let abort = request.abort.clone();
+    let response = harness.stream_request(request).await;
+    let mut stream = into_stream(response);
+    stream.next().await;
+    abort.cancel();
+    let rest = tokio::time::timeout(Duration::from_secs(5), async {
+        while stream.next().await.is_some() {}
+    })
+    .await;
+    assert!(rest.is_ok(), "the response ends after the abort");
+    drop(stream);
+    assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
+}
+
+/// "forwards negative tail-relative start indices"
+#[tokio::test]
+async fn forwards_negative_tail_relative_start_indices() {
+    let harness = Harness::new(none_input());
+    let response = harness.stream("?startIndex=-1").await;
+    assert_eq!(response.status, StatusCode::OK);
+    let calls = harness.runtime.stream_calls.lock().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].start_index, Some(-1));
+}
+
+/// "rejects a non-decimal-integer start index %j"
+#[tokio::test]
+async fn rejects_a_non_decimal_integer_start_index() {
+    for start_index in ["1.5", "1junk", "0x10", "1e2", ""] {
+        let harness = Harness::new(none_input());
+        let response = harness.stream(&format!("?startIndex={start_index}")).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{start_index:?}");
+        assert!(harness.runtime.stream_calls.lock().is_empty());
+    }
+}
+
+/// "omits the tail index by default without paying for the lookup"
+#[tokio::test]
+async fn omits_the_tail_index_by_default_without_paying_for_the_lookup() {
+    let harness = Harness::new(none_input());
+    let response = harness.stream("").await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.header("x-eve-stream-tail-index"), None);
+    assert_eq!(*harness.runtime.tail_calls.lock(), 0);
+}
+
+/// "reports the durable tail index when the request opts in"
+#[tokio::test]
+async fn reports_the_durable_tail_index_when_the_request_opts_in() {
+    let harness = Harness::new(none_input());
+    *harness.runtime.tail_index.lock() = 41;
+    let response = harness.stream("?includeTailIndex=1").await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.header("x-eve-stream-tail-index"), Some("41"));
+}
+
+/// "closes a tail-indexed replay after its durable events"
+#[tokio::test]
+async fn closes_a_tail_indexed_replay_after_its_durable_events() {
+    let harness = Harness::new(none_input());
+    *harness.runtime.tail_index.lock() = 1;
+    *harness.runtime.stream_events.lock() = vec![event(0), event(1)];
+    let response = harness.stream("?includeTailIndex=1").await;
+    let body = text(response).await;
+    assert!(body.starts_with('\n'));
+    assert_eq!(sequences(&body), vec![0, 1]);
+    assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
+}
+
+/// "closes a tail-relative replay after the requested durable event"
+#[tokio::test]
+async fn closes_a_tail_relative_replay_after_the_requested_durable_event() {
+    let harness = Harness::new(none_input());
+    *harness.runtime.tail_index.lock() = 41;
+    *harness.runtime.stream_events.lock() = vec![event(41)];
+    let response = harness.stream("?startIndex=-1&includeTailIndex=1").await;
+    let body = text(response).await;
+    assert!(body.starts_with('\n'));
+    assert_eq!(sequences(&body), vec![41]);
+    assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
+}

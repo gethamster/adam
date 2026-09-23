@@ -32,3 +32,5 @@ pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
 async-trait.workspace = true
 parking_lot.workspace = true
+adam-context.workspace = true
+base64 = "0.22"

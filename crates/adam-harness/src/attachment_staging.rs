@@ -1009,3 +1009,7 @@ pub(crate) mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "attachment_data_tests.rs"]
+mod attachment_data_tests;
