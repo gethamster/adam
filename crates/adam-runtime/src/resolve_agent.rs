@@ -213,13 +213,31 @@ fn resolve_connection_definition(
     );
     let export = load_resolved_module_export(module_map, node_id, &source, "connection")?;
     match export {
-        Export::Connection(connection) => Ok(ResolvedConnectionDefinition {
-            connection_name: definition.connection_name.clone(),
-            description: definition.description.clone(),
-            definition: connection,
-            instance_id: None,
-            source,
-        }),
+        Export::Connection(connection) => {
+            // `registerDefinitionSource` in `runtime/resolve-connection.ts`: the source-derived
+            // key plus the authoring-time key the connection constructor stamped.
+            let entry = adam_definitions::tool_result::DefinitionSourceEntry::connection(
+                definition.connection_name.clone(),
+                Some(definition.logical_path.clone()),
+            );
+            for key in [
+                format!("connection-source:{}", definition.source_id),
+                connection.definition_key().0,
+            ] {
+                if let Some(warning) =
+                    adam_definitions::tool_result::register_definition_source(&key, entry.clone())
+                {
+                    tracing::warn!("{warning}");
+                }
+            }
+            Ok(ResolvedConnectionDefinition {
+                connection_name: definition.connection_name.clone(),
+                description: definition.description.clone(),
+                definition: connection,
+                instance_id: None,
+                source,
+            })
+        }
         other => Err(ResolveAgentError::at(
             format!(
                 "Failed to attach the connection definition from \"{}\": Expected the connection export \"{}\" from \"{}\" to be created with a connection constructor (found {}).",
