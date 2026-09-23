@@ -325,14 +325,7 @@ fn activity_observer_key_name() -> &'static str {
 
 /// eve's `toErrorMessage` over a settled turn's output.
 pub fn to_error_message(value: &JsonValue) -> String {
-    match value {
-        JsonValue::String(text) => text.clone(),
-        JsonValue::Object(object) => match object.get("message").and_then(JsonValue::as_str) {
-            Some(message) => message.to_string(),
-            None => serde_json::to_string(value).unwrap_or_default(),
-        },
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
+    adam_protocol::errors::json_error_message(value)
 }
 
 #[cfg(test)]
