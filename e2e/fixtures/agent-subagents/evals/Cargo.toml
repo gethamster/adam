@@ -8,6 +8,7 @@ publish = false
 adam.workspace = true
 adam-evals.workspace = true
 adam-protocol.workspace = true
+adam-client.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]

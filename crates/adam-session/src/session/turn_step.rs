@@ -287,6 +287,7 @@ pub async fn run_session_step(
         hook_registry: Arc::new(bundle.hook_registry().clone()),
         session_writable: deps.session_writable.clone(),
         session_id: initial_session.session_id.clone(),
+        is_first_turn: initial_emission_state.sequence == 0,
         extensions: Arc::new(LifecycleEventSinkExtensions {
             lifecycles: lifecycles.clone(),
             inner: match &instrumentation.extensions {

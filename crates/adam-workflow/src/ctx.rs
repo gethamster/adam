@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
-use crate::error::{StepError, WorkflowError};
+use crate::error::{StepError, StructuredError, WorkflowError};
 use crate::model::{AttributeChange, JsonValue};
 use crate::streams::RunWritable;
 
@@ -31,6 +31,12 @@ impl StepCtx {
     pub fn engine(&self) -> &Arc<crate::engine::Engine> {
         &self.engine
     }
+}
+
+tokio::task_local! {
+    /// The step whose body the current task is running (set by the executor around each step
+    /// attempt), so a step composed inside it inherits its identity.
+    pub(crate) static ENCLOSING_STEP: StepCtx;
 }
 
 pub type StepBody = Arc<
@@ -228,6 +234,38 @@ impl WorkflowCtx {
         F: Fn(StepCtx, JsonValue) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<JsonValue, StepError>> + Send + 'static,
     {
+        // A step called from inside another step's body is a plain function call, not a new
+        // durable operation (the workflow SDK's `"use step"` composition rule, which eve's task
+        // admission helpers rely on: "none of these are steps themselves so dispatch and tool
+        // steps can compose them inside one durable boundary"). Journaling it would register an
+        // op the replayed body never registers (the enclosing step's result is replayed, not
+        // re-run), so a run that parks and replays would diverge. Body ops are only ever
+        // registered while the executor polls the body; any other caller is a step body.
+        if !crate::body_guard::in_workflow_body_poll() {
+            let step = ENCLOSING_STEP.try_with(Clone::clone).unwrap_or_else(|_| {
+                let state = self.state.lock();
+                StepCtx {
+                    run_id: state.run_id.clone(),
+                    step_id: String::new(),
+                    step_name: name.to_string(),
+                    attempt: 1,
+                    workflow_name: state.workflow_name.clone(),
+                    engine: Arc::clone(&self.engine),
+                }
+            });
+            let name = name.to_string();
+            let future = body(step, input);
+            return StepFuture {
+                ctx: self.clone(),
+                id: String::new(),
+                inline: Some(Box::pin(async move {
+                    future.await.map_err(|error| WorkflowError::StepFailed {
+                        step_id: name,
+                        error: StructuredError::new(error.to_string()),
+                    })
+                })),
+            };
+        }
         let boxed: StepBody = Arc::new(move |ctx, input| Box::pin(body(ctx, input)));
         let mut state = self.state.lock();
         let id = state.mint("step");
@@ -248,6 +286,7 @@ impl WorkflowCtx {
         StepFuture {
             ctx: self.clone(),
             id,
+            inline: None,
         }
     }
 
@@ -296,6 +335,13 @@ impl WorkflowCtx {
 
     /// Sleeps durably until `until`.
     pub fn sleep_until(&self, until: DateTime<Utc>) -> SleepFuture {
+        if !crate::body_guard::in_workflow_body_poll() {
+            // Inside a step body a sleep is an ordinary timer, not a durable wait (see `step_with`).
+            let delay = (until - self.engine.clock().now())
+                .to_std()
+                .unwrap_or_default();
+            return SleepFuture::inline(self.clone(), delay);
+        }
         let mut state = self.state.lock();
         let id = state.mint("wait");
         state.ops.insert(
@@ -311,11 +357,15 @@ impl WorkflowCtx {
         SleepFuture {
             ctx: self.clone(),
             id,
+            inline: None,
         }
     }
 
     /// Sleeps durably for `duration` measured from the replay-stable clock.
     pub fn sleep(&self, duration: chrono::Duration) -> SleepFuture {
+        if !crate::body_guard::in_workflow_body_poll() {
+            return SleepFuture::inline(self.clone(), duration.to_std().unwrap_or_default());
+        }
         let until = self.now() + duration;
         self.sleep_until(until)
     }
@@ -365,6 +415,8 @@ impl WorkflowCtx {
 pub struct StepFuture {
     ctx: WorkflowCtx,
     id: String,
+    /// Set for a step composed inside another step's body: it runs inline, unjournaled.
+    inline: Option<BoxFuture<'static, Result<JsonValue, WorkflowError>>>,
 }
 
 impl StepFuture {
@@ -375,7 +427,10 @@ impl StepFuture {
 
 impl Future for StepFuture {
     type Output = Result<JsonValue, WorkflowError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(inline) = self.inline.as_mut() {
+            return inline.as_mut().poll(cx);
+        }
         let mut state = self.ctx.state.lock();
         let Some(Op::Step(op)) = state.ops.get_mut(&self.id) else {
             return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
@@ -488,11 +543,26 @@ impl Future for HookNextFuture {
 pub struct SleepFuture {
     ctx: WorkflowCtx,
     id: String,
+    /// Set for a sleep inside a step body: an ordinary, unjournaled timer.
+    inline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl SleepFuture {
+    fn inline(ctx: WorkflowCtx, delay: std::time::Duration) -> Self {
+        SleepFuture {
+            ctx,
+            id: String::new(),
+            inline: Some(Box::pin(tokio::time::sleep(delay))),
+        }
+    }
 }
 
 impl Future for SleepFuture {
     type Output = Result<(), WorkflowError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(inline) = self.inline.as_mut() {
+            return inline.as_mut().poll(cx).map(Ok);
+        }
         let mut state = self.ctx.state.lock();
         let Some(Op::Wait(op)) = state.ops.get_mut(&self.id) else {
             return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(

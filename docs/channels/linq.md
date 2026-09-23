@@ -8,14 +8,9 @@ through Linq. It is a thin wrapper around the generic chat-adapter channel bridg
 (`adam_channel_chat::chat_channel`), configured with the `adam_chat_adapter_linq` adapter — see
 `adam-channel-linq`'s module doc for the eve-file-to-adam-module mapping.
 
-**Gap versus eve**: `linq_channel` is an `async fn(LinqChannelConfig) -> Channel` (it eagerly
-resolves the signing secret to build the inbound HMAC verifier before returning), while
-`adam::export!` expands to a synchronous `fn() -> adam::Export`. There is no sync
-`try_linq_channel` yet, so `agent/channels/linq.rs` needs a small blocking shim around the async
-constructor until one is added — for example, a `once_cell`/`std::sync::OnceLock` initialized from
-a short-lived Tokio runtime, or (once `adam-macros` grows one) an async-aware `export!` variant.
-The snippets below use `#[tokio::test]` to await the constructor directly rather than inventing a
-blocking wrapper that doesn't exist in the crate.
+`linq_channel` is a synchronous `fn(LinqChannelConfig) -> Channel`, as in eve: the API key and
+signing secret resolve lazily (per outbound call and per inbound request), so
+`agent/channels/linq.rs` can export it directly with `.into_export()`.
 
 adam also has no trusted-forwarder verifier equivalent to eve's `vercelOidc()` (see
 [Auth & route protection](../guides/auth-and-route-protection)): when `linq_channel` is configured
@@ -32,7 +27,7 @@ LINQ_WEBHOOK_SECRET=...   # verifies inbound webhook HMAC signatures
 ```
 
 ```rust
-pub async fn linq_channel_env_credentials() -> Channel {
+pub fn linq_channel_env_credentials() -> Channel {
     linq_channel(LinqChannelConfig {
         base_url: None,
         credentials: Some(LinqChannelCredentials {
@@ -47,7 +42,6 @@ pub async fn linq_channel_env_credentials() -> Channel {
         turn_policy: None,
         user_name: Some("my-agent".to_string()),
     })
-    .await
 }
 ```
 
@@ -75,7 +69,7 @@ Customize inbound dispatch with `on_message`. Return `None` to ignore a message,
 `Some(LinqInboundResult { auth, context, title })` to dispatch, adding background context:
 
 ```rust
-pub async fn linq_channel_with_on_message() -> Channel {
+pub fn linq_channel_with_on_message() -> Channel {
     linq_channel(LinqChannelConfig {
         base_url: None,
         credentials: Some(LinqChannelCredentials {
@@ -99,7 +93,6 @@ pub async fn linq_channel_with_on_message() -> Channel {
         turn_policy: Some(TurnPolicy::Queue),
         user_name: Some("my-agent".to_string()),
     })
-    .await
 }
 ```
 

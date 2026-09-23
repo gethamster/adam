@@ -850,3 +850,6 @@ mod tests {
         assert_eq!(history.next(), None);
     }
 }
+
+#[cfg(test)]
+mod eve_tests;

@@ -430,6 +430,88 @@ pub fn normalize_schedule_definition(
 mod tests {
     use super::*;
 
+    // --- `internal/authored-definition/core.test.ts` ---
+
+    const INSTRUCTIONS_MESSAGE: &str = "Expected instructions to match the public eve shape.";
+
+    /// eve: "normalizes content with a default system role".
+    #[test]
+    fn normalizes_content_with_a_default_system_role() {
+        let definition = normalize_instructions_definition(
+            &serde_json::json!({ "content": "Be concise." }),
+            INSTRUCTIONS_MESSAGE,
+        )
+        .unwrap();
+        assert_eq!(definition.content, "Be concise.");
+        assert_eq!(definition.role, Some(InstructionsRole::System));
+    }
+
+    /// eve: "accepts user-role content".
+    #[test]
+    fn accepts_user_role_content() {
+        let definition = normalize_instructions_definition(
+            &serde_json::json!({ "content": "Tenant context.", "role": "user" }),
+            INSTRUCTIONS_MESSAGE,
+        )
+        .unwrap();
+        assert_eq!(definition.content, "Tenant context.");
+        assert_eq!(definition.role, Some(InstructionsRole::User));
+    }
+
+    /// eve: "normalizes the deprecated markdown shape as system content".
+    #[test]
+    fn normalizes_the_deprecated_markdown_shape_as_system_content() {
+        let definition = normalize_instructions_definition(
+            &serde_json::json!({ "markdown": "Legacy." }),
+            INSTRUCTIONS_MESSAGE,
+        )
+        .unwrap();
+        assert_eq!(definition.content, "Legacy.");
+        assert_eq!(definition.role, Some(InstructionsRole::System));
+    }
+
+    /// eve: "rejects invalid instructions definitions %#".
+    #[test]
+    fn rejects_invalid_instructions_definitions() {
+        for definition in [
+            serde_json::json!({ "content": "mixed", "markdown": "mixed" }),
+            serde_json::json!({ "content": "invalid", "role": "assistant" }),
+            serde_json::json!({ "markdown": "legacy", "role": "system" }),
+            serde_json::json!({ "content": "unknown", "extra": true }),
+            serde_json::json!({}),
+        ] {
+            let error =
+                normalize_instructions_definition(&definition, INSTRUCTIONS_MESSAGE).unwrap_err();
+            assert!(
+                error.to_string().contains(INSTRUCTIONS_MESSAGE),
+                "{definition}: {error}"
+            );
+        }
+    }
+
+    /// eve: "rejects the removed %s field" (`normalizeScheduleDefinition`).
+    #[test]
+    fn rejects_the_removed_schedule_approval_fields() {
+        for field in ["approval", "needsApproval"] {
+            let mut definition = serde_json::json!({
+                "cron": "0 9 * * *",
+                "markdown": "Send a digest.",
+            });
+            definition[field] = serde_json::json!("user-approval");
+            let error = normalize_schedule_definition(
+                &definition,
+                "Expected the schedule config to match the public eve shape.",
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("Unknown key \"{field}\"")),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn lowers_packaged_skill_markdown() {
         let skill = lower_skill_markdown(

@@ -1,6 +1,6 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-expression: screen.transcript_snapshot()
+expression: without_wall_clock(&screen.transcript_snapshot())
 ---
 === /traces on an empty spool ===
 
@@ -49,3 +49,4 @@ Chat with your agent — spans stream in live.
 │ /traces
 
 │ /exit
+☰eve  v0.1.0

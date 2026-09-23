@@ -62,6 +62,7 @@ pub async fn proxy_subagent_event(
         hook_registry: Arc::new(bundle.hook_registry().clone()),
         session_writable,
         session_id: durable.session_id.clone(),
+        is_first_turn: false,
         extensions: Arc::new(NoSessionEventSinkExtensions),
     });
 

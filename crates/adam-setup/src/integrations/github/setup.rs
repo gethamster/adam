@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::SetupResult;
 use crate::ask::{MultiSelectQuestion, SelectOption, ask_many_as};
-use crate::codegen::{ChannelCodegen, ChannelField, render_channel, write_rendered_file};
+use crate::codegen::{
+    ChannelCodegen, ChannelField, ensure_provider_dependency, render_channel, write_rendered_file,
+};
 use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
 use crate::integrations::connector::{
     ConnectorRef, ProvisionConnectorInput, provision_connector, unconfigured_connector_deps,
@@ -26,6 +28,8 @@ use crate::registry_setup::protocol::RegistrySetupCompletion;
 
 /// The generated module's path inside the agent crate.
 pub const GITHUB_CHANNEL_RELATIVE_PATH: &str = "agent/channels/github.rs";
+/// The provider crate the scaffolded channel module names.
+pub const GITHUB_PROVIDER_CRATE: &str = "adam-channel-github";
 
 /// The webhook events the picker offers (eve `GITHUB_EVENT_OPTIONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,33 +99,51 @@ pub fn render_github_channel(
     bot_name: &str,
     events: &[GitHubWebhookEvent],
 ) -> SetupResult<String> {
-    let mut fields = vec![
-        ChannelField::new("bot_name", format!("{bot_name:?}.to_string()")),
-        ChannelField::new(
-            "credentials",
-            format!("adam_channel_github::connect_github_credentials({uid:?})"),
-        ),
-    ];
-    // eve emits one handler per opt-in event; adam carries the same opt-in as a
-    // declared event list the channel matches on.
-    fields.push(ChannelField::new(
-        "events",
+    let mut fields = vec![ChannelField::new(
+        "bot_name",
+        format!("Some({bot_name:?}.into())"),
+    )];
+    // eve emits an opt-in handler for each selected `issues` / `pull_request` event that
+    // dispatches newly opened items; comment events run through the channel's defaults.
+    let opened_handler = |event_type: &str| {
         format!(
-            "vec![{}]",
-            events
-                .iter()
-                .map(|event| format!("{:?}.to_string()", event.id()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    ));
+            "Some(std::sync::Arc::new(|ctx, event: adam_channel_github::{event_type}| {{
+        Box::pin(async move {{
+            if event.action != \"opened\" {{
+                return Ok(None);
+            }}
+            Ok(Some(adam_channel_github::GitHubInboundResult {{
+                auth: Some(adam_channel_github::default_github_auth(&ctx)),
+                context: None,
+                title: None,
+            }}))
+        }}) as adam_channel_github::GitHubInboundResultFuture
+    }}))"
+        )
+    };
+    if events.contains(&GitHubWebhookEvent::Issues) {
+        fields.push(ChannelField::new(
+            "on_issue",
+            opened_handler("GitHubIssueEvent"),
+        ));
+    }
+    if events.contains(&GitHubWebhookEvent::PullRequest) {
+        fields.push(ChannelField::new(
+            "on_pull_request",
+            opened_handler("GitHubPullRequestEvent"),
+        ));
+    }
     render_channel(&ChannelCodegen {
         slug: "github".to_string(),
         provider_crate: "adam_channel_github".to_string(),
         constructor: "github_channel".to_string(),
         config_type: "adam_channel_github::GitHubChannelConfig".to_string(),
         fields,
+        struct_update: true,
         imports: Vec::new(),
+        notes: vec![format!(
+            "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
+        )],
     })
     .map_err(|error| crate::SetupError::message(format!("rendering github channel: {error}")))
 }
@@ -203,6 +225,7 @@ pub async fn apply_github_setup(
         &contents,
         context.force,
     )?;
+    ensure_provider_dependency(&context.app_root, GITHUB_PROVIDER_CRATE)?;
     report_overwritten_files(
         context.presenter.log(),
         &match written.action {
@@ -276,9 +299,10 @@ mod tests {
         .expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("adam_channel_github::github_channel"));
-        assert!(rendered.contains("connect_github_credentials(\"github\")"));
-        assert!(rendered.contains("\"issue_comment\""));
-        assert!(rendered.contains("\"issues\""));
+        assert!(rendered.contains("broker scope \"github\""));
+        assert!(rendered.contains("bot_name: Some(\"my-agent\".into()),"));
+        assert!(rendered.contains("on_issue: Some("));
+        assert!(!rendered.contains("on_pull_request"));
         assert!(!rendered.contains("import "));
     }
 
@@ -286,8 +310,9 @@ mod tests {
     fn only_the_selected_events_reach_the_generated_module() {
         let rendered = render_github_channel("github", "a", &[GitHubWebhookEvent::PullRequest])
             .expect("render");
-        assert!(rendered.contains("\"pull_request\""));
-        assert!(!rendered.contains("\"issue_comment\""));
+        assert!(rendered.contains("on_pull_request: Some("));
+        assert!(rendered.contains("GitHubPullRequestEvent"));
+        assert!(!rendered.contains("on_issue"));
     }
 
     #[test]

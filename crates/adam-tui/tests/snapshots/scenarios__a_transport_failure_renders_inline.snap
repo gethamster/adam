@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 289
 expression: screen.transcript_snapshot()
 ---
 === transport failure ===
@@ -11,8 +10,7 @@ expression: screen.transcript_snapshot()
   connect ECONNREFUSED 127.0.0.1:49217
   → Start the dev server with `adam dev`.
 
-⠋ Thinking
-
+· Ready
 
 === final ===
 
@@ -22,4 +20,4 @@ expression: screen.transcript_snapshot()
   connect ECONNREFUSED 127.0.0.1:49217
   → Start the dev server with `adam dev`.
 
-⠋ Thinking
+· Ready

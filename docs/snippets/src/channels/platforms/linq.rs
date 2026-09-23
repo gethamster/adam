@@ -1,11 +1,7 @@
 //! Backing code for `docs/channels/linq.md`.
 //!
-//! `adam_channel_linq::linq_channel` is `async fn(LinqChannelConfig) -> Channel` (it eagerly
-//! resolves the signing secret to build the inbound HMAC verifier before returning). `adam::export!`
-//! expands to a synchronous `fn() -> adam::Export`, so today `agent/channels/linq.rs` needs a
-//! small blocking shim around the async constructor; there is no sync `try_linq_channel`
-//! equivalent yet. The functions below are exercised with `#[tokio::test]` instead of a plain
-//! `#[test]` for that reason.
+//! `adam_channel_linq::linq_channel` is a synchronous `fn(LinqChannelConfig) -> Channel`, like
+//! eve's `linqChannel`: credential values resolve lazily, so the module can export it directly.
 
 use std::sync::Arc;
 
@@ -17,7 +13,7 @@ use adam_protocol::TurnPolicy;
 
 /// `agent/channels/linq.rs`: portable credentials read from `LINQ_API_KEY` /
 /// `LINQ_WEBHOOK_SECRET`, mirroring eve's "other hosts" configuration.
-pub async fn linq_channel_env_credentials() -> Channel {
+pub fn linq_channel_env_credentials() -> Channel {
     linq_channel(LinqChannelConfig {
         base_url: None,
         credentials: Some(LinqChannelCredentials {
@@ -34,12 +30,11 @@ pub async fn linq_channel_env_credentials() -> Channel {
         turn_policy: None,
         user_name: Some("my-agent".to_string()),
     })
-    .await
 }
 
 /// Ignores messages from bot authors and adds sender context instead of dispatching with the
 /// default auth, mirroring eve's `onMessage` example.
-pub async fn linq_channel_with_on_message() -> Channel {
+pub fn linq_channel_with_on_message() -> Channel {
     linq_channel(LinqChannelConfig {
         base_url: None,
         credentials: Some(LinqChannelCredentials {
@@ -66,16 +61,15 @@ pub async fn linq_channel_with_on_message() -> Channel {
         turn_policy: Some(TurnPolicy::Queue),
         user_name: Some("my-agent".to_string()),
     })
-    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn channels_build() {
-        let _ = linq_channel_env_credentials().await;
-        let _ = linq_channel_with_on_message().await;
+    #[test]
+    fn channels_build() {
+        let _ = linq_channel_env_credentials();
+        let _ = linq_channel_with_on_message();
     }
 }

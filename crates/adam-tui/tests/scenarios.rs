@@ -1449,6 +1449,8 @@ fn an_expensive_turn_renders_its_coda() {
             AgentTUIStreamEvent::Finish { usage: None },
         ],
     );
+    // eve commits the coda when control returns to the prompt.
+    renderer.begin_prompt(None);
     screen.checkpoint("expensive turn");
     let text = screen.snapshot();
     assert!(
@@ -1456,7 +1458,7 @@ fn an_expensive_turn_renders_its_coda() {
         "the coda shows the turn's flow:\n{text}"
     );
     assert!(text.contains("4.3K"));
-    assert!(text.contains("Ready"));
+    assert!(text.contains("└ Done in"));
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 
@@ -2375,8 +2377,10 @@ async fn settle() {
     }
 }
 
+/// A step boundary reporting enough input to earn the coda (eve sums step usage; the finish
+/// event's repeated usage is not counted again).
 fn expensive_finish() -> AgentTUIStreamEvent {
-    AgentTUIStreamEvent::Finish {
+    AgentTUIStreamEvent::StepFinish {
         usage: Some(AgentTUIStreamUsage {
             input_tokens: Some(25_000),
             output_tokens: Some(700),
@@ -2386,7 +2390,7 @@ fn expensive_finish() -> AgentTUIStreamEvent {
 
 /// eve's "cancels the turn on the first empty-queue Esc": Esc while a turn runs requests
 /// cooperative cancellation (the queue panel says so), and the stream still reaches its
-/// boundary — the settled coda reads `Cancelled` and the prompt comes back.
+/// boundary — the settled coda commits and the prompt comes back.
 #[tokio::test]
 async fn escape_mid_turn_cancels_the_running_turn() {
     use crossterm::event::KeyCode;
@@ -2411,7 +2415,9 @@ async fn escape_mid_turn_cancels_the_running_turn() {
         wait_for_screen(&screen, "Cancelling turn…").await;
         screen.checkpoint("cancel requested mid-turn");
         release.send(()).expect("release the turn");
-        wait_for_screen(&screen, "Cancelled").await;
+        // eve's coda commits when control returns to the prompt and reads `Done in …` whatever
+        // the outcome; the `Cancelled` status row it replaces is transient.
+        wait_for_screen(&screen, "└ Done in").await;
         settle().await;
         screen.checkpoint("turn settled as cancelled");
         press_ctrl(&keys, 'd');
