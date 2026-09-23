@@ -73,6 +73,11 @@ pub struct TurnStepDependencies {
     /// override. Only compiled with the `test-seams` feature; never on in production.
     #[cfg(feature = "test-seams")]
     pub bundle_override: Option<adam_runtime::runtime_context_keys::CompiledBundle>,
+    /// Replaces the identity stage of the step's history projection (`turn-step.test.ts` mocks
+    /// `identityHistoryViewProjector` to hide messages from, or fail, the model-facing view).
+    /// Only compiled with the `test-seams` feature; never on in production.
+    #[cfg(feature = "test-seams")]
+    pub history_identity_stage: Option<crate::history_view::HistoryIdentityStage>,
 }
 
 /// A scripted stand-in for one harness model call; see [`TurnStepDependencies::harness_step`].
@@ -113,6 +118,8 @@ impl TurnStepDependencies {
             harness_step: None,
             #[cfg(feature = "test-seams")]
             bundle_override: None,
+            #[cfg(feature = "test-seams")]
+            history_identity_stage: None,
         }
     }
 }
@@ -181,7 +188,11 @@ pub async fn run_session_step(
     }
 
     let mut initial_session = hydrate(&durable_session, &effective_agent)?;
-    let history = ExecutionHistoryView::new(&initial_session);
+    #[cfg(feature = "test-seams")]
+    let identity_stage = deps.history_identity_stage.clone();
+    #[cfg(not(feature = "test-seams"))]
+    let identity_stage = None;
+    let history = ExecutionHistoryView::with_identity_stage(&initial_session, identity_stage)?;
     let initial_emission_state = input.session_state.emission_state.clone();
 
     if !initial_emission_state.session_started
@@ -486,6 +497,41 @@ pub async fn run_session_step(
         });
     }
 
+    // Session-scoped dynamic tools and subagents follow the deployed code revision (eve's
+    // `refreshDynamicSession{Subagents,Tools}ForRuntimeRevision`): a fresh session records the
+    // revision its first resolution counts against; a resumed one re-resolves when the
+    // deployment changed, and turn-scoped tool callbacks a fresh process lost are re-registered.
+    let runtime_identity =
+        crate::node_step::build_runtime_identity(&bundle.node, &effective_agent.turn_agent);
+    if !initial_emission_state.session_started {
+        lifecycles.seed_runtime_revision(&ctx);
+    } else {
+        let messages = history.initial().messages.clone();
+        let refresh_event = adam_protocol::SessionStartedData {
+            invocation: None,
+            runtime: Some(runtime_identity.clone()),
+            trace: None,
+        };
+        scoped(
+            ctx.clone(),
+            lifecycles.refresh_for_runtime_revision(&ctx, &refresh_event, &messages),
+        )
+        .await
+        .map_err(SessionError::from_box)?;
+        let turn_started =
+            adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
+                sequence: initial_emission_state.sequence,
+                turn_id: active_turn_id(&initial_emission_state),
+                trace: None,
+            });
+        scoped(
+            ctx.clone(),
+            lifecycles.rebind_turn_dynamic_tool_callbacks(&ctx, &turn_started, &messages),
+        )
+        .await
+        .map_err(SessionError::from_box)?;
+    }
+
     {
         let mut guard = ctx.lock();
         let static_model = match &effective_agent.turn_agent.model {
@@ -572,6 +618,8 @@ pub async fn run_session_step(
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
                 let refresh_turn_agent = effective_agent.turn_agent.clone();
                 let refresh_threshold = effective_agent.threshold_percent;
+                let preamble_projector = history.projector();
+                let preamble_identity = runtime_identity.clone();
                 async move {
                     let session = if batch.first_call {
                         resolve_effective_output_schema(
@@ -593,15 +641,77 @@ pub async fn run_session_step(
                                 session.state.as_ref(),
                             );
                         if adam_harness::emission_state::is_harness_between_turns(&session) {
-                            emission_state = adam_harness::emission::emit_turn_preamble(
+                            // The turn's input (current or deferred) is what the preamble's
+                            // memory recall and `turn.started` resolvers see, over the projected
+                            // history; the memory commit and user-role instruction results land
+                            // on the session the harness runs.
+                            let (turn_input, _) =
+                                adam_harness::pending_input_batches::consume_deferred_step_input(
+                                    &session,
+                                    batch.step_input.clone(),
+                                    false,
+                                );
+                            let turn_input = adam_harness::messages::create_turn_input_messages(
+                                turn_input.as_ref(),
+                            );
+                            {
+                                let mut guard = ctx.lock();
+                                adam_context::lifecycles::prepare_dynamic_instruction_preamble(
+                                    &mut guard,
+                                    preamble_projector(&session.history, session.state.as_ref()),
+                                );
+                                let projector = preamble_projector.clone();
+                                adam_context::lifecycles::prepare_memory_preamble(
+                                    &mut guard,
+                                    adam_context::keys::PreparedMemoryPreamble {
+                                        projector: Some(Arc::new(
+                                            move |input: &adam_context::keys::HistoryViewProjectionInput| {
+                                                projector(&input.messages, input.state.as_ref())
+                                            },
+                                        )),
+                                        history: session.history.clone(),
+                                        input: turn_input.clone(),
+                                        state: session.state.clone(),
+                                    },
+                                );
+                            }
+                            let mut preamble_messages = session.history.clone();
+                            preamble_messages.extend(turn_input);
+                            let preamble = adam_harness::emission::emit_turn_preamble(
                                 &emit,
                                 &Default::default(),
                                 &emission_state,
-                                session.history.clone(),
-                                None,
+                                preamble_projector(&preamble_messages, session.state.as_ref()),
+                                Some(&preamble_identity),
                                 None,
                             )
-                            .await?;
+                            .await;
+                            let (instruction_messages, memory_commit) = {
+                                let mut guard = ctx.lock();
+                                (
+                                    adam_context::lifecycles::drain_dynamic_instruction_user_messages(
+                                        &mut guard,
+                                    ),
+                                    adam_context::lifecycles::drain_memory_commit(&mut guard),
+                                )
+                            };
+                            let mut next_history = memory_commit
+                                .as_ref()
+                                .map(|commit| commit.history.clone())
+                                .unwrap_or_else(|| session.history.clone());
+                            next_history.extend(instruction_messages);
+                            let next_state = match &memory_commit {
+                                Some(commit) => Some(commit.state.clone()),
+                                None => session.state.clone(),
+                            };
+                            session = session
+                                .with_history(
+                                    adam_harness::messages::validate_harness_model_messages(
+                                        next_history,
+                                    )?,
+                                )
+                                .with_state(next_state);
+                            emission_state = preamble?;
                             session = adam_harness::emission_state::set_harness_emission_state(
                                 &session,
                                 &emission_state,
