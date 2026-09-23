@@ -68,14 +68,30 @@ pub struct ManagedTraceOptions {
     pub export_policy: Vec<SpanExportPolicy>,
 }
 
-/// Input a destination's `runtime_context` callback receives (`InstrumentationRuntimeContextInput`,
-/// trimmed to the fields every destination reads: which agent/session/turn the model call belongs
-/// to).
+/// Input a destination's `runtime_context` callback receives (eve's
+/// `InstrumentationStepStartedEventInput`): which agent/session/turn/step the model call belongs
+/// to, the active channel, the session's auth, and the model input when content capture allows
+/// it. Every value is an owned JSON-isolated snapshot, so a callback cannot reach live state.
 #[derive(Clone, Debug, Default)]
 pub struct InstrumentationRuntimeContextInput {
     pub agent_name: Option<String>,
     pub session_id: Option<String>,
     pub turn_id: Option<String>,
+    /// `turn.sequence`.
+    pub turn_sequence: Option<u64>,
+    /// `step.index`.
+    pub step_index: Option<u64>,
+    /// `channel.kind`, normalized (`unknown` when no channel is active).
+    pub channel_kind: Option<String>,
+    /// `channel.metadata`.
+    pub channel_metadata: serde_json::Map<String, serde_json::Value>,
+    /// `session.auth.current`.
+    pub current_auth: Option<serde_json::Value>,
+    /// `session.auth.initiator`.
+    pub initiator_auth: Option<serde_json::Value>,
+    /// `modelInput`: `{ instructions, messages }`, with `messages` empty and `instructions` absent
+    /// unless the bound trace captures content.
+    pub model_input: serde_json::Value,
 }
 
 /// A destination's `runtime_context` callback (see [`OtelIntegrationOptions::runtime_context`]).
