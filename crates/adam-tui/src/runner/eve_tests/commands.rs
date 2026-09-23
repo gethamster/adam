@@ -526,3 +526,72 @@ async fn drain(mut events: crate::runner::AgentTUIEventStream) {
     while events.next().await.is_some() {}
     let _ = Ordering::SeqCst;
 }
+
+// ---- onboarding telemetry (`onOnboardingStep` / `onOnboardingTerminal`) ----------------------
+
+/// Records every onboarding stage as `step:<name>` / `terminal:<step>:<result>`.
+fn recording_reporter() -> (crate::runner::OnboardingReporter, Arc<Mutex<Vec<String>>>) {
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (steps, terminals) = (events.clone(), events.clone());
+    let reporter = crate::runner::OnboardingReporter {
+        step: Arc::new(move |step| steps.lock().push(format!("step:{step}"))),
+        terminal: Arc::new(move |step, result| {
+            terminals.lock().push(format!("terminal:{step}:{result}"))
+        }),
+    };
+    (reporter, events)
+}
+
+/// adam addition: the stages `adam dev --onboard` reports into the CLI's setup telemetry
+/// (eve's `#runInitialAgentOnboarding` and `onAssistantResponse`).
+#[tokio::test(start_paused = true)]
+async fn reports_onboarding_stages_and_the_first_response_once() {
+    let eve = FakeEve::new();
+    let handler = FakeHandler::new(|_| ready(outcome("Connected.")));
+    let renderer = FakeRenderer::submitting(&["hello", "again"]).with_setup(FakeSetupFlow::new());
+    let session = FakeSession::yielding("session_test", vec![waiting()]);
+    let (reporter, events) = recording_reporter();
+    let mut options = options(&renderer, eve.source(Some(&session), false), "Agent");
+    options.app_root = Some("/tmp/agent".into());
+    options.onboard = true;
+    options.prompt_command_handler = Some(handler);
+    options.on_onboarding = Some(reporter);
+    run(options).await.expect("run");
+
+    assert_eq!(
+        *events.lock(),
+        vec![
+            "step:model_provider",
+            "step:connection_ready",
+            "terminal:model_provider:completed",
+            "step:first_response",
+        ]
+    );
+}
+
+/// adam addition: a cancelled login ends the provider stage as cancelled, without
+/// `connection_ready`.
+#[tokio::test(start_paused = true)]
+async fn reports_a_cancelled_onboarding_login_without_connection_ready() {
+    let eve = FakeEve::new();
+    let handler = FakeHandler::new(|_| {
+        ready(crate::prompt_command_handler::PromptCommandOutcome {
+            cancelled: true,
+            ..outcome("Cancelled.")
+        })
+    });
+    let renderer = FakeRenderer::new(Vec::new()).with_setup(FakeSetupFlow::new());
+    let session = FakeSession::yielding("session_test", Vec::new());
+    let (reporter, events) = recording_reporter();
+    let mut options = options(&renderer, eve.source(Some(&session), false), "Agent");
+    options.app_root = Some("/tmp/agent".into());
+    options.onboard = true;
+    options.prompt_command_handler = Some(handler);
+    options.on_onboarding = Some(reporter);
+    run(options).await.expect("run");
+
+    assert_eq!(
+        *events.lock(),
+        vec!["step:model_provider", "terminal:model_provider:cancelled"]
+    );
+}
