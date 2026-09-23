@@ -57,21 +57,50 @@ impl TaskCommandDelivery {
 }
 
 /// Resolves the task run that won ownership of one replay-stable command token
-/// (`waitForTaskCommandOwner`): it delivers the `ready` handshake and reports the accepting run.
+/// (`waitForTaskCommandOwner` → `waitForCommandHookOwner`): it reads the hook's owner, polling
+/// until [`COMMAND_HOOK_READY_TIMEOUT_MS`] while the freshly started run registers it, and
+/// delivers nothing. The `ready` handshake belongs to `acknowledgeDelegatedTasksStep` alone, after
+/// the parent committed: a run admitted earlier would run its body — and could finish, disposing
+/// its inbox — before the parent indexed the task.
 pub async fn wait_for_task_command_owner(
     ctx: &WorkflowCtx,
     task_inbox_token: &str,
 ) -> Result<Option<String>, WorkflowError> {
-    Ok(send_task_command_to_owner(
-        ctx,
-        task_inbox_token,
-        &TaskCommand::Ready,
-        Some(RetryUnreachable::default()),
-    )
-    .await?
-    .run_id()
-    .map(str::to_string))
+    let retry = RetryUnreachable::default();
+    for attempt in 0..retry.attempts.max(1) {
+        let owner = ctx
+            .step(
+                "waitForTaskCommandOwner",
+                serde_json::json!({ "token": task_inbox_token, "attempt": attempt }),
+                |step, input| async move {
+                    let token = input
+                        .get("token")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Ok(match step.engine().get_hook_by_token(&token).await {
+                        Ok(hook) => JsonValue::String(hook.run_id),
+                        Err(_) => JsonValue::Null,
+                    })
+                },
+            )
+            .await?;
+        if let Some(run_id) = owner.as_str() {
+            return Ok(Some(run_id.to_string()));
+        }
+        ctx.sleep(chrono::Duration::milliseconds(retry.delay_ms))
+            .await?;
+    }
+    Ok(None)
 }
+
+/// The retry `acknowledgeDelegatedTasksStep` and `rejectDelegatedDispatch` give a task inbox
+/// (`{ attempts: 20, delayMs: 250 }`): the owner already claimed it, so unreachable soon means the
+/// task finished.
+pub const DELEGATED_TASK_COMMAND_RETRY: RetryUnreachable = RetryUnreachable {
+    attempts: 20,
+    delay_ms: 250,
+};
 
 /// Submits one command to a task run (`sendTaskCommand`).
 pub async fn send_task_command(

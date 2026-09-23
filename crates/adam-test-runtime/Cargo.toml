@@ -1,0 +1,39 @@
+[package]
+name = "adam-test-runtime"
+description = "Dev-only in-process test runtime (eve's `internal/testing/app-harness.ts` `createTestRuntime` plus the shared workflow world its integration tests run in): a memory-compiled bundle answered by the deterministic authored mock model, a real workflow engine over the SQLite store with a live worker, the session runtime, the subagent tier and the workflow-tool registry. Never a production dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+adam-protocol.workspace = true
+adam-definitions.workspace = true
+adam-discover.workspace = true
+adam-compiler.workspace = true
+adam-context.workspace = true
+adam-model.workspace = true
+adam-channel.workspace = true
+adam-connections.workspace = true
+adam-runtime.workspace = true
+adam-session.workspace = true
+adam-subagents.workspace = true
+adam-tools.workspace = true
+adam-workflow.workspace = true
+adam-sandbox.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+tokio.workspace = true
+url.workspace = true
+http.workspace = true
+bytes.workspace = true
+
+[dev-dependencies]
+async-stream = "0.3"
