@@ -317,17 +317,28 @@ fn memory_recall_crosses_sessions_and_survives_compaction() {
         compacted.body,
         compacted.headers
     );
-    let after_compact = read_stream(&server, &sid_a, 0);
-    let event_types = after_compact.event_types();
-    let compaction_types: Vec<&String> = event_types
-        .iter()
-        .filter(|t| t.starts_with("compaction."))
-        .collect();
-    assert!(
-        event_types.contains(&"compaction.requested".to_string())
-            && event_types.contains(&"compaction.completed".to_string()),
-        "expected compaction.requested and compaction.completed, saw {compaction_types:?} of {event_types:?}"
-    );
+    // The compaction events can reach the stream shortly after the compact response (seen on a
+    // loaded CI runner), so poll for them rather than reading the stream once.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let event_types = read_stream(&server, &sid_a, 0).event_types();
+        if event_types.contains(&"compaction.requested".to_string())
+            && event_types.contains(&"compaction.completed".to_string())
+        {
+            break;
+        }
+        let compaction_types: Vec<&String> = event_types
+            .iter()
+            .filter(|t| t.starts_with("compaction."))
+            .collect();
+        assert!(
+            Instant::now() <= deadline,
+            "expected compaction.requested and compaction.completed, saw {compaction_types:?} of {event_types:?}\ncompact response: {}\n--- server log ---\n{}",
+            compacted.body,
+            server.logs()
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
 
     // --- session B: a brand-new session recalls the fact at turn.started ----------------------
     let created_b = post_json(

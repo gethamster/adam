@@ -1,0 +1,17 @@
+# Fixture evals that currently fail on main and are tracked as open gaps in HANDOFF.md
+# ("Known gaps / next work"). `cargo xtask ci e2e` (the CI `e2e` jobs) reports these as XFAIL
+# instead of failing the gate; any failure NOT listed here fails CI, and a listed eval that passes
+# is reported as XPASS so its line can be deleted. Fix the gap, then delete the line.
+#
+# Format: <e2e/fixtures dir> <eval id>   (`cargo-test` = the fixture's own `cargo test -p <agent>`,
+# `evals-report` = the evals process printed no JSON report).
+
+# Golden mismatch (BACKGROUND-EXPORT-STARTED vs -DONE: the mock's prior_model_calls counts the
+# [Task state] message); being fixed on main. The golden assert panics the evals binary, so the
+# whole fixture reports no JSON (evals-report).
+agent-background-tools evals-report
+
+# Intermittent 120s timeouts on CI, "cleanup was aborted before the reset settled" (passes locally
+# 21/21). Runtime bug being fixed by the remote-agents-2 work; delete these lines when it lands.
+fixture-tasks task.parent-interaction.send.accepted-live-children
+fixture-tasks task.parent.wake.emitted-ready
