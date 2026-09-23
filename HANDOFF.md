@@ -156,27 +156,27 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    paths work in both layouts); `adam dev` in a member also watches the workspace package's `src/`, `Cargo.toml`,
    `build.rs`, env files and `Cargo.lock`s (eve's `resolveAuthoredWatchPaths` rules, `dev/watcher.rs`
    `resolve_watch_set`); `adam dev` stops on SIGTERM/SIGHUP and drains its worker's process group; `adam deploy`
-   refuses a member (eve wording) and refuses the workspace root with the reason below.
-   **Still open — workspace deploy** (eve `internal/vercel/build-agent-workspace.ts`,
-   `build-multi-agent-landing-page.ts`, `cli/commands/build.ts` workspace branch). eve's workspace-root `build`
-   emits one Vercel Services project: a service per member (`eve build` in the member dir), public routes
-   `/eve/<name>/*` to that member (`publicRoutePrefix`), a static `/` landing page ("N agents are up and accepting
-   messages."), and a multi-agent summary JSON (`VERCEL_EVE_MULTI_AGENT_SUMMARY_KIND`: name, routePrefix,
-   summaryPath per member); it refuses when `vercel.json` already declares services. `eve deploy` then deploys
-   that project, and a member deploy is refused. The adam port, in order:
-   1. *Runtime (`adam` crate, `entry::main_workspace`)*: a `serve --workspace` mode that hydrates every
-      `ADAM_WORKSPACE_AGENTS` member in one process (each with its own app root and `.adam` store) and mounts each
-      member's eve router under `/eve/<name>`, plus `/` serving the port of `buildHomePageHtml` with name
-      "eve agents". Needs the router to accept a route prefix (callbacks, channel webhooks and connection
-      callbacks must build URLs under it) — the same `publicRoutePrefix` eve threads through Nitro.
-   2. *`adam build` at a root* (`adam-cli/src/build.rs`): also write the multi-agent summary to
-      `<root>/.adam/` (port `createMultiAgentSummary`), next to each member's frozen manifest.
-   3. *Deploy drivers* (`adam-setup/src/deploy/*`): `DeployRequest` carries the workspace members; docker's
-      Dockerfile copies `agents/*/` (compiled manifests and markdown) and runs `agent serve --workspace`; the
-      systemd unit, fly `[processes]` and the ssh push do the same. `link` at the root already works.
-   4. *CLI*: drop the root refusal in `adam-cli/src/deploy.rs` `validate_deploy_project`, and port
-      `build-agent-workspace.integration.test.ts`'s 3 cases (peer routes, digit-bearing names, refusing an
-      authored service graph — for adam: an existing `compose.yaml`/`fly.toml` with its own services).
+   refuses a member (eve wording). **Workspace deploy landed in `claude/multi-agent-serve`** (eve
+   `internal/vercel/build-agent-workspace.ts`, `build-multi-agent-landing-page.ts`, `cli/commands/build.ts`
+   workspace branch). eve deploys a workspace as one Vercel Services project with a service per member, so adam
+   keeps process isolation literally: `<bin> serve --workspace` (`adam/src/workspace_serve.rs`) spawns the same
+   binary once per member (`--agent <name> serve` on a loopback port, member app root, `ADAM_DB` suffixed
+   `.<name>`, `EVE_PUBLIC_ROUTE_PREFIX=/eve/<name>`, shared `ADAM_PUBLIC_URL`) and serves
+   `adam-host/src/workspace_gateway.rs` on the public address: eve's two route transforms per member
+   (`^/eve/<name>/v1/(.*)$` → `/eve/v1/$1`, `^/eve/<name>/?$` → `/`), the landing page at `/`
+   (`buildHomePageHtml` with "eve agents" / "N agents are up and accepting messages."), 404 otherwise; bodies
+   stream both ways. A member exit stops the set; SIGTERM drains every member. Callback, remote-child and OAuth
+   URLs join a named mount compactly (`/eve/<name>/v1/...`, `joinEveRoutePath`) in
+   `adam-session/src/workflow_callback_url.rs` and `adam-oauth/src/routes.rs`; `serve.rs` prefixes the
+   subagent callback base and OAuth origin. `adam build` at a root writes `<root>/.adam/agent-summary.json`
+   (`createMultiAgentSummary`; `summaryPath` points at each member's frozen manifest, adam having no per-agent
+   summary). `adam start` at a root (no `--agent`) runs `serve --workspace`. `adam deploy` at a root: docker's
+   Dockerfile copies `agents/` (owned by the service user) and runs `serve --workspace`, `.dockerignore` drops
+   `**/.adam/`; the systemd/ssh unit runs `serve --workspace`; fly reuses the Dockerfile. The eve refusal of a
+   `vercel.json` service graph maps to an existing `compose.yaml` declaring other services or a `fly.toml` with
+   `[processes]`. Client/CLI `--url http://host/eve/<name>` already worked (`adam-client/src/url.rs`).
+   Still open: WebSocket upgrades are not proxied by the gateway; `adam dev` at a workspace root still runs one
+   member.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
 8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound

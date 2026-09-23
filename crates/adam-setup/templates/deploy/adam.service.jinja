@@ -12,7 +12,7 @@ WorkingDirectory={{ path }}
 EnvironmentFile=-{{ path }}/.env.local
 Environment=ADAM_DB={{ path }}/state/adam.db
 Environment=ADAM_BIND=0.0.0.0:{{ port }}
-ExecStart={{ path }}/bin/{{ binary }} serve
+ExecStart={{ path }}/bin/{{ binary }} serve{% if workspace %} --workspace{% endif %}
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=true

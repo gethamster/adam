@@ -48,6 +48,40 @@ impl DeployRequest<'_> {
     pub fn port(&self) -> u16 {
         self.link.config.port.unwrap_or(DEFAULT_AGENT_PORT)
     }
+
+    /// The members deployed together when the project is an `agents/` workspace root (see
+    /// [`workspace_agent_names`]); empty for a single agent.
+    pub fn workspace_agents(&self) -> Vec<String> {
+        workspace_agent_names(self.project_root)
+    }
+}
+
+/// The members of the `agents/` workspace rooted at `project_root`, sorted: every
+/// `agents/<name>/agent` directory, when the root has no `agent/` of its own (eve's strict
+/// hostless workspace, `resolveEveProjectContext`). A workspace deploy ships one binary that
+/// serves them all with `serve --workspace`, each under `/eve/<name>`.
+pub fn workspace_agent_names(project_root: &Path) -> Vec<String> {
+    if project_root.join("agent").is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(project_root.join("agents")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("agent").is_dir())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+/// eve `buildAgentWorkspace`'s refusal of a hand-authored service graph, for the file a target
+/// would otherwise leave untouched: generated workspace agents cannot be composed into it.
+pub fn authored_service_graph_error(file: &str) -> SetupError {
+    SetupError::message(format!(
+        "This project defines its service graph in {file}. Run every agent from one service with `<binary> serve --workspace`, manually define a service per agent, or run `adam build` from an individual agent directory and deploy its binary yourself."
+    ))
 }
 
 /// Files a driver materialized (eve reports the same written/skipped split for
@@ -369,6 +403,22 @@ mod tests {
         };
         assert_eq!(request.binary(), "my-agent");
         assert_eq!(request.port(), DEFAULT_AGENT_PORT);
+    }
+
+    #[test]
+    fn a_workspace_root_lists_its_members_and_a_single_agent_lists_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["support2", "research", "support"] {
+            std::fs::create_dir_all(dir.path().join("agents").join(name).join("agent"))
+                .expect("mkdir");
+        }
+        std::fs::create_dir_all(dir.path().join("agents/notes")).expect("mkdir");
+        assert_eq!(
+            workspace_agent_names(dir.path()),
+            ["research", "support", "support2"]
+        );
+        std::fs::create_dir_all(dir.path().join("agent")).expect("mkdir");
+        assert!(workspace_agent_names(dir.path()).is_empty());
     }
 
     #[tokio::test]

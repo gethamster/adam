@@ -23,17 +23,37 @@ pub struct StartOptions {
     pub no_build: bool,
 }
 
-pub fn run(options: StartOptions) -> anyhow::Result<i32> {
+/// `adam start` at an `agents/` workspace root with no `--agent`: build the one workspace binary,
+/// freeze every member's manifest (`adam build`'s workspace branch), then run `serve --workspace`,
+/// which mounts each member under `/eve/<name>` behind one listener with the landing page at `/`.
+pub fn run_workspace(options: StartOptions) -> anyhow::Result<i32> {
     let theme = Theme::detect();
-    let project = resolve_project(&options.root)?;
-    let app_root = Path::new(&project.app_root);
+    let root = Path::new(&options.root);
     let executable = if options.no_build {
-        built_executable(app_root, &package_name(app_root)?, options.release)?
+        built_executable(root, &package_name(root)?, options.release)?
     } else {
-        let executable = cargo_build(app_root, options.release, false)?;
-        adam_compile(&executable, app_root)?;
-        executable
+        crate::build::run(&options.root, options.release, None)?;
+        built_executable(root, &package_name(root)?, options.release)?
     };
+    let mut args = vec!["--workspace".to_string()];
+    args.extend(listen_args(&options));
+    eprintln!(
+        "{}",
+        render_tagged_line(
+            &theme,
+            "start",
+            Tone::Muted,
+            &format!(
+                "serving every agent in {} with {}",
+                root.display(),
+                executable.display()
+            )
+        )
+    );
+    exec_serve(&executable, root, &args)
+}
+
+fn listen_args(options: &StartOptions) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(host) = &options.host {
         args.push("--host".into());
@@ -47,6 +67,21 @@ pub fn run(options: StartOptions) -> anyhow::Result<i32> {
         args.push("--bind".into());
         args.push(bind.clone());
     }
+    args
+}
+
+pub fn run(options: StartOptions) -> anyhow::Result<i32> {
+    let theme = Theme::detect();
+    let project = resolve_project(&options.root)?;
+    let app_root = Path::new(&project.app_root);
+    let executable = if options.no_build {
+        built_executable(app_root, &package_name(app_root)?, options.release)?
+    } else {
+        let executable = cargo_build(app_root, options.release, false)?;
+        adam_compile(&executable, app_root)?;
+        executable
+    };
+    let args = listen_args(&options);
     eprintln!(
         "{}",
         render_tagged_line(

@@ -50,6 +50,7 @@ hex.workspace = true
 futures-core = "0.3"
 regex = "1"
 http.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 # `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.

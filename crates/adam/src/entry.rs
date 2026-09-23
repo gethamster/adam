@@ -199,7 +199,7 @@ pub fn run_workspace(
         let code = run(first.manifest, args);
         if code == 0 {
             println!(
-                "\nworkspace options:\n  --agent NAME          the agents/<name> member to run"
+                "\nworkspace options:\n  --agent NAME          the agents/<name> member to run\n  serve --workspace     serve every member under /eve/<name> behind one listener"
             );
         }
         return code;
@@ -212,6 +212,23 @@ pub fn run_workspace(
         }
     };
     let command = args.first().cloned().unwrap_or_default();
+    if command == "serve"
+        && args
+            .iter()
+            .any(|arg| arg == crate::workspace_serve::WORKSPACE_FLAG)
+    {
+        if requested.is_some() {
+            eprintln!("`serve --workspace` serves every agent; drop --agent.");
+            return 2;
+        }
+        crate::link::register_workspace_peers(agents.iter().map(|peer| peer.manifest).collect());
+        let rest: Vec<String> = args[1..]
+            .iter()
+            .filter(|arg| *arg != crate::workspace_serve::WORKSPACE_FLAG)
+            .cloned()
+            .collect();
+        return crate::workspace_serve::run_workspace_serve(agents, &rest, env_app_root);
+    }
     let compiles = matches!(command.as_str(), "compile" | "adam-compile");
     let serves = matches!(
         command.as_str(),
@@ -412,6 +429,26 @@ mod tests {
             0
         );
         assert_eq!(run_workspace(&WORKSPACE, &args(&["--help"]), None), 0);
+    }
+
+    #[test]
+    fn workspace_serve_refuses_an_agent_and_unknown_flags() {
+        assert_eq!(
+            run_workspace(
+                &WORKSPACE,
+                &args(&["serve", "--workspace", "--agent", "support"]),
+                None
+            ),
+            2
+        );
+        assert_eq!(
+            run_workspace(
+                &WORKSPACE,
+                &args(&["serve", "--workspace", "--bogus"]),
+                None
+            ),
+            2
+        );
     }
 
     static EMPTY: LinkedManifest = LinkedManifest {

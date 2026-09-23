@@ -34,6 +34,7 @@ http = "1"
 url = "2"
 percent-encoding = "2"
 axum = { version = "0.8", features = ["ws"] }
+hyper-util.workspace = true
 tower-http = { version = "0.6", features = ["timeout", "trace"] }
 croner = "2"
 # `static_bundle`: an additive, generic helper serving any `rust-embed` bundle (typically
