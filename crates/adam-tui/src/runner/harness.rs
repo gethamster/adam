@@ -163,7 +163,13 @@ pub(crate) fn wire(mut event: Value) -> Value {
         | "reasoning.completed" => {
             json!({"sequence": 0, "stepIndex": 0, "turnId": "turn_0"})
         }
-        "subagent.called" => json!({"sequence": 0, "turnId": "turn_0"}),
+        "subagent.called" => json!({
+            "sequence": 0,
+            "sessionId": "session_test",
+            "toolName": event["data"]["name"].clone(),
+            "turnId": "turn_0",
+            "workflowId": "workflow-parent",
+        }),
         _ => json!({}),
     };
     if kind == "session.completed" {
