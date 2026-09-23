@@ -1968,3 +1968,251 @@ async fn compaction_appends_a_framework_continuation_when_recent_window_trails_w
         &framework_message("execution.continuation", "Continue.")
     );
 }
+
+// --- automatic approval decisions -------------------------------------------------------------
+
+/// eve: "does not park on automatic $label records" (approval and denial). eve's mocked step
+/// carries the AI SDK's `isAutomatic` approval request/response records; adam's approval policy
+/// runs in the harness, so a policy that decides on its own (approved, or denied with a reason)
+/// produces the same outcome: the step continues without an input request, announcing and
+/// settling the one call.
+#[tokio::test]
+async fn does_not_park_on_automatic_approval_records() {
+    for approved in [true, false] {
+        let collector = EventCollector::new();
+        let model = ScriptedModel::new(|_, _| {
+            Ok(vec![
+                tool_call("call-1", "bash", json!({ "command": "rm -rf /tmp/demo" })),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ])
+        });
+        let mut bash = inline_tool("bash", json!({ "ok": true }));
+        bash.approval = Some(Approval::Policy(Arc::new(move |_| {
+            Box::pin(async move {
+                Ok(if approved {
+                    adam_definitions::approval::ApprovalStatus::Approved { reason: None }
+                } else {
+                    adam_definitions::approval::ApprovalStatus::Denied {
+                        reason: Some("Blocked by policy.".into()),
+                    }
+                })
+            })
+        })));
+        let harness = ToolLoopHarness::new(scripted_config(
+            RunMode::Conversation,
+            tool_map(vec![bash]),
+            &model,
+            &collector,
+        ));
+        let mut session = test_session();
+        session.agent.system = "You are a test assistant.".into();
+
+        let result = adam_context::scoped(
+            test_context(),
+            harness.run_step(session, Some(user_input("Delete the temp directory."))),
+        )
+        .await
+        .unwrap();
+
+        assert!(result.next.is_continue(), "{approved}: {:?}", result.next);
+        assert!(events_of(&collector, "input.requested").is_empty());
+        assert_eq!(events_of(&collector, "actions.requested").len(), 1);
+        assert_eq!(events_of(&collector, "action.result").len(), 1);
+        let history = history_json(&result.session);
+        let history = history.as_array().unwrap();
+        assert_eq!(history[0], user_message("Delete the temp directory."));
+        let last = history.last().unwrap();
+        assert_eq!(last["role"], json!("tool"), "{approved}: {history:?}");
+        let result_part = last["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["type"] == json!("tool-result"))
+            .expect("a tool result");
+        assert_eq!(result_part["toolCallId"], json!("call-1"));
+        if approved {
+            assert_eq!(
+                result_part["output"],
+                json!({ "type": "json", "value": { "ok": true } })
+            );
+        } else {
+            assert_eq!(result_part["output"]["type"], json!("execution-denied"));
+            assert_eq!(result_part["output"]["reason"], json!("Blocked by policy."));
+        }
+    }
+}
+
+// --- framework context across durable steps ---------------------------------------------------
+
+fn is_summary_request(request: &ModelRequest) -> bool {
+    serde_json::to_string(&request.system)
+        .unwrap()
+        .contains(&crate::compaction_prompt::COMPACTION_SYSTEM_PROMPT[..40])
+}
+
+/// eve: "persists framework context across durable steps ($scenario, changed: $changed)", all
+/// eight cases. For the compaction scenario eve mocks `compactMessages` to drop the two earlier
+/// messages; adam runs its real summarizer on the first step (a low threshold that the restored
+/// session raises again), so the first prompt starts from the summary instead.
+#[tokio::test]
+async fn persists_framework_context_across_durable_steps() {
+    const VERIFICATION_ANNOUNCEMENT: &str = "[Task state]\n{\"tasks\":[{\"name\":\"analysis\",\"status\":\"pending\",\"taskId\":\"analysis\"},{\"name\":\"verification\",\"status\":\"pending\",\"taskId\":\"verification\"}]}";
+    for scenario in ["plain", "client context", "compaction", "projected history"] {
+        for changed in [false, true] {
+            let turn_calls = StdArc::new(AtomicUsize::new(0));
+            let counter = StdArc::clone(&turn_calls);
+            let summaries = StdArc::new(AtomicUsize::new(0));
+            let summary_log = StdArc::clone(&summaries);
+            let model = ScriptedModel::new(move |request, _| {
+                if is_summary_request(request) {
+                    summary_log.fetch_add(1, Ordering::SeqCst);
+                    return Ok(reply("summary", FinishReason::Stop));
+                }
+                Ok(if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    vec![
+                        tool_call("cache-call", "add", json!({ "a": 20, "b": 22 })),
+                        finish(FinishReason::ToolCalls, ModelUsage::default()),
+                    ]
+                } else {
+                    reply("ok", FinishReason::Stop)
+                })
+            });
+            let mut config = scripted_config(
+                RunMode::Conversation,
+                tool_map(vec![inline_tool("add", json!("42"))]),
+                &model,
+                &EventCollector::new(),
+            );
+            if scenario == "projected history" {
+                config.history_projector = Some(Arc::new(|messages, _| {
+                    messages
+                        .iter()
+                        .filter(|message| {
+                            !serde_json::to_string(message)
+                                .unwrap()
+                                .contains("Previous answer")
+                        })
+                        .cloned()
+                        .collect()
+                }));
+            }
+            let harness = ToolLoopHarness::new(config);
+            let ctx = delivery_context(adam_tasks::TaskDeliveryPhase::Initiating);
+            let mut initial = test_session();
+            initial.history = vec![
+                ModelMessage::user_text("Previous request"),
+                ModelMessage::assistant_text(if scenario == "compaction" {
+                    "Previous answer ".repeat(400)
+                } else {
+                    "Previous answer".into()
+                }),
+            ];
+            if scenario == "compaction" {
+                initial.compaction.threshold = 300;
+                initial.compaction.recent_window_size = 1;
+            }
+            let initial = set_harness_emission_state(
+                &initial,
+                &HarnessEmissionState {
+                    session_started: true,
+                    sequence: 1,
+                    step_index: 0,
+                    turn_id: "turn_1".into(),
+                    ..HarnessEmissionState::default()
+                },
+            );
+            let mut input = StepInput {
+                context: Some(vec!["Current channel context".into()]),
+                message: Some(UserContent::Text("Add 20 and 22.".into())),
+                ..StepInput::default()
+            };
+            if scenario == "client context" {
+                input = input.with_client_context(Some(vec!["Client context".into()]));
+            }
+
+            let first = adam_context::scoped(
+                ctx.clone(),
+                harness.run_step(record_background_task(initial, "analysis"), Some(input)),
+            )
+            .await
+            .unwrap();
+
+            let label = format!("{scenario}, changed: {changed}");
+            assert_eq!(
+                summaries.load(Ordering::SeqCst) > 0,
+                scenario == "compaction",
+                "{label}"
+            );
+            assert!(first.next.is_continue(), "{label}: {:?}", first.next);
+            let first_prompt = prompt_json(&model);
+            assert!(
+                history_json(&first.session)
+                    .as_array()
+                    .unwrap()
+                    .contains(&framework_message(
+                        "context.state",
+                        ANALYSIS_TASK_ANNOUNCEMENT
+                    )),
+                "{label}"
+            );
+            let next_state = if changed {
+                VERIFICATION_ANNOUNCEMENT
+            } else {
+                ANALYSIS_TASK_ANNOUNCEMENT
+            };
+            let serialized = adam_context::serialize_context(&ctx.lock()).unwrap();
+            let next_ctx = adam_context::share(
+                adam_context::deserialize_context(
+                    serde_json::from_value(serde_json::to_value(serialized).unwrap()).unwrap(),
+                )
+                .await
+                .unwrap(),
+            );
+            let mut restored: HarnessSession =
+                serde_json::from_value(serde_json::to_value(&first.session).unwrap()).unwrap();
+            restored.compaction.threshold = 100_000;
+            let restored = if changed {
+                record_background_task(restored, "verification")
+            } else {
+                restored
+            };
+
+            adam_context::scoped(next_ctx.clone(), harness.run_step(restored, None))
+                .await
+                .unwrap();
+
+            let next_prompt = prompt_json(&model);
+            assert_eq!(
+                next_prompt[..first_prompt.len()],
+                first_prompt[..],
+                "{label}"
+            );
+            assert_eq!(
+                next_prompt
+                    .iter()
+                    .filter(|message| message["content"] == json!(ANALYSIS_TASK_ANNOUNCEMENT))
+                    .count(),
+                1,
+                "{label}"
+            );
+            assert_eq!(
+                history_state(&next_ctx).and_then(|state| state.task_state),
+                Some(next_state.to_string()),
+                "{label}"
+            );
+            if changed {
+                assert_eq!(
+                    next_prompt.last().unwrap(),
+                    &framework_message("context.state", next_state),
+                    "{label}"
+                );
+            } else {
+                assert_eq!(
+                    next_prompt.last().unwrap()["role"],
+                    json!("tool"),
+                    "{label}"
+                );
+            }
+        }
+    }
+}
