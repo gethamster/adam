@@ -152,6 +152,74 @@ pub trait RemoteAuthDeps: Send + Sync {
     ) -> RemoteFuture<'_, TrustedSourceApplication>;
 }
 
+/// The [`RemoteAuthDeps`] a session without a host-supplied implementation runs with: every
+/// service reports that it is unavailable, so a repair attempt fails with a message instead of
+/// touching the network.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableRemoteAuthDeps;
+
+/// The failure every [`UnavailableRemoteAuthDeps`] service reports.
+pub const REMOTE_AUTH_UNAVAILABLE: &str =
+    "Deployment access repair is not available in this session.";
+
+impl RemoteAuthDeps for UnavailableRemoteAuthDeps {
+    fn run_login_flow<'a>(
+        &'a self,
+        _app_root: &'a str,
+        _prompter: Arc<dyn Prompter>,
+        _signal: Option<CancelSignal>,
+        _allow_login: bool,
+    ) -> RemoteFuture<'a, LoginFlowResult> {
+        Box::pin(std::future::ready(LoginFlowResult::Failed))
+    }
+
+    fn pick_team<'a>(
+        &'a self,
+        _prompter: Arc<dyn Prompter>,
+        _workspace_root: &'a str,
+        _current_team: Option<&'a str>,
+        _options: PickTeamOptions<'a>,
+    ) -> RemoteFuture<'a, PickTeamOutcome> {
+        Box::pin(std::future::ready(PickTeamOutcome::Failed(
+            REMOTE_AUTH_UNAVAILABLE.to_string(),
+        )))
+    }
+
+    fn resolve_deployment(
+        &self,
+        _input: ResolveDeploymentInput,
+    ) -> RemoteFuture<'_, DeploymentResolution> {
+        Box::pin(std::future::ready(DeploymentResolution::NotFound))
+    }
+
+    fn resolve_oidc_token(
+        &self,
+        _input: OidcTokenRequest,
+    ) -> RemoteFuture<'_, DevelopmentOidcTokenResolution> {
+        Box::pin(std::future::ready(
+            DevelopmentOidcTokenResolution::ResolutionFailed {
+                message: REMOTE_AUTH_UNAVAILABLE.to_string(),
+            },
+        ))
+    }
+
+    fn prepare_trusted_source_access(
+        &self,
+        _request: PrepareTrustedSourcesRequest,
+    ) -> RemoteFuture<'_, TrustedSourcePreparation> {
+        Box::pin(std::future::ready(TrustedSourcePreparation::Unchanged))
+    }
+
+    fn apply_trusted_source_access(
+        &self,
+        _request: ApplyTrustedSourcesRequest,
+    ) -> RemoteFuture<'_, TrustedSourceApplication> {
+        Box::pin(std::future::ready(TrustedSourceApplication::Failed {
+            message: REMOTE_AUTH_UNAVAILABLE.to_string(),
+        }))
+    }
+}
+
 /// Request for [`RemoteAuthDeps::prepare_trusted_source_access`] (eve's
 /// `prepareVercelTrustedSourceAccess` input, minus the optional `deps` override).
 pub struct PrepareTrustedSourcesRequest {

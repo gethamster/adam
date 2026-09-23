@@ -139,6 +139,8 @@ pub struct TuiAttachOptions {
     /// the prompt-command set (no `/login`, `/add`, `/deploy` remotely) and the local trace
     /// store.
     pub remote: bool,
+    /// The local dev supervisor's captured output and diagnostics recorder (empty remotely).
+    pub dev_host: adam_tui::dev_host::DevHost,
 }
 
 /// Whether `url` names a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
@@ -656,6 +658,7 @@ impl AdamTuiBridge {
         tui_options.onboard = options.onboard;
         tui_options.ambient = ambient;
         tui_options.turns = Some(turns);
+        tui_options.dev_host = options.dev_host.clone();
         if !options.remote {
             tui_options.setup = Arc::new(crate::setup_tui_bridge::AdamSetupTuiBridge::new(
                 options.app_root.clone(),
@@ -691,6 +694,7 @@ mod tests {
             display: adam_tui::TuiDisplayOptions::default(),
             onboard: false,
             remote,
+            dev_host: adam_tui::dev_host::DevHost::default(),
         }
     }
 

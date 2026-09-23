@@ -43,6 +43,11 @@ fn renderer_with_logs(columns: u16, logs: LogDisplayMode) -> Harness {
 struct StubDiagnostics {
     appended: Mutex<Vec<DevDiagnosticEntry>>,
     subscriber: Mutex<Option<LogRecordSink>>,
+    prompts: Mutex<usize>,
+    step_usages: Mutex<usize>,
+    tool_calls: Mutex<Vec<String>>,
+    subagent_dispatches: Mutex<Vec<String>>,
+    stats_reports: Mutex<usize>,
 }
 
 impl StubDiagnostics {
@@ -67,11 +72,51 @@ impl DevDiagnostics for StubDiagnostics {
     fn append(&self, entry: DevDiagnosticEntry) {
         self.appended.lock().push(entry);
     }
+    fn record_prompt(&self) {
+        *self.prompts.lock() += 1;
+    }
+    fn record_step_usage(&self, _input_tokens: Option<u64>, _output_tokens: Option<u64>) {
+        *self.step_usages.lock() += 1;
+    }
+    fn record_tool_call(&self, tool_name: &str) {
+        self.tool_calls.lock().push(tool_name.to_string());
+    }
+    fn record_subagent_dispatch(&self, call_id: &str) {
+        self.subagent_dispatches.lock().push(call_id.to_string());
+    }
+    fn report_stats(&self) {
+        *self.stats_reports.lock() += 1;
+    }
     fn subscribe_log_records(&self, on_record: LogRecordSink) {
         *self.subscriber.lock() = Some(on_record);
     }
     fn unsubscribe_log_records(&self) {
         *self.subscriber.lock() = None;
+    }
+}
+
+fn renderer_with_display(columns: u16, display: TuiDisplayOptions) -> Harness {
+    let screen = MockScreen::new(columns, 30);
+    let clock = Arc::new(FixedClock::new(0));
+    let mut ambient = Ambient::fake(0, Default::default());
+    ambient.clock = clock.clone();
+    let renderer = TerminalRenderer::new(TerminalRendererOptions {
+        screen: Box::new(screen.clone()),
+        theme: crate::theme::create_theme(crate::theme::CreateThemeOptions {
+            color: true,
+            unicode: true,
+        }),
+        display,
+        ambient,
+        render_markdown: true,
+        capture_foreign_output: false,
+        available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+    });
+    renderer.open_input();
+    Harness {
+        screen,
+        renderer: Arc::new(renderer),
+        clock,
     }
 }
 
@@ -286,4 +331,121 @@ fn renders_subscribed_sandbox_logs_under_the_sandbox_log_level() {
     assert!(!snapshot.contains("checking Docker daemon"));
     assert!(!snapshot.contains("ordinary stdout log"));
     assert!(!snapshot.contains("○ stdout"));
+}
+
+/// "records tool failures in the diagnostic log even when tools are hidden"
+#[tokio::test]
+async fn records_tool_failures_in_the_diagnostic_log_even_when_tools_are_hidden() {
+    let harness = renderer_with_display(
+        80,
+        TuiDisplayOptions {
+            tools: crate::types::TerminalPartDisplayMode::Hidden,
+            ..eve_renderer_display()
+        },
+    );
+    let stub = Arc::new(StubDiagnostics::default());
+    harness.renderer.set_diagnostics(stub.clone());
+    harness
+        .renderer
+        .render_stream(
+            vec![
+                tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "curl https://example.com"}),
+                ),
+                tool_error("c1", "exit code 7: connection refused"),
+                AgentTUIStreamEvent::Error {
+                    error_text: "Turn failed.".into(),
+                    hint: None,
+                    detail: None,
+                },
+                finish(),
+            ],
+            opts(Some("fetch it"), false),
+        )
+        .await;
+
+    let appended = stub.appended();
+    assert!(
+        appended.iter().any(|entry| entry.source == "tool"
+            && entry
+                .summary
+                .as_deref()
+                .is_some_and(|summary| summary.contains("failed"))
+            && entry.detail == "exit code 7: connection refused"),
+        "{appended:?}"
+    );
+    assert!(
+        appended.contains(&DevDiagnosticEntry {
+            source: "workflow".into(),
+            summary: Some("Error: Turn failed.".into()),
+            detail: "Turn failed.".into(),
+            hint: None,
+        }),
+        "{appended:?}"
+    );
+    harness.renderer.shutdown();
+}
+
+/// "records session stats past display guards and reports at the turn boundary"
+#[tokio::test]
+async fn records_session_stats_past_display_guards_and_reports_at_the_turn_boundary() {
+    let harness = renderer_with_display(
+        80,
+        TuiDisplayOptions {
+            tools: crate::types::TerminalPartDisplayMode::Hidden,
+            subagents: crate::types::TerminalPartDisplayMode::Hidden,
+            ..eve_renderer_display()
+        },
+    );
+    let stub = Arc::new(StubDiagnostics::default());
+    harness.renderer.set_diagnostics(stub.clone());
+    subagents(&harness.renderer).upsert_tool(subagent_tool(
+        "sub-1",
+        "echo-marker",
+        "child-1",
+        "echo",
+        serde_json::json!({}),
+        SubagentToolStatus::Executing,
+        None,
+    ));
+    let usage = |input_tokens, output_tokens| {
+        Some(crate::runner::AgentTUIStreamUsage {
+            input_tokens: Some(input_tokens),
+            output_tokens: Some(output_tokens),
+        })
+    };
+    harness
+        .renderer
+        .render_stream(
+            vec![
+                tool_call("c1", "bash", serde_json::json!({})),
+                tool_call("c2", "bash", serde_json::json!({})),
+                tool_call("c3", "weather", serde_json::json!({})),
+                AgentTUIStreamEvent::StepFinish {
+                    usage: usage(100, 20),
+                },
+                AgentTUIStreamEvent::StepFinish {
+                    usage: usage(40, 5),
+                },
+                // `finish` replays the last step's usage; only step-finish records.
+                AgentTUIStreamEvent::Finish {
+                    usage: usage(40, 5),
+                },
+            ],
+            opts(Some("run it"), false),
+        )
+        .await;
+
+    assert_eq!(*stub.prompts.lock(), 1);
+    assert!(
+        stub.subagent_dispatches
+            .lock()
+            .contains(&"sub-1".to_string())
+    );
+    assert_eq!(*stub.tool_calls.lock(), vec!["bash", "bash", "weather"]);
+    assert_eq!(*stub.step_usages.lock(), 2);
+    assert!(*stub.stats_reports.lock() > 0);
+    harness.renderer.shutdown();
 }

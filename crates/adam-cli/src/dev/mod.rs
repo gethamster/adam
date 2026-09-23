@@ -19,7 +19,9 @@ pub mod classify;
 pub mod clock;
 pub mod coordinator;
 pub mod debounce;
+pub mod diagnostics;
 pub mod model_auth;
+pub mod output;
 pub mod proxy;
 pub mod watcher;
 pub mod worker;
@@ -193,6 +195,7 @@ pub async fn run(
             headers: target.headers,
             display: display.clone(),
             onboard: options.onboard,
+            dev_host: adam_tui::dev_host::DevHost::default(),
         })
         .await?;
         return Ok(0);
@@ -256,6 +259,17 @@ pub async fn run(
         return Ok(0);
     }
 
+    // eve's TUI captures the dev server's own output and records it for diagnostics: the
+    // supervisor forwards its workers' stdout/stderr and its rebuild lifecycle lines into the
+    // TUI from here on, and the recorder backs the transcript's `details:` pointers.
+    let (output_sender, output_feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+    supervisor.attach_output(output_sender);
+    let dev_host = adam_tui::dev_host::DevHost {
+        output: Some(output_feed),
+        diagnostics: Some(std::sync::Arc::new(
+            diagnostics::DevDiagnosticsRecorder::new(&app_root),
+        )),
+    };
     let attach_options = TuiAttachOptions {
         app_root: app_root.clone(),
         server_url,
@@ -268,6 +282,7 @@ pub async fn run(
         display,
         onboard: options.onboard,
         remote: false,
+        dev_host,
     };
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);

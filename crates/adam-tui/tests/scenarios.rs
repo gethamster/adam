@@ -816,6 +816,10 @@ async fn a_queued_message_becomes_the_next_turn() {
     ]));
 
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(turns.clone());
     options.screen = Some(Box::new(scenario_screen()));
@@ -1127,6 +1131,10 @@ fn boot_traces_runner(
     }));
     renderer.open_input();
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.ambient = live_ambient();
@@ -1231,6 +1239,10 @@ async fn traces_is_local_only() {
         workspace_root: "/workspace/support-agent".into(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -1255,6 +1267,10 @@ async fn model_on_a_bridgeless_target_reports_unavailable() {
     let screen = scenario_screen();
     let renderer = Arc::new(renderer(screen.clone()));
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.renderer = Some(renderer.clone());
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
@@ -2118,6 +2134,10 @@ async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
         workspace_root: root.display().to_string(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2206,6 +2226,10 @@ async fn bare_model_lists_the_gateway_catalog_and_switches_to_a_listed_model() {
         workspace_root: root.display().to_string(),
         agent_root: None,
     }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2309,6 +2333,11 @@ impl GatedTurnSource {
 }
 
 impl adam_tui::runner::TurnSource for GatedTurnSource {
+    /// Canned turns settle on `session.waiting`, like eve's scripted sessions.
+    fn turn_end(&self) -> Option<adam_tui::runner::TurnEndState> {
+        Some(adam_tui::runner::TurnEndState::waiting())
+    }
+
     fn send<'a>(
         &'a self,
         prompt: &'a str,
@@ -2336,6 +2365,10 @@ fn live_runner(
 ) -> (KeySender, RunnerOptions) {
     let (keys, events) = futures::channel::mpsc::unbounded();
     let mut options = RunnerOptions::new(local_target());
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
     options.turns = Some(turns);
     options.screen = Some(Box::new(screen.clone()));
     options.ambient = Ambient::fake(0, BTreeMap::new());
@@ -2514,6 +2547,11 @@ struct SteerableTurnSource {
 }
 
 impl adam_tui::runner::TurnSource for SteerableTurnSource {
+    /// Canned turns settle on `session.waiting`, like eve's scripted sessions.
+    fn turn_end(&self) -> Option<adam_tui::runner::TurnEndState> {
+        Some(adam_tui::runner::TurnEndState::waiting())
+    }
+
     fn send<'a>(
         &'a self,
         _prompt: &'a str,
@@ -2963,4 +3001,68 @@ async fn a_cancelled_idle_turn_settles_only_its_own_tools() {
     assert!(snapshot.contains("background-child"), "{snapshot}");
     assert!(snapshot.contains("idle-current"), "{snapshot}");
     insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// Records what the dev host's diagnostics recorder was handed.
+#[derive(Default)]
+struct RecordingDiagnostics {
+    appended: parking_lot::Mutex<Vec<adam_tui::diagnostics::DevDiagnosticEntry>>,
+    subscribed: std::sync::atomic::AtomicBool,
+}
+
+impl adam_tui::diagnostics::DevDiagnostics for RecordingDiagnostics {
+    fn display_path(&self) -> String {
+        ".adam/logs/dev.log".into()
+    }
+    fn append(&self, entry: adam_tui::diagnostics::DevDiagnosticEntry) {
+        self.appended.lock().push(entry);
+    }
+    fn subscribe_log_records(&self, _on_record: adam_tui::diagnostics::LogRecordSink) {
+        self.subscribed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The local dev host's hand-off (`adam dev`'s supervisor): the agent process's captured output
+/// reaches the renderer the runner opens — a worker's stdout painted as a log section, a rebuild
+/// lifecycle line condensed into the in-place status row — and the diagnostics recorder is
+/// attached to it and records every captured line.
+#[tokio::test]
+async fn a_dev_hosts_captured_output_and_recorder_reach_the_terminal_renderer() {
+    let screen = scenario_screen();
+    let (keys, mut options) = live_runner(&screen, Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.display.logs = adam_tui::LogDisplayMode::All;
+    let (sender, feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+    let diagnostics = Arc::new(RecordingDiagnostics::default());
+    options.dev_host = adam_tui::dev_host::DevHost {
+        output: Some(feed),
+        diagnostics: Some(diagnostics.clone()),
+    };
+    let driver = async {
+        wait_for_screen(&screen, "❯").await;
+        sender.send(
+            adam_tui::terminal_renderer::CapturedOutputSource::Stdout,
+            "worker listening on 127.0.0.1:4000\n",
+        );
+        wait_for_screen(&screen, "worker listening on 127.0.0.1:4000").await;
+        sender.send(
+            adam_tui::terminal_renderer::CapturedOutputSource::Stdout,
+            "[eve:dev] change detected (1 event: change agent/agent.rs), rebuilding authored artifacts...\n",
+        );
+        wait_for_screen(&screen, "agent/agent.rs changed · rebuilding…").await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert!(
+        diagnostics
+            .subscribed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    let appended = diagnostics.appended.lock().clone();
+    assert!(
+        appended.iter().any(|entry| entry.source == "stdout"
+            && entry.detail == "worker listening on 127.0.0.1:4000"),
+        "{appended:?}"
+    );
 }
