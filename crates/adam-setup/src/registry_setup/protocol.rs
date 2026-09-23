@@ -29,8 +29,9 @@ pub enum RegistrySetupFactKind {
     Phone,
 }
 
-/// What a completed setup reports back.
+/// What a completed setup reports back (camelCase on the wire, like eve's protocol).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegistrySetupCompletion {
     pub facts: Vec<RegistrySetupFact>,
     /// `true` when the integration only works once the agent is deployed.

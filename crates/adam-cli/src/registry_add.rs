@@ -441,7 +441,7 @@ impl AddCommandDependencies for DefaultAddDependencies {
     async fn run_setup(
         &self,
         setup: &RegistrySetupCommand,
-        _item: &str,
+        item: &str,
         prompter: Arc<dyn Prompter>,
     ) -> SetupResult<RegistrySetupOutcome> {
         if is_adam_cli(setup) {
@@ -449,6 +449,7 @@ impl AddCommandDependencies for DefaultAddDependencies {
         }
         adam_setup::flows::registry::run_declared_setup_via_cargo(
             setup,
+            item,
             &self.app_root,
             prompter.as_ref(),
             adam_setup::Signal::none(),

@@ -647,6 +647,10 @@ impl Prompter for TuiPrompter {
             .effect(move |renderer| renderer.replace_content(content));
     }
 
+    fn replaces_content(&self) -> bool {
+        true
+    }
+
     fn log(&self) -> &dyn PrompterLog {
         &self.log
     }
