@@ -368,7 +368,9 @@ impl SandboxDefinition {
             && own.revalidation_key.is_some()
             && own.bootstrap.is_none()
         {
-            return Err("sandbox revalidationKey requires a bootstrap hook".into());
+            return Err(
+                "The \"revalidationKey\" field can only be set when \"bootstrap\" is set.".into(),
+            );
         }
         Ok(())
     }
