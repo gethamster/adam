@@ -326,7 +326,13 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
         .filter(|message| is_authored_user(message))
         .map(|message| extract_message_text(message))
         .collect();
-    let mut prior_model_calls = user_messages.len().saturating_sub(1);
+    // The `[Task state]` context rides alongside the task wake that carries it: responders read
+    // it, but it is not a turn of its own, so it never advances the scripted position.
+    let turn_messages = user_messages
+        .iter()
+        .filter(|message| !message.starts_with(TASK_DELIVERY_CONTEXT_LABEL))
+        .count();
+    let mut prior_model_calls = turn_messages.saturating_sub(1);
     let mut index = 0;
     while index < prompt.len() {
         if prompt[index].role() != "tool" {
@@ -584,6 +590,28 @@ mod tests {
             vec!["seed", "Summary of our conversation so far:", "follow-up"]
         );
         assert_eq!(mock.last_user_message.as_deref(), Some("follow-up"));
+    }
+
+    /// A task wake's `[Task state]` context is readable by responders but does not advance the
+    /// scripted position: it accompanies the wake message rather than being a turn of its own
+    /// (agent-subagents-hitl `mixed-runtime-action-approval` skipped its final reply otherwise).
+    #[test]
+    fn task_state_context_is_a_user_message_but_not_a_turn() {
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("go"),
+            ModelMessage::user_text("Background task task_1 (child) is completed."),
+            ModelMessage::framework_user(
+                UserMessageKind::ContextState,
+                "[Task state]\n- child: completed",
+            ),
+        ]);
+        let mock = create_mock_request(&request);
+        assert_eq!(mock.user_messages.len(), 3);
+        assert_eq!(
+            mock.last_user_message.as_deref(),
+            Some("[Task state]\n- child: completed")
+        );
+        assert_eq!(mock.prior_model_calls, 1);
     }
 
     #[test]

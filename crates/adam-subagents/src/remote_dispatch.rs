@@ -594,7 +594,11 @@ pub fn resolve_remote_agent_for_action(
             return Err(missing_remote_agent(remote_agent_name));
         };
         let source = definition.source().clone();
-        let credentials = credentials.cloned().unwrap_or_default();
+        let credentials = match credentials {
+            Some(credentials) => credentials.clone(),
+            None => resolve_dynamic_remote_agent_credentials(config.credentials_step_id.as_deref())
+                .map_err(RemoteDispatchError::message)?,
+        };
         return Ok(ResolvedRuntimeRemoteAgentNode {
             name: remote_agent_name.to_string(),
             node_id: node_id.to_string(),
@@ -621,21 +625,8 @@ fn missing_remote_agent(remote_agent_name: &str) -> RemoteDispatchError {
     ))
 }
 
-/// Live credentials a dynamic remote subagent's `credentials_step_id` resolved to.
-#[derive(Clone, Default)]
-pub struct DynamicRemoteAgentCredentials {
-    pub auth: Option<adam_definitions::subagent::OutboundAuthFn>,
-    pub headers: Option<HeadersValue>,
-}
-
-impl std::fmt::Debug for DynamicRemoteAgentCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DynamicRemoteAgentCredentials")
-            .field("auth", &self.auth.is_some())
-            .field("headers", &self.headers.is_some())
-            .finish()
-    }
-}
+pub use adam_runtime::dynamic_remote_credentials::DynamicRemoteAgentCredentials;
+use adam_runtime::dynamic_remote_credentials::resolve_dynamic_remote_agent_credentials;
 
 /// Resolves authored outbound headers for a server-authored remote child event
 /// (`resolveRemoteAgentStreamHeaders`).
@@ -676,7 +667,11 @@ pub async fn resolve_remote_agent_stream_headers(
         )
         .await;
     }
-    let credentials = dynamic_credentials.cloned().unwrap_or_default();
+    let credentials = match dynamic_credentials {
+        Some(credentials) => credentials.clone(),
+        None => resolve_dynamic_remote_agent_credentials(Some(resolver_id))
+            .map_err(RemoteDispatchError::message)?,
+    };
     resolve_remote_agent_request_headers(credentials.headers.as_ref(), credentials.auth.as_ref())
         .await
 }
@@ -1170,8 +1165,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_dynamic_selection_overlays_coordinates_without_losing_the_node() {
+    /// `resolveRemoteAgentForAction`: "overlays a selected dynamic remote config on the compiled
+    /// delegation node".
+    #[tokio::test]
+    async fn a_dynamic_selection_overlays_coordinates_without_losing_the_node() {
         let mut registry = RuntimeSubagentRegistry::default();
         registry.subagents_by_node_id.insert(
             "node-1".to_string(),
@@ -1180,8 +1177,28 @@ mod tests {
                 prepared: None,
             },
         );
+        let credentials_step_id = "eve:dynamic-remote-agent//selected-research";
+        adam_runtime::dynamic_remote_credentials::register_dynamic_remote_agent_credentials(
+            credentials_step_id,
+            DynamicRemoteAgentCredentials {
+                auth: Some(std::sync::Arc::new(|| {
+                    Box::pin(async {
+                        Ok(adam_definitions::subagent::OutboundAuth {
+                            headers: BTreeMap::from([(
+                                "authorization".to_string(),
+                                "Bearer selected".to_string(),
+                            )]),
+                        })
+                    })
+                })),
+                headers: Some(HeadersValue::Static(BTreeMap::from([(
+                    "x-selected".to_string(),
+                    "yes".to_string(),
+                )]))),
+            },
+        );
         let dynamic = DynamicRemoteAgentConfig {
-            credentials_step_id: Some("step-1".into()),
+            credentials_step_id: Some(credentials_step_id.into()),
             description: "dynamic".into(),
             forward_principal: Some(true),
             output_schema: None,
@@ -1201,6 +1218,23 @@ mod tests {
         assert_eq!(resolved.description, "dynamic");
         assert!(resolved.forward_principal);
         assert_eq!(resolved.node_id, "node-1");
+        assert_eq!(
+            resolved
+                .headers
+                .as_ref()
+                .expect("headers")
+                .resolve()
+                .await
+                .unwrap(),
+            BTreeMap::from([("x-selected".to_string(), "yes".to_string())])
+        );
+        assert_eq!(
+            (resolved.auth.as_ref().expect("auth"))()
+                .await
+                .unwrap()
+                .headers,
+            BTreeMap::from([("authorization".to_string(), "Bearer selected".to_string())])
+        );
 
         assert!(
             resolve_remote_agent_for_action(&registry, "missing", "researcher", None, None)
@@ -1255,6 +1289,75 @@ mod tests {
                 .await
                 .expect("headers")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_dynamic_selection_whose_credentials_are_not_registered_fails_closed() {
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry.subagents_by_node_id.insert(
+            "node-1".to_string(),
+            adam_runtime::subagent_registry::RuntimeRegisteredSubagent {
+                definition: ResolvedRuntimeDelegationNode::Remote(remote("https://static.example")),
+                prepared: None,
+            },
+        );
+        let dynamic = DynamicRemoteAgentConfig {
+            credentials_step_id: Some("eve:dynamic-remote-agent//never-registered".into()),
+            description: "dynamic".into(),
+            forward_principal: None,
+            output_schema: None,
+            path: "/eve/v1/session".into(),
+            tool: None,
+            url: "https://dynamic.example".into(),
+        };
+        let error = resolve_remote_agent_for_action(
+            &registry,
+            "node-1",
+            "researcher",
+            Some(&dynamic),
+            None,
+        )
+        .expect_err("unregistered credentials");
+        assert!(error.to_string().contains(
+            "Dynamic remote subagent credentials function \"eve:dynamic-remote-agent//never-registered\" is not registered."
+        ));
+    }
+
+    /// `resolveRemoteAgentStreamHeaders`: "resolves static and dynamic authored credentials
+    /// without storing them in events" (dynamic half; the static half is above).
+    #[tokio::test]
+    async fn a_stream_resolver_resolves_dynamic_credentials_by_step_id() {
+        let credentials_step_id = "eve:dynamic-remote-agent//stream-research";
+        adam_runtime::dynamic_remote_credentials::register_dynamic_remote_agent_credentials(
+            credentials_step_id,
+            DynamicRemoteAgentCredentials {
+                auth: Some(std::sync::Arc::new(|| {
+                    Box::pin(async {
+                        Ok(adam_definitions::subagent::OutboundAuth {
+                            headers: BTreeMap::from([(
+                                "authorization".to_string(),
+                                "Bearer dynamic".to_string(),
+                            )]),
+                        })
+                    })
+                })),
+                headers: None,
+            },
+        );
+        let registry = RuntimeSubagentRegistry::default();
+        let registries = [&registry];
+        assert_eq!(
+            resolve_remote_agent_stream_headers(
+                &registries,
+                "research",
+                "https://dynamic.example",
+                Some(credentials_step_id),
+                None
+            )
+            .await
+            .expect("headers"),
+            BTreeMap::from([("authorization".to_string(), "Bearer dynamic".to_string())])
         );
     }
 

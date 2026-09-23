@@ -111,3 +111,175 @@ pub fn connection_framework_routing(
         oauth_callback: Some(oauth_callback_route_handler(pending)),
     }
 }
+
+/// The broker stores and redirect origin [`broker_authorization`] builds its brokers over,
+/// installed once per process by `serve` after [`open_oauth_store`].
+struct OAuthRuntime {
+    vault: Arc<TokenVault>,
+    pending: Arc<PendingStore>,
+    public_url: String,
+}
+
+static OAUTH_RUNTIME: std::sync::OnceLock<OAuthRuntime> = std::sync::OnceLock::new();
+
+/// Makes the opened broker stores and the deployment's public origin available to
+/// [`broker_authorization`]. The first installation wins; later calls are ignored.
+pub fn install_oauth_runtime(state: &OAuthState, public_url: impl Into<String>) {
+    let _ = OAUTH_RUNTIME.set(OAuthRuntime {
+        vault: state.vault.clone(),
+        pending: state.pending.clone(),
+        public_url: public_url.into(),
+    });
+}
+
+/// A connection credential held by adam's self-hosted OAuth broker under `scope` (adam's analog
+/// of eve's `connect("<connector>")` from `@vercel/connect/eve`).
+///
+/// eve's `connect()` authorizes through a Vercel Connect connector provisioned ahead of time.
+/// adam has no hosted connector directory: the broker discovers the connection server's
+/// authorization server (RFC 9728/8414), registers a client dynamically (RFC 7591) and runs the
+/// interactive consent flow the first time a user calls one of the connection's tools, storing
+/// the grant in the encrypted vault under `scope`. The credential belongs to the end user
+/// (eve's default `principalType: "user"`); see [`app_broker_authorization`] for an app-owned one.
+pub fn broker_authorization(scope: impl Into<String>) -> Arc<dyn adam_definitions::Authorization> {
+    Arc::new(BrokerAuthorization::new(
+        scope.into(),
+        adam_definitions::CredentialOwner::User,
+    ))
+}
+
+/// [`broker_authorization`] for an app-owned credential (eve's `connect({ connector,
+/// principalType: "app" })`): one grant shared by every caller, stored under `scope`.
+pub fn app_broker_authorization(
+    scope: impl Into<String>,
+) -> Arc<dyn adam_definitions::Authorization> {
+    Arc::new(BrokerAuthorization::new(
+        scope.into(),
+        adam_definitions::CredentialOwner::App,
+    ))
+}
+
+/// Lazily builds one [`adam_oauth::OAuthBroker`] per connection server URL (the broker's
+/// discovery resource), over the process's installed [`OAuthRuntime`].
+struct BrokerAuthorization {
+    scope: String,
+    credential_owner: adam_definitions::CredentialOwner,
+    brokers: std::sync::Mutex<std::collections::HashMap<String, Arc<adam_oauth::OAuthBroker>>>,
+}
+
+impl BrokerAuthorization {
+    fn new(scope: String, credential_owner: adam_definitions::CredentialOwner) -> Self {
+        Self {
+            scope,
+            credential_owner,
+            brokers: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn broker_for(
+        &self,
+        url: &str,
+    ) -> Result<Arc<adam_oauth::OAuthBroker>, adam_definitions::ConnectionAuthError> {
+        let Some(runtime) = OAUTH_RUNTIME.get() else {
+            return Err(adam_definitions::ConnectionAuthError::Other(format!(
+                "The OAuth broker for \"{}\" is not available: this process did not open the \
+                 OAuth store (it runs under `serve`).",
+                self.scope
+            )));
+        };
+        let mut brokers = self
+            .brokers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let broker = brokers.entry(url.to_string()).or_insert_with(|| {
+            let config =
+                adam_oauth::BrokerConfig::new(self.scope.clone(), runtime.public_url.clone())
+                    .with_resource(url.to_string())
+                    .with_credential_owner(self.credential_owner);
+            Arc::new(adam_oauth::OAuthBroker::new(
+                config,
+                runtime.vault.clone(),
+                runtime.pending.clone(),
+            ))
+        });
+        Ok(broker.clone())
+    }
+}
+
+impl adam_definitions::Authorization for BrokerAuthorization {
+    fn credential_owner(&self) -> adam_definitions::CredentialOwner {
+        self.credential_owner
+    }
+
+    fn get_token(
+        &self,
+        request: adam_definitions::TokenRequest,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::TokenResult, adam_definitions::ConnectionAuthError>,
+    > {
+        Box::pin(async move {
+            let broker = self.broker_for(&request.connection.url)?;
+            broker.get_token(request).await
+        })
+    }
+
+    fn evict(
+        &self,
+        request: adam_definitions::TokenRequest,
+    ) -> adam_definitions::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Ok(broker) = self.broker_for(&request.connection.url) {
+                broker.evict(request).await;
+            }
+        })
+    }
+
+    fn interactive(&self) -> Option<&dyn adam_definitions::InteractiveAuthorization> {
+        Some(self)
+    }
+}
+
+impl adam_definitions::InteractiveAuthorization for BrokerAuthorization {
+    fn start_authorization(
+        &self,
+        request: adam_definitions::TokenRequest,
+        callback_url: String,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::StartedAuthorization, adam_definitions::ConnectionAuthError>,
+    > {
+        Box::pin(async move {
+            let broker = self.broker_for(&request.connection.url)?;
+            broker.start_authorization(request, callback_url).await
+        })
+    }
+
+    fn complete_authorization(
+        &self,
+        request: adam_definitions::CompleteAuthorizationRequest,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::TokenResult, adam_definitions::ConnectionAuthError>,
+    > {
+        Box::pin(async move {
+            let broker = self.broker_for(&request.connection.url)?;
+            broker.complete_authorization(request).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod broker_authorization_tests {
+    use super::*;
+    use adam_definitions::CredentialOwner;
+
+    #[test]
+    fn broker_authorizations_are_interactive_and_carry_their_owner() {
+        let user = broker_authorization("linear");
+        assert_eq!(user.credential_owner(), CredentialOwner::User);
+        assert!(user.interactive().is_some());
+        let app = app_broker_authorization("neon");
+        assert_eq!(app.credential_owner(), CredentialOwner::App);
+    }
+}

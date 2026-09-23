@@ -10,6 +10,8 @@ Arguments:
   [EVAL_IDS]...  Eval ids (or directory prefixes) to run (all discovered evals when omitted)
 
 Options:
+      --agent <name>
+          Select an agent from an agents/ workspace
       --cwd <CWD>
           Project directory (defaults to the current directory)
       --url <URL>
