@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
 use adam_channel::adapter_context::AdapterContext;
 use adam_channel::{BoxError, BoxFuture};
-use adam_context::ContextContainer;
+use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_context::keys::{AUTH_KEY, CONTINUATION_TOKEN_KEY, MODE_KEY, SESSION_ID_KEY};
 use adam_definitions::dynamic::{DynamicEvent, DynamicResolveContext, DynamicResolver};
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
@@ -547,7 +547,7 @@ async fn uses_the_selected_dynamic_subagent_model_for_execution_identity() {
                     "eve.dynamicSubagentAgentConfig",
                     json!({
                         "description": "Perform deep research.",
-                        "model": { "id": "anthropic/claude-opus-4.6" },
+                        "model": { "id": "anthropic/claude-opus-4.6", "routing": { "kind": "gateway", "target": "anthropic" } },
                     }),
                 )],
             ),

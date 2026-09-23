@@ -497,6 +497,36 @@ pub async fn run_session_step(
         });
     }
 
+    {
+        let mut guard = ctx.lock();
+        let static_model = match &effective_agent.turn_agent.model {
+            adam_runtime::bootstrap::RuntimeTurnAgentModel::Static(model) => {
+                Some(adam_context::keys::RuntimeModelReference {
+                    model: model.clone(),
+                    reasoning: effective_agent.turn_agent.reasoning,
+                })
+            }
+            _ => None,
+        };
+        // Set before the runtime-revision refresh below, as eve does: session-scoped resolvers
+        // read the effective model.
+        guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
+        // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
+        // `ctx.require_auth` reach the connections tier through `ConnectionProvider`, which runs
+        // inside the step's context scope: that scope clears every virtual value first, so an
+        // install here would be gone before the first model call.
+        // The origin interactive sign-in callbacks are minted against (`CallbackBaseUrlKey` from
+        // `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)` in eve's turn step).
+        // Without it every `start_authorization` fails closed with "no authorization callback
+        // URL could be minted".
+        if let Some(base_url) = crate::workflow_callback_url::callback_base_url() {
+            guard.set(
+                &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
+                base_url,
+            );
+        }
+    }
+
     // Session-scoped dynamic tools and subagents follow the deployed code revision (eve's
     // `refreshDynamicSession{Subagents,Tools}ForRuntimeRevision`): a fresh session records the
     // revision its first resolution counts against; a resumed one re-resolves when the
@@ -530,34 +560,6 @@ pub async fn run_session_step(
         )
         .await
         .map_err(SessionError::from_box)?;
-    }
-
-    {
-        let mut guard = ctx.lock();
-        let static_model = match &effective_agent.turn_agent.model {
-            adam_runtime::bootstrap::RuntimeTurnAgentModel::Static(model) => {
-                Some(adam_context::keys::RuntimeModelReference {
-                    model: model.clone(),
-                    reasoning: effective_agent.turn_agent.reasoning,
-                })
-            }
-            _ => None,
-        };
-        guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
-        // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
-        // `ctx.require_auth` reach the connections tier through `ConnectionProvider`, which runs
-        // inside the step's context scope: that scope clears every virtual value first, so an
-        // install here would be gone before the first model call.
-        // The origin interactive sign-in callbacks are minted against (`CallbackBaseUrlKey` from
-        // `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)` in eve's turn step).
-        // Without it every `start_authorization` fails closed with "no authorization callback
-        // URL could be minted".
-        if let Some(base_url) = crate::workflow_callback_url::callback_base_url() {
-            guard.set(
-                &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
-                base_url,
-            );
-        }
     }
 
     let model_resolver = model_resolver_from_context(&*ctx.lock())?;
@@ -631,99 +633,14 @@ pub async fn run_session_step(
                     } else {
                         batch.session
                     };
-                    let mut session = session;
-                    if batch.first_call && !completed_auths.is_empty() {
-                        // A callback that lands after the authorization park closed its turn
-                        // opens the next turn (`turn.started`), and the completion belongs to it
-                        // (eve's `turnStep`: `emitTurnPreamble` when `isHarnessBetweenTurns`).
-                        let mut emission_state =
-                            adam_harness::emission_state::get_harness_emission_state(
-                                session.state.as_ref(),
-                            );
-                        if adam_harness::emission_state::is_harness_between_turns(&session) {
-                            // The turn's input (current or deferred) is what the preamble's
-                            // memory recall and `turn.started` resolvers see, over the projected
-                            // history; the memory commit and user-role instruction results land
-                            // on the session the harness runs.
-                            let (turn_input, _) =
-                                adam_harness::pending_input_batches::consume_deferred_step_input(
-                                    &session,
-                                    batch.step_input.clone(),
-                                    false,
-                                );
-                            let turn_input = adam_harness::messages::create_turn_input_messages(
-                                turn_input.as_ref(),
-                            );
-                            {
-                                let mut guard = ctx.lock();
-                                adam_context::lifecycles::prepare_dynamic_instruction_preamble(
-                                    &mut guard,
-                                    preamble_projector(&session.history, session.state.as_ref()),
-                                );
-                                let projector = preamble_projector.clone();
-                                adam_context::lifecycles::prepare_memory_preamble(
-                                    &mut guard,
-                                    adam_context::keys::PreparedMemoryPreamble {
-                                        projector: Some(Arc::new(
-                                            move |input: &adam_context::keys::HistoryViewProjectionInput| {
-                                                projector(&input.messages, input.state.as_ref())
-                                            },
-                                        )),
-                                        history: session.history.clone(),
-                                        input: turn_input.clone(),
-                                        state: session.state.clone(),
-                                    },
-                                );
-                            }
-                            let mut preamble_messages = session.history.clone();
-                            preamble_messages.extend(turn_input);
-                            let preamble = adam_harness::emission::emit_turn_preamble(
-                                &emit,
-                                &Default::default(),
-                                &emission_state,
-                                preamble_projector(&preamble_messages, session.state.as_ref()),
-                                Some(&preamble_identity),
-                                None,
-                            )
-                            .await;
-                            let (instruction_messages, memory_commit) = {
-                                let mut guard = ctx.lock();
-                                (
-                                    adam_context::lifecycles::drain_dynamic_instruction_user_messages(
-                                        &mut guard,
-                                    ),
-                                    adam_context::lifecycles::drain_memory_commit(&mut guard),
-                                )
-                            };
-                            let mut next_history = memory_commit
-                                .as_ref()
-                                .map(|commit| commit.history.clone())
-                                .unwrap_or_else(|| session.history.clone());
-                            next_history.extend(instruction_messages);
-                            let next_state = match &memory_commit {
-                                Some(commit) => Some(commit.state.clone()),
-                                None => session.state.clone(),
-                            };
-                            session = session
-                                .with_history(
-                                    adam_harness::messages::validate_harness_model_messages(
-                                        next_history,
-                                    )?,
-                                )
-                                .with_state(next_state);
-                            emission_state = preamble?;
-                            session = adam_harness::emission_state::set_harness_emission_state(
-                                &session,
-                                &emission_state,
-                            );
-                        }
-                        crate::authorization_callback_match::emit_authorization_completions(
-                            &emit,
-                            &completed_auths,
-                            &emission_state,
-                        )
-                        .await?;
-                    }
+                    let resume_auths = batch.first_call && !completed_auths.is_empty();
+                    let resume_ctx = ctx.clone();
+                    let resume_emit = emit.clone();
+                    let resume_static_model = resume_ctx
+                        .lock()
+                        .get(&STATIC_MODEL_REFERENCE_KEY)
+                        .cloned()
+                        .flatten();
                     let step_input = batch.step_input;
                     let harness_for_step = harness.clone();
                     let scripted_step = deps.harness_step.clone();
@@ -747,6 +664,31 @@ pub async fn run_session_step(
                             ],
                             move |session| {
                                 Box::pin(async move {
+                                    // The authorization-resume preamble runs inside the provider
+                                    // scope (eve's `runBackgroundStep`), so memory recall and
+                                    // resolvers see `eve.session`.
+                                    // The provider scope cleared every virtual value; eve re-sets
+                                    // the static model inside `runBackgroundStep` for the same
+                                    // reason.
+                                    resume_ctx.lock().set_virtual_context(
+                                        &STATIC_MODEL_REFERENCE_KEY,
+                                        resume_static_model,
+                                    );
+                                    let session = if resume_auths {
+                                        resume_authorization_turn(ResumeAuthorizationTurn {
+                                            ctx: &resume_ctx,
+                                            emit: &resume_emit,
+                                            completed_auths: &completed_auths,
+                                            projector: &preamble_projector,
+                                            runtime_identity: &preamble_identity,
+                                            step_input: step_input.as_ref(),
+                                            session,
+                                        })
+                                        .await
+                                        .map_err(adam_channel::BoxError::from)?
+                                    } else {
+                                        session
+                                    };
                                     // eve's `refreshSessionFromTurnAgent({ session:
                                     // lifecycleSession, turnAgent })`: a resumed session runs
                                     // under the current deployment's system prompt, tools and
@@ -843,6 +785,109 @@ pub async fn run_session_step(
         sink.close().await?;
     }
     Ok(durable)
+}
+
+struct ResumeAuthorizationTurn<'a> {
+    ctx: &'a adam_context::SharedContext,
+    emit: &'a adam_harness::types::HarnessEmitFn,
+    completed_auths: &'a [crate::authorization_callback_match::MatchedAuthorizationCallback],
+    projector: &'a adam_harness::history_view::HistoryViewProjector,
+    runtime_identity: &'a adam_protocol::RuntimeIdentity,
+    step_input: Option<&'a StepInput>,
+    session: HarnessSession,
+}
+
+/// Announces authorization callbacks on the first model call of the turn. A callback that lands
+/// after the authorization park closed its turn opens the next turn (`turn.started`), and the
+/// completion belongs to it (eve's `turnStep`: `emitTurnPreamble` when `isHarnessBetweenTurns`).
+/// That preamble runs eve's instruction and memory preambles: the turn's input (current or
+/// deferred) is what memory recall and `turn.started` resolvers see over the projected history,
+/// and the memory commit and user-role instruction results land on the session the harness runs.
+async fn resume_authorization_turn(
+    input: ResumeAuthorizationTurn<'_>,
+) -> SessionResult<HarnessSession> {
+    let ResumeAuthorizationTurn {
+        ctx,
+        emit,
+        completed_auths,
+        projector,
+        runtime_identity,
+        step_input,
+        mut session,
+    } = input;
+    let mut emission_state =
+        adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
+    if is_harness_between_turns(&session) {
+        let (turn_input, _) = adam_harness::pending_input_batches::consume_deferred_step_input(
+            &session,
+            step_input.cloned(),
+            false,
+        );
+        let turn_input = adam_harness::messages::create_turn_input_messages(turn_input.as_ref());
+        {
+            let mut guard = ctx.lock();
+            adam_context::lifecycles::prepare_dynamic_instruction_preamble(
+                &mut guard,
+                projector(&session.history, session.state.as_ref()),
+            );
+            let memory_projector = projector.clone();
+            adam_context::lifecycles::prepare_memory_preamble(
+                &mut guard,
+                adam_context::keys::PreparedMemoryPreamble {
+                    projector: Some(Arc::new(
+                        move |input: &adam_context::keys::HistoryViewProjectionInput| {
+                            memory_projector(&input.messages, input.state.as_ref())
+                        },
+                    )),
+                    history: session.history.clone(),
+                    input: turn_input.clone(),
+                    state: session.state.clone(),
+                },
+            );
+        }
+        let mut preamble_messages = session.history.clone();
+        preamble_messages.extend(turn_input);
+        let preamble = adam_harness::emission::emit_turn_preamble(
+            emit,
+            &Default::default(),
+            &emission_state,
+            projector(&preamble_messages, session.state.as_ref()),
+            Some(runtime_identity),
+            None,
+        )
+        .await;
+        let (instruction_messages, memory_commit) = {
+            let mut guard = ctx.lock();
+            (
+                adam_context::lifecycles::drain_dynamic_instruction_user_messages(&mut guard),
+                adam_context::lifecycles::drain_memory_commit(&mut guard),
+            )
+        };
+        let mut next_history = memory_commit
+            .as_ref()
+            .map(|commit| commit.history.clone())
+            .unwrap_or_else(|| session.history.clone());
+        next_history.extend(instruction_messages);
+        let next_state = match &memory_commit {
+            Some(commit) => Some(commit.state.clone()),
+            None => session.state.clone(),
+        };
+        session = session
+            .with_history(adam_harness::messages::validate_harness_model_messages(
+                next_history,
+            )?)
+            .with_state(next_state);
+        emission_state = preamble?;
+        session =
+            adam_harness::emission_state::set_harness_emission_state(&session, &emission_state);
+    }
+    crate::authorization_callback_match::emit_authorization_completions(
+        emit,
+        completed_auths,
+        &emission_state,
+    )
+    .await?;
+    Ok(session)
 }
 
 /// Rehydrates the durable checkpoint against the effective turn agent.
