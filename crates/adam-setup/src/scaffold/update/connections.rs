@@ -3,11 +3,12 @@
 //!
 //! eve's `renderMcpTemplate`/`renderOpenApiTemplate` inline string templates
 //! have no direct port here: rendering a connection module's Rust source is
-//! `crate::codegen::render_connection`'s job (owned by another agent in this
-//! port and still a placeholder at the time of this port — see this module's
-//! [`RenderConnectionModule`] doc). This module keeps everything around that
-//! call: which file to write, whether to skip an existing one, which env
-//! placeholders a static-key connection needs seeded, and — per
+//! `crate::codegen::render_connection`'s job — it renders the MCP/OpenAPI
+//! Jinja templates (`adam::connection!` macro body plus auth shims) via
+//! `minijinja` (see this module's [`RenderConnectionModule`] doc for how it's
+//! wired in here). This module keeps everything around that call: which file
+//! to write, whether to skip an existing one, which env placeholders a
+//! static-key connection needs seeded, and — per
 //! `crate::scaffold::version_tokens`'s doc comment — that adam-oauth-broker
 //! connections need no `@vercel/connect`-style dependency addition, unlike
 //! eve's `ensureConnectDependency`.
@@ -62,9 +63,12 @@ pub struct ConnectionRenderInput<'a> {
 }
 
 /// Renders `agent/connections/<slug>.rs`'s Rust source. The real
-/// implementation is `crate::codegen::render_connection`; injected here
-/// (rather than called directly) so this module compiles independent of that
-/// module's completion — see this module's doc comment.
+/// implementation is `crate::codegen::render_connection`; its signature
+/// (`&ConnectionCodegen -> Result<String, minijinja::Error>`) doesn't match
+/// this type, so callers adapt it and inject it here as a function pointer
+/// rather than this module calling it directly — that keeps this module
+/// decoupled from `crate::codegen`'s own dependencies and lets
+/// [`ensure_connection`] be unit-tested with a fake renderer.
 pub type RenderConnectionModule = fn(&ConnectionRenderInput<'_>) -> SetupResult<String>;
 
 /// Options for [`ensure_connection`].
