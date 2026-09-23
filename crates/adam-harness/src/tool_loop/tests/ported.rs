@@ -10,10 +10,14 @@ use adam_model::{
 };
 
 mod approval_resume;
+mod attachment_staging_integration;
 mod compaction_accounting;
 mod dynamic_model;
+mod logging;
+mod manual_compaction;
 mod provider_search;
 mod recovery;
+mod runtime_context;
 mod steering;
 
 type Script =
@@ -2027,10 +2031,10 @@ async fn invokes_on_compaction_callback_after_compaction() {
     cfg.handle_event = None;
     cfg.on_compaction = Some(Arc::new(move || {
         *counter.lock() += 1;
-        vec![ModelMessage::framework_user(
+        Ok(vec![ModelMessage::framework_user(
             adam_protocol::UserMessageKind::ContextState,
             "[State preserved]",
-        )]
+        )])
     }));
     let harness = ToolLoopHarness::new(cfg);
 
@@ -2068,7 +2072,7 @@ async fn does_not_call_on_compaction_when_compaction_does_not_trigger() {
     );
     cfg.on_compaction = Some(Arc::new(move || {
         *counter.lock() += 1;
-        Vec::new()
+        Ok(Vec::new())
     }));
     let harness = ToolLoopHarness::new(cfg);
 
