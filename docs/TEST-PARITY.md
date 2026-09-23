@@ -41,41 +41,41 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | eve-buzz-acp-adapter | 10 | 8 | 1 | 1 | 0 | 39 | 34 |
-| eve-catalog | 1 | 0 | 0 | 1 | 0 | 27 | 0 |
+| eve-catalog | 1 | 1 | 0 | 0 | 0 | 27 | 27 |
 | eve/acp | 3 | 1 | 2 | 0 | 0 | 20 | 6 |
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
-| eve/channel | 14 | 8 | 5 | 1 | 0 | 112 | 85 |
-| eve/cli | 101 | 26 | 34 | 40 | 1 | 1339 | 409 |
+| eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
+| eve/cli | 101 | 29 | 32 | 38 | 2 | 1339 | 822 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
 | eve/context | 19 | 7 | 9 | 3 | 0 | 193 | 162 |
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
-| eve/evals | 30 | 26 | 4 | 0 | 0 | 224 | 195 |
+| eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 30 | 54 | 50 | 10 | 1086 | 215 |
-| eve/harness | 56 | 45 | 2 | 9 | 0 | 871 | 685 |
-| eve/instrumentation | 22 | 10 | 4 | 6 | 2 | 191 | 104 |
-| eve/internal | 142 | 11 | 21 | 48 | 62 | 1107 | 276 |
+| eve/execution | 144 | 48 | 46 | 40 | 10 | 1086 | 542 |
+| eve/harness | 56 | 52 | 1 | 3 | 0 | 871 | 832 |
+| eve/instrumentation | 22 | 12 | 2 | 6 | 2 | 191 | 136 |
+| eve/internal | 142 | 16 | 17 | 47 | 62 | 1107 | 361 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 105 | 62 | 19 | 12 | 12 | 1282 | 890 |
+| eve/public | 105 | 73 | 11 | 8 | 13 | 1282 | 1061 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 19 | 11 | 6 | 0 | 320 | 207 |
+| eve/runtime | 36 | 20 | 10 | 6 | 0 | 320 | 233 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
 | eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
 | eve/setup | 101 | 21 | 68 | 7 | 5 | 785 | 289 |
 | eve/shared | 31 | 7 | 10 | 12 | 2 | 184 | 51 |
 | eve/source-change | 3 | 0 | 2 | 1 | 0 | 28 | 0 |
-| eve/subagents | 19 | 8 | 10 | 1 | 0 | 179 | 77 |
+| eve/subagents | 19 | 12 | 6 | 1 | 0 | 179 | 155 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
 | eve/tasks | 7 | 6 | 1 | 0 | 0 | 27 | 26 |
-| eve/test (package-level) | 81 | 1 | 1 | 67 | 12 | 443 | 13 |
+| eve/test (package-level) | 81 | 3 | 2 | 64 | 12 | 443 | 87 |
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
-| eve/tracing | 26 | 15 | 3 | 5 | 3 | 250 | 112 |
+| eve/tracing | 26 | 17 | 2 | 4 | 3 | 250 | 184 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 379 | 275 | 285 | 117 | 9523 | 4441 |
+| **all** | 1056 | 437 | 243 | 257 | 119 | 9523 | 5924 |
 
 
 ## Cheapest next ports
