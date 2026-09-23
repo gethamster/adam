@@ -11,7 +11,7 @@
 //! "reports a socket-derived client address despite forged forwarding headers" is the worker's
 //! guarantee (the proxy connects over loopback; the host reads the socket peer before any
 //! `x-forwarded-for`), ported against the host dispatcher in
-//! `adam-host/tests/dev_server_request_ip.rs`.
+//! `adam-host/tests/dev_server_host_boundary.rs`.
 //!
 //! eve's first case also completes a model turn afterwards; that end-to-end half needs a real
 //! agent build and is what the e2e fixtures cover.
