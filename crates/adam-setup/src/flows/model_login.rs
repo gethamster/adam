@@ -17,8 +17,7 @@ use crate::credentials::CredentialKeyring;
 use crate::env::{Clock, Env};
 use crate::flows::model_login_connection::{
     CONNECTION_OPTIONS, ConnectionDeps, GatewayKeyValidator, authenticate_model_connection,
-    connection_label,
-    reuse_model_connection,
+    connection_label, reuse_model_connection,
 };
 use crate::prompter::{PromptOption, Prompter, SelectCommon, SingleSelectOptions};
 use crate::provider_settings::{

@@ -254,13 +254,9 @@ async fn returns_to_chat_when_key_entry_is_cancelled() {
 #[tokio::test]
 async fn keeps_the_selected_connection_intact_when_secure_storage_is_unavailable() {
     let harness = Harness::new().await;
-    write_provider_selection(
-        harness.root(),
-        ProviderSelection::ChatGpt,
-        None,
-    )
-    .await
-    .expect("seed selection");
+    write_provider_selection(harness.root(), ProviderSelection::ChatGpt, None)
+        .await
+        .expect("seed selection");
     let keyring = LockedKeyring;
     let (prompter, out) = PlainPrompter::scripted(["gateway-key", "key"]);
 
@@ -285,8 +281,11 @@ async fn keeps_the_selected_connection_intact_when_secure_storage_is_unavailable
 async fn honors_explicit_environment_credentials_in_a_deterministic_order() {
     let mut harness = Harness::new().await;
     harness.env = MapEnv::new().with("AI_GATEWAY_API_KEY", "gateway");
-    std::fs::write(harness.root().join(".env.local"), "AI_GATEWAY_API_KEY=gateway\n")
-        .expect("seed env");
+    std::fs::write(
+        harness.root().join(".env.local"),
+        "AI_GATEWAY_API_KEY=gateway\n",
+    )
+    .expect("seed env");
     let keyring = FakeKeyring::new();
     let (prompter, _out) = PlainPrompter::scripted(Vec::<String>::new());
 
