@@ -17,17 +17,14 @@ use adam_harness::handles::query::{
     is_inbox_subagent_result_from_running_handle, read_agent_handles,
 };
 use adam_harness::handles::store::{AgentAddress, AgentHandle};
-use adam_harness::proxy_input_requests::{
-    AnswerHookRoute, ProxyInputRequest, retire_proxy_input_requests,
-};
+use adam_harness::proxy_input_requests::{AnswerHookRoute, ProxyInputRequest};
 use adam_harness::types::{HarnessSession, SessionStateMap};
 use adam_protocol::{
-    CancelCommand, DeliverHookPayload, DeliverPayload, HookPayload, JsonObject, JsonValue,
-    RuntimeActionResult, RuntimeActionResultHookPayload, SendCommand,
-    SubagentAuthorizationEventHookPayload, SubagentChildResult, SubagentDispatchFailure,
-    SubagentInputRequestHookPayload, SubagentResult, TaskAgentRequestDelivery, TokenUsage,
-    TurnCaller, TurnReplyTo, WorkflowToolAgentRequest, WorkflowToolRequest,
-    WorkflowToolRunRequestMessage,
+    CancelCommand, DeliverHookPayload, HookPayload, JsonObject, JsonValue, RuntimeActionResult,
+    RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload, SubagentChildResult,
+    SubagentDispatchFailure, SubagentInputRequestHookPayload, SubagentResult,
+    TaskAgentRequestDelivery, TokenUsage, TurnCaller, TurnReplyTo, WorkflowToolAgentRequest,
+    WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
 use adam_session::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery,
@@ -43,7 +40,6 @@ use crate::adapter::{ParentHookResumer, set_parent_hook_resumer};
 use crate::callback_step::fire_session_callback;
 use crate::child_runtime::{ChildRuntimeFactory, SubagentTierConfig};
 use crate::event_proxy_step::proxy_subagent_event;
-use crate::hitl_proxy::{RoutedParentAction, route_deliver_payload};
 use crate::http::{HttpRequest, RemoteHttp};
 use crate::parent_notification::{
     TurnLifecycle, create_cancelled_task_caller_result, create_settled_turn_result,
@@ -123,84 +119,6 @@ impl SubagentChildRuntime {
             .map(|state| read_agent_handles(Some(&state)))
             .unwrap_or_default()
     }
-
-    async fn forward_child_delivery(
-        &self,
-        route_token: &str,
-        child_session_inbox: Option<&adam_protocol::inbox::SessionInboxAddress>,
-        child_response_url: Option<&str>,
-        task_id: Option<&str>,
-        answer_hook: Option<&AnswerHookRoute>,
-        responses: Vec<adam_protocol::InputResponse>,
-    ) -> Result<(), String> {
-        // A workflow tool body's own `ctx.ask()` hook is resumed directly with the bare answer,
-        // not routed through a session inbox (`resumeWorkflowToolRunAnswers`).
-        if answer_hook.is_some() && child_response_url.is_none() && task_id.is_none() {
-            for response in &responses {
-                let answer = serde_json::json!({
-                    "optionId": response.option_id,
-                    "text": response.text,
-                });
-                self.engine()
-                    .resume_hook(route_token, answer)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-            return Ok(());
-        }
-
-        // A remote task child answers through its parent-derived capability URL.
-        if let Some(url) = child_response_url {
-            let body = match task_id {
-                None => serde_json::json!({ "inputResponses": responses }),
-                Some(task_id) => serde_json::json!({
-                    "inputResponses": responses,
-                    "taskId": task_id,
-                }),
-            };
-            let request = HttpRequest::post(url)
-                .with_json_body(&body)
-                .map_err(|error| error.to_string())?;
-            let response = self
-                .http()
-                .send(request)
-                .await
-                .map_err(|error| error.to_string())?;
-            return if response.ok() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Child task-input delivery failed with HTTP {}.",
-                    response.status
-                ))
-            };
-        }
-
-        // A local child is addressed by its persisted session address when the route recorded
-        // one (the continuation token it was proxied under may have rotated since), and by the
-        // continuation token otherwise.
-        let command = SendCommand {
-            payload: DeliverPayload {
-                input_responses: Some(responses),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        match child_session_inbox {
-            Some(inbox) => self
-                .runtime_for(None)
-                .send_to_session(&inbox.session_id, command)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            None => self
-                .runtime_for(None)
-                .send_to_continuation(route_token, command)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-        }
-    }
 }
 
 /// Reads the session id stamped on a serialized run context.
@@ -210,27 +128,6 @@ fn context_session_id(serialized_context: &JsonObject) -> String {
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_string()
-}
-
-/// Applies proxy-route retirement to a durable session state.
-fn retire_routes(
-    state: &DurableSessionState,
-    request_ids: &[String],
-) -> Option<DurableSessionState> {
-    let durable = read_durable_session(state).ok()?;
-    let session = HarnessSession {
-        session_id: durable.session_id.clone(),
-        continuation_token: durable.continuation_token.clone(),
-        state: durable.state.clone(),
-        ..Default::default()
-    };
-    let retired = retire_proxy_input_requests(&session, request_ids);
-    if retired.state == durable.state {
-        return None;
-    }
-    let mut next = durable;
-    next.state = retired.state;
-    Some(replace_durable_session_snapshot(state, &next))
 }
 
 fn durable_state_map(state: &DurableSessionState) -> Option<SessionStateMap> {
@@ -307,6 +204,100 @@ fn not_admitted_dispatch_failure(invocation_id: &str, target: &str) -> SubagentD
     )
 }
 
+impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
+    fn send_task_answer<'a>(
+        &'a self,
+        task_inbox_token: &'a str,
+        answer: adam_protocol::TaskInboundAnswerInput,
+    ) -> BoxFuture<'a, SessionResult<crate::proxied_deliver::TaskAnswerDelivery>> {
+        Box::pin(async move {
+            let payload =
+                serde_json::to_value(adam_protocol::TaskRunInboundPayload::Answer(answer))?;
+            match self.engine().resume_hook(task_inbox_token, payload).await {
+                Ok(_) => Ok(crate::proxied_deliver::TaskAnswerDelivery::Delivered),
+                Err(error) if error.is_inactive_target() => {
+                    Ok(crate::proxied_deliver::TaskAnswerDelivery::Unreachable)
+                }
+                Err(error) => Err(SessionError::from(error)),
+            }
+        })
+    }
+
+    fn resume_answer_hook<'a>(
+        &'a self,
+        token: &'a str,
+        responses: Vec<adam_protocol::InputResponse>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            // A workflow tool body's own `ctx.ask()` hook takes the bare answer
+            // (`resumeWorkflowToolRunAnswers`).
+            for response in responses {
+                let answer = serde_json::json!({
+                    "optionId": response.option_id,
+                    "text": response.text,
+                });
+                self.engine()
+                    .resume_hook(token, answer)
+                    .await
+                    .map_err(SessionError::from)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_child_inbox<'a>(
+        &'a self,
+        child_continuation_token: &'a str,
+        child_session_inbox: Option<&'a adam_protocol::inbox::SessionInboxAddress>,
+        delivery: DeliverHookPayload,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            // The persisted session address wins: the continuation token the child was proxied
+            // under may have been aliased since.
+            let address = match child_session_inbox {
+                Some(inbox) => {
+                    adam_session::session_inbox::resume::SessionAddress::Session(inbox.clone())
+                }
+                None => adam_session::session_inbox::resume::SessionAddress::Token(
+                    child_continuation_token.to_string(),
+                ),
+            };
+            adam_session::session_inbox::resume::resume_session_inbox(
+                self.engine(),
+                &address,
+                serde_json::to_value(&delivery)?,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn post_remote_answers<'a>(
+        &'a self,
+        url: &'a str,
+        responses: Vec<adam_protocol::InputResponse>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            let request = HttpRequest::post(url)
+                .with_json_body(&serde_json::json!({ "inputResponses": responses }))
+                .map_err(|error| SessionError::message(error.to_string()))?;
+            let response = self
+                .http()
+                .send(request)
+                .await
+                .map_err(|error| SessionError::message(error.to_string()))?;
+            if response.ok() {
+                Ok(())
+            } else {
+                Err(SessionError::message(format!(
+                    "Child task-input delivery failed with HTTP {}.",
+                    response.status
+                )))
+            }
+        })
+    }
+}
+
 impl ChildSessionRuntime for SubagentChildRuntime {
     fn route_deliver_to_children<'a>(
         &'a self,
@@ -314,59 +305,11 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
-        Box::pin(async move {
-            let state = durable_state_map(session_state);
-            let mut remaining: Vec<DeliverPayload> = Vec::new();
-            let mut cancel_turn = false;
-            let mut retired: Vec<String> = Vec::new();
-
-            for payload in &delivery.payloads {
-                let routed = route_deliver_payload(payload, state.as_ref(), None);
-                if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
-                    cancel_turn = true;
-                }
-                for bucket in routed.for_children {
-                    match self
-                        .forward_child_delivery(
-                            &bucket.child_continuation_token,
-                            bucket.child_session_inbox.as_ref(),
-                            bucket.child_response_url.as_deref(),
-                            bucket.task_id.as_deref(),
-                            bucket.answer_hook.as_ref(),
-                            bucket.payload,
-                        )
-                        .await
-                    {
-                        Ok(()) => retired.extend(bucket.retire_request_ids),
-                        Err(error) => tracing::warn!(
-                            child_continuation_token = %bucket.child_continuation_token,
-                            %error,
-                            "failed to forward a proxied answer to its child"
-                        ),
-                    }
-                }
-                if let Some(remainder) = routed.for_self {
-                    remaining.push(remainder);
-                }
-            }
-
-            let transition = SessionStateTransition {
-                serialized_context: None,
-                session_state: (!retired.is_empty())
-                    .then(|| retire_routes(session_state, &retired))
-                    .flatten(),
-            };
-            if cancel_turn {
-                return Ok(RoutedDelivery::CancelTurn { transition });
-            }
-            Ok(RoutedDelivery::Remainder {
-                transition,
-                remainder: (!remaining.is_empty()).then(|| DeliverHookPayload {
-                    payloads: remaining,
-                    ..delivery
-                }),
-            })
-        })
+        Box::pin(crate::proxied_deliver::route_proxied_deliver(
+            self,
+            session_state,
+            delivery,
+        ))
     }
 
     fn cancel_descendant_turns<'a>(
@@ -1340,8 +1283,48 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
             runtime.config().http.clone(),
         ),
     ));
+    adam_session::tasks::child::notify::install_remote_task_input_delivery(Arc::new(
+        HttpRemoteTaskInputDelivery {
+            http: runtime.config().http.clone(),
+        },
+    ));
     set_installed_subagent_tier_config(runtime.config().clone());
     runtime
+}
+
+/// Posts a task run's answers to a remote child's task-input capability URL
+/// (`deliverTaskInputResponsesStep`'s remote branch).
+struct HttpRemoteTaskInputDelivery {
+    http: Arc<dyn RemoteHttp>,
+}
+
+impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInputDelivery {
+    fn post_input_responses<'a>(
+        &'a self,
+        url: &'a str,
+        input_responses: &'a [adam_protocol::InputResponse],
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let request = HttpRequest::post(url)
+                .with_json_body(&serde_json::json!({ "inputResponses": input_responses }))
+                .map_err(|error| error.to_string())?;
+            let response = self
+                .http
+                .send(request)
+                .await
+                .map_err(|error| error.to_string())?;
+            if response.status == 404 {
+                return Ok(false);
+            }
+            if !response.ok() {
+                return Err(format!(
+                    "Child task-input delivery failed with HTTP {}.",
+                    response.status
+                ));
+            }
+            Ok(true)
+        })
+    }
 }
 
 static INSTALLED_TIER_CONFIG: std::sync::RwLock<Option<SubagentTierConfig>> =

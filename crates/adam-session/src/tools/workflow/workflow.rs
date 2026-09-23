@@ -171,6 +171,7 @@ async fn run_background_owner(
     let mut owner = BackgroundOwner {
         ctx: ctx.clone(),
         parent_session_id: input.session.id.clone(),
+        answer_hooks: std::collections::HashMap::new(),
         update_index: 0,
         view,
     };
@@ -198,7 +199,15 @@ async fn run_background_owner(
                 return Err(error);
             }
         };
-        match owner.handle_command(&payload, &abort) {
+        let disposition = match owner.handle_command(&payload, &abort).await {
+            Ok(disposition) => disposition,
+            Err(error) => {
+                commands.dispose();
+                owner_channel.dispose();
+                return Err(error);
+            }
+        };
+        match disposition {
             CommandDisposition::Start => break true,
             CommandDisposition::Stop => break false,
             CommandDisposition::Continue => {}
@@ -226,7 +235,7 @@ async fn run_background_owner(
             outcome = body => break outcome,
             payload = next_command => {
                 if let Ok(payload) = payload {
-                    owner.handle_command(&payload, &abort);
+                    owner.handle_command(&payload, &abort).await?;
                 }
             }
             payload = next_owner => {
@@ -277,6 +286,9 @@ struct BackgroundOwner {
     /// notify, exactly as eve's `parentContinuationToken` is derived in `tool-execution.ts`
     /// (`sessionCommandHookToken(this.initialSession.sessionId)`).
     parent_session_id: String,
+    /// Reply hooks of the body's own `ask()` requests, by reply token (`answerHooks`): an
+    /// answer to one resumes that hook directly instead of a child session.
+    answer_hooks: std::collections::HashMap<String, String>,
     update_index: u64,
     view: TaskView,
 }
@@ -293,18 +305,22 @@ impl BackgroundOwner {
     }
 
     /// One task inbox payload: the owner's control cancel, a task command, or an answer.
-    fn handle_command(&mut self, payload: &JsonValue, abort: &CancelToken) -> CommandDisposition {
+    async fn handle_command(
+        &mut self,
+        payload: &JsonValue,
+        abort: &CancelToken,
+    ) -> Result<CommandDisposition, WorkflowError> {
         if is_workflow_tool_run_control_message(payload) {
             self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Cancel {
                 usage: None,
             }));
             abort.cancel();
-            return CommandDisposition::Stop;
+            return Ok(CommandDisposition::Stop);
         }
         let Ok(payload) = serde_json::from_value::<TaskRunInboundPayload>(payload.clone()) else {
-            return CommandDisposition::Continue;
+            return Ok(CommandDisposition::Continue);
         };
-        match payload {
+        Ok(match payload {
             TaskRunInboundPayload::Command(command) => match command.command {
                 TaskCommand::Ready => {
                     if self.view.status().is_terminal() {
@@ -328,10 +344,87 @@ impl BackgroundOwner {
                     CommandDisposition::Continue
                 }
             },
-            // Answers are routed by the parent straight to the run's reply hook (the parent's
-            // proxy routes record the child's continuation token); nothing to do here.
-            TaskRunInboundPayload::Answer(_) => CommandDisposition::Continue,
+            // An answer the parent routed through this task: forward it to the blocked child and
+            // clear `input_required` as one durable decision (`resolveAnsweredCommand`).
+            TaskRunInboundPayload::Answer(answer) => {
+                if let Some(command) = self.resolve_answered_command(&answer).await? {
+                    self.apply_transition(TaskTransitionCommand::Command(command));
+                }
+                CommandDisposition::Continue
+            }
+        })
+    }
+
+    /// `resolveAnsweredCommand`: the outstanding requests `answer` covers, forwarded through
+    /// `deliverTaskInputResponsesStep`; `None` when nothing was outstanding or the child is gone.
+    async fn resolve_answered_command(
+        &self,
+        answer: &adam_protocol::TaskInboundAnswerInput,
+    ) -> Result<Option<TaskCommand>, WorkflowError> {
+        let adam_protocol::TaskViewState::InputRequired { input_requests } = &self.view.state
+        else {
+            return Ok(None);
+        };
+        if answer.task_id != self.view.task_id {
+            return Ok(None);
         }
+        let outstanding: std::collections::HashSet<&str> = input_requests
+            .iter()
+            .filter_map(adam_protocol::read_task_input_request_id)
+            .collect();
+        let request_ids: Vec<String> = answer
+            .input_responses
+            .iter()
+            .map(|response| response.request_id.clone())
+            .filter(|id| outstanding.contains(id.as_str()))
+            .collect();
+        if request_ids.is_empty() {
+            return Ok(None);
+        }
+        let answer_hook_run_id = self
+            .answer_hooks
+            .get(&answer.child_continuation_token)
+            .cloned();
+        let input = serde_json::json!({
+            "answer": answer,
+            "answerHookRunId": answer_hook_run_id,
+            "requestIds": request_ids,
+        });
+        let delivered = self
+            .ctx
+            .step(
+                "deliverTaskInputResponses",
+                input,
+                |step, input| async move {
+                    let answer: adam_protocol::TaskInboundAnswerInput = serde_json::from_value(
+                        input.get("answer").cloned().unwrap_or(JsonValue::Null),
+                    )
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let answer_hook_run_id = input
+                        .get("answerHookRunId")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    let request_ids: Vec<String> = serde_json::from_value(
+                        input.get("requestIds").cloned().unwrap_or(JsonValue::Null),
+                    )
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let remote = crate::tasks::child::notify::remote_task_input_delivery();
+                    let outcome = crate::tasks::child::notify::deliver_task_input_responses_step(
+                        step.engine(),
+                        remote.as_deref(),
+                        &answer,
+                        answer_hook_run_id.as_deref(),
+                        &request_ids,
+                    )
+                    .await
+                    .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    Ok(JsonValue::Bool(
+                        outcome == crate::tasks::child::notify::DeliverTaskInputOutcome::Delivered,
+                    ))
+                },
+            )
+            .await?;
+        Ok((delivered == JsonValue::Bool(true)).then_some(TaskCommand::Answered { request_ids }))
     }
 
     /// One message the body sent its owner (`handleMessage`).
@@ -400,6 +493,10 @@ impl BackgroundOwner {
             WorkflowToolRequest::Ask { .. }
             | WorkflowToolRequest::Input(_)
             | WorkflowToolRequest::InputBatch { .. } => {
+                if message.request_coordinates.is_none() {
+                    self.answer_hooks
+                        .insert(message.reply_to.clone(), message.from.run_id.clone());
+                }
                 let requests = workflow_tool_run_input_requests(&message)
                     .map_err(|error| WorkflowError::failed(error.to_string()))?;
                 let accepted = self.apply_transition(TaskTransitionCommand::Command(
