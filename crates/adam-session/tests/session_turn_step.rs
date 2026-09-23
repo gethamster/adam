@@ -1457,7 +1457,9 @@ async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
             })),
         ),
     );
-    let observed: Arc<Mutex<Vec<(Option<JsonValue>, JsonValue)>>> = Arc::default();
+    // (task phase, step input) per model call.
+    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue)>>>;
+    let observed: Observed = Arc::default();
     let harness = || {
         let observed = observed.clone();
         script(move |session, input| {
