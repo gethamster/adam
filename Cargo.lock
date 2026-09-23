@@ -1157,6 +1157,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.12.1",
+ "http",
  "indexmap 2.14.2",
  "inventory",
  "jsonschema",
