@@ -9,6 +9,9 @@
 
 use std::sync::Arc;
 
+use adam_harness::background_tools::{
+    WorkflowToolHarnessDefinitionInput, create_workflow_tool_harness_definition,
+};
 use adam_harness::error::HarnessResult;
 use adam_harness::execute_tool::{HarnessToolDefinition, ToolExecutionMode};
 use adam_harness::types::DynamicSubagentToolsFn;
@@ -31,17 +34,20 @@ pub fn create_prepared_workflow_tool_harness_definition(
     definition.behavior = prepared.behavior.clone();
     definition.node_id = prepared.node_id.clone();
     definition.root_only = prepared.root_only;
-    if let Some(task) = &prepared.task {
-        definition.workflow_id = Some(task.workflow_id.clone());
-        definition.node_id = task.node_id.clone().or(definition.node_id);
-    }
     if prepared.execution.is_some() {
         definition.execution = Some(ToolExecutionMode::Background);
     }
-    // `createWorkflowToolBackgroundExecute`: the harness admits a background call only through
+    let Some(task) = &prepared.task else {
+        return definition;
+    };
+    // `createWorkflowToolHarnessDefinition`: the harness admits a background call only through
     // an executor; the task runtime starts the body by workflow id.
-    adam_harness::background_tools::ensure_workflow_tool_background_execute(&mut definition);
-    definition
+    create_workflow_tool_harness_definition(WorkflowToolHarnessDefinitionInput {
+        node_id: task.node_id.clone().or(definition.node_id.clone()),
+        definition,
+        execute_input: None,
+        workflow_id: task.workflow_id.clone(),
+    })
 }
 
 /// The lowering seam the runtime's dynamic subagent lifecycle takes.

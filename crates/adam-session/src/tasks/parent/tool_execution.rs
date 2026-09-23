@@ -324,10 +324,10 @@ impl BackgroundToolExecutionScope {
         tool_input: JsonValue,
     ) -> Result<JsonValue, ToolError> {
         let call_id = options.tool_call_id.clone();
-        let mut input_object = match &tool_input {
-            JsonValue::Object(object) => object.clone(),
-            _ => JsonObject::new(),
-        };
+        let mut input_object = adam_harness::background_tools::parse_workflow_tool_input(
+            &tool_input,
+            &definition.name,
+        )?;
 
         let emission = get_harness_emission_state(self.initial_session.state.as_ref());
         let parent_turn_id = adam_harness::active_turn_id::active_turn_id(&emission);
