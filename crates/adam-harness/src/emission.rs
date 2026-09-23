@@ -1200,6 +1200,7 @@ mod tests {
     async fn attaches_one_trace_context_to_the_session_and_turn_start_events() {
         let log = EmitLog::new();
         let trace = RuntimeTraceContext {
+            is_remote: None,
             span_id: "0123456789abcdef".into(),
             trace_flags: 1,
             trace_id: "0123456789abcdef0123456789abcdef".into(),

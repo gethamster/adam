@@ -29,6 +29,7 @@ hyper-rustls.workspace = true
 http-body-util.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
+base64.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

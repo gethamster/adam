@@ -15,10 +15,12 @@ use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::Span as SdkSpan;
 
 use crate::agent_otel_attributes::agent_trace_identity_attributes;
-use crate::agent_otel_content::content_attribute;
+use crate::agent_otel_content::{content_attribute, text_content_attribute};
 use crate::agent_otel_usage::set_agent_usage;
 use crate::agent_span_contract::{span_names, workflow_invocation_span_name};
-use crate::agent_span_error::record_serialized_span_error;
+use crate::agent_span_error::{
+    PolicyProjectedError, record_agent_span_error, record_serialized_span_error,
+};
 use crate::agent_span_id_generator::AgentSpanIdGenerator;
 use crate::agent_span_naming::agent_span_naming_attributes;
 use crate::agent_trace_state::{
@@ -267,6 +269,7 @@ impl AgentActionInstrumentation {
             kind: event.kind,
             name: event.name.clone(),
             parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                is_remote: None,
                 span_id: self
                     .input
                     .id_generator
@@ -460,6 +463,11 @@ impl AgentActionInstrumentation {
         }
         let parent_cx = context_from_trace_context(parent, state.channel_audience());
         let mut span = builder.start_with_context(&self.input.tracer, &parent_cx);
+        // eve starts every action as `agent.action` (what a sampler sees) and renames a workflow
+        // tool's span to `invoke_workflow <name>` afterwards (`updateSpanName`).
+        if workflow_name.is_some() {
+            opentelemetry::trace::Span::update_name(&mut span, span_name);
+        }
         if !invocation && let Some(input_attribute) = state.input_attribute() {
             opentelemetry::trace::Span::set_attribute(
                 &mut span,
@@ -481,7 +489,7 @@ impl AgentActionInstrumentation {
         );
         match &event.output {
             InstrumentationActionOutput::Error { error } => {
-                record_serialized_span_error(&mut span, error.as_ref(), None);
+                record_action_error(&mut span, error.as_ref(), None);
             }
             InstrumentationActionOutput::Result { output } => {
                 if let Some(usage) = &event.usage {
@@ -523,7 +531,7 @@ impl AgentActionInstrumentation {
                 KeyValue::new("agent.action.error.code", error_code.clone()),
             );
         }
-        record_serialized_span_error(&mut span, event.error.as_ref(), event.error_code.as_deref());
+        record_action_error(&mut span, event.error.as_ref(), event.error_code.as_deref());
         opentelemetry::trace::Span::end_with_timestamp(
             &mut span,
             event
@@ -618,6 +626,67 @@ fn outcome_str(
         O::Completed => "completed",
         O::Failed => "failed",
         O::Rejected => "rejected",
+    }
+}
+
+/// Keys a wire-serialized `Error` carries (`{ name, message, stack? }`, plus a `cause`).
+const SERIALIZED_ERROR_KEYS: [&str; 4] = ["cause", "message", "name", "stack"];
+
+/// Records an action's failure (`recordActionError`). An `Error` (on the wire, an object with
+/// only its own `name`/`message`/`stack`/`cause`) is recorded as eve's `recordError` records it.
+/// Any other serialized error, such as a background task's `{ code, message, detail }`, keeps its
+/// detail: the status and `exception.message` carry the message followed by the capped JSON of
+/// the whole value (`serializedErrorDetail`), named after the action's `errorCode`.
+fn record_action_error(
+    span: &mut impl opentelemetry::trace::Span,
+    error: Option<&serde_json::Value>,
+    error_type: Option<&str>,
+) {
+    let Some(error) = error else {
+        record_serialized_span_error(span, None, error_type);
+        return;
+    };
+    let is_error = error.as_object().is_some_and(|object| {
+        object
+            .get("message")
+            .is_some_and(serde_json::Value::is_string)
+            && object
+                .keys()
+                .all(|key| SERIALIZED_ERROR_KEYS.contains(&key.as_str()))
+    });
+    if is_error {
+        record_serialized_span_error(span, Some(error), error_type);
+        return;
+    }
+    match serialized_error_detail(error) {
+        None => record_serialized_span_error(span, None, error_type),
+        Some(detail) => record_agent_span_error(
+            span,
+            PolicyProjectedError::WithContent {
+                name: error_type.unwrap_or("Error"),
+                message: &detail,
+                stack: None,
+            },
+        ),
+    }
+}
+
+/// `serializedErrorDetail`.
+fn serialized_error_detail(error: &serde_json::Value) -> Option<String> {
+    if let Some(text) = error.as_str() {
+        return text_content_attribute(text);
+    }
+    let serialized = content_attribute(error);
+    let Some(message) = error
+        .as_object()
+        .and_then(|object| object.get("message"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return serialized;
+    };
+    match serialized {
+        None => text_content_attribute(message),
+        Some(serialized) => text_content_attribute(&format!("{message}\n{serialized}")),
     }
 }
 

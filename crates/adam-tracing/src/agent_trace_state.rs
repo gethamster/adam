@@ -565,6 +565,7 @@ mod tests {
             kind: InstrumentationActionKind::ToolCall,
             name: "search".into(),
             parent: InstrumentationTraceContext {
+                is_remote: None,
                 trace_id: "0".repeat(32),
                 span_id: "0".repeat(16),
                 trace_flags: 1,

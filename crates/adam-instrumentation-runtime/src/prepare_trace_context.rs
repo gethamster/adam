@@ -153,6 +153,7 @@ fn trace_seed_to_context(seed: &InstrumentationTraceSeed) -> SessionTraceSeed {
 
 fn seed_to_runtime_trace_context(seed: &InstrumentationTraceSeed) -> RuntimeTraceContext {
     RuntimeTraceContext {
+        is_remote: None,
         span_id: seed.span_id.clone(),
         trace_flags: seed.trace_flags,
         trace_id: seed.trace_id.clone(),
@@ -183,6 +184,7 @@ mod tests {
     #[tokio::test]
     async fn a_runtime_without_preparers_passes_the_caller_trace_context_through() {
         let existing = RuntimeTraceContext {
+            is_remote: None,
             span_id: "0000000000000001".into(),
             trace_flags: 1,
             trace_id: "00000000000000000000000000000001".into(),
@@ -268,6 +270,7 @@ mod tests {
 
     fn trace_context() -> RuntimeTraceContext {
         RuntimeTraceContext {
+            is_remote: None,
             span_id: "2".repeat(16),
             trace_flags: 1,
             trace_id: "1".repeat(32),

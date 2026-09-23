@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)]
 
 pub mod acp;
+pub mod agent_command;
 pub mod bridge;
 pub mod build;
 pub mod channels;

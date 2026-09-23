@@ -36,6 +36,7 @@ pub use ca::CertificateAuthority;
 pub use policy::PolicyDecision;
 pub use proxy::{
     CONNECTION_TOKEN_PREAMBLE, EgressLogEntry, EgressProxy, EgressProxyOptions, LogFn,
+    PROXY_USERNAME, proxy_authorization_value,
 };
 
 /// A fresh 32-byte random token, hex-encoded, from the installed `rustls` provider's secure

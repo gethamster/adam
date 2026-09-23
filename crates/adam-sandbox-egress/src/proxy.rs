@@ -19,7 +19,7 @@ use adam_definitions::BoxError;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::header::HOST;
+use hyper::header::{HOST, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client as LegacyClient;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -57,6 +57,9 @@ struct SharedState {
     /// When set, every accepted connection must open with `ADAM-EGRESS <token>\n` before any
     /// HTTP bytes; connections that do not are dropped unanswered.
     connection_token: Option<String>,
+    /// When set, every request must carry `Proxy-Authorization` with exactly this value
+    /// (`Basic base64(adam:<password>)`); others get `407`.
+    proxy_authorization: Option<String>,
 }
 
 /// The preamble a relay sends ahead of the proxied bytes when the proxy requires a
@@ -71,6 +74,25 @@ pub struct EgressProxyOptions {
     /// reach its listener) sets this so only its own relay — which knows the token — can use the
     /// session's policy and the credentials it injects.
     pub connection_token: Option<String>,
+    /// Requires every request to authenticate with HTTP Basic proxy credentials
+    /// ([`PROXY_USERNAME`] and this password) in `Proxy-Authorization`, answering `407` otherwise.
+    /// For a proxy on a host loopback port that any local process can connect to, where the
+    /// sandboxed client cannot send a connection-token preamble but does honour credentials in
+    /// `HTTP(S)_PROXY` (`http://adam:<password>@127.0.0.1:<port>`). The header is stripped
+    /// before a request is forwarded upstream.
+    pub proxy_password: Option<String>,
+}
+
+/// The user name paired with [`EgressProxyOptions::proxy_password`].
+pub const PROXY_USERNAME: &str = "adam";
+
+/// The `Proxy-Authorization` value a client sends for `password`.
+pub fn proxy_authorization_value(password: &str) -> String {
+    use base64::Engine as _;
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{PROXY_USERNAME}:{password}"))
+    )
 }
 
 /// A running egress proxy. Dropping this stops accepting new connections (the accept loop holds
@@ -157,6 +179,10 @@ impl EgressProxy {
             outbound,
             log,
             connection_token: options.connection_token,
+            proxy_authorization: options
+                .proxy_password
+                .as_deref()
+                .map(proxy_authorization_value),
         });
 
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
@@ -239,9 +265,18 @@ async fn serve_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Res
 }
 
 async fn handle_request(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     state: Arc<SharedState>,
 ) -> Result<Response<ProxyBody>, Infallible> {
+    let presented = req.headers_mut().remove(PROXY_AUTHORIZATION);
+    if let Some(expected) = &state.proxy_authorization {
+        let authorized = presented
+            .as_ref()
+            .is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes()));
+        if !authorized {
+            return Ok(proxy_auth_required());
+        }
+    }
     if req.method() == Method::CONNECT {
         return Ok(handle_connect(req, state).await);
     }
@@ -438,6 +473,14 @@ fn denied_response() -> Response<ProxyBody> {
         .body(ProxyBody::from(Bytes::from_static(
             b"denied by adam sandbox network policy",
         )))
+        .unwrap_or_else(|_| Response::new(ProxyBody::default()))
+}
+
+fn proxy_auth_required() -> Response<ProxyBody> {
+    Response::builder()
+        .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        .header(PROXY_AUTHENTICATE, "Basic realm=\"adam-egress\"")
+        .body(ProxyBody::default())
         .unwrap_or_else(|_| Response::new(ProxyBody::default()))
 }
 
@@ -800,6 +843,7 @@ mod tests {
             None,
             EgressProxyOptions {
                 connection_token: Some(token.clone()),
+                ..Default::default()
             },
         )
         .await
@@ -833,6 +877,68 @@ mod tests {
         let allowed = exchange(format!("{CONNECTION_TOKEN_PREAMBLE}{token}\n")).await;
         assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
         assert!(allowed.ends_with("ok"), "{allowed}");
+
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_proxy_password_gates_every_request_and_is_not_forwarded() {
+        ensure_crypto_provider();
+        let mock_server = MockServer::start().await;
+        Mock::given(http_method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&mock_server)
+            .await;
+
+        let password = crate::random_token().unwrap();
+        let proxy = EgressProxy::spawn_with_options(
+            "127.0.0.1:0".parse().unwrap(),
+            SandboxNetworkPolicy::ALLOW_ALL,
+            Arc::new(CertificateAuthority::generate().unwrap()),
+            None,
+            None,
+            EgressProxyOptions {
+                proxy_password: Some(password.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let addr = proxy.local_addr();
+
+        let anonymous = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
+            .build()
+            .unwrap();
+        let rejected = anonymous.get(mock_server.uri()).send().await.unwrap();
+        assert_eq!(
+            rejected.status(),
+            reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        );
+
+        let wrong = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://adam:nope@{addr}")).unwrap())
+            .build()
+            .unwrap();
+        let rejected = wrong.get(mock_server.uri()).send().await.unwrap();
+        assert_eq!(
+            rejected.status(),
+            reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        );
+
+        let authorized = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://adam:{password}@{addr}")).unwrap())
+            .build()
+            .unwrap();
+        let allowed = authorized.get(mock_server.uri()).send().await.unwrap();
+        assert!(allowed.status().is_success());
+        let received = mock_server.received_requests().await.unwrap();
+        assert!(
+            received
+                .iter()
+                .all(|request| !request.headers.contains_key("proxy-authorization")),
+            "the proxy credentials must not reach the upstream"
+        );
 
         proxy.shutdown().await;
     }

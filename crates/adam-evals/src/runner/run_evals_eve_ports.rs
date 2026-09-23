@@ -370,6 +370,7 @@ async fn drives_run_level_reporters_across_every_eval() {
 #[tokio::test]
 async fn reports_eval_and_traced_session_starts_before_completion() {
     let trace = RuntimeTraceContext {
+        is_remote: None,
         span_id: "0123456789abcdef".into(),
         trace_flags: 1,
         trace_id: "0123456789abcdef0123456789abcdef".into(),

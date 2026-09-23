@@ -23,6 +23,7 @@
     clippy::too_many_arguments
 )]
 
+pub mod activity_cohort;
 pub mod activity_collector;
 pub mod agent_handle_errors;
 pub mod authorization_callback_match;

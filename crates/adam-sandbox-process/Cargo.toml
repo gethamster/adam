@@ -1,6 +1,6 @@
 [package]
 name = "adam-sandbox-process"
-description = "Dev sandbox backend: a host subprocess jailed to a scratch directory under .adam/sandbox/<sessionKey> acting as /workspace, exec via tokio::process with timeouts and env scrubbing, and the same file surface as the other backends. Selected only via ADAM_SANDBOX=process or under `adam dev` (decision 10)."
+description = "Dev sandbox backend: a host subprocess jailed to a scratch directory under .adam/sandbox/<sessionKey> acting as /workspace, exec via tokio::process with timeouts and env scrubbing, and the same file surface as the other backends, and network policies enforced with sandbox-exec (macOS) or a network namespace (Linux) plus the adam-sandbox-egress proxy, failing closed where they cannot be. Selected only via ADAM_SANDBOX=process or under `adam dev` (decision 10)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ adam-protocol.workspace = true
 adam-definitions.workspace = true
 adam-context.workspace = true
 adam-sandbox.workspace = true
+adam-sandbox-egress.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true

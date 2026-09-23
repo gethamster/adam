@@ -19,7 +19,7 @@ inventory::submit! {
         // priority only matters if that filter is ever removed, so it sits at the bottom.
         priority: 0,
         is_available: || true,
-        build: || Arc::new(ProcessBackend) as Arc<dyn SandboxBackend>,
+        build: || Arc::new(ProcessBackend::new()) as Arc<dyn SandboxBackend>,
     }
 }
 

@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use adam_compiler::compile_agent::{CompileAgentFailure, CompileAgentResult, compile_agent};
+use adam_compiler::artifacts::CompilerArtifactLocations;
+use adam_compiler::compile_agent::{
+    CompileAgentFailure, CompileAgentResult, compile_agent, compile_agent_in_workspace,
+};
 use adam_compiler::model_catalog::BuiltInModelCatalog;
 use adam_compiler::normalize_helpers::CompileEnvironment;
 use adam_definitions::link::LinkedManifest;
@@ -29,6 +32,27 @@ pub fn compile_linked(
     manifest: &LinkedManifest,
     start_path: &str,
 ) -> Result<CompileAgentResult, CompileAgentFailure> {
+    with_linked_environment(manifest, start_path, |env| compile_agent(env, start_path))
+}
+
+/// [`compile_linked`] into a caller-owned workspace (`compileAgentInWorkspace`): artifacts are
+/// written under `artifact_locations.write_root`, and the compile metadata records paths under
+/// `published_root`. Used for isolated build directories.
+pub fn compile_linked_in_workspace(
+    manifest: &LinkedManifest,
+    start_path: &str,
+    artifact_locations: CompilerArtifactLocations,
+) -> Result<CompileAgentResult, CompileAgentFailure> {
+    with_linked_environment(manifest, start_path, |env| {
+        compile_agent_in_workspace(env, start_path, artifact_locations)
+    })
+}
+
+fn with_linked_environment(
+    manifest: &LinkedManifest,
+    start_path: &str,
+    compile: impl FnOnce(&CompileEnvironment<'_>) -> Result<CompileAgentResult, CompileAgentFailure>,
+) -> Result<CompileAgentResult, CompileAgentFailure> {
     let grammar = linked_grammar(manifest);
     let framework_registry =
         adam_tools::framework_registry(grammar.primary_extension, &framework_channel_export)?;
@@ -48,5 +72,5 @@ pub fn compile_linked(
         project_source: &project_source,
         grammar: &grammar,
     };
-    compile_agent(&env, start_path)
+    compile(&env)
 }

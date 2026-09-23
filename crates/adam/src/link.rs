@@ -50,11 +50,32 @@ fn index_node(node: &LinkedNode, modules: &mut BTreeMap<String, fn() -> Export>)
     }
 }
 
+/// The other members of the `agents/` workspace this binary links, set once by
+/// `adam::entry::run_workspace`. A member's workspace-peer subagent (`subagent_workspace!`) reads
+/// the peer's own config module at compile time, so the loader resolves peers' modules too.
+static WORKSPACE_PEERS: std::sync::OnceLock<Vec<&'static LinkedManifest>> =
+    std::sync::OnceLock::new();
+
+/// Registers the manifests of every workspace member, so [`LinkedLoader`] also resolves the
+/// peers' modules. Only the first call takes effect.
+pub fn register_workspace_peers(manifests: Vec<&'static LinkedManifest>) {
+    let _ = WORKSPACE_PEERS.set(manifests);
+}
+
 impl LinkedLoader {
     pub fn new(manifest: &LinkedManifest) -> Self {
         let mut modules = BTreeMap::new();
         for node in manifest.nodes {
             index_node(node, &mut modules);
+        }
+        for peer in WORKSPACE_PEERS.get().into_iter().flatten() {
+            let mut peer_modules = BTreeMap::new();
+            for node in peer.nodes {
+                index_node(node, &mut peer_modules);
+            }
+            for (path, export) in peer_modules {
+                modules.entry(path).or_insert(export);
+            }
         }
         Self { modules }
     }

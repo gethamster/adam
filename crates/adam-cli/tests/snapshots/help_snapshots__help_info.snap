@@ -7,7 +7,8 @@ Print resolved application information
 Usage: adam info [OPTIONS]
 
 Options:
-      --cwd <CWD>  Project directory (defaults to the current directory)
-      --json       Output as JSON
-      --no-build   Skip `cargo build` and use the existing binary and artifacts
-  -h, --help       Print help
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --json          Output as JSON
+      --no-build      Skip `cargo build` and use the existing binary and artifacts
+  -h, --help          Print help

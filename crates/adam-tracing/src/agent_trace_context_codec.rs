@@ -483,6 +483,7 @@ fn deserialize_turn_terminal(value: &Value) -> Option<AgentTurnTraceTerminal> {
 fn deserialize_trace_context(value: &Value) -> Option<InstrumentationTraceContext> {
     let object = value.as_object()?;
     Some(InstrumentationTraceContext {
+        is_remote: object.get("isRemote").and_then(Value::as_bool),
         trace_id: str_field(object, "traceId")?,
         span_id: str_field(object, "spanId")?,
         trace_flags: object.get("traceFlags")?.as_u64()? as u32,
@@ -630,6 +631,7 @@ mod tests {
             channel_audience: None,
             kind: AgentInvocationKind::SubagentCall,
             parent: InstrumentationTraceContext {
+                is_remote: None,
                 trace_id: "0".repeat(32),
                 span_id: "0".repeat(16),
                 trace_flags: 1,

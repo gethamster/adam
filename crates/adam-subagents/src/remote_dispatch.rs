@@ -11,7 +11,7 @@ use adam_definitions::subagent::HeadersValue;
 use adam_harness::types::HarnessSession;
 use adam_protocol::agent_handle_error::AgentHandleError;
 use adam_protocol::baggage::{
-    write_conversation_baggage, write_forwarded_audience_baggage,
+    read_conversation_id, replace_baggage_member, write_forwarded_audience_baggage,
     write_forwarded_parent_session_baggage,
 };
 use adam_protocol::instrumentation::{ForwardedTraceAssertion, decision_to_trace_content_ceiling};
@@ -248,7 +248,8 @@ pub async fn start_remote_agent_session(
             .as_ref(),
     );
     set_header(&mut headers, "tracestate", tracestate);
-    // Oversized baggage fails closed: the member is dropped rather than the request.
+    // Oversized baggage rejects the dispatch before anything is sent (eve's `replaceBaggageMember`
+    // throws "Cannot forward baggage: header exceeds 8192 bytes").
     let baggage = write_forwarded_audience_baggage(
         read_header(&headers, "baggage").as_deref(),
         build_forwarded_trace_assertion(
@@ -261,18 +262,18 @@ pub async fn start_remote_agent_session(
         )
         .as_ref(),
     )
-    .unwrap_or(None);
-    let conversation_baggage = write_conversation_baggage(
+    .map_err(RemoteDispatchError::message)?;
+    let conversation_baggage = write_dispatch_conversation_baggage(
         baggage.as_deref(),
         input
             .parent
             .and_then(|parent| parent.conversation_id.as_deref()),
-    );
+    )?;
     let with_parent = write_forwarded_parent_session_baggage(
         conversation_baggage.as_deref(),
         input.parent.and_then(|parent| parent.lineage.as_ref()),
     )
-    .unwrap_or_else(|_| conversation_baggage.clone());
+    .map_err(RemoteDispatchError::message)?;
     set_header(&mut headers, "baggage", with_parent);
 
     let url = create_remote_agent_route_url(&input.remote.url, &input.remote.path)
@@ -305,6 +306,25 @@ pub async fn start_remote_agent_session(
         _ => Err(RemoteDispatchError::message(format!(
             "Remote agent \"{remote_agent_name}\" create-session response was invalid."
         ))),
+    }
+}
+
+/// eve's `writeConversationBaggage` on the dispatch path: an overflow propagates (eve's
+/// `replaceBaggageMember` throws) instead of silently keeping the old baggage, which is what
+/// `adam_protocol::baggage::write_conversation_baggage` does for its tolerant callers.
+fn write_dispatch_conversation_baggage(
+    value: Option<&str>,
+    conversation_id: Option<&str>,
+) -> RemoteDispatchResult<Option<String>> {
+    match read_conversation_id(conversation_id) {
+        None => Ok(value.map(str::to_string)),
+        Some(id) => replace_baggage_member(
+            value,
+            // `adam_protocol::baggage`'s private `CONVERSATION_ID_BAGGAGE_KEY`.
+            "eve.conversation.id",
+            Some(&adam_protocol::routes::encode_uri_component(&id)),
+        )
+        .map_err(RemoteDispatchError::message),
     }
 }
 
@@ -1832,4 +1852,8 @@ mod tests {
             "{error}"
         );
     }
+
+    /// The trace-header, forwarded-principal and continue cases
+    /// (`src/remote_dispatch/tests/eve_cases.rs`).
+    mod eve_cases;
 }

@@ -157,9 +157,16 @@ pub struct RuntimeBuildIdentity {
 }
 
 /// Portable trace coordinates for correlating an eve run with an observability backend.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeTraceContext {
+    /// Whether the span context was propagated from another process (a parsed `traceparent`).
+    ///
+    /// eve's `RuntimeTraceContext` is structurally open: a context parsed from `traceparent`
+    /// carries `isRemote: true`, and `adoptedSpanContext` keeps it when a child turn links to its
+    /// handed parent. Absent on the wire means local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_remote: Option<bool>,
     pub trace_id: String,
     pub span_id: String,
     pub trace_flags: u32,
@@ -1298,6 +1305,20 @@ mod tests {
     use crate::event_id::is_event_id;
     use crate::routes::create_eve_connection_callback_route_path;
     use serde_json::json;
+
+    #[test]
+    fn runtime_trace_context_carries_is_remote_only_when_present() {
+        let local = json!({"traceId": "1".repeat(32), "spanId": "2".repeat(16), "traceFlags": 1});
+        let parsed: RuntimeTraceContext = serde_json::from_value(local.clone()).unwrap();
+        assert_eq!(parsed.is_remote, None);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), local);
+
+        let mut remote = local;
+        remote["isRemote"] = json!(true);
+        let parsed: RuntimeTraceContext = serde_json::from_value(remote.clone()).unwrap();
+        assert_eq!(parsed.is_remote, Some(true));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), remote);
+    }
 
     #[test]
     fn pins_the_stream_version() {
