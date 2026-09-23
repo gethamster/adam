@@ -2005,3 +2005,120 @@ async fn a_step_composed_inside_a_step_runs_inline_and_replays_after_parking() {
         assert_eq!(created, vec!["run_created", "step_created", "hook_created"]);
     }
 }
+
+/// `create_hook` and `set_attributes` called from inside a step body get the workflow SDK's
+/// step-mode semantics, like #77's nested steps and sleeps: `createHook()` fails ("can only be
+/// called inside a workflow function") and `setAttributes` writes the run's attributes directly
+/// (eve's `__builtin_set_attributes` -> `world.runs.experimentalSetAttributes`). Neither is
+/// journaled, so a parent that parks after the step replays without divergence.
+#[tokio::test]
+async fn hooks_and_attributes_inside_a_step_are_not_journaled_and_replay_after_parking() {
+    for fixture in fixtures().await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn(workflow_id("adam", "step-mode"), move |ctx, _input| {
+            Box::pin(async move {
+                let nested_ctx = ctx.clone();
+                let outer = ctx
+                    .step("outer", json!({}), move |_step, _input| {
+                        let nested_ctx = nested_ctx.clone();
+                        async move {
+                            nested_ctx
+                                .set_attributes(
+                                    vec![AttributeChange {
+                                        key: "phase".into(),
+                                        value: Some("inside-step".into()),
+                                    }],
+                                    false,
+                                )
+                                .await
+                                .map_err(|error| StepError::failed(error.to_string()))?;
+                            let hook = nested_ctx.create_hook(HookOptions {
+                                token: Some("step-mode-token".into()),
+                                ..Default::default()
+                            });
+                            let conflict = hook.get_conflict().await.map_err(|e| e.to_string());
+                            let next = hook.next().await.map_err(|e| e.to_string());
+                            hook.dispose();
+                            Ok(json!({
+                                "conflict": conflict.err(),
+                                "next": next.err(),
+                            }))
+                        }
+                    })
+                    .await?;
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some("step-mode-body-token".into()),
+                    ..Default::default()
+                });
+                let payload = hook.next().await?;
+                Ok(json!({"outer": outer, "payload": payload}))
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+        let run = engine
+            .start(
+                &workflow_id("adam", "step-mode"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        let outcome = engine.execute_once(run.run_id()).await.unwrap();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Parked { wake_at: None },
+            "{}",
+            fixture.name
+        );
+        // The step-mode write landed on the run itself.
+        let parked = fixture.store.get_run(run.run_id()).await.unwrap();
+        assert_eq!(
+            parked.attributes.get("phase").map(String::as_str),
+            Some("inside-step"),
+            "{}",
+            fixture.name
+        );
+        engine
+            .resume_hook("step-mode-body-token", json!("resumed"))
+            .await
+            .unwrap();
+        // The parked parent replays from its log: `outer`'s result is memoized, and no journaled
+        // op for the step-mode hook or attribute write is waiting to be consumed.
+        let outcome = engine.execute_once(run.run_id()).await.unwrap();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Terminal(RunStatus::Completed),
+            "{}",
+            fixture.name
+        );
+        let error = "`createHook()` can only be called inside a workflow function";
+        let returned = run.return_value().await.unwrap();
+        assert!(
+            returned["outer"]["conflict"]
+                .as_str()
+                .is_some_and(|message| message.contains(error)),
+            "{returned}"
+        );
+        assert!(
+            returned["outer"]["next"]
+                .as_str()
+                .is_some_and(|message| message.contains(error)),
+            "{returned}"
+        );
+        assert_eq!(returned["payload"], json!("resumed"));
+        let events = load_all_events(fixture.store.as_ref(), run.run_id())
+            .await
+            .unwrap();
+        let journaled: Vec<&'static str> = events
+            .iter()
+            .map(|e| e.event_type().as_str())
+            .filter(|kind| kind.ends_with("_created") || *kind == "attr_set")
+            .collect();
+        assert_eq!(
+            journaled,
+            vec!["run_created", "step_created", "hook_created"],
+            "{}",
+            fixture.name
+        );
+    }
+}

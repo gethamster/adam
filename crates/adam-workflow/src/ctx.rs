@@ -291,7 +291,21 @@ impl WorkflowCtx {
     }
 
     /// Registers a hook. The token is reserved once the executor commits `hook_created`.
+    ///
+    /// Only a workflow body can register a hook. Called from inside a step body (the workflow
+    /// SDK's step mode, where `createHook()` throws "can only be called inside a workflow
+    /// function") nothing is journaled: the returned handle fails every `next()` and
+    /// `get_conflict()` with that error, and `dispose()` is a no-op. Journaling it would register
+    /// an op the replayed body never re-registers (see `step_with`).
     pub fn create_hook(&self, options: HookOptions) -> HookHandle {
+        if !crate::body_guard::in_workflow_body_poll() {
+            return HookHandle {
+                ctx: self.clone(),
+                id: String::new(),
+                token: options.token.unwrap_or_default(),
+                step_mode: true,
+            };
+        }
         let mut state = self.state.lock();
         let id = state.mint("hook");
         let token = match options.token {
@@ -330,6 +344,7 @@ impl WorkflowCtx {
             ctx: self.clone(),
             id,
             token,
+            step_mode: false,
         }
     }
 
@@ -371,11 +386,31 @@ impl WorkflowCtx {
     }
 
     /// Records plaintext attributes on the run (`setAttributes`).
+    ///
+    /// From a workflow body this is a journaled `attr_set`. From inside a step body (the workflow
+    /// SDK's step mode) it writes the attributes straight onto the run instead, unjournaled, as
+    /// eve's `__builtin_set_attributes` step does through `world.runs.experimentalSetAttributes`:
+    /// journaling it would register an op the replayed body never re-registers (see `step_with`).
     pub fn set_attributes(
         &self,
         changes: Vec<AttributeChange>,
         allow_reserved: bool,
     ) -> AttrFuture {
+        if !crate::body_guard::in_workflow_body_poll() {
+            let engine = Arc::clone(&self.engine);
+            let run_id = self.run_id();
+            return AttrFuture {
+                ctx: self.clone(),
+                id: String::new(),
+                inline: Some(Box::pin(async move {
+                    engine
+                        .set_attributes(&run_id, changes, allow_reserved)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| WorkflowError::failed(error.to_string()))
+                })),
+            };
+        }
         let mut state = self.state.lock();
         let id = state.mint("attr");
         state.ops.insert(
@@ -391,6 +426,7 @@ impl WorkflowCtx {
         AttrFuture {
             ctx: self.clone(),
             id,
+            inline: None,
         }
     }
 
@@ -452,6 +488,8 @@ pub struct HookHandle {
     ctx: WorkflowCtx,
     id: String,
     token: String,
+    /// Created inside a step body: never registered, and every read fails (see `create_hook`).
+    step_mode: bool,
 }
 
 impl HookHandle {
@@ -476,6 +514,9 @@ impl HookHandle {
 
     /// Disposes the hook, releasing its token. Pending `next()` awaiters never resolve.
     pub fn dispose(&self) {
+        if self.step_mode {
+            return;
+        }
         let mut state = self.ctx.state.lock();
         if let Some(Op::Hook(op)) = state.ops.get_mut(&self.id) {
             op.dispose_requested = true;
@@ -487,6 +528,11 @@ impl HookHandle {
     }
 }
 
+/// The workflow SDK's step-mode `createHook()` error.
+fn step_mode_hook_error() -> WorkflowError {
+    WorkflowError::failed("`createHook()` can only be called inside a workflow function")
+}
+
 pub struct HookConflictFuture {
     hook: HookHandle,
 }
@@ -494,6 +540,9 @@ pub struct HookConflictFuture {
 impl Future for HookConflictFuture {
     type Output = Result<Option<String>, WorkflowError>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.hook.step_mode {
+            return Poll::Ready(Err(step_mode_hook_error()));
+        }
         let mut state = self.hook.ctx.state.lock();
         let Some(Op::Hook(op)) = state.ops.get_mut(&self.hook.id) else {
             return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
@@ -518,6 +567,9 @@ pub struct HookNextFuture {
 impl Future for HookNextFuture {
     type Output = Result<JsonValue, WorkflowError>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.hook.step_mode {
+            return Poll::Ready(Err(step_mode_hook_error()));
+        }
         let mut state = self.hook.ctx.state.lock();
         let Some(Op::Hook(op)) = state.ops.get_mut(&self.hook.id) else {
             return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
@@ -582,11 +634,16 @@ impl Future for SleepFuture {
 pub struct AttrFuture {
     ctx: WorkflowCtx,
     id: String,
+    /// Set for attributes written from inside a step body: a direct, unjournaled run write.
+    inline: Option<BoxFuture<'static, Result<(), WorkflowError>>>,
 }
 
 impl Future for AttrFuture {
     type Output = Result<(), WorkflowError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(inline) = self.inline.as_mut() {
+            return inline.as_mut().poll(cx);
+        }
         let mut state = self.ctx.state.lock();
         let Some(Op::Attr(op)) = state.ops.get_mut(&self.id) else {
             return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
