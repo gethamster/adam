@@ -639,6 +639,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "insta",
+ "libc",
  "notify",
  "parking_lot",
  "schemars 1.2.2",
