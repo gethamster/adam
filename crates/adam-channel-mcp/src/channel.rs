@@ -9,7 +9,12 @@ use regex::Regex;
 use adam_channel::compiled_channel::Channel;
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::http::{ChannelRequest, ChannelResponse};
-use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator};
+use adam_channel::invocation::{
+    WorkflowAgentInvocationExecution, WorkflowAgentInvocationExecutionInput,
+};
+use adam_channel::route_context::{
+    AgentInfoRouteResponse, RouteInvocationRuns, RouteSessionCreator,
+};
 use adam_channel::routes::{
     RouteDefinition, RouteHandlerArgs, delete, get, head, options as options_route, post,
 };
@@ -151,7 +156,10 @@ async fn authenticate_mcp_request(
             &serde_json::json!({ "error": "MCP requires agent route context." }),
         );
     };
-    let Some(_create_session) = args.extensions.get::<RouteSessionCreator>() else {
+    let (Some(create_session), Some(runs)) = (
+        args.extensions.get_arc::<RouteSessionCreator>(),
+        args.extensions.get::<RouteInvocationRuns>(),
+    ) else {
         return ChannelResponse::json(
             StatusCode::INTERNAL_SERVER_ERROR,
             &serde_json::json!({ "error": "MCP requires agent route context." }),
@@ -170,12 +178,17 @@ async fn authenticate_mcp_request(
         return agent_info_response;
     }
 
+    let execution = WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+        create_session,
+        from: args.from.clone(),
+        runs: runs.0.clone(),
+    });
     let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
     let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
         name: agent_name.to_string(),
         version: server_version.to_string(),
         instructions: Some(MCP_SERVER_INSTRUCTIONS.to_string()),
-        tools: invocation_server_tools(args, agent_description, public_access),
+        tools: invocation_server_tools(&execution, agent_description, public_access),
         authenticate: Arc::new(move |_request| {
             let auth = auth.clone();
             Box::pin(async move { adam_channel::http::Outcome::Value(Some(auth)) })

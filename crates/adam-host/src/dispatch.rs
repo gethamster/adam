@@ -20,7 +20,9 @@ use adam_channel::http::{ChannelResponse, json_error, json_error_with_id};
 use adam_channel::http_adapter::http_adapter;
 use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::route_context::TypeMap;
-use adam_channel::route_context::{AgentInfoRouteResponse, RouteSessionCreator, RouteSessionInput};
+use adam_channel::route_context::{
+    AgentInfoRouteResponse, RouteInvocationRuns, RouteSessionCreator, RouteSessionInput,
+};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
 use adam_channel::session::{SessionHandleMetadata, create_attach_session_fn};
 use adam_definitions::channel::ChannelRouteMethod;
@@ -418,6 +420,13 @@ fn build_route_handler_args(
         extensions.insert(resolver);
     }
     extensions.insert(build_agent_info_extension(state.clone()));
+    // Durable agent invocations (the MCP channel's `agent_*` tools) read their workflow runs
+    // through this seam; a host without an engine (fake-runtime tests) has none to offer.
+    if let Some(engine) = state.config.engine.clone() {
+        extensions.insert(RouteInvocationRuns(Arc::new(
+            crate::invocation_runs::EngineInvocationRuns::new(engine),
+        )));
+    }
 
     let runtime = state.config.runtime.clone();
     let channel_name = channel.name.clone();

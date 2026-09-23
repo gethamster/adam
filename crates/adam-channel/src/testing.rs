@@ -289,3 +289,41 @@ pub async fn fire_receive(
         .ok_or("Expected the channel to define receive.")?;
     receive(input, receive_context(channel, channel_name, runtime)).await
 }
+
+/// An invocation run store with no runs: every lookup reads as not found (eve's `runsGet` mock
+/// before a test resolves it).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EmptyInvocationRuns;
+
+#[async_trait]
+impl crate::invocation::InvocationRuns for EmptyInvocationRuns {
+    async fn get(
+        &self,
+        run_id: &str,
+    ) -> Result<crate::invocation::InvocationRun, crate::invocation::InvocationRunError> {
+        Err(crate::invocation::InvocationRunError::NotFound(
+            run_id.to_string(),
+        ))
+    }
+
+    async fn readable(
+        &self,
+        _run_id: &str,
+        _start_index: i64,
+    ) -> Result<crate::invocation::InvocationReadable, BoxError> {
+        Ok(crate::invocation::InvocationReadable {
+            tail_index: -1,
+            chunks: futures::stream::empty().boxed(),
+        })
+    }
+
+    async fn return_value(&self, run_id: &str) -> Result<JsonValue, BoxError> {
+        Err(format!("Workflow run \"{run_id}\" not found").into())
+    }
+
+    async fn cancel(&self, run_id: &str) -> Result<(), crate::invocation::InvocationRunError> {
+        Err(crate::invocation::InvocationRunError::NotFound(
+            run_id.to_string(),
+        ))
+    }
+}

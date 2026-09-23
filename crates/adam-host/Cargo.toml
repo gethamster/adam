@@ -29,6 +29,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+async-trait.workspace = true
 http = "1"
 url = "2"
 percent-encoding = "2"
