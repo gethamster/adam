@@ -41,8 +41,14 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use adam_model::model_auth::chatgpt::{
+    codex_token_broker_over, install_default_codex_token_broker,
+    installed_default_codex_token_broker,
+};
 use adam_oauth::vault::{TokenVault, VaultKey};
+use adam_setup::flows::chatgpt_auth::ChatGptBrokerAuth;
 use adam_setup::flows::login::{LoginFlowInput, LoginFlowResult, run_login_flow};
+use adam_setup::model_auth_store::vault_chatgpt_session_storage;
 use adam_setup::prompter::{
     AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, MultiSelectOptions, NoteTone,
     NoticeTone, PasswordOptions, PlannerNavigation as PrompterPlannerNavigation, PromptOption,
@@ -574,6 +580,22 @@ pub(crate) async fn open_credential_vault(app_root: &Path) -> anyhow::Result<Tok
     Ok(TokenVault::new(pool, VaultKey::derive(&secret)))
 }
 
+/// The process's ChatGPT token broker and its adam-owned store (eve `ensureChatGptAuth`'s
+/// `getDefaultCodexTokenBroker()` / `getDefaultChatGptCredentialStore()`): the broker `adam dev`
+/// installed, else one over this app's credential vault, installed for the rest of the process so
+/// the sign-in and later model requests share it.
+pub(crate) fn chatgpt_broker_auth(vault: Arc<TokenVault>) -> ChatGptBrokerAuth {
+    let broker = installed_default_codex_token_broker().unwrap_or_else(|| {
+        let broker = codex_token_broker_over(Arc::new(vault_chatgpt_session_storage(vault)));
+        install_default_codex_token_broker(broker.clone());
+        broker
+    });
+    ChatGptBrokerAuth {
+        store: broker.credential_store(),
+        broker,
+    }
+}
+
 impl AdamSetupTuiBridge {
     fn resolve_oauth_secret(adam_dir: &Path) -> anyhow::Result<String> {
         if let Ok(secret) = std::env::var(OAUTH_SECRET_ENV) {
@@ -599,7 +621,7 @@ impl AdamSetupTuiBridge {
     /// refresh. `force` re-runs the sign-in even when a credential is already resolvable.
     async fn run_login(&self, renderer: &dyn SetupFlowRenderer, force: bool) -> SetupOutcome {
         let vault = match self.open_vault().await {
-            Ok(vault) => vault,
+            Ok(vault) => Arc::new(vault),
             Err(error) => {
                 return SetupOutcome::Failed {
                     message: error.to_string(),
@@ -610,6 +632,7 @@ impl AdamSetupTuiBridge {
         let clock = SystemClock;
         let signal = Signal::none();
         let (prompter, calls) = TuiPrompter::channel();
+        let home = adam_model::model_auth::ModelAuthEnv::process().home_dir();
         let input = LoginFlowInput {
             project_root: &self.app_root,
             keyring: &keyring,
@@ -619,6 +642,8 @@ impl AdamSetupTuiBridge {
             signal: &signal,
             force,
             allow_login: true,
+            chatgpt: Some(chatgpt_broker_auth(vault.clone())),
+            home: home.as_deref(),
         };
         match serve_prompter(renderer, calls, run_login_flow(input)).await {
             Ok(LoginFlowResult::Already) => SetupOutcome::NoChange {

@@ -35,6 +35,7 @@ pub mod ndjson;
 pub mod network_address;
 pub mod routes;
 pub mod run_mode;
+pub mod serialized_observability_state;
 pub mod session;
 pub mod stable_workflow_names;
 pub mod step_input;

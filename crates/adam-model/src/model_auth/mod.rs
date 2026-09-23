@@ -22,6 +22,7 @@ pub mod chatgpt;
 pub mod env;
 pub mod gateway_credential;
 pub mod http_json;
+pub(crate) mod lock;
 pub mod protocol;
 pub mod ranking;
 pub mod store;

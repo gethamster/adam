@@ -43,7 +43,7 @@ PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 | Workflow tools | `createWebhook` and the public webhook route; `step`; agent-workflow-tools 15/15 (#16). `adam-workflow-program` (QuickJS) for dynamic workflow programs. |
 | Subagents / remote agents | Local and remote dispatch. Dynamic remote agents: runtime credential resolution, callback base URL fallback, and task-event callback forwarding (#66). Remote credentials survive a restart; agent-subagents remote evals (#77). Turn-step and subagent ports through a `harness_step` seam (#56). |
 | Channels | eve's channel suites ported: upload policy, auth, telegram, discord, photon, teams, linear, chat-sdk, linq, github, slack, mcp, `eve.test.ts`, channel-dispatch, `defineChannel`, attachments (#36, #39, #55, #74). Attachment resolvers raise `EveAttachmentError` (#61). MCP: a generic streamable-HTTP server (#67), eve's `WorkflowAgentInvocationExecution` (#88), and the full scenario over real HTTP (#92). Every channel is re-exported as `adam::channels::<name>` behind `channel-<name>` features, all on by default (#92). Host request spans (`agent.channel.request`) (#79). |
-| Model / model auth | Dev broker in `adam dev`, Codex token broker, per-request provider credentials, ChatGPT endpoint state (#54). Gateway `http-referer` and overloaded-stream retry (#46). Programmatic mock `adam::models::mock_fn` (#14). The mock model's context-only filter and default context window (#12, #65, #82). |
+| Model / model auth | Dev broker in `adam dev`, Codex token broker, per-request provider credentials, ChatGPT endpoint state (#54). Broker-backed `/login`, cross-process ChatGPT refresh lock, `adam serve` reading the vaulted sign-in, Gateway evaluation model, `/login` connection selection (#98). Gateway `http-referer` and overloaded-stream retry (#46). Programmatic mock `adam::models::mock_fn` (#14). The mock model's context-only filter and default context window (#12, #65, #82). |
 | Tracing / instrumentation / evals | Trace store, OTel spans, `agent-otel-provider` 67/67, `RuntimeTraceContext.isRemote`, fail-closed malformed seeds (#40, #49, #53, #63, #72, #79). Eval timeouts as in eve (#26, #81). Authored instrumentation providers. |
 | Sandbox | Docker: domain allow-lists through the egress proxy, `docker(opts)`, pid-wrapper exec with tree kill, template pruning, app-wide boot prewarm (#51). Process-backend network enforcement, sandbox shutdown on server exit, prewarm.scenario 14/14 (#71). Templates keyed by build procedure and base image (#26). |
 | CLI / setup | `adam init` remainder (#9, #13, #75). Setup answers (`--answer` JSON, headless NDJSON events, exit 2) and eve's `link` (#58). `adam add` runs declared setups; `init --agents` (#59). Managed channel setups store credentials in the agent vault (#82). CLI smoke test as a new user (#31, #75). Setup-test ports: scaffold index, model-login, deploy-project, vercel-project, resolve-provisioning (#85). |
@@ -165,25 +165,27 @@ left out: the dev TUI runner harness and setup/diagnostics wiring (#96), `workfl
 symlinked roots (#75), the Teams lookalike-URL case (#67), and the shell-backend egress note (the shell backend has
 no network at all).
 
-1. **Model-auth persistence (#54).** `/login` never writes `~/.adam/connection.json` or `EVE_MODEL_CONNECTION`.
-   `adam_model::model_auth::store::write_default_connection` exists but has no caller, and adam's `/login` collapses
-   eve's five connections into three rungs. The ChatGPT refresh lock covers only one process, where eve uses a
-   cross-process `mkdir` lock. `adam serve` installs no keychain store, so ChatGPT credentials outside `adam dev`
-   need `codex`. Also not ported: the Gateway evaluation-model client, `vercel-team.ts` display metadata, and
-   `available-models.ts`.
+1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
+   adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
+   `adam dev` workers get `EVE_MODEL_CONNECTION` only through the supervisor broker, not their spawn env.
+   `EvaluationModel::Default` is still the session's model rather than `typesafe-ai/jev`. The gateway
+   evaluation request sends only the headers eve's test asserts.
 2. **Workspace serving (#86).** The workspace gateway does not proxy WebSocket upgrades, so `ws()` channel routes
    are unreachable through `/eve/<name>`. `adam dev` at a workspace root runs only one member.
    `multi-agent-callback-routing.scenario` (4 cases) is not ported.
 3. **Managed channel credentials (#82, #75).** Credentials are resolved once, when the channel module is
    constructed, so rotating a stored credential takes a restart. Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a
    manual next step. The Photon validation skip covers only adopting an existing project.
-4. **Terminal-event instrumentation (#52).** Terminal session events (`adam-session/src/terminal_session_event.rs`)
-   bypass `bindSessionInstrumentation(...).createHandleEvent`, so they get no terminal span or flush. The installer
-   seam that turn steps use is the way in. (#88 closed the other half of #52's note: runs now carry
-   `$eve.invocation_owner`/`$eve.invocation_token`.)
-5. **Task/step leftovers.** `adam_session::tasks::child::emit_task_activity_step` has no production caller.
-   `create_hook`/`set_attributes` called inside a step still journal (#77). `shared/serialized-observability-state`
-   (`preserveSerializedBackgroundTaskObservabilityState`) is not ported (#72).
+4. **Terminal-event instrumentation (#52) — closed (#102).** Terminal `session.completed`/`session.failed` now go
+   through `SessionInstrumentationInstaller::bind_terminal_session_event` (eve's
+   `bindSessionInstrumentation(...).createHandleEvent({ handleEvent, turnId })`), so they get the terminal span and a
+   flush. (#88 closed the other half of #52's note: runs now carry `$eve.invocation_owner`/`$eve.invocation_token`.)
+5. **Task/step leftovers — closed (#102).** `emit_task_activity_step` already had its production caller
+   (`run_background_owner` → `emit_task_activity`, eve's `createBackgroundWorkflowOwner` call site); the note was
+   stale. `create_hook`/`set_attributes` inside a step now get step-mode semantics (the hook's reads fail with the
+   SDK error; attributes are a direct, unjournaled run write). `shared/serialized-observability-state` is ported in
+   `adam-protocol` and used by the turn-step result and the cancelled-batch epilogue; the #72 whole-context reload
+   in `agent_otel_provider_eve_ports.rs` is gone.
 6. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
@@ -205,6 +207,11 @@ no network at all).
 9. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
     - `workflow-runtime.test.ts` (16, #79).
+    - `execution/session/turn-step.test.ts`: 3 remaining `turnStep` cases. "keeps one task stream open while
+      hiding a scheduled fallback from delivery hooks", "projects inherited task tool activity while routing HITL
+      only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
+      the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
+      `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
 10. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
