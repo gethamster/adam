@@ -117,13 +117,13 @@ fn lowers_local_subagent_inputs_into_serializable_model_visible_tools_with_a_uni
 
 #[test]
 fn rejects_subagent_names_that_collide_with_another_runtime_visible_tool() {
-    let error = create_runtime_subagent_registry(CreateSubagentRegistryInput {
+    let Err(error) = create_runtime_subagent_registry(CreateSubagentRegistryInput {
         disabled_tool_names: &[],
         reserved_tool_names: &["researcher".to_string()],
         subagents: vec![subagent("researcher", "Investigate one task in depth.")],
-    })
-    .err()
-    .expect("the name collides with a reserved tool");
+    }) else {
+        panic!("the name collides with a reserved tool");
+    };
     assert!(
         error
             .to_string()

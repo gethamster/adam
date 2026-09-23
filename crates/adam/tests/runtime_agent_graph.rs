@@ -131,10 +131,9 @@ async fn rejects_module_maps_that_diverge_from_the_manifest_bindings() {
         "Expected compiled bindings."
     );
 
-    let error = resolve_runtime_agent_graph(&compiled.manifest, &module_map)
-        .await
-        .err()
-        .expect("a diverging module map is rejected");
+    let Err(error) = resolve_runtime_agent_graph(&compiled.manifest, &module_map).await else {
+        panic!("a diverging module map is rejected");
+    };
     assert!(
         error.to_string().contains("do not match its bindings"),
         "{error}"

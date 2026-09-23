@@ -283,9 +283,9 @@ async fn rejects_an_invalid_live_export_for_a_compiled_executable_tool() {
         }))),
     );
 
-    let error = resolve(&compiled, &invalid)
-        .err()
-        .expect("a non-tool export for an executable tool is rejected");
+    let Err(error) = resolve(&compiled, &invalid) else {
+        panic!("a non-tool export for an executable tool is rejected");
+    };
     assert!(
         error
             .to_string()
