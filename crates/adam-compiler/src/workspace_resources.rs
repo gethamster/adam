@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use adam_definitions::skill::SkillFileContent;
 use adam_discover::collate::locale_compare;
@@ -27,26 +28,104 @@ fn io(error: std::io::Error, context: &str) -> CompileError {
 
 /// Materializes the per-node workspace resource trees and returns a manifest whose node
 /// descriptors point at the freshly-written directories. Idempotent: the resources directory is
-/// removed before each invocation.
+/// replaced on each invocation (eve `rm`s it first).
+///
+/// Several processes can compile the same app root at once (parallel `serve` instances in the
+/// e2e tests, `adam dev` next to an eval run). Deleting and rewriting the shared directory in
+/// place raced there: one process's `remove_dir_all` met files another was still writing
+/// (`ENOTEMPTY`). So the trees are built in a private staging directory and installed with a
+/// rename; an identical tree already in place is kept as is.
 pub fn materialize_workspace_resources(
     compile_directory_path: &str,
     manifest: &CompiledAgentManifest,
 ) -> CompileResult<CompiledAgentManifest> {
     let resources_root = path::join2(compile_directory_path, RESOURCES_DIRECTORY);
-    if Path::new(&resources_root).exists() {
-        fs::remove_dir_all(&resources_root).map_err(|e| io(e, "removing workspace resources"))?;
-    }
+    let staging_root = unique_sibling(&resources_root, "staging");
     let mut materialized = manifest.clone();
-    materialize_node(
-        &mut materialized.node.resources,
-        ROOT_COMPILED_AGENT_NODE_ID,
-        &resources_root,
-    )?;
-    for subagent in &mut materialized.subagents {
-        let node_id = subagent.node_id.clone();
-        materialize_node(subagent.resources_mut(), &node_id, &resources_root)?;
+    let built = (|| {
+        materialize_node(
+            &mut materialized.node.resources,
+            ROOT_COMPILED_AGENT_NODE_ID,
+            &staging_root,
+        )?;
+        for subagent in &mut materialized.subagents {
+            let node_id = subagent.node_id.clone();
+            materialize_node(subagent.resources_mut(), &node_id, &staging_root)?;
+        }
+        install_resources_root(&staging_root, &resources_root)
+    })();
+    if Path::new(&staging_root).exists() {
+        let _ = fs::remove_dir_all(&staging_root);
     }
+    built?;
     Ok(materialized)
+}
+
+/// A process-unique sibling path of `target` (`<target>.<label>-<pid>-<n>`).
+fn unique_sibling(target: &str, label: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{target}.{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Moves the fully-built `staging` tree to `target`. Keeps `target` when it already holds the
+/// same tree; otherwise moves the stale tree aside (a rename, so a concurrent writer never sees
+/// a half-deleted directory) and retries when another process installed its tree in between.
+fn install_resources_root(staging: &str, target: &str) -> CompileResult<()> {
+    const ATTEMPTS: usize = 16;
+    for _ in 0..ATTEMPTS {
+        if Path::new(target).exists() {
+            let built = tree_digest(Path::new(staging));
+            if built.is_some() && built == tree_digest(Path::new(target)) {
+                return Ok(());
+            }
+            let stale = unique_sibling(target, "stale");
+            match fs::rename(target, &stale) {
+                Ok(()) => {
+                    let _ = fs::remove_dir_all(&stale);
+                }
+                // Another process moved it first.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(error, "replacing workspace resources")),
+            }
+        }
+        match fs::rename(staging, target) {
+            Ok(()) => return Ok(()),
+            // Another process installed its tree between the check and the rename: re-check.
+            Err(_) if Path::new(target).exists() => continue,
+            Err(error) => return Err(io(error, "installing workspace resources")),
+        }
+    }
+    Err(compile_err!(
+        "installing workspace resources: {target} kept changing under concurrent compiles"
+    ))
+}
+
+/// Every directory and file under `root` with file contents, or `None` when the tree cannot be
+/// read (for example because another process is moving it).
+fn tree_digest(root: &Path) -> Option<String> {
+    fn walk(logical: &str, dir: &Path, hasher: &mut Sha256) -> std::io::Result<()> {
+        let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = path::join2(logical, &entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() {
+                hasher.update(format!("d {name}\0").as_bytes());
+                walk(&name, &entry.path(), hasher)?;
+            } else {
+                let content = fs::read(entry.path())?;
+                hasher.update(format!("f {name} {}\0", content.len()).as_bytes());
+                hasher.update(&content);
+            }
+        }
+        Ok(())
+    }
+    let mut hasher = Sha256::new();
+    walk(".", root, &mut hasher).ok()?;
+    Some(hex::encode(hasher.finalize()))
 }
 
 fn create_resource_root(
@@ -270,4 +349,58 @@ fn list_workspace_resource_files(
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_staging(target: &str, marker: &str) -> String {
+        let staging = unique_sibling(target, "staging");
+        let node = Path::new(&staging).join("root").join("workspace");
+        fs::create_dir_all(&node).unwrap();
+        fs::write(node.join("notes.md"), marker).unwrap();
+        staging
+    }
+
+    #[test]
+    fn concurrent_installs_of_the_same_tree_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(RESOURCES_DIRECTORY);
+        let target = target.to_string_lossy().into_owned();
+        for _ in 0..20 {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let target = target.clone();
+                    std::thread::spawn(move || {
+                        let staging = build_staging(&target, "same");
+                        let result = install_resources_root(&staging, &target);
+                        let _ = fs::remove_dir_all(&staging);
+                        result
+                    })
+                })
+                .collect();
+            for thread in threads {
+                thread.join().unwrap().expect("install");
+            }
+            let installed = Path::new(&target).join("root/workspace/notes.md");
+            assert_eq!(fs::read_to_string(installed).unwrap(), "same");
+        }
+    }
+
+    #[test]
+    fn a_changed_tree_replaces_the_installed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(RESOURCES_DIRECTORY);
+        let target = target.to_string_lossy().into_owned();
+        for marker in ["first", "second"] {
+            let staging = build_staging(&target, marker);
+            install_resources_root(&staging, &target).expect("install");
+            let _ = fs::remove_dir_all(&staging);
+            let installed = Path::new(&target).join("root/workspace/notes.md");
+            assert_eq!(fs::read_to_string(installed).unwrap(), marker);
+        }
+        // Nothing but the installed tree is left behind.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
