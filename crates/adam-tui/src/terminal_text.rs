@@ -223,6 +223,54 @@ pub fn strip_terminal_controls(input: &str) -> String {
         .collect()
 }
 
+/// eve's `stripAnsi` followed by [`strip_terminal_controls`]: removes complete CSI/OSC/DCS
+/// escape sequences (so no parameter bytes like `[1m` survive), then any stray controls.
+#[must_use]
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\u{1b}' => match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    // CSI: parameter and intermediate bytes, then one final byte.
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    chars.next();
+                    // OSC/DCS/APC/PM: up to BEL or ST (`ESC \\`).
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    chars.next();
+                }
+            },
+            '\u{9b}' => {
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    strip_terminal_controls(&out)
+}
+
 /// eve's `visibleLength`, for plain text.
 #[must_use]
 pub fn visible_length(input: &str) -> usize {

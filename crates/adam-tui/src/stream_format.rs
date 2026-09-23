@@ -186,6 +186,9 @@ pub fn terminal_key_from_event(event: KeyEvent) -> TerminalKey {
         KeyCode::Delete => TerminalKey::Delete,
         KeyCode::Up => TerminalKey::Up,
         KeyCode::Down => TerminalKey::Down,
+        // Modified arrows are readline word movement (eve's `ESC [1;3D`, `ESC [1;5C`, `ESC [5D`).
+        KeyCode::Left if alt || control => TerminalKey::AltB,
+        KeyCode::Right if alt || control => TerminalKey::AltF,
         KeyCode::Left => TerminalKey::Left,
         KeyCode::Right => TerminalKey::Right,
         KeyCode::Home => TerminalKey::Home,
@@ -533,3 +536,6 @@ mod tests {
         assert_eq!(format_context_percentage(50, None), None);
     }
 }
+
+#[cfg(test)]
+mod eve_tests;

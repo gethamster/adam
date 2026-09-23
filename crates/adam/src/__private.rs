@@ -17,6 +17,24 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 pub use serde_json::json;
 
+pub use adam_definitions::subagent::dynamic_remote_agent_credentials_step_id;
+pub use adam_runtime::dynamic_remote_credentials::{
+    DynamicRemoteAgentCredentials, DynamicRemoteCredentialsRegistration,
+};
+pub use inventory;
+
+/// Stamps a hoisted credentials step id on a definition built inside `adam::dynamic!` (eve: the
+/// transform's `Object.defineProperty(call, "__eveResolveRemoteAgentCredentials", ..)`).
+pub fn with_dynamic_remote_credentials_step_id(
+    mut definition: adam_definitions::subagent::RemoteAgentDefinition,
+    step_id: String,
+) -> adam_definitions::subagent::RemoteAgentDefinition {
+    if definition.auth.is_some() || definition.headers.is_some() {
+        definition.credentials_step_id = Some(step_id);
+    }
+    definition
+}
+
 /// Deserializes validated tool input.
 pub fn parse_tool_input<T: serde::de::DeserializeOwned>(input: JsonValue) -> Result<T, ToolError> {
     serde_json::from_value(input).map_err(|error| ToolError::InvalidInput(error.to_string()))

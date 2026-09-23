@@ -1079,3 +1079,6 @@ mod tests {
         assert!(source.cancelled());
     }
 }
+
+#[cfg(test)]
+mod eve_tests;

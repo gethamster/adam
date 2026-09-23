@@ -132,7 +132,7 @@ expression: without_wall_clock(&screen.transcript_snapshot())
 
 │ /traces
 
-❯
+❯ Send a message…
 
 
 === final ===
@@ -140,3 +140,4 @@ expression: without_wall_clock(&screen.transcript_snapshot())
 │ /traces
 
 │ /exit
+☰eve  v0.1.0

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::errors::{TuiError, TuiResult};
-use crate::log_display_mode::parse_log_display_mode;
+use crate::log_display_mode::{LogDisplayMode, parse_log_display_mode};
 use crate::prompt_command_handler::{
     ExtensionCommand, PromptCommandHandler, PromptCommandHandlerContext,
     PromptCommandHandlerOptions, PromptCommandRenderer, PromptCommandTone,
@@ -631,6 +631,40 @@ async fn run_turn(
     }
 }
 
+/// eve's `#renderCommandOutcome`: one elbow-hung outcome under the echoed command.
+fn render_command_outcome(renderer: &dyn AgentTUIRenderer, message: &str) {
+    renderer.render_command_result(message, crate::runner::ResultTone::Neutral);
+}
+
+/// eve's `#applyLogLevelCommand`: applies `/loglevel [all|stderr|sandbox|none]` against the
+/// renderer's buffered log filter and returns the one-line outcome. A bare `/loglevel` reports
+/// the current mode instead of changing it.
+fn apply_log_level_command(renderer: &dyn AgentTUIRenderer, argument: &str) -> String {
+    let Some(current) = renderer.log_display_mode() else {
+        return "/loglevel is not available in this session.".to_string();
+    };
+    if argument.is_empty() {
+        return format!(
+            "Logs: {current}. Use /loglevel all|stderr|sandbox|none — logs stay buffered, so switching also hides or restores past lines."
+        );
+    }
+    let Some(mode) = parse_log_display_mode(argument) else {
+        return format!("Unknown log level \"{argument}\". Use all, stderr, sandbox, or none.");
+    };
+    if mode == current {
+        return format!("Logs already set to {mode}.");
+    }
+    renderer.set_log_display_mode(mode);
+    match mode {
+        LogDisplayMode::None => {
+            "Logs hidden. Output stays buffered — /loglevel all restores it.".to_string()
+        }
+        LogDisplayMode::Stderr => "Showing stderr logs only.".to_string(),
+        LogDisplayMode::Sandbox => "Showing sandbox logs only.".to_string(),
+        LogDisplayMode::All => "Showing all logs.".to_string(),
+    }
+}
+
 /// Performs one parsed slash command.
 async fn dispatch(
     command: &PromptCommand,
@@ -643,18 +677,58 @@ async fn dispatch(
 ) -> TuiResult<()> {
     match command {
         PromptCommand::Exit => Ok(()),
+        // eve's idle `/cancel`, `/compact` and `/clear`: each needs a session, and each reports
+        // its outcome under the echoed command.
         PromptCommand::Cancel => {
+            if turns.session_id().is_none() {
+                render_command_outcome(renderer, "No active turn to cancel.");
+                return Ok(());
+            }
             turns.cancel();
+            render_command_outcome(renderer, "Turn cancellation requested.");
             Ok(())
         }
         PromptCommand::Clear => {
-            turns.clear().await?;
-            renderer.render_session_boundary();
+            if turns.session_id().is_none() {
+                render_command_outcome(renderer, "No active session to clear.");
+                return Ok(());
+            }
+            match turns.clear().await {
+                Ok(()) => {
+                    render_command_outcome(renderer, "Context clear requested.");
+                    renderer.render_session_boundary();
+                }
+                Err(error) => render_command_outcome(
+                    renderer,
+                    &format!("Couldn't clear the session: {error}"),
+                ),
+            }
             Ok(())
         }
-        PromptCommand::Compact => turns.compact().await,
+        PromptCommand::Compact => {
+            if turns.session_id().is_none() {
+                render_command_outcome(renderer, "No active session to compact.");
+                return Ok(());
+            }
+            match turns.compact().await {
+                Ok(()) => render_command_outcome(renderer, "Compaction requested."),
+                Err(error) => render_command_outcome(
+                    renderer,
+                    &format!("Couldn't compact the session: {error}"),
+                ),
+            }
+            Ok(())
+        }
         PromptCommand::Reset => {
-            let session_id = turns.reset().await?;
+            // eve's `#resetCurrentSession`: a failed owner reset keeps the transcript and the
+            // session, and says why.
+            let session_id = match turns.reset().await {
+                Ok(session_id) => session_id,
+                Err(error) => {
+                    renderer.render_notice(&format!("Couldn't reset the session: {error}"));
+                    return Ok(());
+                }
+            };
             hooks.start_new_session();
             renderer.reset();
             if let Some(session_id) = session_id {
@@ -664,20 +738,7 @@ async fn dispatch(
             Ok(())
         }
         PromptCommand::LogLevel { argument } => {
-            if argument.is_empty() {
-                let current = renderer.log_display_mode().unwrap_or_default();
-                renderer.render_command_result(
-                    &format!("Logs: {current}"),
-                    crate::runner::ResultTone::Neutral,
-                );
-                return Ok(());
-            }
-            let Some(mode) = parse_log_display_mode(argument) else {
-                return Err(TuiError::Command(format!(
-                    "Unknown log level: {argument}. Expected all, stderr, sandbox or none."
-                )));
-            };
-            renderer.set_log_display_mode(mode);
+            render_command_outcome(renderer, &apply_log_level_command(renderer, argument));
             Ok(())
         }
         PromptCommand::Help => {
@@ -842,6 +903,9 @@ mod tests {
             self.calls.lock().push("reset".to_string());
         }
 
+        fn log_display_mode(&self) -> Option<crate::log_display_mode::LogDisplayMode> {
+            Some(crate::log_display_mode::LogDisplayMode::All)
+        }
         fn set_log_display_mode(&self, mode: crate::log_display_mode::LogDisplayMode) {
             self.calls.lock().push(format!("logs({mode})"));
         }
@@ -902,11 +966,14 @@ mod tests {
             .await
             .expect("run");
         assert_eq!(turns.prompts(), vec!["hi"]);
-        assert!(turns.cancelled());
+        // Before any session exists, eve's `/clear` and `/cancel` report that there is nothing
+        // to act on instead of calling the session API.
+        assert!(!turns.cancelled());
         let calls = renderer.calls();
         assert!(calls.contains(&"invoke(/clear)".to_string()));
-        assert!(calls.contains(&"boundary".to_string()));
+        assert!(calls.contains(&"result(No active session to clear.)".to_string()));
         assert!(calls.contains(&"invoke(/cancel)".to_string()));
+        assert!(calls.contains(&"result(No active turn to cancel.)".to_string()));
     }
 
     #[tokio::test]
@@ -929,7 +996,7 @@ mod tests {
         let turns = Arc::new(ScriptedTurnSource::new(Vec::new()));
         run(options(renderer.clone(), turns)).await.expect("run");
         assert!(renderer.calls().iter().any(|call| {
-            call == "result(Unknown log level: loud. Expected all, stderr, sandbox or none.)"
+            call == "result(Unknown log level \"loud\". Use all, stderr, sandbox, or none.)"
         }));
     }
 

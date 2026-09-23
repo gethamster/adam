@@ -54,6 +54,13 @@ pub fn build_run_context(
     if let Some(request_id) = &run.request_id {
         ctx.set(&CHANNEL_REQUEST_ID_KEY, request_id.clone());
     }
+    // A session created inside a schedule dispatch carries that schedule's provenance.
+    let schedule_id = adam_context::container::current_context().and_then(|scope| {
+        adam_context::ContextReaderExt::get(&*scope.lock(), &SCHEDULE_ID_KEY).cloned()
+    });
+    if let Some(schedule_id) = schedule_id {
+        ctx.set(&SCHEDULE_ID_KEY, schedule_id);
+    }
     if let Some(delivery) = &run.delivery {
         ctx.set(&CHANNEL_DELIVERY_KEY, delivery.clone());
     }

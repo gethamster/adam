@@ -2,9 +2,10 @@
 // a dynamic subagent (resolved on `session.started`, eve's `defineDynamic`) that always resolves
 // to the same remote agent, pointed back at this very deployment.
 //
-// The `headers` resolver never enters durable state: `define_remote_agent` stamps this call
-// site's credentials step id on the definition, and the runtime re-reads the live resolver from
-// its credential registry (`adam_runtime::dynamic_remote_credentials`) at dispatch time.
+// The `headers` resolver never enters durable state: `adam::dynamic!` hoists it into a
+// link-time-registered factory (eve's `transformDynamicRemoteAgentCredentials`) and stamps its
+// content-addressed step id on the definition; dispatch re-reads it from
+// `adam_runtime::dynamic_remote_credentials`, also in a restarted process.
 #![allow(clippy::disallowed_methods)] // deployment configuration is read from the environment by design
 
 const REMOTE_CHILD_AUTHORIZATION: &str = "Bearer e2e-task-remote-loopback";
