@@ -821,3 +821,70 @@ async fn records_the_scoped_key_for_a_structured_approval_of_a_session_dynamic_t
 async fn records_the_scoped_key_for_a_text_approval_of_a_session_dynamic_tool() {
     records_the_scoped_key_for_an_approval_of_a_dynamic_tool("session", "text").await;
 }
+
+/// `harness/tool-loop.test.ts` "emits action.result before message events when a resumed
+/// tool-result lands ahead of the LLM call in the same step". eve mocks the AI SDK stream with
+/// an orphan local `tool-result` part (no `providerExecuted`); in adam that part only arises from
+/// the same place it does in the AI SDK: [`crate::model_call`] executing an approved call from a
+/// tail approval response and streaming its result before the model call. The case is driven
+/// through that real approval resume.
+#[tokio::test]
+async fn emits_action_result_before_message_events_when_a_resumed_tool_result_lands_ahead_of_the_llm_call_in_the_same_step()
+ {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| Ok(text_answer("/workspace")));
+    let (tool, executions) = bash_tool(None);
+    let harness = resume_harness(&model, tool, &collector);
+
+    let mut session = one_pending(None);
+    let mut input = Some(approve_all(&[("approval-1", "approve")]));
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        assert!(steps <= 3, "the resume never parked");
+        if model.calls() == 0 {
+            collector.clear();
+        }
+        let result = harness.run_step(session, input.take()).await.unwrap();
+        session = result.session;
+        if result.next.is_park() {
+            break;
+        }
+    }
+
+    assert_eq!(model.calls(), 1);
+    assert_eq!(executions.lock().len(), 1);
+    let types = collector.compatibility_types();
+    let from = types
+        .iter()
+        .position(|event_type| *event_type == "step.started")
+        .unwrap();
+    assert_eq!(
+        types[from..].to_vec(),
+        vec![
+            "step.started",
+            "action.result",
+            "message.completed",
+            "step.completed",
+            "turn.completed",
+            "session.waiting",
+        ],
+        "{types:?}"
+    );
+    let results: Vec<JsonValue> = collector
+        .events
+        .lock()
+        .iter()
+        .filter(|event| event.event_type() == "action.result")
+        .map(|event| serde_json::to_value(event).unwrap()["data"]["result"].clone())
+        .collect();
+    assert_eq!(
+        results,
+        vec![json!({
+            "callId": "call-1",
+            "kind": "tool-result",
+            "output": "/workspace",
+            "toolName": "bash",
+        })]
+    );
+}

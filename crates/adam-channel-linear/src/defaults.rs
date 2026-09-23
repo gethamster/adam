@@ -556,7 +556,9 @@ fn first_non_empty_line(text: &str) -> Option<&str> {
 
 fn action_label(action: &RuntimeActionRequest) -> String {
     match action {
-        RuntimeActionRequest::ToolCall { tool_name, .. } => tool_name.clone(),
+        // eve's marked workflow call is a `tool-call`, so it is labelled by its tool name too.
+        RuntimeActionRequest::ToolCall { tool_name, .. }
+        | RuntimeActionRequest::WorkflowToolCall { tool_name, .. } => tool_name.clone(),
         other => action_kind_str(other).to_string(),
     }
 }
