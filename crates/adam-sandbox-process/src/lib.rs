@@ -9,10 +9,9 @@
 //! Selected only via `ADAM_SANDBOX=process` or under `adam dev` (see
 //! `adam_sandbox::backend_registry::default_backend`) — this backend trades real isolation for
 //! zero external dependencies, so it is a deliberately lower-trust fallback, not a production
-//! sandbox. `set_network_policy` is a documented no-op here: a plain host subprocess has no
-//! firewall to program (matching eve's just-bash backend, which rejects the call outright; this
-//! backend instead accepts and ignores it, since "no policy enforcement" is already its baseline
-//! posture and erroring would only break authored code that sets a policy defensively).
+//! sandbox. Network policies are enforced per command with the host's own tools (`sandbox-exec`
+//! on macOS, a network namespace on Linux) plus the shared `adam-sandbox-egress` proxy for
+//! allow-lists; a policy the host cannot enforce fails closed. See [`network`] for the matrix.
 
 // Concrete I/O backend crate: talks to real subprocesses and the real filesystem, on a real
 // clock, per the plan's carve-out for backend crates (see crates/adam-harness/src/lib.rs for the
@@ -23,7 +22,9 @@
 pub mod backend;
 pub mod exec;
 pub mod jail;
+pub mod network;
 pub mod registration;
+pub mod session_network;
 
 pub use backend::ProcessBackend;
 pub use jail::Jail;

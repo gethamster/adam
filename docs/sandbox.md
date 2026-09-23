@@ -177,12 +177,12 @@ The backend decides where the sandbox runs. Per the project's plan (decision 10)
 | ---------- | ------------------------------------------------------------------------------------------------------------ |
 | `docker`   | locally in a Docker container, via the `bollard` client talking to the Docker daemon.                       |
 | `microvm`  | a lightweight local VM backend — designed in the plan, **not yet built** (no `adam-sandbox-microvm` crate exists in this workspace as of this writing; re-verify).                        |
-| `shell`    | locally in a pure-Rust bash interpreter (`brush-shell`'s core plus a POSIX builtin surface adam supplies) over a virtual, in-memory filesystem — no daemon, no real binaries, no network isolation. adam's dependency-free fallback, the counterpart to eve's `just-bash`. |
+| `shell`    | locally in a pure-Rust bash interpreter (`brush-shell`'s core plus a POSIX builtin surface adam supplies) over a virtual, in-memory filesystem — no daemon, no real binaries, and no network access at all. adam's dependency-free fallback, the counterpart to eve's `just-bash`. |
 | `process`  | a host subprocess jailed to a scratch directory under `.adam/sandbox/<appRoot>/sessions/<sessionKey>`, with `cap-std`-enforced path jailing. Selected only via `ADAM_SANDBOX=process` or automatically under `adam dev`; a deliberately lower-trust fallback, not a production sandbox. |
 
 With `backend` omitted, `adam_sandbox::default_backend` resolves in priority order: **docker (100) → microvm (90) → shell (10)** among whichever concrete backend crates are actually linked into the binary and report themselves available; `process` is excluded from that normal chain entirely and is used only when forced (`ADAM_SANDBOX=process`) or as a last resort under `adam dev` when nothing else is available. `ADAM_SANDBOX=<name>` forces a specific registered backend regardless of availability ranking, and fails loudly if that backend's crate isn't linked in.
 
-On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides.
+On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides. Network policies are enforced per command with the host's own sandboxing; see [Network policy on the process backend](#network-policy-on-the-process-backend).
 
 On Docker, containers run over the Docker daemon from the `adam-sandbox-base` image (build it with `docker build -t adam-sandbox-base:latest sandbox/`) unless you pick another one. Select the Docker backend with options from `agent/sandbox.rs` through `adam_sandbox_docker::docker(...)`, the counterpart of eve's `docker(opts)`:
 
@@ -270,11 +270,42 @@ The relay authenticates to the proxy with a per-session random token, so other c
 
 Match a host by its exact name, or use the `"*"` key as a catch-all rule. An empty allow-list denies everything.
 
-The **shell** backend is not wired to the proxy yet. It behaves like eve's just-bash backend there.
+The **shell** backend runs no real binaries and has no network access, so there is nothing to route. Like eve's just-bash backend, it rejects `set_network_policy`.
+
+### Network policy on the process backend
+
+eve has no host-process backend; its only in-process local backend, just-bash, rejects network policies. adam's process backend runs real host binaries, so it enforces the policy with the operating system where it can. Where it cannot, it fails closed.
+
+| Policy     | macOS                                                               | Linux                                          | Other hosts |
+| ---------- | ------------------------------------------------------------------- | ---------------------------------------------- | ----------- |
+| allow-all  | unrestricted                                                        | unrestricted                                   | unrestricted |
+| deny-all   | each command runs under a `sandbox-exec` profile that denies all IP traffic | each command runs in an empty network namespace (`unshare --user --map-current-user --net`) | refused |
+| allow-list | a per-session egress proxy on loopback, and a `sandbox-exec` profile that lets the command reach only that proxy port | refused | refused |
+
+How the macOS allow-list works:
+
+- The proxy is the same `adam-sandbox-egress` proxy the Docker backend uses. It returns `403` for any host not on the list, over HTTP and at `CONNECT` for HTTPS, and applies per-domain `transform` headers.
+- Commands get `HTTP_PROXY`/`HTTPS_PROXY` (with an empty `NO_PROXY`), plus `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`. These point at the session's CA bundle under `.adam/sandbox/egress/`, outside `/workspace`.
+- The proxy listens on a host loopback port, which any local process could connect to. So it requires HTTP Basic proxy credentials, a per-session random password carried in the proxy URL, and answers `407` without them. The credentials are stripped before a request goes upstream.
+- A command that ignores the proxy variables cannot connect anywhere else. The profile also blocks the `mDNSResponder` socket, so DNS lookups cannot be used to leak data.
+- Unix-domain sockets otherwise stay open for local IPC.
+
+Refused means the policy cannot be enforced on this host. `set_network_policy` returns an error that says so. The policy is still recorded, and every later command in the session fails with the same error until the policy changes to one the host can enforce. A session reopened with a recorded policy is treated the same way. Linux cannot enforce an allow-list for these reasons:
+
+- An empty network namespace cannot reach a proxy on the host's loopback. Bridging the two needs a relay inside the namespace, such as `slirp4netns`, `pasta` or `socat`.
+- seccomp cannot inspect the address a `connect(2)` call targets. It can only block IP sockets outright, which the namespace already does.
+
+**Best-effort mode.** To run a refused policy anyway, opt in with `ADAM_SANDBOX_NETWORK_BEST_EFFORT=1`, or build the backend with `ProcessBackend::new().with_best_effort_network(true)`. The command then runs with the proxy variables only. Clients that honour `HTTP(S)_PROXY` are held to the policy, and anything that ignores them is not. A deny-all in this mode is a proxy that denies every host. Best-effort mode never weakens a policy the host can enforce.
+
+Other limits:
+
+- `sandbox-exec` is deprecated by Apple but still shipped. If adam itself already runs inside a macOS sandbox that forbids nesting, each command fails rather than running unconfined.
+- The policy lives in the adam process. `stop` and server shutdown stop the session's proxy, and the next command restarts it.
+- The active policy is saved in the session's reconnect state (`networkPolicy`), so a reopened session gets it back.
 
 ## Credential brokering
 
-A network policy's per-domain `transform` injects credentials at the proxy, so a header can authenticate egress to a host while the secret stays out of the sandbox process entirely. Configure it per domain as `DomainRule { transform: Some(vec![HeaderTransform { headers }]) }`, the type shape shown in [Network policy](#network-policy) above with a `transform` populated. This works on the Docker backend today. The header is added only to requests that pass through the proxy, so it applies only to allow-listed hosts. Do not rely on it for the shell backend.
+A network policy's per-domain `transform` injects credentials at the proxy, so a header can authenticate egress to a host while the secret stays out of the sandbox process entirely. Configure it per domain as `DomainRule { transform: Some(vec![HeaderTransform { headers }]) }`, the type shape shown in [Network policy](#network-policy) above with a `transform` populated. This works on the Docker backend, and on the process backend wherever an allow-list runs through the proxy. The header is added only to requests that pass through the proxy, so it applies only to allow-listed hosts. In process-backend best-effort mode, a client that bypasses the proxy also bypasses the injection. The shell backend has no network access at all.
 
 ## What to read next
 

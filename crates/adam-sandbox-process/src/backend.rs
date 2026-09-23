@@ -16,8 +16,10 @@ use adam_sandbox::{build_sandbox_session, create_logging_sandbox_session, seed_w
 use bytes::Bytes;
 use futures::StreamExt;
 
-use crate::exec::spawn_in_jail;
+use crate::exec::spawn_in_jail_with;
 use crate::jail::Jail;
+use crate::network::{HostTools, Platform};
+use crate::session_network::SessionNetwork;
 
 /// Stable name this backend registers and reports under (`SandboxBackend::name`).
 pub const BACKEND_NAME: &str = "process";
@@ -34,8 +36,44 @@ type UseTemplateFn = Arc<
 
 /// Host-subprocess dev backend. Every session and template lives under
 /// `<appRoot>/.adam/sandbox/{sessions,templates}/<key>` on the local filesystem.
+///
+/// Network policies are enforced per command (see [`crate::network`]). A policy the host
+/// cannot enforce makes the session refuse to run commands, unless the backend opts into
+/// best-effort networking.
 #[derive(Clone, Copy, Default)]
-pub struct ProcessBackend;
+pub struct ProcessBackend {
+    /// `None` reads [`crate::network::BEST_EFFORT_NETWORK_ENV`] when a session opens.
+    best_effort_network: Option<bool>,
+}
+
+/// Session metadata key holding a non-default network policy, restored on reopen.
+const NETWORK_POLICY_METADATA_KEY: &str = "networkPolicy";
+
+impl ProcessBackend {
+    /// A backend whose best-effort networking follows
+    /// [`crate::network::BEST_EFFORT_NETWORK_ENV`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets best-effort networking explicitly: `true` runs a policy this host cannot enforce
+    /// through the egress proxy by `HTTP(S)_PROXY` only, instead of refusing it.
+    pub fn with_best_effort_network(mut self, best_effort: bool) -> Self {
+        self.best_effort_network = Some(best_effort);
+        self
+    }
+
+    fn session_network(&self, root: &Path, session_key: &str) -> SessionNetwork {
+        SessionNetwork::new(
+            Platform::current(),
+            HostTools::detect(),
+            self.best_effort_network
+                .unwrap_or_else(crate::network::best_effort_from_env),
+            root.join("egress")
+                .join(format!("{}-ca.pem", sanitize_key(session_key))),
+        )
+    }
+}
 
 fn scratch_root(app_root: &str) -> PathBuf {
     Path::new(app_root).join(".adam").join("sandbox")
@@ -97,15 +135,30 @@ impl SandboxBackend for ProcessBackend {
             }
 
             let jail = Arc::new(Jail::open(&session_dir)?);
+            let network = Arc::new(self.session_network(&root, &input.session_key));
+            let restored: Option<SandboxNetworkPolicy> = input
+                .existing_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get(NETWORK_POLICY_METADATA_KEY))
+                .and_then(|value| serde_json::from_value(value.clone()).ok());
+            if let Some(policy) = restored {
+                // An unenforceable policy stays recorded and fails every command closed; the
+                // reopen itself still succeeds so the session's files remain reachable.
+                if let Err(error) = network.apply(policy).await {
+                    tracing::warn!(%error, "restored sandbox network policy cannot be enforced");
+                }
+            }
             let session = build_sandbox_session(Arc::new(ProcessInternalSession {
                 jail: jail.clone(),
                 id: input.session_key.clone(),
+                network: network.clone(),
             }));
 
             Ok(Box::new(ProcessSandboxHandle {
                 session,
                 session_dir,
                 session_key: input.session_key,
+                network,
             }) as Box<dyn SandboxBackendHandle>)
         })
     }
@@ -128,6 +181,7 @@ impl SandboxBackend for ProcessBackend {
             let session = build_sandbox_session(Arc::new(ProcessInternalSession {
                 jail,
                 id: input.template_key.clone(),
+                network: Arc::new(self.session_network(&root, &input.template_key)),
             }));
             let logging = create_logging_sandbox_session(session, input.log.clone());
 
@@ -165,6 +219,7 @@ struct ProcessSandboxHandle {
     session: Arc<dyn SandboxSession>,
     session_dir: PathBuf,
     session_key: String,
+    network: Arc<SessionNetwork>,
 }
 
 impl SandboxBackendHandle for ProcessSandboxHandle {
@@ -186,6 +241,12 @@ impl SandboxBackendHandle for ProcessSandboxHandle {
             "sessionDir".to_string(),
             serde_json::Value::String(self.session_dir.display().to_string()),
         );
+        let policy = self.network.policy();
+        if policy != SandboxNetworkPolicy::ALLOW_ALL
+            && let Ok(value) = serde_json::to_value(policy)
+        {
+            metadata.insert(NETWORK_POLICY_METADATA_KEY.to_string(), value);
+        }
         let backend_name = BACKEND_NAME.to_string();
         let session_key = self.session_key.clone();
         Box::pin(async move {
@@ -201,25 +262,31 @@ impl SandboxBackendHandle for ProcessSandboxHandle {
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         let session_dir = self.session_dir.clone();
         Box::pin(async move {
+            self.network.shutdown().await;
             let _ = tokio::fs::remove_dir_all(session_dir).await;
             Ok(())
         })
     }
 
     /// The process backend has no persistent compute to pause: the scratch directory already
-    /// survives a process restart on its own, so `stop` is a no-op.
+    /// survives a process restart on its own. `stop` only stops the session's egress proxy; the
+    /// policy stays recorded, so the next command restarts it.
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            self.network.shutdown().await;
+            Ok(())
+        })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        Box::pin(async { Ok(()) })
+        self.stop()
     }
 }
 
 struct ProcessInternalSession {
     jail: Arc<Jail>,
     id: String,
+    network: Arc<SessionNetwork>,
 }
 
 impl InternalSandboxSession for ProcessInternalSession {
@@ -240,7 +307,10 @@ impl InternalSandboxSession for ProcessInternalSession {
         options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
         let root_path = self.jail.root_path.clone();
-        Box::pin(async move { spawn_in_jail(&root_path, options).await })
+        Box::pin(async move {
+            let launch = self.network.launch(&options.cmd, &options.args).await?;
+            spawn_in_jail_with(&root_path, options, Some(launch)).await
+        })
     }
 
     fn read_file(
@@ -324,11 +394,9 @@ impl InternalSandboxSession for ProcessInternalSession {
 
     fn set_network_policy(
         &self,
-        _policy: SandboxNetworkPolicy,
+        policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
-        // Documented no-op: a plain host subprocess has no firewall to program. See the module
-        // doc comment for why this accepts rather than rejects the call.
-        Box::pin(async { Ok(()) })
+        Box::pin(async move { self.network.apply(policy).await })
     }
 }
 
@@ -349,7 +417,7 @@ mod tests {
     #[tokio::test]
     async fn create_without_a_template_starts_from_an_empty_workspace() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let handle = backend
             .create(SandboxBackendCreateInput {
                 template_key: None,
@@ -378,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn create_with_a_missing_template_errors() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let result = backend
             .create(SandboxBackendCreateInput {
                 template_key: Some("nope".into()),
@@ -402,7 +470,7 @@ mod tests {
     #[tokio::test]
     async fn prewarm_then_create_copies_the_template_into_the_session() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let result = backend
             .prewarm(SandboxBackendPrewarmInput {
                 template_key: "tpl-1".into(),
@@ -442,7 +510,7 @@ mod tests {
     #[tokio::test]
     async fn prewarm_is_idempotent() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let input = || SandboxBackendPrewarmInput {
             template_key: "tpl-reuse".into(),
             bootstrap: None,
@@ -459,7 +527,7 @@ mod tests {
     #[tokio::test]
     async fn delete_removes_the_session_directory() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let handle = backend
             .create(SandboxBackendCreateInput {
                 template_key: None,
@@ -483,7 +551,7 @@ mod tests {
     #[tokio::test]
     async fn commands_run_from_the_session_workspace() {
         let app_root = tempfile::tempdir().unwrap();
-        let backend = ProcessBackend;
+        let backend = ProcessBackend::new();
         let handle = backend
             .create(SandboxBackendCreateInput {
                 template_key: None,

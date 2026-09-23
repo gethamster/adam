@@ -1191,6 +1191,7 @@ version = "0.1.0"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "http-body-util",
@@ -1249,6 +1250,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
+ "adam-sandbox-egress",
  "bytes",
  "cap-std",
  "futures",
