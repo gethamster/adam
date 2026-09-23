@@ -25,7 +25,7 @@ The eve reference checkout used for porting is a scratchpad clone, not part of t
   one of the 43 `e2e/fixtures/*` passes on the SQLite world with the mock model. The only skipped
   evals are ones eve also skips in a mock world (`real-model` tags, dev-only schedule dispatch, non-routable fixture
   endpoints). The Postgres world was swept fixture by fixture in #7 and showed no Postgres-specific failure.
-- **Test parity:** 437 of 1056 eve test files are `ported`, 239 `partial`, 257 `missing`, and 119 `adapted`
+- **Test parity:** 441 of 1056 eve test files are `ported`, 239 `partial`, 257 `missing`, and 119 `adapted`
   (Vercel/bundler/React-family). That is 5924 of 9523 eve cases matched by name. The method under-reports: it
   misses consolidated tests. See `docs/TEST-PARITY.md`.
 - **No release has been cut.** No `v*` tag exists, so `adam init` projects cannot yet resolve their default git-tag
