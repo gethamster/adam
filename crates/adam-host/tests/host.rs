@@ -744,3 +744,112 @@ async fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
     assert!(schedules[1].get("binding").is_none());
     assert_eq!(schedules[1]["markdown"], "Send the weekly digest.");
 }
+
+const LOCAL_DEV_SECRET: &str = "dev-transport-secret";
+
+/// A channel whose one route reports what [`adam_runtime::get_local_dev_capability`] resolves
+/// inside the handler, for a host that has the `adam dev` facilities.
+fn local_dev_probe_channel() -> adam_channel::compiled_channel::Channel {
+    use adam_channel::define_channel::{ChannelDefinition, define_channel};
+    use adam_channel::routes::get;
+    let routes = vec![get("/local-dev-probe", |_, _| async {
+        let environment = adam_runtime::LocalDevEnvironment {
+            app_root: Some("/workspace/agent".into()),
+            control_url: Some("http://127.0.0.1:2000".into()),
+            secret: Some(LOCAL_DEV_SECRET.into()),
+        };
+        let capability = adam_runtime::get_local_dev_capability(&environment);
+        Ok(adam_channel::http::ChannelResponse::ok_json(
+            &serde_json::json!({
+                "appRoot": capability.as_ref().map(|c| c.app_root.clone()),
+                "interactiveClient": capability.map(|c| c.interactive_client),
+            }),
+        ))
+    })];
+    define_channel(ChannelDefinition::<()>::new(routes))
+}
+
+async fn probe_local_dev(mode: HostMode, headers: &[(&'static str, String)]) -> serde_json::Value {
+    let mut state = test_state(
+        resolve_bare_channel("probe", local_dev_probe_channel()),
+        Vec::new(),
+        mode,
+    )
+    .await;
+    let config = state
+        .config
+        .clone()
+        .with_local_dev_transport_secret(Some(LOCAL_DEV_SECRET.into()));
+    Arc::get_mut(&mut state).expect("unshared state").config = config;
+    let router = adam_host::dispatch::mount(state);
+    let mut request = Request::builder().uri("/local-dev-probe");
+    for (name, value) in headers {
+        request = request.header(*name, value);
+    }
+    let response = router
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// The headers the `adam dev` host stamps for `address`, plus the dev TUI's interactive hint.
+fn signed_client(address: &str, secret: &str, interactive: bool) -> Vec<(&'static str, String)> {
+    let mut headers: Vec<(&'static str, String)> =
+        adam_protocol::dev_client_address::development_client_address_headers(
+            Some(address),
+            Some(secret),
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+    if interactive {
+        headers.push((
+            adam_runtime::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER,
+            "1".into(),
+        ));
+    }
+    headers
+}
+
+/// A development host seeds the local-dev request scope from the address the `adam dev` host
+/// signed, so a dev-TUI request's handler sees the capability with its interactive hint; a
+/// forged signature or a non-loopback address still gets the capability, without the hint.
+#[tokio::test]
+async fn development_channel_requests_run_in_the_signed_local_dev_request_scope() {
+    let expect = |interactive: bool| serde_json::json!({"appRoot": "/workspace/agent", "interactiveClient": interactive});
+    let dev = |headers: Vec<(&'static str, String)>| async move {
+        probe_local_dev(HostMode::Development, &headers).await
+    };
+    assert_eq!(
+        dev(signed_client("127.0.0.1", LOCAL_DEV_SECRET, true)).await,
+        expect(true)
+    );
+    assert_eq!(
+        dev(signed_client("127.0.0.1", LOCAL_DEV_SECRET, false)).await,
+        expect(false)
+    );
+    assert_eq!(
+        dev(signed_client("127.0.0.1", "forged", true)).await,
+        expect(false)
+    );
+    assert_eq!(
+        dev(signed_client("203.0.113.7", LOCAL_DEV_SECRET, true)).await,
+        expect(false)
+    );
+}
+
+/// A production host never seeds the scope: even correctly signed dev headers reach nothing.
+#[tokio::test]
+async fn production_channel_requests_ignore_local_dev_headers() {
+    assert_eq!(
+        probe_local_dev(
+            HostMode::Production,
+            &signed_client("127.0.0.1", LOCAL_DEV_SECRET, true)
+        )
+        .await,
+        serde_json::json!({"appRoot": "/workspace/agent", "interactiveClient": false})
+    );
+}

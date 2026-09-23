@@ -1,12 +1,12 @@
 //! Ports of eve `setup/flows/model-login.test.ts`.
 //!
-//! eve's five connections collapse onto adam's three rungs
-//! (`crate::flows::model_login_connection`'s module doc): `ai-gateway-key`,
-//! `openai` and `anthropic` become the model-API-key rung, `vercel` becomes the
-//! Claude subscription and `chatgpt` is unchanged. Each test quotes the eve
-//! title it ports; cases about the Vercel CLI team, Gateway catalog overlap,
-//! eve model helpers and runtime activation have no adam counterpart and are
-//! recorded as adapted in `docs/TEST-PARITY.md`.
+//! adam's `/login` offers eve's `chatgpt`, `ai-gateway-key`, `openai` and
+//! `anthropic` connections plus the Claude subscription
+//! (`crate::flows::model_login_connection`'s module doc); eve's `vercel`
+//! account connection is adapted. Each test quotes the eve title it ports;
+//! cases about the Vercel CLI team, Gateway catalog overlap, eve model helpers
+//! and runtime activation have no adam counterpart and are recorded as adapted
+//! in `docs/TEST-PARITY.md`.
 
 use std::path::Path;
 
@@ -42,6 +42,20 @@ async fn seed_chatgpt_session(vault: &TokenVault) {
         .put(CHATGPT_VAULT_SCOPE, CHATGPT_VAULT_PRINCIPAL, &token, 0)
         .await
         .expect("seed chatgpt session");
+}
+
+/// eve's mocked provider catalog (`mocks.models`).
+fn models(
+    _provider: adam_model::model_auth::available_models::DirectModelProvider,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    if key == "bad-key" {
+        return Err("The provider could not validate this key. Check it and retry /login.".into());
+    }
+    Ok(vec![
+        "gpt-5.6-luna-fast".to_string(),
+        "claude-sonnet-5".to_string(),
+    ])
 }
 
 fn valid(_key: &str) -> GatewayKeyValidation {
@@ -112,13 +126,14 @@ impl Harness {
             validate_gateway_key: Some(validator),
             home: None,
             chatgpt: None,
+            list_direct_models: Some(models),
         })
         .await
     }
 }
 
 /// eve: "connects %s and returns directly to chat" (the `ai-gateway-key`,
-/// `openai` and `anthropic` rows: one model API key rung in adam).
+/// `openai` and `anthropic` rows).
 #[tokio::test]
 async fn connects_a_model_api_key_and_returns_directly_to_chat() {
     let harness = Harness::new().await;
@@ -141,6 +156,75 @@ async fn connects_a_model_api_key_and_returns_directly_to_chat() {
         read_gateway_api_key_from_keyring(&keyring, harness.root()).expect("read"),
         Some("new-key".to_string())
     );
+
+    for (id, selection, secret) in [
+        ("openai", ProviderSelection::OpenAi, "openai-key"),
+        ("anthropic", ProviderSelection::Anthropic, "anthropic-key"),
+    ] {
+        let harness = Harness::new().await;
+        let keyring = FakeKeyring::new();
+        let (prompter, out) = PlainPrompter::scripted([id, "new-key"]);
+        let result = harness
+            .run(&prompter, &keyring, false, valid)
+            .await
+            .expect("login");
+        assert_eq!(result, ModelLoginResult::Ready { reload: true }, "{id}");
+        assert_eq!(out.contents().matches("Choose a connection").count(), 2);
+        assert_eq!(
+            read_provider_selection(harness.root()).await,
+            Some(selection)
+        );
+        // eve `writeModelSecret(`${selected}-key`, key)`; the gateway key is untouched.
+        assert_eq!(
+            keyring
+                .get_password(
+                    adam_setup::credentials::KEYRING_SERVICE,
+                    &adam_setup::model_auth_store::model_secret_account(harness.root(), secret),
+                )
+                .expect("read"),
+            Some("new-key".to_string())
+        );
+        assert_eq!(
+            read_gateway_api_key_from_keyring(&keyring, harness.root()).expect("read"),
+            None
+        );
+        assert_eq!(
+            adam_setup::provider_settings::model_connection_environment(harness.root()),
+            Some([
+                ("EVE_MODEL_CONNECTION", Some(id.to_string())),
+                ("EVE_MODEL_KEY_SOURCE", Some("secret".to_string())),
+            ])
+        );
+        assert!(!out.contents().contains("new-key"));
+    }
+}
+
+/// eve: "does not save a rejected key", for a direct provider key: the model
+/// listing that validates it fails, nothing is saved and the picker returns.
+#[tokio::test]
+async fn does_not_save_a_rejected_provider_key() {
+    let harness = Harness::new().await;
+    let keyring = FakeKeyring::new();
+    let (prompter, out) = PlainPrompter::scripted(["openai", "bad-key"]);
+
+    let result = harness
+        .run(&prompter, &keyring, false, valid)
+        .await
+        .expect("login");
+
+    assert_eq!(result, ModelLoginResult::Cancelled);
+    assert_eq!(read_provider_selection(harness.root()).await, None);
+    assert_eq!(
+        keyring
+            .get_password(
+                adam_setup::credentials::KEYRING_SERVICE,
+                &adam_setup::model_auth_store::model_secret_account(harness.root(), "openai-key"),
+            )
+            .expect("read"),
+        None
+    );
+    assert!(out.contents().contains("could not validate this key"));
+    assert!(!out.contents().contains("bad-key"));
 }
 
 /// eve: "keeps project selection ahead of environment and machine preferences".
@@ -313,10 +397,44 @@ async fn leaves_an_unchanged_connection_alone() {
 
 /// eve: "honors explicit environment credentials in a deterministic order".
 ///
-/// adam's only explicit environment credential is `AI_GATEWAY_API_KEY`; with
-/// nothing saved it wins over the ChatGPT fallback.
+/// `AI_GATEWAY_API_KEY` wins over the ChatGPT fallback; with only provider
+/// keys, `OPENAI_API_KEY` then `ANTHROPIC_API_KEY` (eve `environmentConnection`),
+/// and the key stays where it was found (`keySource: environment`).
 #[tokio::test]
 async fn honors_explicit_environment_credentials_in_a_deterministic_order() {
+    for (env, selection) in [
+        (
+            MapEnv::new()
+                .with("OPENAI_API_KEY", "openai")
+                .with("ANTHROPIC_API_KEY", "anthropic"),
+            ProviderSelection::OpenAi,
+        ),
+        (
+            MapEnv::new().with("ANTHROPIC_API_KEY", "anthropic"),
+            ProviderSelection::Anthropic,
+        ),
+    ] {
+        let mut harness = Harness::new().await;
+        harness.env = env;
+        let keyring = FakeKeyring::new();
+        let (prompter, out) = PlainPrompter::scripted(Vec::<String>::new());
+        let result = harness
+            .run(&prompter, &keyring, true, valid)
+            .await
+            .expect("login");
+        assert_eq!(result, ModelLoginResult::Ready { reload: false });
+        assert!(!out.contents().contains("Choose a connection"));
+        assert_eq!(
+            read_provider_selection(harness.root()).await,
+            Some(selection)
+        );
+        assert_eq!(
+            adam_setup::provider_settings::model_connection_environment(harness.root())
+                .expect("saved")[1],
+            ("EVE_MODEL_KEY_SOURCE", Some("environment".to_string()))
+        );
+    }
+
     let mut harness = Harness::new().await;
     harness.env = MapEnv::new().with("AI_GATEWAY_API_KEY", "gateway");
     std::fs::write(

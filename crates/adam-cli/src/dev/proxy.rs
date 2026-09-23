@@ -5,6 +5,13 @@
 //! where *new* connections go, so a connection already accepted by the old worker keeps being
 //! served by it (by the old worker's own OS socket, untouched by this proxy) until the old
 //! worker finishes draining.
+//!
+//! Two parent-owned duties sit in front of that forwarding once `adam dev` configures them
+//! ([`DevProxy::configure`], eve's `DrainedNitroDevServer`): every forwarded request carries the
+//! accepted socket's peer address, signed with the dev transport secret
+//! (`stampDevelopmentClientAddress`), after any client-supplied copies are dropped; and the
+//! runtime-artifacts suspend/resume routes are answered here by the supervisor rather than by a
+//! worker ([`crate::dev::runtime_artifacts`]).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -23,6 +30,13 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use parking_lot::RwLock;
 use tokio::net::{TcpListener, TcpStream};
+
+use adam_protocol::dev_client_address::{
+    DEVELOPMENT_CLIENT_ADDRESS_HEADER, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+    development_client_address_headers,
+};
+
+use crate::dev::runtime_artifacts::RuntimeArtifactsControl;
 
 type ProxyBody = BoxBody<Bytes, hyper::Error>;
 type OutboundClient = LegacyClient<HttpConnector, ProxyBody>;
@@ -57,12 +71,23 @@ impl Upstream {
 struct ProxyState {
     upstream: Upstream,
     client: OutboundClient,
+    control: RwLock<ProxyControl>,
+}
+
+/// The parent-owned duties [`DevProxy::configure`] turns on.
+#[derive(Clone, Default)]
+pub struct ProxyControl {
+    /// The dev transport secret forwarded client addresses are signed with.
+    pub client_address_secret: Option<String>,
+    /// The runtime-artifacts suspend/resume routes' owner.
+    pub runtime_artifacts: Option<RuntimeArtifactsControl>,
 }
 
 /// A running reverse proxy. Dropping this stops the accept loop.
 pub struct DevProxy {
     pub local_addr: SocketAddr,
     pub upstream: Upstream,
+    state: Arc<ProxyState>,
     accept_task: tokio::task::JoinHandle<()>,
 }
 
@@ -80,17 +105,20 @@ impl DevProxy {
         let state = Arc::new(ProxyState {
             upstream: upstream.clone(),
             client,
+            control: RwLock::new(ProxyControl::default()),
         });
 
+        let accept_state = state.clone();
         let accept_task = tokio::spawn(async move {
+            let state = accept_state;
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
+                let Ok((stream, peer)) = listener.accept().await else {
                     continue;
                 };
                 let state = state.clone();
                 tokio::spawn(async move {
                     let io = TokioIo::new(stream);
-                    let service = service_fn(move |req| handle(req, state.clone()));
+                    let service = service_fn(move |req| handle(req, peer, state.clone()));
                     let _ = http1::Builder::new()
                         .serve_connection(io, service)
                         .with_upgrades()
@@ -102,8 +130,14 @@ impl DevProxy {
         Ok(Self {
             local_addr,
             upstream,
+            state,
             accept_task,
         })
+    }
+
+    /// Turns on client-address stamping and the runtime-artifacts routes.
+    pub fn configure(&self, control: ProxyControl) {
+        *self.state.control.write() = control;
     }
 }
 
@@ -121,10 +155,48 @@ fn is_upgrade(req: &Request<Incoming>) -> bool {
         && req.headers().contains_key(UPGRADE)
 }
 
+/// Drops client-supplied provenance headers and, with a secret, stamps the signed peer address.
+fn stamp_client_address(headers: &mut hyper::HeaderMap, peer: SocketAddr, secret: Option<&str>) {
+    headers.remove(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
+    headers.remove(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
+    let address = peer.ip().to_canonical().to_string();
+    for (name, value) in development_client_address_headers(Some(&address), secret)
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(value) = hyper::header::HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+}
+
 async fn handle(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
+    peer: SocketAddr,
     state: Arc<ProxyState>,
 ) -> Result<Response<ProxyBody>, Infallible> {
+    let control = state.control.read().clone();
+    stamp_client_address(
+        req.headers_mut(),
+        peer,
+        control.client_address_secret.as_deref(),
+    );
+    if let Some(runtime_artifacts) = &control.runtime_artifacts
+        && let Some((status, body)) = runtime_artifacts
+            .handle(req.method().as_str(), req.uri().path(), req.uri().query())
+            .await
+    {
+        return Ok(Response::builder()
+            .status(status)
+            .header(hyper::header::CONTENT_TYPE, "application/json")
+            .header(hyper::header::CACHE_CONTROL, "no-store")
+            .body(
+                http_body_util::Full::new(Bytes::from(body.to_string()))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .unwrap_or_else(|_| Response::new(empty_body())));
+    }
     let upstream = state.upstream.get();
     if is_upgrade(&req) {
         return Ok(proxy_upgrade(req, upstream).await);
@@ -224,4 +296,117 @@ fn encode_request_head(req: &Request<Incoming>, upstream: SocketAddr) -> std::io
     writeln!(raw, "Host: {upstream}\r")?;
     raw.extend_from_slice(b"\r\n");
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_protocol::dev_client_address::sign_client_address;
+    use adam_protocol::routes::{
+        EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH, EVE_HEALTH_ROUTE_PATH,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::dev::runtime_artifacts::ControlCommand;
+
+    /// An upstream that answers every request with its own lower-cased request head.
+    async fn echo_upstream() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        head.extend_from_slice(&buf[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    async fn send(proxy: SocketAddr, method: &str, path: &str, extra: &str) -> String {
+        let mut stream = TcpStream::connect(proxy).await.unwrap();
+        stream
+            .write_all(
+                format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {proxy}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    }
+
+    /// `stampDevelopmentClientAddress`: forged provenance headers never reach the worker; once
+    /// configured, the signed loopback peer address does.
+    #[tokio::test]
+    async fn stamps_the_signed_peer_address_over_client_supplied_headers() {
+        let proxy = DevProxy::spawn("127.0.0.1:0".parse().unwrap(), echo_upstream().await)
+            .await
+            .unwrap();
+        let forged =
+            "x-eve-dev-client-address: 127.0.0.1\r\nx-eve-dev-client-address-signature: forged\r\n";
+
+        let unconfigured = send(proxy.local_addr, "GET", EVE_HEALTH_ROUTE_PATH, forged).await;
+        assert!(!unconfigured.contains("x-eve-dev-client-address"));
+
+        proxy.configure(ProxyControl {
+            client_address_secret: Some("secret".into()),
+            runtime_artifacts: None,
+        });
+        let stamped = send(proxy.local_addr, "GET", EVE_HEALTH_ROUTE_PATH, forged).await;
+        assert!(stamped.contains("x-eve-dev-client-address: 127.0.0.1\r\n"));
+        let signature = sign_client_address("127.0.0.1", "secret").to_ascii_lowercase();
+        assert!(stamped.contains(&format!(
+            "x-eve-dev-client-address-signature: {signature}\r\n"
+        )));
+        assert!(!stamped.contains("forged"));
+    }
+
+    /// The runtime-artifacts suspend/resume routes are the supervisor's, not the worker's.
+    #[tokio::test]
+    async fn answers_the_runtime_artifacts_routes_itself() {
+        let proxy = DevProxy::spawn("127.0.0.1:0".parse().unwrap(), echo_upstream().await)
+            .await
+            .unwrap();
+        let (control, mut commands) = RuntimeArtifactsControl::channel();
+        proxy.configure(ProxyControl {
+            client_address_secret: None,
+            runtime_artifacts: Some(control),
+        });
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                if let ControlCommand::Suspend { reply, .. } = command {
+                    let _ = reply.send(());
+                }
+            }
+        });
+        let response = send(
+            proxy.local_addr,
+            "POST",
+            &format!("{EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH}?lease=l1"),
+            "",
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.ends_with(r#"{"suspended":true}"#));
+    }
 }

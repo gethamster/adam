@@ -277,10 +277,48 @@ fn has_retryable_flag(error: &HarnessError) -> bool {
 /// catalog (`extractErrorSignals`) falls back to a `type` parsed out of the response body, so a
 /// direct provider `AI_APICallError` whose body says `invalid_request_error` must not be mistaken
 /// for an AI Gateway failure here.
-fn own_error_type(error: &HarnessError) -> Option<&str> {
+fn own_error_type(error: &HarnessError) -> Option<String> {
     match error {
-        HarnessError::Shape(shape) => shape.error_type.as_deref(),
-        _ => None,
+        HarnessError::Shape(shape) => shape.error_type.clone(),
+        _ => gateway_response_type(error),
+    }
+}
+
+/// adam's gateway provider surfaces an AI Gateway error response as one `ApiCall` from the
+/// `gateway` provider. `@ai-sdk/gateway` turns the same response into a named `Gateway*Error`
+/// whose own `type` is the body's `error.type` (`createGatewayErrorFromResponse`), so that
+/// `ApiCall` carries the gateway error's own type.
+fn gateway_response_type(error: &HarnessError) -> Option<String> {
+    let HarnessError::Model(model) = error else {
+        return None;
+    };
+    let ModelError::ApiCall {
+        provider,
+        data,
+        body,
+        ..
+    } = model.as_ref()
+    else {
+        return None;
+    };
+    if provider != "gateway" {
+        return None;
+    }
+    crate::error::read_gateway_type_from_body(data.as_ref()).or_else(|| {
+        serde_json::from_str::<JsonValue>(body)
+            .ok()
+            .and_then(|body| crate::error::read_gateway_type_from_body(Some(&body)))
+    })
+}
+
+/// The `Gateway*Error` class `createGatewayErrorFromResponse` builds for a response `type`.
+fn gateway_error_name(error_type: &str) -> &'static str {
+    match error_type {
+        "authentication_error" => "GatewayAuthenticationError",
+        "invalid_request_error" => "GatewayInvalidRequestError",
+        "rate_limit_exceeded" => "GatewayRateLimitError",
+        "model_not_found" => "GatewayModelNotFoundError",
+        _ => "GatewayInternalServerError",
     }
 }
 
@@ -293,8 +331,8 @@ fn read_model_call_error_signals(error: &HarnessError) -> ModelCallErrorSignals 
             .name
             .as_deref()
             .is_some_and(|name| name.starts_with("Gateway"))
-            || own_type.is_some_and(|t| t.ends_with("_error"))
-            || own_type == Some("rate_limit_exceeded")
+            || own_type.as_deref().is_some_and(|t| t.ends_with("_error"))
+            || own_type.as_deref() == Some("rate_limit_exceeded")
     });
     let gateway_link = gateway.map(HarnessError::link);
     let upstream = error.chain().find(|candidate| {
@@ -313,8 +351,12 @@ fn read_model_call_error_signals(error: &HarnessError) -> ModelCallErrorSignals 
             .or_else(|| {
                 first_informative_api_message(&[upstream_link.as_ref().map(|l| l.message.clone())])
             }),
-        gateway_name: gateway_link.as_ref().and_then(|g| g.name.clone()),
-        gateway_type: gateway.and_then(own_error_type).map(str::to_string),
+        gateway_name: gateway.and_then(|candidate| {
+            gateway_response_type(candidate)
+                .map(|kind| gateway_error_name(&kind).to_string())
+                .or_else(|| candidate.link().name)
+        }),
+        gateway_type: gateway.and_then(own_error_type),
         generation_id: upstream_body
             .as_ref()
             .and_then(|body| body.generation_id.clone()),

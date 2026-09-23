@@ -1,15 +1,26 @@
 name: Free runner disk
 description: >-
-  Removes preinstalled toolchains adam never uses (.NET, Android SDK, GHC, CodeQL, Swift, Boost,
-  PowerShell, browsers, JVMs, cached docker images) from a GitHub-hosted ubuntu runner, taking the
-  free space on / from ~14 GB to ~45+ GB, and prints `df -h` before and after.
+  On a GitHub-hosted ubuntu runner, removes preinstalled toolchains adam never uses (.NET, Android
+  SDK, GHC, CodeQL, Swift, Boost, PowerShell, browsers, JVMs, cached docker images), taking the free
+  space on / from ~14 GB to ~45+ GB. On a self-hosted runner (gethamster's ARC pods, whose image has
+  none of those paths and whose docker daemon is a shared dind sidecar) it removes nothing. Either
+  way it prints the runner's disk, CPU and memory so a run's logs show what the job had to work with.
 runs:
   using: composite
   steps:
-    - name: Free disk space
+    - name: Runner resources
       shell: bash
       run: |
-        echo "::group::df -h (before)"; df -h /; echo "::endgroup::"
+        echo "::group::runner resources (${{ runner.environment }})"
+        df -h / "$GITHUB_WORKSPACE" 2>/dev/null || df -h /
+        echo "nproc: $(nproc)"
+        free -h 2>/dev/null || true
+        echo "::endgroup::"
+
+    - name: Free disk space (GitHub-hosted only)
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
         sudo rm -rf \
           /usr/share/dotnet \
           /usr/local/lib/android \

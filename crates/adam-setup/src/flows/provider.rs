@@ -165,6 +165,7 @@ pub async fn run_provider_flow(
         ProviderSelection::ChatGpt => ProviderConnection::ChatGpt,
         ProviderSelection::Claude => ProviderConnection::Claude,
         ProviderSelection::GatewayKey => ProviderConnection::GatewayKey,
+        ProviderSelection::OpenAi | ProviderSelection::Anthropic => ProviderConnection::External,
     };
 
     let Some(choice) = picker.pick(&options, initial_value).await? else {

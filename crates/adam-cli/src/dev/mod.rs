@@ -15,7 +15,12 @@
 //! - the development model-auth broker ([`model_auth::DevModelAuthBroker`]): the supervisor owns
 //!   model credentials and every worker reads the current one over the loopback control plane,
 //! - dev-run sandbox cleanup ([`sandbox_cleanup::DevSandboxRun`]): a per-run id tags every
-//!   worker's sandbox containers, which are stopped on exit (or by the next run after a crash).
+//!   worker's sandbox containers, which are stopped on exit (or by the next run after a crash),
+//! - the local-dev capability's host half: the control plane (and the public proxy) answer the
+//!   runtime-artifacts suspend/resume routes ([`runtime_artifacts`]), whose leases hold watcher
+//!   batches back until released, and the proxy stamps each request's signed peer address so a
+//!   worker's ingress can tell the dev TUI's loopback requests apart. A `serve --dev` worker
+//!   publishes the authored root beside the control-plane origin it is handed.
 
 pub mod classify;
 pub mod clock;
@@ -25,6 +30,7 @@ pub mod diagnostics;
 pub mod model_auth;
 pub mod output;
 pub mod proxy;
+pub mod runtime_artifacts;
 pub mod sandbox_cleanup;
 pub mod watcher;
 pub mod worker;
@@ -33,6 +39,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
+use runtime_artifacts::{ControlCommand, RuntimeArtifactsControl, SourceSuspension};
 
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
 use crate::project::{
@@ -219,15 +226,26 @@ pub async fn run(
 
     // eve's dev host owns model credentials and serves them to its workers; the broker lives as
     // long as this supervisor.
-    let model_auth = model_auth::DevModelAuthBroker::start(&app_root).await?;
+    let (runtime_artifacts, mut control_commands) = RuntimeArtifactsControl::channel();
+    let model_auth =
+        model_auth::DevModelAuthBroker::start(&app_root, runtime_artifacts.clone()).await?;
     let mut sandbox_run = sandbox_cleanup::DevSandboxRun::mint(&app_root);
     let mut worker_env = model_auth.worker_env();
     worker_env.push(sandbox_run.worker_env());
-    worker_env.extend(options.worker_env.clone());
+    let caller_env = options.worker_env.clone();
+    let connection_root = app_root.clone();
 
     let started = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
         let mut launch = WorkerLaunch::serve_dev();
-        launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
+        // eve's workers inherit `EVE_MODEL_CONNECTION` / `EVE_MODEL_KEY_SOURCE` from the dev
+        // host's environment, which its loader re-applies from the saved `/login` connection on
+        // every reload; re-read it per spawn so a restarted worker sees the current connection.
+        launch.extra_env_fn = Box::new(move |_addr| {
+            let mut env = worker_env.clone();
+            env.extend(model_auth::model_connection_worker_env(&connection_root));
+            env.extend(caller_env.iter().cloned());
+            env
+        });
         launch
     })
     .await;
@@ -239,6 +257,11 @@ pub async fn run(
         }
     };
     sandbox_run.record_intent();
+    supervisor.configure_proxy(proxy::ProxyControl {
+        client_address_secret: Some(model_auth.secret().to_string()),
+        runtime_artifacts: Some(runtime_artifacts),
+    });
+    let mut suspension = SourceSuspension::default();
 
     let package_root = package_root(&app_root);
     let watch_set = watcher::resolve_watch_set(
@@ -263,7 +286,10 @@ pub async fn run(
                 () = shutdown.recv() => break,
                 batch = batches.recv() => {
                     let Some(batch) = batch else { break };
-                    supervisor.handle_batch(&batch).await;
+                    on_batch(&mut supervisor, &mut suspension, &batch).await;
+                }
+                Some(command) = control_commands.recv() => {
+                    on_control(&mut supervisor, &mut suspension, command).await;
                 }
             }
         }
@@ -308,7 +334,10 @@ pub async fn run(
             result = &mut attach => break result,
             batch = batches.recv() => {
                 let Some(batch) = batch else { break Ok(()) };
-                supervisor.handle_batch(&batch).await;
+                on_batch(&mut supervisor, &mut suspension, &batch).await;
+            }
+            Some(command) = control_commands.recv() => {
+                on_control(&mut supervisor, &mut suspension, command).await;
             }
         }
     };
@@ -316,6 +345,43 @@ pub async fn run(
     sandbox_run.finish().await;
     outcome?;
     Ok(0)
+}
+
+/// A settled watcher batch: held back while a lease suspends the authored-source watcher.
+async fn on_batch(
+    supervisor: &mut DevSupervisor,
+    suspension: &mut SourceSuspension,
+    batch: &[PathBuf],
+) {
+    if suspension.is_suspended() {
+        suspension.defer(batch);
+    } else {
+        supervisor.handle_batch(batch).await;
+    }
+}
+
+/// A runtime-artifacts control request. Releasing the last lease answers first, then hands the
+/// changes deferred under it to the coordinator (see [`runtime_artifacts`] for why).
+async fn on_control(
+    supervisor: &mut DevSupervisor,
+    suspension: &mut SourceSuspension,
+    command: ControlCommand,
+) {
+    match command {
+        ControlCommand::Suspend { lease, reply } => {
+            suspension.suspend(lease);
+            let _ = reply.send(());
+        }
+        ControlCommand::Resume { lease, reply } => {
+            let released = suspension.resume(&lease);
+            let _ = reply.send(format!("generation-{}", supervisor.current_generation()));
+            if let Some(changes) = released
+                && !changes.is_empty()
+            {
+                supervisor.handle_batch(&changes).await;
+            }
+        }
+    }
 }
 
 /// The signals that stop `adam dev`: `SIGINT` (Ctrl-C), `SIGTERM` and `SIGHUP` on Unix, Ctrl-C

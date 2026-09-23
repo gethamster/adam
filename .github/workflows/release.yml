@@ -16,6 +16,8 @@ name: Release
 # the x64 and arm64 Ubuntu 22.04 runners (22.04 keeps the glibc floor at 2.35). If arm64 hosted
 # runners are unavailable on the account's plan, switch that row to `os: ubuntu-22.04` and build
 # with `cross build` instead.
+# The build matrix stays on GitHub-hosted runners (macOS, arm64, and the 22.04 glibc floor have no
+# ARC equivalent); the light `verify` and `release` jobs run on gethamster's `gethamster-arc-small`.
 
 on:
   push:
@@ -30,7 +32,7 @@ env:
 jobs:
   verify:
     name: Crate versions match the tag
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc-small
     steps:
       - uses: actions/checkout@v4
 
@@ -95,7 +97,7 @@ jobs:
   release:
     name: Publish the GitHub Release
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc-small
     permissions:
       contents: write
     steps:
