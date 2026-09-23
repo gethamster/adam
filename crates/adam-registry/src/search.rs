@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use futures::future::join_all;
 
-use crate::address::resolve_official_registry_url;
+use crate::address::official_registry_base;
 use crate::config::RegistryConfig;
 use crate::error::RegistryError;
 use crate::io::Io;
@@ -146,7 +146,7 @@ pub async fn search(
     // registry-command-facing wrapper around `readRegistryConfig` used by every catalog command).
     let config = &crate::config::with_built_in_registries(config.clone());
 
-    let official_base = resolve_official_registry_url(None)?;
+    let official_base = official_registry_base()?;
     let sources: Vec<String> = match source {
         Some(source) => vec![source.to_string()],
         None => {
@@ -248,7 +248,7 @@ mod tests {
     #[tokio::test]
     async fn searches_the_official_registry_and_applies_hidden_filtering_and_native_first_sort() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/registry.json"),
             json!({
@@ -268,7 +268,7 @@ mod tests {
     #[tokio::test]
     async fn queries_a_namespaced_source_and_builds_its_address() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/registry.json"),
             json!({"items": []}),
@@ -296,7 +296,7 @@ mod tests {
         let config = RegistryConfig::default();
         let result = search(&io, &config, None, None, None).await.unwrap();
         assert_eq!(result.errors.len(), 1);
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         assert_eq!(result.errors[0].registry, official_base);
     }
 

@@ -1,0 +1,296 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "adam",
+  "homepage": "https://github.com/gethamster/adam",
+  "items": [
+    {
+      "name": "adam/self-modification",
+      "type": "registry:item",
+      "title": "Self-modification",
+      "description": "Add a source editing subagent with local edits and official registry installation.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "self-modification"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "experimental/self-modification",
+      "type": "registry:item",
+      "title": "Self-modification (Experimental)",
+      "description": "Add an experimental source editing subagent with local edits and official registry installation.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "hidden": true,
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "self-modification"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "memory/file",
+      "type": "registry:item",
+      "title": "File memory",
+      "description": "Store durable per-principal memory in one small, model-maintained document per caller.",
+      "files": [
+        {
+          "path": "memory/file.rs",
+          "type": "registry:file",
+          "target": "agent/memory/file.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/memory/file",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "file-memory"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "connection/shopify",
+      "type": "registry:item",
+      "title": "Shopify",
+      "description": "Search products and manage carts and checkouts on a Shopify storefront.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "shopify"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/slack",
+      "type": "registry:item",
+      "title": "Slack",
+      "description": "Connect an adam agent to Slack with broker-managed or portable credentials.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/slack",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "slack"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/discord",
+      "type": "registry:item",
+      "title": "Discord",
+      "description": "Connect an adam agent to Discord with guided connector and slash-command setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/discord",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "discord"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/teams",
+      "type": "registry:item",
+      "title": "Microsoft Teams",
+      "description": "Run an adam agent as a managed Microsoft Teams bot, with guided setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/teams",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "teams"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/github",
+      "type": "registry:item",
+      "title": "GitHub",
+      "description": "Drive your agent from issues, pull requests, and comments, with guided setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/github",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "github"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/linear",
+      "type": "registry:item",
+      "title": "Linear Agent",
+      "description": "Delegate Linear issues and comments through Agent Sessions, with guided setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/linear",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "linear"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/web",
+      "type": "registry:item",
+      "title": "Web Chat",
+      "description": "Add the built-in Web Chat channel and its Rust/WASM client to an adam agent.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/eve",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "web"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/linq",
+      "type": "registry:item",
+      "title": "Linq",
+      "description": "Connect an adam agent to iMessage and SMS through Linq with guided or portable setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/linq",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "linq"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "channel/photon-imessage",
+      "type": "registry:item",
+      "title": "Photon iMessage",
+      "description": "Connect an adam agent to iMessage through Photon with guided project and phone setup.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/photon",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam-cli",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "photon"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

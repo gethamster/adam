@@ -9,14 +9,18 @@ pub const SKILLS_REGISTRY: &str = "@skills";
 /// param, which now identifies adam instead of eve).
 pub const SKILLS_REGISTRY_URL_TEMPLATE: &str = "https://www.skills.sh/r/{name}?agent=adam";
 
-const DEFAULT_OFFICIAL_REGISTRY_URL: &str = "https://adam.dev/r";
-/// Env var override, adam's analog of `EVE_DEV_OFFICIAL_REGISTRY_URL`.
+/// The official registry's default base: the registry embedded in this binary
+/// ([`crate::embedded`]).
+const DEFAULT_OFFICIAL_REGISTRY_URL: &str = crate::embedded::EMBEDDED_REGISTRY_BASE;
+/// Env var override, adam's analog of `EVE_DEV_OFFICIAL_REGISTRY_URL`: an HTTP(S) registry URL, or
+/// a local registry directory (an absolute or `./`-relative path, or a `file://` URL) in the
+/// embedded registry's source layout.
 pub const ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV: &str = "ADAM_DEV_OFFICIAL_REGISTRY_URL";
 
 /// Errors resolving the official registry URL.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AddressError {
-    #[error("{0} must be an HTTP(S) URL.")]
+    #[error("{0} must be an HTTP(S) URL or a local registry directory.")]
     NotHttp(&'static str),
     #[error("{0} must not include credentials.")]
     HasCredentials(&'static str),
@@ -29,11 +33,31 @@ pub enum AddressError {
 /// The override makes its registry eligible to supply setup commands, so callers should read it
 /// from the process environment (`ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV`) rather than project
 /// configuration, mirroring eve's `resolveOfficialRegistryUrl`.
+///
+/// With no override this is the embedded registry. A local directory resolves to a `file://` base
+/// whose items [`crate::embedded::serve`] reads from disk.
 pub fn resolve_official_registry_url(configured: Option<&str>) -> Result<String, AddressError> {
     const FIELD: &str = "ADAM_DEV_OFFICIAL_REGISTRY_URL";
-    let Some(configured) = configured else {
+    let Some(configured) = configured.filter(|value| !value.trim().is_empty()) else {
         return Ok(DEFAULT_OFFICIAL_REGISTRY_URL.to_string());
     };
+    let local = configured
+        .strip_prefix(crate::embedded::LOCAL_REGISTRY_SCHEME)
+        .or_else(|| {
+            (configured.starts_with('/')
+                || configured.starts_with("./")
+                || configured.starts_with("../"))
+            .then_some(configured)
+        });
+    if let Some(path) = local {
+        let absolute = std::path::absolute(path).map_err(|_| AddressError::NotHttp(FIELD))?;
+        let display = absolute.display().to_string();
+        return Ok(format!(
+            "{}{}",
+            crate::embedded::LOCAL_REGISTRY_SCHEME,
+            display.trim_end_matches('/')
+        ));
+    }
     let mut url = Url::parse(configured).map_err(|_| AddressError::NotHttp(FIELD))?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(AddressError::NotHttp(FIELD));
@@ -47,6 +71,16 @@ pub fn resolve_official_registry_url(configured: Option<&str>) -> Result<String,
     let trimmed_path = url.path().trim_end_matches('/').to_string();
     url.set_path(&trimmed_path);
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// The official registry base this process uses: [`ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV`] when set,
+/// otherwise the embedded registry.
+pub fn official_registry_base() -> Result<String, AddressError> {
+    resolve_official_registry_url(
+        std::env::var(ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV)
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Resolves an item argument to its fully qualified address: `@ns/...` and `http(s)://...` pass
@@ -68,7 +102,11 @@ pub fn resolve_fetch_url(
     address: &str,
     config: &crate::config::RegistryConfig,
 ) -> Result<String, crate::error::RegistryError> {
-    if address.starts_with("http://") || address.starts_with("https://") {
+    if address.starts_with("http://")
+        || address.starts_with("https://")
+        || address.starts_with(crate::embedded::EMBEDDED_REGISTRY_BASE)
+        || address.starts_with(crate::embedded::LOCAL_REGISTRY_SCHEME)
+    {
         return Ok(address.to_string());
     }
     let Some(rest) = address.strip_prefix('@') else {
@@ -95,10 +133,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_the_official_registry() {
+    fn defaults_to_the_embedded_registry() {
         assert_eq!(
             resolve_official_registry_url(None).unwrap(),
-            DEFAULT_OFFICIAL_REGISTRY_URL
+            "adam://registry"
+        );
+        assert_eq!(
+            resolve_official_registry_url(Some("")).unwrap(),
+            "adam://registry"
+        );
+    }
+
+    #[test]
+    fn a_local_directory_resolves_to_a_file_base() {
+        assert_eq!(
+            resolve_official_registry_url(Some("/srv/registry/")).unwrap(),
+            "file:///srv/registry"
+        );
+        assert_eq!(
+            resolve_official_registry_url(Some("file:///srv/registry")).unwrap(),
+            "file:///srv/registry"
+        );
+    }
+
+    #[test]
+    fn embedded_and_local_addresses_fetch_as_is() {
+        let config = crate::config::RegistryConfig::default();
+        assert_eq!(
+            resolve_fetch_url("adam://registry/channel/slack.json", &config).unwrap(),
+            "adam://registry/channel/slack.json"
+        );
+        assert_eq!(
+            resolve_fetch_url("file:///srv/registry/memory/file.json", &config).unwrap(),
+            "file:///srv/registry/memory/file.json"
         );
     }
 
