@@ -426,7 +426,11 @@ mod tests {
         RegistrySetupCommand {
             package: package.to_string(),
             bin: bin.to_string(),
-            args: vec!["integration".to_string(), "setup".to_string(), "slack".to_string()],
+            args: vec![
+                "integration".to_string(),
+                "setup".to_string(),
+                "slack".to_string(),
+            ],
         }
     }
 
@@ -458,8 +462,16 @@ mod tests {
         assert_eq!(
             args,
             [
-                "run", "--quiet", "-p", "acme-setup", "--bin", "acme", "--", "integration",
-                "setup", "slack"
+                "run",
+                "--quiet",
+                "-p",
+                "acme-setup",
+                "--bin",
+                "acme",
+                "--",
+                "integration",
+                "setup",
+                "slack"
             ]
         );
     }

@@ -4,28 +4,6 @@
   "homepage": "https://github.com/gethamster/adam",
   "items": [
     {
-      "name": "adam/self-modification",
-      "type": "registry:item",
-      "title": "Self-modification",
-      "description": "Add a source editing subagent with local edits and official registry installation.",
-      "meta": {
-        "adam": {
-          "requires": ">=0.1.0",
-          "setup": [
-            {
-              "package": "adam",
-              "bin": "adam",
-              "args": [
-                "integration",
-                "setup",
-                "self-modification"
-              ]
-            }
-          ]
-        }
-      }
-    },
-    {
       "name": "experimental/self-modification",
       "type": "registry:item",
       "title": "Self-modification (Experimental)",
@@ -79,6 +57,621 @@
       }
     },
     {
+      "name": "connection/browser-use",
+      "type": "registry:item",
+      "title": "Browser Use",
+      "description": "Run managed browser automation tasks through Browser Use's MCP server.",
+      "envVars": {
+        "BROWSER_USE_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "connections/browser-use.rs",
+          "type": "registry:file",
+          "target": "agent/connections/browser-use.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/vercel",
+      "type": "registry:item",
+      "title": "Vercel",
+      "description": "Manage Vercel projects, deployments, and logs through Vercel's MCP server.",
+      "files": [
+        {
+          "path": "connections/vercel.rs",
+          "type": "registry:file",
+          "target": "agent/connections/vercel.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/linear",
+      "type": "registry:item",
+      "title": "Linear",
+      "description": "Issues, projects, cycles, and comments via Linear's MCP server.",
+      "files": [
+        {
+          "path": "connections/linear.rs",
+          "type": "registry:file",
+          "target": "agent/connections/linear.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/notion",
+      "type": "registry:item",
+      "title": "Notion",
+      "description": "Search and edit Notion pages and databases over MCP or OpenAPI.",
+      "files": [
+        {
+          "path": "connections/notion.rs",
+          "type": "registry:file",
+          "target": "agent/connections/notion.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/datadog",
+      "type": "registry:item",
+      "title": "Datadog",
+      "description": "Query metrics, monitors, and logs through Datadog's MCP server.",
+      "files": [
+        {
+          "path": "connections/datadog.rs",
+          "type": "registry:file",
+          "target": "agent/connections/datadog.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/honeycomb",
+      "type": "registry:item",
+      "title": "Honeycomb",
+      "description": "Explore traces and run queries through Honeycomb's MCP server.",
+      "files": [
+        {
+          "path": "connections/honeycomb.rs",
+          "type": "registry:file",
+          "target": "agent/connections/honeycomb.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/agentcard",
+      "type": "registry:item",
+      "title": "Agentcard",
+      "description": "let agents buy online",
+      "files": [
+        {
+          "path": "connections/agentcard.rs",
+          "type": "registry:file",
+          "target": "agent/connections/agentcard.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/airtable",
+      "type": "registry:item",
+      "title": "Airtable",
+      "description": "Bases, tables, and records through Airtable's MCP server.",
+      "files": [
+        {
+          "path": "connections/airtable.rs",
+          "type": "registry:file",
+          "target": "agent/connections/airtable.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/bitly",
+      "type": "registry:item",
+      "title": "Bitly",
+      "description": "Shorten links, generate QR Codes, and track performance.",
+      "files": [
+        {
+          "path": "connections/bitly.rs",
+          "type": "registry:file",
+          "target": "agent/connections/bitly.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/brex",
+      "type": "registry:item",
+      "title": "Brex",
+      "description": "Expenses, cards, and cash through Brex's finance automation.",
+      "files": [
+        {
+          "path": "connections/brex.rs",
+          "type": "registry:file",
+          "target": "agent/connections/brex.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/candid",
+      "type": "registry:item",
+      "title": "Candid",
+      "description": "Research nonprofits and funders using Candid's data.",
+      "files": [
+        {
+          "path": "connections/candid.rs",
+          "type": "registry:file",
+          "target": "agent/connections/candid.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/clickhouse",
+      "type": "registry:item",
+      "title": "ClickHouse",
+      "description": "Query and explore your ClickHouse Cloud data.",
+      "files": [
+        {
+          "path": "connections/clickhouse.rs",
+          "type": "registry:file",
+          "target": "agent/connections/clickhouse.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/cloudinary",
+      "type": "registry:item",
+      "title": "Cloudinary",
+      "description": "Manage, transform, and deliver your images and videos.",
+      "files": [
+        {
+          "path": "connections/cloudinary.rs",
+          "type": "registry:file",
+          "target": "agent/connections/cloudinary.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/coda",
+      "type": "registry:item",
+      "title": "Coda",
+      "description": "Create, search, and update docs and tables.",
+      "files": [
+        {
+          "path": "connections/coda.rs",
+          "type": "registry:file",
+          "target": "agent/connections/coda.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/context",
+      "type": "registry:item",
+      "title": "context.dev",
+      "description": "search, scrape, extract, and monitor live web data.",
+      "files": [
+        {
+          "path": "connections/context.rs",
+          "type": "registry:file",
+          "target": "agent/connections/context.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/egnyte",
+      "type": "registry:item",
+      "title": "Egnyte",
+      "description": "Securely access and analyze Egnyte content.",
+      "files": [
+        {
+          "path": "connections/egnyte.rs",
+          "type": "registry:file",
+          "target": "agent/connections/egnyte.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/embat",
+      "type": "registry:item",
+      "title": "Embat",
+      "description": "Ask Embat about cash, debt, payments, and accounting.",
+      "files": [
+        {
+          "path": "connections/embat.rs",
+          "type": "registry:file",
+          "target": "agent/connections/embat.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/hugging-face",
+      "type": "registry:item",
+      "title": "Hugging Face",
+      "description": "Access the Hugging Face Hub and thousands of Gradio apps.",
+      "files": [
+        {
+          "path": "connections/hugging-face.rs",
+          "type": "registry:file",
+          "target": "agent/connections/hugging-face.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/local-falcon",
+      "type": "registry:item",
+      "title": "Local Falcon",
+      "description": "AI visibility and local search intelligence.",
+      "files": [
+        {
+          "path": "connections/local-falcon.rs",
+          "type": "registry:file",
+          "target": "agent/connections/local-falcon.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/make",
+      "type": "registry:item",
+      "title": "Make",
+      "description": "Run Make scenarios and manage your Make account.",
+      "files": [
+        {
+          "path": "connections/make.rs",
+          "type": "registry:file",
+          "target": "agent/connections/make.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/manufact",
+      "type": "registry:item",
+      "title": "Manufact",
+      "description": "Deploy and monitor MCP servers with Manufact.",
+      "files": [
+        {
+          "path": "connections/manufact.rs",
+          "type": "registry:file",
+          "target": "agent/connections/manufact.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/mem0",
+      "type": "registry:item",
+      "title": "Mem0",
+      "description": "Persistent memory for AI agents and assistants.",
+      "files": [
+        {
+          "path": "connections/mem0.rs",
+          "type": "registry:file",
+          "target": "agent/connections/mem0.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/miro",
+      "type": "registry:item",
+      "title": "Miro",
+      "description": "Access and create content on Miro boards.",
+      "files": [
+        {
+          "path": "connections/miro.rs",
+          "type": "registry:file",
+          "target": "agent/connections/miro.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/mixpanel",
+      "type": "registry:item",
+      "title": "Mixpanel",
+      "description": "Analyze, query, and manage your Mixpanel data.",
+      "files": [
+        {
+          "path": "connections/mixpanel.rs",
+          "type": "registry:file",
+          "target": "agent/connections/mixpanel.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/natural",
+      "type": "registry:item",
+      "title": "Natural",
+      "description": "Send, request, and manage payments with Natural.",
+      "files": [
+        {
+          "path": "connections/natural.rs",
+          "type": "registry:file",
+          "target": "agent/connections/natural.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/neon",
+      "type": "registry:item",
+      "title": "Neon",
+      "description": "Manage Neon projects, run queries, and make schema changes.",
+      "files": [
+        {
+          "path": "connections/neon.rs",
+          "type": "registry:file",
+          "target": "agent/connections/neon.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/netlify",
+      "type": "registry:item",
+      "title": "Netlify",
+      "description": "Create, deploy, manage, and secure websites on Netlify.",
+      "files": [
+        {
+          "path": "connections/netlify.rs",
+          "type": "registry:file",
+          "target": "agent/connections/netlify.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/oreilly",
+      "type": "registry:item",
+      "title": "O'Reilly",
+      "description": "Discover O'Reilly's expert learning content.",
+      "files": [
+        {
+          "path": "connections/oreilly.rs",
+          "type": "registry:file",
+          "target": "agent/connections/oreilly.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/planetscale",
+      "type": "registry:item",
+      "title": "PlanetScale",
+      "description": "Authenticated access to your PlanetScale Postgres and MySQL databases.",
+      "files": [
+        {
+          "path": "connections/planetscale.rs",
+          "type": "registry:file",
+          "target": "agent/connections/planetscale.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/posthog",
+      "type": "registry:item",
+      "title": "PostHog",
+      "description": "Query, analyze, and manage your PostHog insights.",
+      "files": [
+        {
+          "path": "connections/posthog.rs",
+          "type": "registry:file",
+          "target": "agent/connections/posthog.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/postman",
+      "type": "registry:item",
+      "title": "Postman",
+      "description": "Give API context to your coding agents with Postman.",
+      "files": [
+        {
+          "path": "connections/postman.rs",
+          "type": "registry:file",
+          "target": "agent/connections/postman.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/razorpay",
+      "type": "registry:item",
+      "title": "Razorpay",
+      "description": "Razorpay payments, settlements, and dashboard data.",
+      "files": [
+        {
+          "path": "connections/razorpay.rs",
+          "type": "registry:file",
+          "target": "agent/connections/razorpay.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/sentry",
+      "type": "registry:item",
+      "title": "Sentry",
+      "description": "Search, query, and debug errors intelligently.",
+      "files": [
+        {
+          "path": "connections/sentry.rs",
+          "type": "registry:file",
+          "target": "agent/connections/sentry.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/similarweb",
+      "type": "registry:item",
+      "title": "Similarweb",
+      "description": "Real-time web, mobile app, and market data.",
+      "files": [
+        {
+          "path": "connections/similarweb.rs",
+          "type": "registry:file",
+          "target": "agent/connections/similarweb.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
       "name": "connection/shopify",
       "type": "registry:item",
       "title": "Shopify",
@@ -97,6 +690,186 @@
               ]
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "connection/stripe",
+      "type": "registry:item",
+      "title": "Stripe",
+      "description": "Payment processing and financial infrastructure tools.",
+      "files": [
+        {
+          "path": "connections/stripe.rs",
+          "type": "registry:file",
+          "target": "agent/connections/stripe.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/supabase",
+      "type": "registry:item",
+      "title": "Supabase",
+      "description": "Manage databases, authentication, and storage.",
+      "files": [
+        {
+          "path": "connections/supabase.rs",
+          "type": "registry:file",
+          "target": "agent/connections/supabase.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/ticket-tailor",
+      "type": "registry:item",
+      "title": "Ticket Tailor",
+      "description": "Manage tickets, orders, and events with Ticket Tailor.",
+      "files": [
+        {
+          "path": "connections/ticket-tailor.rs",
+          "type": "registry:file",
+          "target": "agent/connections/ticket-tailor.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/ticktick",
+      "type": "registry:item",
+      "title": "TickTick",
+      "description": "Search, create, and manage your tasks and habits in TickTick.",
+      "files": [
+        {
+          "path": "connections/ticktick.rs",
+          "type": "registry:file",
+          "target": "agent/connections/ticktick.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/tinybird",
+      "type": "registry:item",
+      "title": "Tinybird",
+      "description": "Query pipes and data sources in your Tinybird Workspace.",
+      "files": [
+        {
+          "path": "connections/tinybird.rs",
+          "type": "registry:file",
+          "target": "agent/connections/tinybird.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/todoist",
+      "type": "registry:item",
+      "title": "Todoist",
+      "description": "Search, complete, and manage your tasks in Todoist.",
+      "files": [
+        {
+          "path": "connections/todoist.rs",
+          "type": "registry:file",
+          "target": "agent/connections/todoist.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/webflow",
+      "type": "registry:item",
+      "title": "Webflow",
+      "description": "Manage Webflow CMS, pages, assets, and sites.",
+      "files": [
+        {
+          "path": "connections/webflow.rs",
+          "type": "registry:file",
+          "target": "agent/connections/webflow.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/wix",
+      "type": "registry:item",
+      "title": "Wix",
+      "description": "Manage and build sites and apps on Wix.",
+      "files": [
+        {
+          "path": "connections/wix.rs",
+          "type": "registry:file",
+          "target": "agent/connections/wix.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/zapier",
+      "type": "registry:item",
+      "title": "Zapier",
+      "description": "Automate workflows across thousands of apps.",
+      "files": [
+        {
+          "path": "connections/zapier.rs",
+          "type": "registry:file",
+          "target": "agent/connections/zapier.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "connection/zomato",
+      "type": "registry:item",
+      "title": "Zomato",
+      "description": "Online food ordering and delivery through Zomato.",
+      "files": [
+        {
+          "path": "connections/zomato.rs",
+          "type": "registry:file",
+          "target": "agent/connections/zomato.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
         }
       }
     },
@@ -286,6 +1059,28 @@
                 "integration",
                 "setup",
                 "photon"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "adam/self-modification",
+      "type": "registry:item",
+      "title": "Self-modification",
+      "description": "Add a source editing subagent with local edits and official registry installation.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "setup": [
+            {
+              "package": "adam",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "self-modification"
               ]
             }
           ]
