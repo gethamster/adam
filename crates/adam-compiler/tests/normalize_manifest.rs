@@ -625,6 +625,38 @@ fn classifies_dynamic_and_source_backed_model_configs_as_runtime_entries() {
 }
 
 #[test]
+fn a_mock_model_compiles_with_a_default_context_window() {
+    let test = TestEnvironment::eve();
+    let mock_model = |tokens: Option<u64>| {
+        registry(vec![module("agent.ts", {
+            let mut definition = AgentDefinition::new("x");
+            definition.model = AgentModel::Static(StaticModel::Instance(ModelInstance {
+                provider: adam_compiler::normalize_agent_config::MOCK_MODEL_PROVIDER.into(),
+                model_id: "hello".into(),
+                base_url: None,
+                api_key_env: None,
+                api: None,
+                provider_options: None,
+            }));
+            definition.model_context_window_tokens = tokens;
+            config(definition)
+        })])
+    };
+    let defaulted = mock_model(None);
+    let compiled = compile(&test, vec![&defaulted], &manifest()).unwrap();
+    assert_eq!(
+        compiled.config.model.as_ref().unwrap().context_window_tokens,
+        Some(adam_compiler::normalize_agent_config::MOCK_MODEL_CONTEXT_WINDOW_TOKENS)
+    );
+    let authored = mock_model(Some(50_000));
+    let compiled = compile(&test, vec![&authored], &manifest()).unwrap();
+    assert_eq!(
+        compiled.config.model.as_ref().unwrap().context_window_tokens,
+        Some(50_000)
+    );
+}
+
+#[test]
 fn classifies_extension_mount_initialization_as_runtime_only() {
     let mut test = TestEnvironment::eve();
     let mut discovered = manifest();

@@ -138,8 +138,8 @@ fn a_new_agent_inits_adds_items_builds_serves_and_answers() {
     // The scripted mock model, so the turn is deterministic and offline.
     std::fs::write(
         project.join("agent/agent.rs"),
-        "adam::agent! {\n    model: adam::models::mock(\"hello\"),\n    \
-         model_context_window_tokens: 200_000,\n}\n",
+        // No `model_context_window_tokens`: the mock model compiles with a default window.
+        "adam::agent! {\n    model: adam::models::mock(\"hello\"),\n}\n",
     )
     .expect("write agent.rs");
     let mock_script = project.join("mock.json");
