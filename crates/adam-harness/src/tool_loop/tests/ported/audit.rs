@@ -1404,3 +1404,138 @@ async fn emits_the_full_terminal_failure_cascade_on_an_explicit_gateway_invalid_
     assert_eq!(details["statusCode"], json!(400));
     assert_eq!(details["upstreamType"], json!("invalid_request_error"));
 }
+
+// --- gateway routing and prompt caching -----------------------------------------------------
+
+#[tokio::test]
+async fn does_not_pin_gateway_routing_when_web_search_is_enabled() {
+    let model = ScriptedModel::with_provider("gateway", |_, _| Ok(reply("ok", FinishReason::Stop)));
+    let mut search = HarnessToolDefinition::new("web_search", "Web search.", object(json!({})));
+    search.behavior = Some(crate::execute_tool::PreparedToolBehavior {
+        availability: Vec::new(),
+        handling: Some(crate::execute_tool::PreparedToolHandling::ProviderTool {
+            provider: adam_definitions::tool::WebSearchProvider::Parallel,
+        }),
+        presentation: None,
+    });
+    let mut session = session_with_model("anthropic/claude-opus-4.7", None);
+    session.agent.tools = vec![crate::types::SessionToolDefinition {
+        name: "web_search".into(),
+        description: "Web search.".into(),
+        ..Default::default()
+    }];
+
+    ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![search]),
+        &model,
+        &EventCollector::new(),
+    ))
+    .run_step(session, Some(user_input("hi")))
+    .await
+    .unwrap();
+
+    assert_eq!(
+        last_request(&model).provider_options,
+        Some(object(json!({ "gateway": { "caching": "auto" } })))
+    );
+}
+
+#[tokio::test]
+async fn preserves_the_gateway_cached_prompt_prefix_across_tool_steps_and_user_turns() {
+    let model = ScriptedModel::with_provider("gateway", |_, index| {
+        Ok(match index {
+            0 => vec![
+                tool_call("call-1", "add", json!({ "a": 1, "b": 2 })),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ],
+            1 => reply("The answer is 3.", FinishReason::Stop),
+            _ => reply("Confirmed.", FinishReason::Stop),
+        })
+    });
+    let mut add = inline_tool("add", json!("3"));
+    add.description = "Adds numbers".into();
+    add.input_schema = object(json!({ "type": "object" }));
+    let mut lookup = inline_tool("lookup", json!("saved"));
+    lookup.description = "Looks up a saved result".into();
+    lookup.input_schema = object(json!({ "type": "object" }));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add, lookup]),
+        &model,
+        &EventCollector::new(),
+    ));
+    let mut session = session_with_model("anthropic/claude-sonnet-4-5", None);
+    session.agent.system = "You are a test assistant.".into();
+    session.agent.tools = vec![
+        crate::types::SessionToolDefinition {
+            name: "add".into(),
+            description: "Adds numbers".into(),
+            ..Default::default()
+        },
+        crate::types::SessionToolDefinition {
+            name: "lookup".into(),
+            description: "Looks up a saved result".into(),
+            ..Default::default()
+        },
+    ];
+
+    let first = harness
+        .run_step(session, Some(user_input("Add 1 and 2.")))
+        .await
+        .unwrap();
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    let second = harness.run_step(first.session, None).await.unwrap();
+    assert!(second.next.is_park(), "{:?}", second.next);
+    let next_turn = harness
+        .run_step(second.session, Some(user_input("Can you confirm?")))
+        .await
+        .unwrap();
+    assert!(next_turn.next.is_park(), "{:?}", next_turn.next);
+
+    let requests = model.requests.lock().clone();
+    assert_eq!(requests.len(), 3);
+    let prompts: Vec<Vec<JsonValue>> = (0..3).map(|i| request_messages(&model, i)).collect();
+    assert_eq!(prompts[1][..prompts[0].len()], prompts[0][..]);
+    assert_eq!(prompts[2][..prompts[1].len()], prompts[1][..]);
+    assert_eq!(
+        prompts[0],
+        vec![json!({ "content": "Add 1 and 2.", "kind": "user", "role": "user" })]
+    );
+    assert_eq!(prompts[1].len(), 3);
+    assert_eq!(prompts[1][1]["role"], json!("assistant"));
+    assert_eq!(prompts[1][2]["role"], json!("tool"));
+    assert_eq!(
+        prompts[2][3..],
+        [
+            json!({ "content": [{ "type": "text", "text": "The answer is 3." }], "role": "assistant" }),
+            json!({ "content": "Can you confirm?", "kind": "user", "role": "user" }),
+        ]
+    );
+    for request in &requests {
+        assert_eq!(
+            request
+                .system
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>(),
+            vec!["You are a test assistant.".to_string()]
+        );
+        assert_eq!(
+            serde_json::to_value(&request.tools).unwrap(),
+            serde_json::to_value(&requests[0].tools).unwrap()
+        );
+        assert_eq!(
+            request.provider_options,
+            Some(object(json!({ "gateway": { "caching": "auto" } })))
+        );
+    }
+    assert_eq!(
+        requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>(),
+        vec!["add".to_string(), "lookup".to_string()]
+    );
+}

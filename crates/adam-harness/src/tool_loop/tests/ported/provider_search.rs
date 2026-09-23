@@ -213,3 +213,253 @@ async fn emits_provider_executed_web_search_errors_through_normal_failed_action_
     assert_eq!(last["role"], json!("assistant"));
     assert_eq!(last["content"][1]["type"], json!("tool-result"));
 }
+
+#[tokio::test]
+async fn feeds_malformed_provider_web_search_input_back_to_the_model() {
+    let invalid_input = "{\"query\": 2025 NBA Finals champion}";
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(move |_, index| {
+        if index > 0 {
+            return Ok(reply("I'll fix the search arguments.", FinishReason::Stop));
+        }
+        Ok(vec![
+            ModelStreamPart::ToolCall {
+                tool_call_id: "search-malformed".into(),
+                tool_name: "web_search".into(),
+                input: json!(invalid_input),
+                raw_input: invalid_input.into(),
+                provider_executed: true,
+                invalid: None,
+                provider_metadata: None,
+            },
+            finish(FinishReason::ToolCalls, ModelUsage::default()),
+        ])
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+
+    let first = harness
+        .run_step(
+            search_session("anthropic/claude-opus-5"),
+            Some(user_input("Who won the 2025 NBA Finals?")),
+        )
+        .await
+        .unwrap();
+
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    let results = events_of(&collector, "action.result");
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["data"]["status"], json!("failed"));
+    let prefix = "Failed to parse tool-call arguments for \"web_search\" (search-malformed):";
+    assert!(
+        results[0]["data"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(prefix),
+        "{results:?}"
+    );
+    let history = history_json(&first.session);
+    let failed = history.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(failed["role"], json!("tool"));
+    let part = &failed["content"][0];
+    assert_eq!(part["type"], json!("tool-result"));
+    assert_eq!(part["toolCallId"], json!("search-malformed"));
+    assert_eq!(part["toolName"], json!("web_search"));
+    assert_eq!(part["output"]["type"], json!("error-text"));
+    assert!(
+        part["output"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(prefix),
+        "{failed}"
+    );
+    assert!(
+        !failed
+            .to_string()
+            .contains("Expected a JSON-serializable object.")
+    );
+
+    harness.run_step(first.session.clone(), None).await.unwrap();
+    let second = model.requests.lock()[1].clone();
+    assert_eq!(serde_json::to_value(&second.messages).unwrap(), history);
+}
+
+/// eve's stream reports the provider call without its `providerExecuted` marker while the
+/// response message carries it; adam's stream always carries the marker, so this checks the
+/// outcome eve guards: the provider search is announced and answered exactly once, and nothing
+/// is re-emitted after the final message.
+#[tokio::test]
+async fn does_not_re_emit_a_provider_web_search_when_its_stream_call_lacks_the_provider_marker() {
+    let call_id = "srvtoolu_01HhTt9QAEancMSj7jE8CXN7";
+    let collector = EventCollector::new();
+    let mut parts = vec![
+        search_call(
+            call_id,
+            json!({ "query": "eve release note current" }),
+            true,
+        ),
+        search_result(call_id, web_search_output(), false),
+    ];
+    parts.extend(reply("Search result captured.", FinishReason::Stop));
+
+    let result = run_search(
+        search_session("anthropic/claude-opus-4.6"),
+        "Use web_search.",
+        parts,
+        &collector,
+    )
+    .await;
+
+    assert_eq!(
+        events_of(&collector, "actions.requested"),
+        vec![json!({
+            "type": "actions.requested",
+            "data": {
+                "actions": [{
+                    "callId": call_id,
+                    "input": { "query": "eve release note current" },
+                    "kind": "tool-call",
+                    "toolName": "web_search",
+                }],
+                "sequence": 0,
+                "stepIndex": 0,
+                "turnId": "turn_0",
+            },
+        })]
+    );
+    assert_eq!(
+        events_of(&collector, "action.result"),
+        vec![json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "callId": call_id,
+                    "kind": "tool-result",
+                    "output": web_search_output(),
+                    "toolName": "web_search",
+                },
+                "sequence": 0,
+                "stepIndex": 0,
+                "status": "completed",
+                "turnId": "turn_0",
+            },
+        })]
+    );
+    let events = collector.events.lock().clone();
+    let final_message = events
+        .iter()
+        .position(|event| {
+            let event = serde_json::to_value(event).unwrap();
+            event["type"] == json!("message.completed")
+                && event["data"]["finishReason"] != json!("tool-calls")
+        })
+        .expect("a final message.completed");
+    assert!(
+        !events[final_message + 1..]
+            .iter()
+            .any(|event| matches!(event.event_type(), "actions.requested" | "action.result")),
+        "{:?}",
+        collector.types()
+    );
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(
+        history_json(&result.session)
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["role"],
+        json!("assistant")
+    );
+}
+
+#[tokio::test]
+async fn normalizes_provider_history_before_parking_on_an_input_request() {
+    let search_id = "parallel_search_before_gate";
+    let gate_id = "gate-after-search";
+    let output = json!({ "results": [], "searchId": "search-1" });
+    let mut parts = text_parts("I looked that up and need a choice.");
+    parts.extend([
+        search_call(search_id, json!({ "objective": "Search the web." }), true),
+        search_result(search_id, output.clone(), false),
+        tool_call(gate_id, "add", json!({ "action": "run" })),
+        finish(FinishReason::ToolCalls, ModelUsage::default()),
+    ]);
+    let model = ScriptedModel::new(move |_, _| Ok(parts.clone()));
+    let mut add = inline_tool("add", json!("42"));
+    add.approval = Some(Approval::always());
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![add]),
+        &model,
+        &EventCollector::new(),
+    );
+    config.capabilities = Some(adam_protocol::SessionCapabilities {
+        request_input: Some(true),
+    });
+
+    let result = adam_context::scoped(
+        test_context(),
+        ToolLoopHarness::new(config).run_step(
+            search_session("anthropic/claude-sonnet-5"),
+            Some(user_input("Search, then run the gated tool.")),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    let batches = result
+        .session
+        .state_value(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY)
+        .cloned()
+        .expect("a pending input batch");
+    let response_messages = batches[0]["responseMessages"].clone();
+    let approval_id = response_messages[2]["content"][1]["approvalId"].clone();
+    assert_eq!(
+        response_messages,
+        json!([
+            {
+                "content": [
+                    { "text": "I looked that up and need a choice.", "type": "text" },
+                    {
+                        "input": { "objective": "Search the web." },
+                        "providerExecuted": false,
+                        "toolCallId": search_id,
+                        "toolName": "web_search",
+                        "type": "tool-call",
+                    },
+                ],
+                "role": "assistant",
+            },
+            {
+                "content": [{
+                    "output": { "type": "json", "value": output },
+                    "toolCallId": search_id,
+                    "toolName": "web_search",
+                    "type": "tool-result",
+                }],
+                "role": "tool",
+            },
+            {
+                "content": [
+                    {
+                        "input": { "action": "run" },
+                        "toolCallId": gate_id,
+                        "toolName": "add",
+                        "type": "tool-call",
+                    },
+                    {
+                        "approvalId": approval_id,
+                        "toolCallId": gate_id,
+                        "type": "tool-approval-request",
+                    },
+                ],
+                "role": "assistant",
+            },
+        ])
+    );
+}

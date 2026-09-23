@@ -316,6 +316,47 @@ mod tests {
         assert!(normalized.outcome_ends_response);
     }
 
+    /// `harness/tool-loop.test.ts` "continues after provider-executed web_search follows
+    /// assistant narration". As for the unmarked case above, eve's mocked response message
+    /// lost the call's `providerExecuted` marker, which adam's stream always carries, so the case
+    /// is ported at the normalizer: the narration stays on the assistant message ahead of the
+    /// call, the result moves to a tool message, and the provider outcome ends the response
+    /// (what makes eve's step continue).
+    #[test]
+    fn continues_after_provider_executed_web_search_follows_assistant_narration() {
+        let id = "parallel_search_narrated";
+        let output = json!({
+            "search_id": "search-1",
+            "results": [{ "excerpts": ["Current result"], "title": "Current result", "url": "https://example.com" }],
+            "usage": [{ "count": 1, "name": "sku_search" }],
+        });
+        let messages = vec![assistant(vec![
+            text("I will look that up."),
+            call(id, "web_search", json!({ "objective": "Search the web." })),
+            inline_result(id, "web_search", output.clone()),
+        ])];
+
+        let normalized = normalize_provider_tool_history(&messages, &ids(&[id]));
+
+        assert_eq!(
+            normalized.messages,
+            vec![
+                assistant(vec![
+                    text("I will look that up."),
+                    AssistantContentPart::ToolCall {
+                        tool_call_id: id.into(),
+                        tool_name: "web_search".into(),
+                        input: json!({ "objective": "Search the web." }),
+                        provider_executed: Some(false),
+                        provider_options: None,
+                    },
+                ]),
+                tool(vec![tool_result(id, "web_search", output)]),
+            ]
+        );
+        assert!(normalized.outcome_ends_response);
+    }
+
     #[test]
     fn groups_consecutive_provider_results_without_changing_their_order() {
         let messages = vec![assistant(vec![
