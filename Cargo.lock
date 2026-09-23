@@ -384,6 +384,7 @@ dependencies = [
  "adam-channel-auth",
  "adam-definitions",
  "adam-protocol",
+ "bytes",
  "futures",
  "http",
  "jsonschema",

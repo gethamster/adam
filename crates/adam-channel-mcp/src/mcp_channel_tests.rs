@@ -105,7 +105,14 @@ async fn call(
     let RouteDefinition::Http(route) = &channel.routes[index] else {
         panic!("expected HTTP route");
     };
-    (route.handler)(request, args).await.expect("route handler")
+    let response = (route.handler)(request, args).await.expect("route handler");
+    // Buffer a streamed (SSE) body so cases can read it the way eve reads a Fetch `Response`.
+    let status = response.status;
+    let headers = response.headers.clone();
+    let body = response.collect_body().await.expect("response body");
+    let mut buffered = ChannelResponse::new(status).with_body(body);
+    buffered.headers = headers;
+    buffered
 }
 
 async fn post_mcp(channel: &Channel, request: ChannelRequest) -> ChannelResponse {
@@ -131,8 +138,20 @@ fn request_with_host(method: Method, url: &str) -> ChannelRequest {
     ChannelRequest::new(method, url).with_header("host", &host)
 }
 
+/// eve's `jsonRpcResponse`: a JSON body, or the first `data:` event of an SSE body.
 fn json_rpc_response(response: &ChannelResponse) -> JsonValue {
-    response.body_json().expect("JSON-RPC body")
+    let event_stream = response
+        .header("content-type")
+        .is_some_and(|value| value.contains("text/event-stream"));
+    if !event_stream {
+        return response.body_json().expect("JSON-RPC body");
+    }
+    let text = String::from_utf8(response.body_bytes().to_vec()).expect("UTF-8 SSE body");
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("MCP SSE response did not contain a data event.");
+    serde_json::from_str(data).expect("JSON-RPC SSE event")
 }
 
 fn initialize_body() -> JsonValue {
