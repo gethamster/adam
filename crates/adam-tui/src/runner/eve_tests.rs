@@ -7,6 +7,7 @@ mod commands;
 mod idle;
 mod registry;
 mod session;
+mod setup_attention;
 mod startup;
 
 use crate::client_turns::registry_handoff_address;
