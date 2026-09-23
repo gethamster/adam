@@ -30,6 +30,11 @@ quick-xml.workspace = true
 url.workspace = true
 bytes.workspace = true
 
+# Process-group teardown of the spawned target on SIGINT/SIGTERM/SIGHUP, and PR_SET_PDEATHSIG
+# on Linux (see `spawn.rs`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 adam-macros.workspace = true
 pretty_assertions.workspace = true

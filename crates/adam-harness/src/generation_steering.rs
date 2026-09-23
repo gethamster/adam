@@ -18,6 +18,19 @@ pub struct GenerationSteering {
     active: Arc<AtomicBool>,
     effects_started: Arc<AtomicBool>,
     output_started: Arc<AtomicBool>,
+    /// eve's `steeringSignal.addEventListener("abort", onSteering)`: a correction that arrives
+    /// while the model call is pending must interrupt it then, not at the next event. Dropping
+    /// the last clone removes the listener (eve's `dispose`).
+    _listener: Option<Arc<SteeringListener>>,
+}
+
+/// Aborts the steering listener task when the last [`GenerationSteering`] clone drops.
+struct SteeringListener(tokio::task::AbortHandle);
+
+impl Drop for SteeringListener {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl GenerationSteering {
@@ -32,13 +45,42 @@ impl GenerationSteering {
             (_, None) => controller.clone(),
             (Some(_), Some(abort)) => CancelToken::any([abort.clone(), controller.clone()]),
         };
-        Self {
+        let mut generation = Self {
             controller,
             steering,
             signal,
             active: Arc::new(AtomicBool::new(false)),
             effects_started: Arc::new(AtomicBool::new(false)),
             output_started: Arc::new(AtomicBool::new(output_started)),
+            _listener: None,
+        };
+        // Outside a runtime (synchronous unit tests) steering is still observed at `begin` and
+        // `poll_steering`, the only points a non-async caller can reach anyway.
+        if let (Some(steering), Ok(runtime)) = (
+            generation.steering.clone(),
+            tokio::runtime::Handle::try_current(),
+        ) {
+            let observer = generation.observer();
+            let task = runtime.spawn(async move {
+                steering.cancelled().await;
+                observer.on_steering();
+            });
+            generation._listener = Some(Arc::new(SteeringListener(task.abort_handle())));
+        }
+        generation
+    }
+
+    /// A clone that shares this generation's state but not its listener, so the listener task
+    /// holding it does not keep itself alive.
+    fn observer(&self) -> Self {
+        Self {
+            controller: self.controller.clone(),
+            steering: self.steering.clone(),
+            signal: self.signal.clone(),
+            active: Arc::clone(&self.active),
+            effects_started: Arc::clone(&self.effects_started),
+            output_started: Arc::clone(&self.output_started),
+            _listener: None,
         }
     }
 
@@ -181,6 +223,47 @@ mod tests {
 
     fn is_steered(result: HarnessResult<()>) -> bool {
         matches!(result, Err(HarnessError::GenerationSteered))
+    }
+
+    /// eve's listener: a correction arriving while the model call is pending cancels the signal
+    /// the model call observes right away, without waiting for the next emitted event.
+    #[tokio::test]
+    async fn a_correction_during_a_pending_model_call_cancels_its_signal() {
+        let steering = CancelToken::new();
+        let generation = GenerationSteering::new(None, Some(steering.clone()), false);
+        generation.begin().expect("not yet steered");
+        let signal = generation.signal.clone();
+        let pending = tokio::spawn(async move { signal.cancelled().await });
+        tokio::task::yield_now().await;
+        assert!(!pending.is_finished());
+
+        steering.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+            .await
+            .expect("the pending call observes steering")
+            .unwrap();
+        assert!(generation.interrupted());
+        assert!(matches!(
+            generation.check(),
+            Err(HarnessError::GenerationSteered)
+        ));
+    }
+
+    /// Steering after output started leaves the generation alone, listener or not.
+    #[tokio::test]
+    async fn a_correction_after_output_started_does_not_interrupt() {
+        let steering = CancelToken::new();
+        let generation = GenerationSteering::new(None, Some(steering.clone()), false);
+        generation.begin().expect("not yet steered");
+        generation
+            .before_event(&message_appended("Answer"))
+            .expect("emitted");
+        steering.cancel();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!generation.interrupted());
+        assert!(!generation.signal.is_cancelled());
     }
 
     #[test]

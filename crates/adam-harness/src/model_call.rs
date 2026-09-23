@@ -541,7 +541,18 @@ async fn drive(
     request.max_output_tokens = settings.max_output_tokens;
     request.abort = Some(settings.abort.clone());
 
-    let mut stream = match settings.model.stream(request).await {
+    // The call is abandoned as soon as its signal fires (turn cancellation or a steering
+    // correction), whether or not the provider observes `request.abort` itself: the AI SDK's
+    // `streamText` rejects on `abortSignal` the same way. Dropping the pending call drops
+    // whatever it was waiting on (an HTTP response, a scripted mock's hold-open delay).
+    let opened = tokio::select! {
+        biased;
+        () = settings.abort.cancelled() => {
+            return Err(HarnessError::from(adam_model::ModelError::Aborted));
+        }
+        opened = settings.model.stream(request) => opened,
+    };
+    let mut stream = match opened {
         Ok(stream) => stream,
         Err(error) => return Err(error.into()),
     };
@@ -1268,6 +1279,36 @@ mod tests {
     }
 
     /// AI SDK `doParseToolCall` → `NoSuchToolError({ availableTools: Object.keys(tools) })`.
+    /// A model call that has not produced its stream yet is abandoned the moment its signal
+    /// fires (a steering correction or a cancelled turn), like the AI SDK rejecting `streamText`
+    /// on `abortSignal`, instead of waiting for a provider that ignores the signal.
+    #[tokio::test]
+    async fn a_pending_model_call_is_abandoned_when_its_signal_fires() {
+        let model = MockModel::respond_async(|_| Box::pin(futures::future::pending()));
+        let settings = settings(model, ModelToolSet::new());
+        let abort = settings.abort.clone();
+        let cancel = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            abort.cancel();
+        });
+
+        let (_parts, result) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run(settings, vec![user("go")]),
+        )
+        .await
+        .expect("the pending call is abandoned");
+        cancel.await.unwrap();
+        assert!(
+            matches!(
+                &result,
+                Err(HarnessError::Model(error))
+                    if matches!(**error, adam_model::ModelError::Aborted)
+            ),
+            "{result:?}"
+        );
+    }
+
     #[tokio::test]
     async fn an_unknown_tool_is_answered_with_the_ai_sdk_no_such_tool_error() {
         let mut tools = ModelToolSet::new();
