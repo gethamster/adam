@@ -422,7 +422,7 @@ pub fn expand_main(input: TokenStream) -> syn::Result<TokenStream> {
         include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
 
         fn main() {
-            ::adam::entry::main(&ADAM_MANIFEST);
+            __adam_main();
         }
     })
 }

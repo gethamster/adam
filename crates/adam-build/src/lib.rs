@@ -7,6 +7,9 @@
 //! - `adam_modules.rs` (agents): a `#[path]` module tree for every slot file plus
 //!   `static ADAM_MANIFEST: adam::LinkedManifest` with markdown, skill packages and the sandbox
 //!   workspace embedded via `include_str!`/`include_bytes!`. `adam::main!()` includes it.
+//!   In an `agents/` workspace root (`agents/<name>/agent`, one package for every agent) the
+//!   file instead holds one `__adam_agent_<name>` module per member, each with its own
+//!   `ADAM_MANIFEST`, plus the `ADAM_WORKSPACE_AGENTS` table the binary selects from.
 //! - `adam_evals_modules.rs` (eval packages, via [`evals`]): a `#[path]` module per
 //!   `evals/**/*.eval.rs` plus the `ADAM_EVAL_FILES` id table and the `evals.config.rs`
 //!   accessor.
@@ -31,9 +34,13 @@ use adam_discover::discover_agent::{DiscoverAgentInput, DiscoverRole, discover_a
 use adam_discover::module_grammar::ModuleGrammar;
 use adam_discover::package_manifest::PackageManifest;
 use adam_discover::project::resolve_discovery_project;
+use adam_discover::project_context::{AgentWorkspace, ProjectContext, find_project_context};
 use adam_discover::project_source::DiskProjectSource;
 
-pub use codegen::{GeneratedSource, generate_agent_source, generate_extension_source};
+pub use codegen::{
+    GeneratedSource, WorkspaceMemberSource, generate_agent_source, generate_extension_source,
+    generate_workspace_source,
+};
 pub use evals::{GeneratedEvals, evals, evals_with, generate_evals_source};
 
 /// Options for [`agent_with`] / [`extension_with`].
@@ -128,6 +135,17 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
     let source = DiskProjectSource;
     let cx = DiscoverContext::new(&source, &grammar);
     let start = manifest_dir.to_string_lossy().into_owned();
+    if let Some(ProjectContext::Workspace { workspace, .. }) =
+        find_project_context(cx, &start).map_err(|error| BuildError(error.to_string()))?
+    {
+        return agent_workspace(
+            &workspace,
+            &manifest_dir,
+            &out_dir,
+            &packages,
+            options.quiet,
+        );
+    }
     let project =
         resolve_discovery_project(cx, &start).map_err(|error| BuildError(error.to_string()))?;
     let result = discover_agent(
@@ -158,6 +176,78 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
     }
     for path in &generated.watched_paths {
         emit(options.quiet, &format!("cargo:rerun-if-changed={path}"));
+    }
+    Ok(generated)
+}
+
+/// Links every member of an `agents/` workspace (eve `internal/project-context.ts`
+/// `resolveWorkspace`: `agents/<name>/` directories holding an `agent/` and no package manifest of
+/// their own) into one binary. Each member gets its own module (`__adam_agent_<name>`) with its
+/// own `ADAM_MANIFEST`; `ADAM_WORKSPACE_AGENTS` lists them and the binary picks one per run by
+/// `--agent <name>` or by the app root it is pointed at (`adam::entry::main_workspace`).
+fn agent_workspace(
+    workspace: &AgentWorkspace,
+    manifest_dir: &Path,
+    out_dir: &Path,
+    packages: &BTreeMap<String, String>,
+    quiet: bool,
+) -> Result<GeneratedSource, BuildError> {
+    if workspace.members.is_empty() {
+        return Err(BuildError(format!(
+            "The agents/ workspace at {} has no agents. Add one with `adam init <name>`.",
+            workspace.root
+        )));
+    }
+    let grammar = ModuleGrammar::rust_with_packages(packages.clone());
+    let source = DiskProjectSource;
+    let cx = DiscoverContext::new(&source, &grammar);
+    let mut members = Vec::new();
+    let mut agent_roots = Vec::new();
+    for member in &workspace.members {
+        let project = resolve_discovery_project(cx, &member.app_root)
+            .map_err(|error| BuildError(error.to_string()))?;
+        let result = discover_agent(
+            DiscoverAgentInput::new(&project.agent_root, &project.app_root)
+                .source(&source)
+                .grammar(&grammar)
+                .role(DiscoverRole::Agent),
+        )
+        .map_err(|error| BuildError(error.to_string()))?;
+        report_diagnostics(&result.diagnostics, quiet)?;
+        members.push(WorkspaceMemberSource {
+            name: member.name.clone(),
+            app_root: member.app_root.clone(),
+            manifest: result.manifest,
+        });
+        agent_roots.push(project.agent_root);
+    }
+    let generated = generate_workspace_source(&members, packages).map_err(BuildError)?;
+    let target = out_dir.join("adam_modules.rs");
+    std::fs::write(&target, &generated.source)
+        .map_err(|error| BuildError(format!("cannot write {}: {error}", target.display())))?;
+    // Adding or removing an `agents/<name>/` directory changes the member list.
+    emit(
+        quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("agents").display()
+        ),
+    );
+    for root in &agent_roots {
+        emit(quiet, &format!("cargo:rerun-if-changed={root}"));
+    }
+    emit(
+        quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("Cargo.toml").display()
+        ),
+    );
+    for root in packages.values() {
+        emit(quiet, &format!("cargo:rerun-if-changed={root}"));
+    }
+    for path in &generated.watched_paths {
+        emit(quiet, &format!("cargo:rerun-if-changed={path}"));
     }
     Ok(generated)
 }
