@@ -279,7 +279,13 @@ async fn throws_when_ripgrep_reports_a_runtime_error_exit_2() {
 
 #[tokio::test]
 async fn throws_when_ripgrep_exits_1_with_an_error_message() {
-    let sandbox = sandbox("exit-1-stderr", true, 1, "", "rg: unrecognized option '--'\n");
+    let sandbox = sandbox(
+        "exit-1-stderr",
+        true,
+        1,
+        "",
+        "rg: unrecognized option '--'\n",
+    );
     let error = glob_err(&sandbox, input("**/*.ts")).await;
     assert!(error.contains("glob failed (exit 1)"), "{error}");
     assert!(error.contains("unrecognized option"), "{error}");

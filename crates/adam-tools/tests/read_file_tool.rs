@@ -97,7 +97,11 @@ async fn reads_a_small_text_file_successfully() {
 
 #[tokio::test]
 async fn default_offset_1() {
-    let result = read(&[("/workspace/foo.ts", "a\nb\nc\n")], input("/workspace/foo.ts")).await;
+    let result = read(
+        &[("/workspace/foo.ts", "a\nb\nc\n")],
+        input("/workspace/foo.ts"),
+    )
+    .await;
     assert!(result.content.starts_with("1: a"));
 }
 
@@ -194,7 +198,11 @@ async fn lines_are_numbered_correctly() {
 #[tokio::test]
 async fn long_lines_truncate_at_2000_characters() {
     let content = format!("{}\n", "x".repeat(3000));
-    let result = read(&[("/workspace/long.ts", &content)], input("/workspace/long.ts")).await;
+    let result = read(
+        &[("/workspace/long.ts", &content)],
+        input("/workspace/long.ts"),
+    )
+    .await;
     let output_line = result.content.split('\n').next().unwrap_or("");
     assert!(output_line.contains("[truncated]"));
     assert!(output_line.len() < 3000);
@@ -206,7 +214,11 @@ async fn output_caps_at_50_kib() {
         .map(|i| format!("Line {i} {}", "x".repeat(20)))
         .collect();
     let content = format!("{}\n", lines.join("\n"));
-    let result = read(&[("/workspace/big.ts", &content)], input("/workspace/big.ts")).await;
+    let result = read(
+        &[("/workspace/big.ts", &content)],
+        input("/workspace/big.ts"),
+    )
+    .await;
     assert!(result.truncated);
     assert!(result.next_offset.is_some());
     assert!(result.content.len() <= 52 * 1024);
@@ -273,7 +285,11 @@ async fn nul_containing_file_is_rejected() {
 
 #[tokio::test]
 async fn successful_read_writes_a_durable_stamp() {
-    let (result, ctx) = read_in(&[("/workspace/foo.ts", "hello\n")], input("/workspace/foo.ts")).await;
+    let (result, ctx) = read_in(
+        &[("/workspace/foo.ts", "hello\n")],
+        input("/workspace/foo.ts"),
+    )
+    .await;
     result.expect("read succeeds");
     let state = state(&ctx);
     let stamp = state
