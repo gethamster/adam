@@ -265,7 +265,8 @@ pub async fn prepare_github_setup(
         "Create a GitHub App ({GITHUB_NEW_APP_URL}) with a webhook secret, subscribe it to the events above, then generate a private key."
     ));
     let derived = deps.derive_connector_slug(&context.app_root).await;
-    let slug = ask_as::<String>(context.asker.as_ref(), &github_app_slug_question(&derived)).await?;
+    let slug =
+        ask_as::<String>(context.asker.as_ref(), &github_app_slug_question(&derived)).await?;
     let app_id = ask_as::<String>(context.asker.as_ref(), &github_app_id_question()).await?;
     let private_key =
         ask_as::<String>(context.asker.as_ref(), &github_app_private_key_question()).await?;
@@ -405,8 +406,8 @@ mod tests {
 
     #[test]
     fn only_the_selected_events_reach_the_generated_module() {
-        let rendered = render_github_channel("a", &[GitHubWebhookEvent::PullRequest])
-            .expect("render");
+        let rendered =
+            render_github_channel("a", &[GitHubWebhookEvent::PullRequest]).expect("render");
         assert!(rendered.contains("on_pull_request: Some("));
         assert!(rendered.contains("GitHubPullRequestEvent"));
         assert!(!rendered.contains("on_issue"));
@@ -457,7 +458,9 @@ mod tests {
             ("github-app-id", serde_json::json!("123")),
             (
                 "github-app-private-key",
-                serde_json::json!("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n"),
+                serde_json::json!(
+                    "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n"
+                ),
             ),
             ("github-webhook-secret", serde_json::json!("whsec")),
         ]
@@ -484,8 +487,14 @@ mod tests {
         assert!(written.contains("bot_name: Some(\"agent\".into()),"));
         let (provider, stored) = &store.writes()[0];
         assert_eq!(provider, "github");
-        assert_eq!(stored.get(GITHUB_APP_ID_ENV).map(String::as_str), Some("123"));
-        assert_eq!(stored.get(GITHUB_APP_SLUG_ENV).map(String::as_str), Some("agent"));
+        assert_eq!(
+            stored.get(GITHUB_APP_ID_ENV).map(String::as_str),
+            Some("123")
+        );
+        assert_eq!(
+            stored.get(GITHUB_APP_SLUG_ENV).map(String::as_str),
+            Some("agent")
+        );
         assert!(stored[GITHUB_APP_PRIVATE_KEY_ENV].contains("\nabc\n"));
         assert_eq!(
             stored.get(GITHUB_WEBHOOK_SECRET_ENV).map(String::as_str),

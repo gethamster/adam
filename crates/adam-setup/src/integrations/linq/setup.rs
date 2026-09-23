@@ -630,7 +630,10 @@ mod tests {
             .await
             .expect("apply");
         assert!(completion.facts.is_empty());
-        assert!(out.contents().contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION"));
+        assert!(
+            out.contents()
+                .contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION")
+        );
     }
 
     #[tokio::test]
@@ -640,7 +643,8 @@ mod tests {
             &managed_answers(),
             MapEnv::new(),
             IntegrationSetupEnvironment::Unavailable {
-                reason: crate::integrations::shared::environment::DeployUnavailableReason::ForeignLink,
+                reason:
+                    crate::integrations::shared::environment::DeployUnavailableReason::ForeignLink,
             },
         );
         let error = prepare_linq_setup(&contexts.prepare, &deps)

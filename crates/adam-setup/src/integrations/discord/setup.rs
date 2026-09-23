@@ -542,10 +542,9 @@ mod tests {
                 "register app bot-token /ask".to_string()
             ]
         );
-        let written = std::fs::read_to_string(
-            contexts.apply.app_root.join(DISCORD_CHANNEL_RELATIVE_PATH),
-        )
-        .expect("module written");
+        let written =
+            std::fs::read_to_string(contexts.apply.app_root.join(DISCORD_CHANNEL_RELATIVE_PATH))
+                .expect("module written");
         assert!(written.contains("adam::channels::credential(\"discord\")"));
         assert_eq!(
             deps.store.writes(),
@@ -602,9 +601,10 @@ mod tests {
         apply_discord_setup(plan, &contexts.apply, &deps)
             .await
             .expect("apply");
-        assert!(deps
-            .calls()
-            .contains(&"endpoint bot-token https://agent.example".to_string()));
+        assert!(
+            deps.calls()
+                .contains(&"endpoint bot-token https://agent.example".to_string())
+        );
     }
 
     #[tokio::test]
@@ -633,16 +633,24 @@ mod tests {
             .expect("apply");
         assert!(deps.calls().is_empty());
         assert_eq!(
-            deps.store.writes()[0].1.get(DISCORD_APPLICATION_ID_ENV).map(String::as_str),
+            deps.store.writes()[0]
+                .1
+                .get(DISCORD_APPLICATION_ID_ENV)
+                .map(String::as_str),
             Some("123456789012345678")
         );
         assert!(completion.facts[0].value.contains("123456789012345678"));
-        assert!(out.contents().contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION"));
-        assert!(contexts
-            .apply
-            .app_root
-            .join(DISCORD_CHANNEL_RELATIVE_PATH)
-            .is_file());
+        assert!(
+            out.contents()
+                .contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION")
+        );
+        assert!(
+            contexts
+                .apply
+                .app_root
+                .join(DISCORD_CHANNEL_RELATIVE_PATH)
+                .is_file()
+        );
     }
 
     #[test]

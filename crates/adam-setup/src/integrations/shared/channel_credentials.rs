@@ -89,7 +89,9 @@ impl ChannelCredentialStore for VaultChannelCredentialStore {
     ) -> SetupResult<()> {
         let secret = self.env.var(OAUTH_SECRET_ENV);
         let vault_error = |error: adam_oauth::OAuthError| {
-            SetupError::message(format!("Could not open the agent's credential vault: {error}"))
+            SetupError::message(format!(
+                "Could not open the agent's credential vault: {error}"
+            ))
         };
         let vault = open_app_vault(app_root, secret.as_deref(), true)
             .await
@@ -256,7 +258,8 @@ mod tests {
             adam_oauth::pkce::random_token(8)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let store = VaultChannelCredentialStore::new(Arc::new(MapEnv::new()), Arc::new(SystemClock));
+        let store =
+            VaultChannelCredentialStore::new(Arc::new(MapEnv::new()), Arc::new(SystemClock));
         let credentials = channel_credentials([("DISCORD_BOT_TOKEN", "bot")]);
         store.store(&root, "discord", &credentials).await.unwrap();
         let vault = open_app_vault(&root, None, false).await.unwrap().unwrap();

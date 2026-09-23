@@ -73,9 +73,12 @@ pub fn teams_app_password_question() -> Question {
 
 /// The tenant id, for single-tenant bots; blank keeps the multi-tenant default.
 pub fn teams_tenant_id_question() -> Question {
-    Question::text("teams.tenant-id", "Microsoft tenant ID (blank for multi-tenant)")
-        .detected("")
-        .required(false)
+    Question::text(
+        "teams.tenant-id",
+        "Microsoft tenant ID (blank for multi-tenant)",
+    )
+    .detected("")
+    .required(false)
 }
 
 /// Renders `agent/channels/teams.rs` (eve `connectTemplate`): the channel reads the credentials
@@ -246,7 +249,11 @@ mod tests {
         let rendered = render_teams_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("adam_channel_teams::teams_channel"));
-        for variable in [TEAMS_APP_ID_ENV, TEAMS_APP_PASSWORD_ENV, TEAMS_TENANT_ID_ENV] {
+        for variable in [
+            TEAMS_APP_ID_ENV,
+            TEAMS_APP_PASSWORD_ENV,
+            TEAMS_TENANT_ID_ENV,
+        ] {
             assert!(rendered.contains(&format!(
                 "adam::channels::credential(\"teams\").value(\"{variable}\")"
             )));
@@ -327,7 +334,10 @@ mod tests {
             .await
             .expect("apply");
         assert_eq!(
-            store.writes()[0].1.get(TEAMS_TENANT_ID_ENV).map(String::as_str),
+            store.writes()[0]
+                .1
+                .get(TEAMS_TENANT_ID_ENV)
+                .map(String::as_str),
             Some("tenant")
         );
     }

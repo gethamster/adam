@@ -40,12 +40,12 @@ use crate::codegen::{
     ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
     write_rendered_file,
 };
+use crate::connect_provisioning::webhook_trigger_url;
+use crate::deploy::DeployResolution;
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
     credential_value_expr, store_channel_credentials, stored_credentials_note,
 };
-use crate::connect_provisioning::webhook_trigger_url;
-use crate::deploy::DeployResolution;
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
     SetupApplyContext, SetupIntegration, SetupPrepareContext, define_setup_integration,
@@ -305,8 +305,12 @@ pub const SLACK_SIGNING_SECRET_ENV: &str = "SLACK_SIGNING_SECRET";
 
 /// The installed app's bot token.
 pub fn slack_bot_token_question() -> Question {
-    Question::secret("slack-bot-token", "Slack bot token (xoxb-...)", SLACK_BOT_TOKEN_ENV)
-        .required(true)
+    Question::secret(
+        "slack-bot-token",
+        "Slack bot token (xoxb-...)",
+        SLACK_BOT_TOKEN_ENV,
+    )
+    .required(true)
 }
 
 /// The app's signing secret.
@@ -330,11 +334,11 @@ pub fn render_stored_slack_channel() -> SetupResult<String> {
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "Some(adam_channel_slack::slack_channel::SlackChannelCredentials {{
+                "adam_channel_slack::slack_channel::SlackChannelCredentials {{
         bot_token: {}.map(Into::into),
         signing_secret: {},
         webhook_verifier: None,
-    }})",
+    }}",
                 credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_BOT_TOKEN_ENV),
                 credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_SIGNING_SECRET_ENV),
             ),
@@ -369,8 +373,7 @@ pub async fn prepare_registry_slack_setup(
             context.presenter.log().info(
                 "Create a Slack app (https://api.slack.com/apps?new_app=1), install it to your workspace, then copy its Bot User OAuth Token and Signing Secret.",
             );
-            let bot_token =
-                ask_as::<String>(&*context.asker, &slack_bot_token_question()).await?;
+            let bot_token = ask_as::<String>(&*context.asker, &slack_bot_token_question()).await?;
             let signing_secret =
                 ask_as::<String>(&*context.asker, &slack_signing_secret_question()).await?;
             Ok(SlackRegistryPlan::Stored {
@@ -730,7 +733,9 @@ mod tests {
                 signing_secret: "signing".to_string(),
             }
         );
-        let store = crate::integrations::shared::channel_credentials::MemoryChannelCredentialStore::default();
+        let store =
+            crate::integrations::shared::channel_credentials::MemoryChannelCredentialStore::default(
+            );
         let SlackRegistryPlan::Stored {
             bot_token,
             signing_secret,
@@ -754,9 +759,9 @@ mod tests {
         let written =
             std::fs::read_to_string(contexts.apply.app_root.join(SLACK_CHANNEL_RELATIVE_PATH))
                 .expect("module written");
-        assert!(written.contains(
-            "adam::channels::credential(\"slack\").value(\"SLACK_BOT_TOKEN\")"
-        ));
+        assert!(
+            written.contains("adam::channels::credential(\"slack\").value(\"SLACK_BOT_TOKEN\")")
+        );
         assert!(written.contains(".into_export()"));
     }
 
