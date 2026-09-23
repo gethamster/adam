@@ -10,6 +10,7 @@ Arguments:
   [ITEM]  
 
 Options:
+      --agent <name>        Select an agent from an agents/ workspace
       --cwd <CWD>           Project directory (defaults to the current directory)
   -o, --overwrite           Overwrite existing files
       --skip-install        Run the item's setup flow without installing it

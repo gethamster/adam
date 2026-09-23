@@ -442,6 +442,7 @@ pub fn spawn_sandbox_prewarm(source: RuntimeCompiledArtifactsSource, app_root: S
             compiled_artifacts_source: source,
             resolve_backend,
             log: Some(Arc::new(|message: &str| tracing::info!("{message}"))),
+            dispatch: None,
             clock: Arc::new(adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock),
         })
         .await;
@@ -583,11 +584,13 @@ pub async fn build_deployment(
     let bind_addr = resolve_bind_addr(options)?;
     // The origin framework-owned callback URLs (interactive sign-in, workflow webhooks) are
     // minted against: the configured public URL, else this process's own loopback origin.
-    adam_session::workflow_callback_url::install_deployment_origin(
-        public_url
-            .clone()
-            .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr))),
-    );
+    let deployment_origin = public_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr)));
+    // `adam::connections::broker_authorization` connections build their brokers over these
+    // stores, with the OAuth redirect registered against the same origin.
+    crate::connections::install_oauth_runtime(&oauth, deployment_origin.clone());
+    adam_session::workflow_callback_url::install_deployment_origin(deployment_origin);
     let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
     let mut host = HostConfig::new(
         source,
@@ -749,7 +752,25 @@ pub async fn run_serve(
         deployment.app_root,
         deployment.sandbox_backend.as_deref().unwrap_or("none")
     );
-    adam_host::serve(deployment.host).await
+    let served = adam_host::serve(deployment.host).await;
+    shutdown_sandboxes().await;
+    served
+}
+
+/// Shuts down every sandbox this process opened, once the host has drained
+/// (`execution/sandbox/active-handles.ts`, `shutdownActiveSandboxHandles`). Each backend decides
+/// what that means: a Docker session container is stopped (kept, so the durable session can
+/// reattach) and parked off any egress network, and a process session's egress proxy stops.
+/// Bounded, so a hung daemon cannot hold the process open.
+async fn shutdown_sandboxes() {
+    let log = |message: &str| tracing::warn!("{message}");
+    let shutdown = adam_sandbox::shutdown_active_sandbox_handles(Some(&log));
+    if tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
+        .await
+        .is_err()
+    {
+        tracing::warn!("timed out shutting down sandboxes after 30s");
+    }
 }
 
 /// `<bin> adam-worker`: the durable worker and the sweeper, with no HTTP listener.
@@ -765,6 +786,7 @@ pub async fn run_worker(
     let worker = deployment.engine.spawn_worker();
     adam_host::drain::shutdown_signal().await;
     worker.shutdown().await;
+    shutdown_sandboxes().await;
     Ok(())
 }
 
@@ -814,6 +836,7 @@ pub async fn run_invoke(
         }
     }
     worker.shutdown().await;
+    shutdown_sandboxes().await;
     Ok(())
 }
 

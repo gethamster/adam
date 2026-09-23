@@ -1,0 +1,149 @@
+//! Every channel module `adam integration setup <kind>` can scaffold, rendered with sample inputs.
+//!
+//! Each setup renders its module from values it only learns interactively (a connector uid, a
+//! bot name, webhook events). This list renders every variant through the same renderer the
+//! setup calls, so a compile test can build them all in one generated project (adam-cli's
+//! `tests/integration_channels_compile.rs`) without driving any vendor flow.
+
+use crate::SetupResult;
+
+use super::discord::setup::{DISCORD_CHANNEL_RELATIVE_PATH, render_discord_channel};
+use super::github::setup::{
+    GITHUB_CHANNEL_RELATIVE_PATH, GitHubWebhookEvent, render_github_channel,
+};
+use super::linear::setup::{LINEAR_CONNECTION_RELATIVE_PATH, render_linear_connection};
+use super::linq::setup::{
+    LINQ_CHANNEL_RELATIVE_PATH, render_linq_managed_channel, render_linq_portable_channel,
+};
+use super::photon::setup_flow::{
+    PHOTON_CHANNEL_RELATIVE_PATH, render_photon_managed_channel, render_photon_portable_channel,
+};
+use super::shopify::setup::SHOPIFY_UCP_CHANNEL_RELATIVE_PATH;
+use super::shopify::templates::SHOPIFY_UCP_CHANNEL_TEMPLATE;
+use super::slack::setup::{SLACK_CHANNEL_RELATIVE_PATH, render_slack_channel};
+use super::teams::setup::{TEAMS_CHANNEL_RELATIVE_PATH, render_teams_channel};
+
+/// One scaffolded module.
+#[derive(Debug, Clone)]
+pub struct ScaffoldedChannel {
+    /// The setup kind (`adam integration setup <kind>`).
+    pub kind: &'static str,
+    /// Which of the setup's templates this is (`managed`, `portable`, ...).
+    pub variant: &'static str,
+    /// Where the setup writes it, relative to the agent crate.
+    pub relative_path: &'static str,
+    pub source: String,
+    /// The provider crate the setup adds to the agent crate's dependencies, if any.
+    pub provider_crate: Option<&'static str>,
+}
+
+/// Every module the channel setups (and Linear's connection setup) write, one per template.
+pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
+    const UID: &str = "sample-connector";
+    let entry = |kind, variant, relative_path, source, provider_crate| ScaffoldedChannel {
+        kind,
+        variant,
+        relative_path,
+        source,
+        provider_crate,
+    };
+    Ok(vec![
+        entry(
+            "slack",
+            "default",
+            SLACK_CHANNEL_RELATIVE_PATH,
+            render_slack_channel(),
+            Some(super::slack::setup::SLACK_PROVIDER_CRATE),
+        ),
+        entry(
+            "discord",
+            "managed",
+            DISCORD_CHANNEL_RELATIVE_PATH,
+            render_discord_channel(UID)?,
+            Some(super::discord::setup::DISCORD_PROVIDER_CRATE),
+        ),
+        entry(
+            "github",
+            "managed",
+            GITHUB_CHANNEL_RELATIVE_PATH,
+            render_github_channel(
+                UID,
+                "adam-bot",
+                &[
+                    GitHubWebhookEvent::IssueComment,
+                    GitHubWebhookEvent::PullRequest,
+                ],
+            )?,
+            Some(super::github::setup::GITHUB_PROVIDER_CRATE),
+        ),
+        entry(
+            "linear",
+            "connection",
+            LINEAR_CONNECTION_RELATIVE_PATH,
+            render_linear_connection(UID)?,
+            None,
+        ),
+        entry(
+            "linq",
+            "managed",
+            LINQ_CHANNEL_RELATIVE_PATH,
+            render_linq_managed_channel(UID)?,
+            Some(super::linq::setup::LINQ_PROVIDER_CRATE),
+        ),
+        entry(
+            "linq",
+            "portable",
+            LINQ_CHANNEL_RELATIVE_PATH,
+            render_linq_portable_channel()?,
+            Some(super::linq::setup::LINQ_PROVIDER_CRATE),
+        ),
+        entry(
+            "photon",
+            "managed",
+            PHOTON_CHANNEL_RELATIVE_PATH,
+            render_photon_managed_channel(UID)?,
+            Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
+        ),
+        entry(
+            "photon",
+            "portable",
+            PHOTON_CHANNEL_RELATIVE_PATH,
+            render_photon_portable_channel()?,
+            Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
+        ),
+        entry(
+            "teams",
+            "managed",
+            TEAMS_CHANNEL_RELATIVE_PATH,
+            render_teams_channel(UID)?,
+            Some(super::teams::setup::TEAMS_PROVIDER_CRATE),
+        ),
+        entry(
+            "shopify",
+            "ucp",
+            SHOPIFY_UCP_CHANNEL_RELATIVE_PATH,
+            SHOPIFY_UCP_CHANNEL_TEMPLATE.to_string(),
+            None,
+        ),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scaffolded_channel_wraps_its_export() {
+        let channels = scaffolded_channels().expect("renders");
+        assert!(channels.len() >= 10);
+        for channel in channels.iter().filter(|channel| channel.kind != "linear") {
+            assert!(
+                channel.source.contains(".into_export()"),
+                "{} ({}) does not wrap its channel into an export:\n{}",
+                channel.kind,
+                channel.variant,
+                channel.source
+            );
+        }
+    }
+}

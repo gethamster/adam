@@ -249,10 +249,12 @@ version = "0.1.0"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
+ "adam-context",
  "adam-definitions",
  "adam-protocol",
  "async-stream",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "hex",
@@ -369,6 +371,7 @@ dependencies = [
  "chrono",
  "futures",
  "http",
+ "jsonschema",
  "pretty_assertions",
  "regex",
  "rmcp",
@@ -640,6 +643,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "insta",
+ "libc",
  "notify",
  "parking_lot",
  "schemars 1.2.2",
@@ -1193,6 +1197,7 @@ version = "0.1.0"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "http-body-util",
@@ -1244,6 +1249,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-sandbox-prewarm-scenario"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-compiler",
+ "adam-definitions",
+ "adam-sandbox",
+ "bytes",
+ "futures",
+ "parking_lot",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "adam-sandbox-process"
 version = "0.1.0"
 dependencies = [
@@ -1251,6 +1272,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
+ "adam-sandbox-egress",
  "bytes",
  "cap-std",
  "futures",
@@ -1341,6 +1363,7 @@ dependencies = [
  "adam-protocol",
  "adam-runtime",
  "adam-sandbox",
+ "adam-session",
  "adam-tasks",
  "adam-tools",
  "adam-workflow",
@@ -5224,6 +5247,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "regex",
@@ -5310,6 +5334,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "schemars 1.2.2",
@@ -6376,6 +6401,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "anyhow",
  "schemars 1.2.2",
  "serde",
@@ -10878,6 +10904,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "schemars 1.2.2",

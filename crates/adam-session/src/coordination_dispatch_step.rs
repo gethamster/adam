@@ -6,13 +6,14 @@
 //! session runtime to dispatch every agent delegation. Results that settle immediately are
 //! returned; the rest arrive through the session inbox.
 
-use adam_harness::coordination::get_pending_coordination_batch;
+use adam_harness::coordination::{PENDING_COORDINATION_BATCH_KEY, get_pending_coordination_batch};
 use adam_protocol::{
     RuntimeActionRequest, RuntimeActionResult, ToolResultActionResult, WorkflowToolRunOwner,
 };
 use adam_workflow::WorkflowCtx;
 
 use crate::child_session_runtime::ChildSessionRuntime;
+use crate::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
 use crate::error::SessionResult;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::session::turn_step::TurnStepDependencies;
@@ -30,9 +31,34 @@ pub async fn dispatch_coordination(
         adam_definitions::tool::WorkflowAgentMetadata,
     >,
 ) -> SessionResult<Vec<RuntimeActionResult>> {
-    let Some(batch) = get_pending_coordination_batch(cursor.session_state().session_state()) else {
+    reject_unsupported_coordination_requests(cursor.session_state())?;
+    let Some(mut batch) = get_pending_coordination_batch(cursor.session_state().session_state())
+    else {
         return Ok(Vec::new());
     };
+    if batch.runtime_actions.is_empty() && batch.tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    // `prepareCoordinationDispatch`: a batch parked before its turn minted an id borrows the
+    // active turn's id, and the repaired batch is persisted before anything is dispatched.
+    if batch.event.turn_id.is_empty() {
+        batch.event.turn_id =
+            adam_harness::active_turn_id::active_turn_id(&cursor.session_state().emission_state);
+        let mut durable = read_durable_session(cursor.session_state())?;
+        let mut state = durable.state.clone().unwrap_or_default();
+        state.insert(
+            PENDING_COORDINATION_BATCH_KEY.to_string(),
+            serde_json::to_value(&batch)?,
+        );
+        durable.state = Some(state);
+        let session_state = replace_durable_session_snapshot(cursor.session_state(), &durable);
+        cursor
+            .apply(&crate::child_session_runtime::SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(session_state),
+            })
+            .await?;
+    }
     let mut results: Vec<RuntimeActionResult> = Vec::new();
 
     // Framework task controls the harness deferred to the owner (`task_cancel`).
@@ -102,4 +128,33 @@ pub async fn dispatch_coordination(
         }
     }
     Ok(results)
+}
+
+/// eve's `planDispatch` rejects any request that is neither a task control nor a workflow task
+/// (`Unsupported coordination request "<kind>".`) before anything is dispatched. adam's typed
+/// batch cannot hold such a request, so without this check the batch would silently read as
+/// absent and the turn would wait on calls nobody dispatches.
+fn reject_unsupported_coordination_requests(
+    session_state: &crate::durable_session_store::DurableSessionState,
+) -> SessionResult<()> {
+    let Some(requests) = session_state
+        .session_state()
+        .and_then(|state| state.get(PENDING_COORDINATION_BATCH_KEY))
+        .and_then(|batch| batch.get("runtimeActions"))
+        .and_then(adam_protocol::JsonValue::as_array)
+    else {
+        return Ok(());
+    };
+    for request in requests {
+        let kind = request
+            .get("kind")
+            .and_then(adam_protocol::JsonValue::as_str);
+        if !matches!(kind, None | Some("tool-call")) {
+            return Err(crate::error::SessionError::message(format!(
+                "Unsupported coordination request \"{}\".",
+                kind.unwrap_or("undefined")
+            )));
+        }
+    }
+    Ok(())
 }

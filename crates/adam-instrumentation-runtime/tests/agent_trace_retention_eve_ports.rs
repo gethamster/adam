@@ -25,6 +25,7 @@ fn anchor() -> AgentActionTraceState {
         kind: InstrumentationActionKind::ToolCall,
         name: "workflow".into(),
         parent: RuntimeTraceContext {
+            is_remote: None,
             span_id: "1".repeat(16),
             trace_flags: 1,
             trace_id: "2".repeat(32),

@@ -795,3 +795,7 @@ mod tests {
         assert!(message.contains("application/x-blob"));
     }
 }
+
+#[cfg(test)]
+#[path = "upload_policy_data_tests.rs"]
+mod upload_policy_data_tests;

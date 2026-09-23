@@ -70,9 +70,88 @@ pub fn build_otlp_span_exporter(
         .build()
 }
 
+/// The default request timeout of [`otlp_http_proto_span_processor`] (the OTLP exporter default).
+pub const DEFAULT_OTLP_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// An OTLP HTTP/protobuf trace exporter wrapped in a batching span processor, ready for
+/// [`crate::otel_declaration::OtelIntegrationOptions::span_processors`] (eve: `traceExporter: new
+/// OTLPHttpProtoTraceExporter({ url, headers })`, which eve's `otelIntegration` batches).
+///
+/// Inside a Tokio runtime (the `serve` process) the batch loop runs as a task on that runtime, so
+/// the exporter's async HTTP client has its reactor. Outside one (a compile step evaluating the
+/// module), a thread-backed batch processor is returned; it only ever exports if spans are
+/// recorded, which such a process does not do.
+pub fn otlp_http_proto_span_processor(
+    url: impl Into<String>,
+    headers: impl IntoIterator<Item = (String, String)>,
+) -> Result<std::sync::Arc<dyn opentelemetry_sdk::trace::SpanProcessor>, ExporterBuildError> {
+    let mut preset = otlp_preset(url);
+    preset.headers.extend(headers);
+    let exporter = build_otlp_span_exporter(preset, DEFAULT_OTLP_EXPORT_TIMEOUT)?;
+    Ok(if tokio::runtime::Handle::try_current().is_ok() {
+        std::sync::Arc::new(
+            opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor::builder(
+                exporter,
+                opentelemetry_sdk::runtime::Tokio,
+            )
+            .build(),
+        )
+    } else {
+        std::sync::Arc::new(opentelemetry_sdk::trace::BatchSpanProcessor::builder(exporter).build())
+    })
+}
+
+/// The export policy eve's instrumentation registry items declare (`exportPolicy: { span: () =>
+/// ({ redact: true, inputs: true, outputs: true }) }`): every span is exported with its input and
+/// output content redacted.
+pub fn redact_content_export_policy() -> crate::span_export_policy::SpanExportPolicy {
+    crate::span_export_policy::SpanExportPolicy {
+        span: Some(std::sync::Arc::new(|_| {
+            crate::span_export_policy::SpanExportDecision::Redact {
+                inputs: true,
+                outputs: true,
+            }
+        })),
+        attribute: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn builds_a_batching_processor_inside_a_runtime() {
+        let processor = otlp_http_proto_span_processor(
+            "http://localhost:4318/v1/traces",
+            [("x-api-key".to_string(), "key".to_string())],
+        );
+        assert!(processor.is_ok());
+    }
+
+    #[test]
+    fn builds_a_batching_processor_outside_a_runtime() {
+        assert!(otlp_http_proto_span_processor("http://localhost:4318/v1/traces", []).is_ok());
+    }
+
+    #[test]
+    fn the_registry_export_policy_redacts_both_directions() {
+        let policy = redact_content_export_policy();
+        let context = crate::span_export_policy::SpanExportContext {
+            attributes: Default::default(),
+            audience: adam_protocol::ChannelAudience::Unknown,
+            name: "span".to_string(),
+            span_id: "0".to_string(),
+            trace_id: "0".to_string(),
+        };
+        assert_eq!(
+            (policy.span.expect("span hook"))(&context),
+            crate::span_export_policy::SpanExportDecision::Redact {
+                inputs: true,
+                outputs: true
+            }
+        );
+    }
 
     #[test]
     fn datadog_preset_carries_the_api_key_header() {

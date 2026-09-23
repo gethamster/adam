@@ -112,6 +112,7 @@ pub fn take_authorization_callbacks(
         .iter()
         .map(|matched| matched.attempt_id.clone())
         .collect();
+    crate::activity_cohort::restore_authorization_activity(ctx, &attempt_ids, &pending);
     let results: Vec<NamedAuthorizationResult> = matches
         .iter()
         .map(|matched| NamedAuthorizationResult {

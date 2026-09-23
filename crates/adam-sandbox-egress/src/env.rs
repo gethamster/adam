@@ -14,7 +14,25 @@ use std::path::{Path, PathBuf};
 /// honored by OpenSSL-linked clients (curl, Python); `NODE_EXTRA_CA_CERTS` is Node.js's
 /// equivalent (Node does not read `SSL_CERT_FILE`).
 pub fn sandbox_env(proxy_addr: SocketAddr, ca_bundle_path: &Path) -> BTreeMap<String, String> {
-    let proxy_url = format!("http://{proxy_addr}");
+    sandbox_env_with_password(proxy_addr, ca_bundle_path, None)
+}
+
+/// [`sandbox_env`] for a proxy started with
+/// [`EgressProxyOptions::proxy_password`](crate::EgressProxyOptions::proxy_password): the proxy
+/// URLs carry `adam:<password>@` so clients send the matching `Proxy-Authorization`. The
+/// password must be URL-safe (a [`random_token`](crate::random_token) is hex).
+pub fn sandbox_env_with_password(
+    proxy_addr: SocketAddr,
+    ca_bundle_path: &Path,
+    password: Option<&str>,
+) -> BTreeMap<String, String> {
+    let proxy_url = match password {
+        Some(password) => format!(
+            "http://{}:{password}@{proxy_addr}",
+            crate::proxy::PROXY_USERNAME
+        ),
+        None => format!("http://{proxy_addr}"),
+    };
     let ca_bundle = ca_bundle_path.display().to_string();
     let mut env = BTreeMap::new();
     env.insert("HTTP_PROXY".to_string(), proxy_url.clone());
@@ -54,6 +72,15 @@ mod tests {
         assert_eq!(env.get("HTTPS_PROXY").unwrap(), "http://127.0.0.1:8443");
         assert_eq!(env.get("SSL_CERT_FILE").unwrap(), "/ca/adam.pem");
         assert_eq!(env.get("NODE_EXTRA_CA_CERTS").unwrap(), "/ca/adam.pem");
+    }
+
+    #[test]
+    fn a_password_is_carried_in_every_proxy_url() {
+        let addr: SocketAddr = "127.0.0.1:8443".parse().unwrap();
+        let env = sandbox_env_with_password(addr, Path::new("/ca/adam.pem"), Some("abc123"));
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            assert_eq!(env.get(key).unwrap(), "http://adam:abc123@127.0.0.1:8443");
+        }
     }
 
     #[test]

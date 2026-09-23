@@ -515,7 +515,7 @@ pub fn expand_main(input: TokenStream) -> syn::Result<TokenStream> {
         include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
 
         fn main() {
-            ::adam::entry::main(&ADAM_MANIFEST);
+            __adam_main();
         }
     })
 }
@@ -530,4 +530,36 @@ pub fn expand_extension(input: TokenStream) -> syn::Result<TokenStream> {
     Ok(quote! {
         include!(concat!(env!("OUT_DIR"), "/adam_extension.rs"));
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_subagent_names_its_peer() {
+        let expanded = expand_subagent_workspace(quote!(name: "research"))
+            .unwrap()
+            .to_string();
+        assert!(expanded.contains("define_workspace_agent"));
+        assert!(expanded.contains("\"research\""));
+        let error = expand_subagent_workspace(quote!(description: "x"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "workspace subagent requires `name`");
+    }
+
+    #[test]
+    fn a_remote_subagent_still_rejects_name() {
+        let error = expand_subagent_remote(quote!(name: "x", url: "https://example.com"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("have no `name`"), "{error}");
+    }
+
+    #[test]
+    fn main_runs_the_generated_entry() {
+        let expanded = expand_main(quote!()).unwrap().to_string();
+        assert!(expanded.contains("__adam_main ()"), "{expanded}");
+    }
 }

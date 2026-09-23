@@ -14,7 +14,8 @@ Arguments:
   [TRACE]  Trace id
 
 Options:
-      --cwd <CWD>  Project directory (defaults to the current directory)
-      --verbose    Expand every span with all attributes and events
-      --json       Output as JSON
-  -h, --help       Print help
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --verbose       Expand every span with all attributes and events
+      --json          Output as JSON
+  -h, --help          Print help

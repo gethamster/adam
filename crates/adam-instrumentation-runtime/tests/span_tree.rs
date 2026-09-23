@@ -40,6 +40,10 @@ use adam_tracing::otel_declaration::{
 };
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SimpleSpanProcessor, SpanData};
 
+/// Both tests install and reset the one process-global instrumentation runtime; without this
+/// lock one test's reset can land between the other's install and bind.
+static GLOBAL_RUNTIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const MODEL_ID: &str = "anthropic/claude-sonnet-4";
 const SESSION_ID: &str = "sess_span_tree";
 const TURN_ID: &str = "turn_1";
@@ -79,6 +83,7 @@ fn find<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_turn_with_one_tool_call_produces_the_eve_span_tree() {
+    let _global = GLOBAL_RUNTIME.lock().await;
     reset_instrumentation_runtime();
     let exporter = InMemorySpanExporter::default();
     let processor = Arc::new(SimpleSpanProcessor::new(exporter.clone()));
@@ -372,6 +377,7 @@ async fn one_turn_with_one_tool_call_produces_the_eve_span_tree() {
 
 #[test]
 fn a_production_process_with_no_declared_instrumentation_installs_nothing() {
+    let _global = GLOBAL_RUNTIME.blocking_lock();
     reset_instrumentation_runtime();
     let installed = boot_instrumentation(BootInstrumentationInput {
         exports: Vec::new(),

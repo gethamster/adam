@@ -5,10 +5,9 @@
 //! session/turn context into one [`InstrumentationProviderDefinition`], and owns the two span
 //! families that only exist here: `agent.step` and `chat <model>`.
 //!
-//! eve's provider carries a `projectEvent` hook that the bus calls before dispatch. adam's
-//! dispatcher has no such per-provider hook, so the identical projection runs at the top of each
-//! handler instead (see `AgentOtelState::project_event`); this provider is the only consumer of
-//! that hook in eve, so the observable result is the same.
+//! Like eve's, the provider carries a `projectEvent` hook
+//! ([`InstrumentationProviderDefinition::project_event`]) that the bus applies to the provider's
+//! visible event before any handler runs (see `AgentOtelState::project_event`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -294,8 +293,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::SessionStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::SessionStarted(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::SessionStarted(event) = event else {
                     return;
                 };
                 state.session_context.prepare_session_trace(&event).await;
@@ -311,7 +309,6 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
             kind,
             handler(state.clone(), |state, event, _ctx| {
                 Box::pin(async move {
-                    let event = state.project_event(event).await;
                     state.on_session_transition(event).await;
                 })
             }),
@@ -321,8 +318,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::TurnStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::TurnStarted(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::TurnStarted(event) = event else {
                     return;
                 };
                 state.session_context.prepare_turn_trace(&event).await;
@@ -338,7 +334,6 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
             kind,
             handler(state.clone(), |state, event, _ctx| {
                 Box::pin(async move {
-                    let event = state.project_event(event).await;
                     state.on_turn_terminal(event).await;
                 })
             }),
@@ -348,9 +343,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::StepAttemptStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::StepAttemptStarted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::StepAttemptStarted(event) = event else {
                     return;
                 };
                 state.on_step_started(event).await;
@@ -365,7 +358,6 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
             kind,
             handler(state.clone(), |state, event, _ctx| {
                 Box::pin(async move {
-                    let event = state.project_event(event).await;
                     state.on_step_terminal(event).await;
                 })
             }),
@@ -375,9 +367,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::StepAttemptMetadata,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::StepAttemptMetadata(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::StepAttemptMetadata(event) = event else {
                     return;
                 };
                 state.on_step_metadata(&event);
@@ -388,9 +378,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ModelCallStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ModelCallStarted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::ModelCallStarted(event) = event else {
                     return;
                 };
                 state.on_model_call_started(&event);
@@ -405,7 +393,6 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
             kind,
             handler(state.clone(), |state, event, _ctx| {
                 Box::pin(async move {
-                    let event = state.project_event(event).await;
                     state.on_model_call_terminal(event).await;
                 })
             }),
@@ -415,8 +402,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ActionStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ActionStarted(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::ActionStarted(event) = event else {
                     return;
                 };
                 state.actions.on_started(&event).await;
@@ -428,8 +414,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ActionCompleted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ActionCompleted(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::ActionCompleted(event) = event else {
                     return;
                 };
                 state.actions.on_completed(&event).await;
@@ -440,8 +425,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ActionFailed,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ActionFailed(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::ActionFailed(event) = event else {
                     return;
                 };
                 state.actions.on_failed(&event).await;
@@ -452,8 +436,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ToolCallStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ToolCallStarted(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::ToolCallStarted(event) = event else {
                     return;
                 };
                 state.tools.on_started(event).await;
@@ -464,9 +447,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ToolCallCompleted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ToolCallCompleted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::ToolCallCompleted(event) = event else {
                     return;
                 };
                 state
@@ -480,8 +461,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ToolCallFailed,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ToolCallFailed(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::ToolCallFailed(event) = event else {
                     return;
                 };
                 state.tools.on_terminal(ToolTerminal::Failed(event)).await;
@@ -492,8 +472,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::InputRequested,
         handler(state.clone(), |state, event, ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::InputRequested(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::InputRequested(event) = event else {
                     return;
                 };
                 state.approvals.on_requested(&event, &ctx).await;
@@ -504,8 +483,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::InputResolved,
         handler(state.clone(), |state, event, ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::InputResolved(event) = state.project_event(event).await
-                else {
+                let InstrumentationEvent::InputResolved(event) = event else {
                     return;
                 };
                 state.approvals.on_resolved(&event, &ctx);
@@ -516,9 +494,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::MemoryOperationStarted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::MemoryOperationStarted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::MemoryOperationStarted(event) = event else {
                     return;
                 };
                 state.memory.on_started(&event).await;
@@ -529,9 +505,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::MemoryOperationCompleted,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::MemoryOperationCompleted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::MemoryOperationCompleted(event) = event else {
                     return;
                 };
                 state
@@ -545,9 +519,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::MemoryOperationFailed,
         handler(state.clone(), |state, event, _ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::MemoryOperationFailed(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::MemoryOperationFailed(event) = event else {
                     return;
                 };
                 state
@@ -561,9 +533,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
         InstrumentationEventKind::ChannelDeliveryStarted,
         handler(state.clone(), |state, event, ctx| {
             Box::pin(async move {
-                let InstrumentationEvent::ChannelDeliveryStarted(event) =
-                    state.project_event(event).await
-                else {
+                let InstrumentationEvent::ChannelDeliveryStarted(event) = event else {
                     return;
                 };
                 state.channel_deliveries.on_started(&event, &ctx).await;
@@ -579,7 +549,6 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
             kind,
             handler(state.clone(), |state, event, ctx| {
                 Box::pin(async move {
-                    let event = state.project_event(event).await;
                     let (InstrumentationEvent::ChannelDeliveryCompleted(event)
                     | InstrumentationEvent::ChannelDeliveryCancelled(event)
                     | InstrumentationEvent::ChannelDeliveryFailed(event)) = event
@@ -606,9 +575,14 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
     let flush_state = state.clone();
     let record_inputs = state.input.record_inputs;
     let record_outputs = state.input.record_outputs;
+    let project_state = state.clone();
     InstrumentationProviderDefinition {
         name: "eve.otel".to_string(),
         state_namespace: None,
+        project_event: Some(Arc::new(move |event| {
+            let state = project_state.clone();
+            Box::pin(async move { state.project_event(event).await })
+        })),
         trace_policy: Some(Arc::new(move |_trace| {
             Ok(TracePolicyDecision::Emit {
                 record_inputs,
@@ -811,6 +785,12 @@ impl AgentOtelState {
             });
         let Some(decision) = decision else {
             return without_instrumentation_content(event);
+        };
+        // eve's `normalizedEvent`: an event-carried seed travels on with its resolved decision and
+        // trace flags, so a malformed or ceiling-dropped seed cannot sample the activation trace.
+        let event = match &event_trace_state {
+            Some(resolved) => with_trace_seed_state(event, resolved.decision, resolved.trace_flags),
+            None => event,
         };
         let bounded = match decision {
             InstrumentationDecision::Drop => InstrumentationDecision::Drop,
@@ -1573,8 +1553,31 @@ fn trace_seed_for_event(event: &InstrumentationEvent) -> Option<InstrumentationT
     match event {
         InstrumentationEvent::SessionStarted(e) => e.trace_seed.clone(),
         InstrumentationEvent::ChannelDeliveryStarted(e) => e.trace_seed.clone(),
+        InstrumentationEvent::ChannelDeliveryCancelled(e)
+        | InstrumentationEvent::ChannelDeliveryCompleted(e)
+        | InstrumentationEvent::ChannelDeliveryFailed(e) => e.trace_seed.clone(),
         _ => None,
     }
+}
+
+fn with_trace_seed_state(
+    mut event: InstrumentationEvent,
+    decision: Option<InstrumentationDecision>,
+    trace_flags: u32,
+) -> InstrumentationEvent {
+    let seed = match &mut event {
+        InstrumentationEvent::SessionStarted(e) => e.trace_seed.as_mut(),
+        InstrumentationEvent::ChannelDeliveryStarted(e) => e.trace_seed.as_mut(),
+        InstrumentationEvent::ChannelDeliveryCancelled(e)
+        | InstrumentationEvent::ChannelDeliveryCompleted(e)
+        | InstrumentationEvent::ChannelDeliveryFailed(e) => e.trace_seed.as_mut(),
+        _ => None,
+    };
+    if let Some(seed) = seed {
+        seed.decision = decision;
+        seed.trace_flags = trace_flags;
+    }
+    event
 }
 
 fn context_from_span_context(span_context: SpanContext) -> OtelContext {

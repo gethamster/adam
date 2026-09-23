@@ -78,7 +78,8 @@ fn span_context_from_seed(
         TraceId::from_hex(&seed.trace_id).ok()?,
         SpanId::from_hex(&seed.span_id).ok()?,
         TraceFlags::new(trace_flags_override.unwrap_or(seed.trace_flags as u8)),
-        false,
+        // eve's `adoptedSpanContext`: only an explicit `isRemote: true` survives adoption.
+        seed.is_remote == Some(true),
         TraceState::default(),
     ))
 }
@@ -257,6 +258,7 @@ impl AgentOtelSessionContext {
         if let Some(seed) = event.trace_seed
             && let Some(context) = span_context_from_seed(
                 &InstrumentationTraceContext {
+                    is_remote: None,
                     trace_id: seed.trace_id.clone(),
                     span_id: seed.span_id.clone(),
                     trace_flags: seed.trace_flags,
@@ -334,6 +336,7 @@ impl AgentOtelSessionContext {
         if let Some(seed) = event.trace_seed {
             return Some(resolve_trace_policy_decision(
                 trace_context_is_sampled(&InstrumentationTraceContext {
+                    is_remote: None,
                     trace_id: seed.trace_id.clone(),
                     span_id: seed.span_id.clone(),
                     trace_flags: seed.trace_flags,

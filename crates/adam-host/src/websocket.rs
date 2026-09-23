@@ -230,9 +230,14 @@ pub async fn handle_websocket_upgrade(
     let hooks = handler(channel_request.clone(), args)
         .await
         .map_err(|error| {
-            adam_channel::http::json_error(
+            // eve's `logError(log, "channel websocket handler threw", …)`: never echo the
+            // handler's error text to the client, only an id to correlate with the log.
+            let error_id = adam_protocol::ulid::create_ulid();
+            tracing::error!(%error, error_id, path = %channel_request.path(), "channel websocket handler threw");
+            adam_channel::http::json_error_with_id(
                 http::StatusCode::INTERNAL_SERVER_ERROR,
-                error.to_string(),
+                "Channel websocket handler failed.",
+                error_id,
             )
         })?;
 

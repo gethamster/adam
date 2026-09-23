@@ -154,6 +154,8 @@ pub struct PrewarmAppSandboxesInput {
     pub compiled_artifacts_source: RuntimeCompiledArtifactsSource,
     pub resolve_backend: ResolveSandboxBackendFn,
     pub log: Option<SandboxLogFn>,
+    /// Intercepts every `backend.prewarm` call (tests only; see [`SandboxBackendPrewarmDispatch`]).
+    pub dispatch: Option<SandboxBackendPrewarmDispatch>,
     pub clock: Arc<dyn PrewarmLockClock + Send + Sync>,
 }
 
@@ -184,7 +186,7 @@ pub async fn prewarm_app_sandboxes(
         nodes: collect_node_sandboxes(&bundle.graph),
         resolve_backend: input.resolve_backend,
         log: input.log,
-        dispatch: None,
+        dispatch: input.dispatch,
         should_prewarm_signature: None,
         on_prewarm_signature: None,
         clock: input.clock,

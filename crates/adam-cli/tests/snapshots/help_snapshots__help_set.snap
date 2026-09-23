@@ -7,6 +7,7 @@ Change root agent model settings
 Usage: adam set [OPTIONS]
 
 Options:
+      --agent <name>           Select an agent from an agents/ workspace
       --cwd <CWD>              Project directory (defaults to the current directory)
       --model <MODEL>          Set the agent model (provider/model-id)
       --reasoning <REASONING>  Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)

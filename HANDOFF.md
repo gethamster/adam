@@ -145,9 +145,38 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
 6. **`adam init`**: install-diagnostics, failure-policy cleanup, agent-instructions text and the
    `scaffold_base_project` scaffold are ported (#9, #13); `--channel-web` and `--non-interactive --answer` for the
    non-empty-directory questions landed with the setup-answers PR. `init --agents <names>` and `adam add` running
-   declared setups (`--non-interactive`/`--answer`/`-y`, blocked exit 2) landed in `claude/cli-add-agents`. Still
-   open: `adam_build::agent()` cannot build an `agents/` workspace root and there is no `--agent <name>` selector, so
-   a scaffolded workspace does not compile yet.
+   declared setups (`--non-interactive`/`--answer`/`-y`, blocked exit 2) landed in `claude/cli-add-agents`.
+   Workspaces compile since `claude/multi-agent-workspace`: `adam_build::agent()` at a workspace root links every
+   member into one binary (`__adam_agent_<i>_<name>` modules, `ADAM_WORKSPACE_AGENTS`), the binary selects a member
+   by `--agent`/app root (`adam::entry::main_workspace`), and eve's `agentCommand` `--agent <name>` is on every
+   agent-scoped command (`adam-cli/src/agent_command.rs`); `adam build` at a workspace root builds all members.
+   Workspace-peer subagents (`subagent_workspace! { name: "b" }`) compile: the loader also indexes peers' linked
+   modules. Since `claude/dev-followups`: a member's code that names `crate::__adam_modules` gets a `compile_error!`
+   naming the file, line and its real path `crate::__adam_agent_<i>_<name>::__adam_modules` (relative `super::`
+   paths work in both layouts); `adam dev` in a member also watches the workspace package's `src/`, `Cargo.toml`,
+   `build.rs`, env files and `Cargo.lock`s (eve's `resolveAuthoredWatchPaths` rules, `dev/watcher.rs`
+   `resolve_watch_set`); `adam dev` stops on SIGTERM/SIGHUP and drains its worker's process group; `adam deploy`
+   refuses a member (eve wording) and refuses the workspace root with the reason below.
+   **Still open — workspace deploy** (eve `internal/vercel/build-agent-workspace.ts`,
+   `build-multi-agent-landing-page.ts`, `cli/commands/build.ts` workspace branch). eve's workspace-root `build`
+   emits one Vercel Services project: a service per member (`eve build` in the member dir), public routes
+   `/eve/<name>/*` to that member (`publicRoutePrefix`), a static `/` landing page ("N agents are up and accepting
+   messages."), and a multi-agent summary JSON (`VERCEL_EVE_MULTI_AGENT_SUMMARY_KIND`: name, routePrefix,
+   summaryPath per member); it refuses when `vercel.json` already declares services. `eve deploy` then deploys
+   that project, and a member deploy is refused. The adam port, in order:
+   1. *Runtime (`adam` crate, `entry::main_workspace`)*: a `serve --workspace` mode that hydrates every
+      `ADAM_WORKSPACE_AGENTS` member in one process (each with its own app root and `.adam` store) and mounts each
+      member's eve router under `/eve/<name>`, plus `/` serving the port of `buildHomePageHtml` with name
+      "eve agents". Needs the router to accept a route prefix (callbacks, channel webhooks and connection
+      callbacks must build URLs under it) — the same `publicRoutePrefix` eve threads through Nitro.
+   2. *`adam build` at a root* (`adam-cli/src/build.rs`): also write the multi-agent summary to
+      `<root>/.adam/` (port `createMultiAgentSummary`), next to each member's frozen manifest.
+   3. *Deploy drivers* (`adam-setup/src/deploy/*`): `DeployRequest` carries the workspace members; docker's
+      Dockerfile copies `agents/*/` (compiled manifests and markdown) and runs `agent serve --workspace`; the
+      systemd unit, fly `[processes]` and the ssh push do the same. `link` at the root already works.
+   4. *CLI*: drop the root refusal in `adam-cli/src/deploy.rs` `validate_deploy_project`, and port
+      `build-agent-workspace.integration.test.ts`'s 3 cases (peer routes, digit-bearing names, refusing an
+      authored service graph — for adam: an existing `compose.yaml`/`fly.toml` with its own services).
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
 8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound

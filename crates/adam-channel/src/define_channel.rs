@@ -632,3 +632,7 @@ mod tests {
         assert!(error.to_string().contains("cors.origin"));
     }
 }
+
+#[cfg(test)]
+#[path = "define_channel_eve_tests.rs"]
+mod define_channel_eve_tests;

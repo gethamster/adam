@@ -142,6 +142,9 @@ enum Command {
         after_help = "You can also pass a bare URL, for example: adam dev https://example.com"
     )]
     Dev {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Connect to an existing server URL
         url: Option<String>,
         /// Host interface to bind
@@ -192,6 +195,9 @@ enum Command {
     },
     /// Build the current adam application.
     Build {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Build with the release profile
         #[arg(long)]
         release: bool,
@@ -222,6 +228,9 @@ enum Command {
     },
     /// Run evals against an adam agent.
     Eval {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Eval ids (or directory prefixes) to run (all discovered evals when omitted)
         eval_ids: Vec<String>,
         /// Remote agent URL (skip local host startup)
@@ -263,6 +272,9 @@ enum Command {
         after_help = "Without a URL, adam supervises a local development server. You can also pass a bare URL, for example: adam acp https://example.com\nACP does not grant the agent access to the client's workspace or terminal."
     )]
     Acp {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Connect to an existing server URL
         #[arg(value_parser = parse_server_url)]
         url: Option<String>,
@@ -272,6 +284,9 @@ enum Command {
     },
     /// Inspect local `adam dev` diagnostic logs (.adam/logs).
     Logs {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name", global = true)]
+        agent: Option<String>,
         /// Log id (the most recent when omitted)
         logid: Option<String>,
         /// Prepend the log's environment dump
@@ -285,6 +300,9 @@ enum Command {
     },
     /// Show a local `adam dev` trace (the most recent when trace is omitted).
     Traces {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name", global = true)]
+        agent: Option<String>,
         /// Trace id
         trace: Option<String>,
         /// Expand every span with all attributes and events
@@ -298,6 +316,9 @@ enum Command {
     },
     /// Print resolved application information.
     Info {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -307,6 +328,9 @@ enum Command {
     },
     /// Change root agent model settings.
     Set {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Set the agent model (provider/model-id)
         #[arg(long)]
         model: Option<String>,
@@ -316,6 +340,9 @@ enum Command {
     },
     /// Build the agent and serve it in the foreground.
     Start {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Build with the release profile
         #[arg(long)]
         release: bool,
@@ -345,6 +372,9 @@ enum Command {
     /// Install a registry item; relative paths use the official adam registry.
     #[command(after_help = "Search the registry:\n  $ adam registry search <query>")]
     Add {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         item: Option<String>,
         /// Overwrite existing files.
         #[arg(short = 'o', long)]
@@ -377,6 +407,9 @@ enum Command {
     },
     /// Invoke an adam agent without a terminal UI.
     Invoke {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         /// Prompt, follow-up message, or answer to a pending input
         prompt: Option<String>,
         /// Invoke an existing server URL
@@ -421,6 +454,9 @@ enum TracesAction {
 enum ChannelsAction {
     /// List user-authored channels in the current project.
     List {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -486,6 +522,9 @@ enum RegistryAction {
 enum IntegrationAction {
     /// Run a built-in integration setup flow.
     Setup {
+        /// Select an agent from an agents/ workspace
+        #[arg(long, value_name = "name")]
+        agent: Option<String>,
         kind: String,
         #[arg(short = 'y', long)]
         yes: bool,
@@ -539,9 +578,14 @@ fn main() {
     let outcome = match cli.command {
         None => {
             // Bare `adam`: `dev` inside a resolvable project, `init` otherwise (`runCli`).
-            if project::resolve_project(&root).is_ok() {
+            // eve `runCli`: an `agents/` workspace root also runs `dev` (for a selected member).
+            let workspace = matches!(
+                adam_cli::agent_command::project_context(&root),
+                Some(adam_discover::project_context::ProjectContext::Workspace { .. })
+            );
+            if workspace || project::resolve_project(&root).is_ok() {
                 block_on(dev::run(
-                    &root,
+                    &agent_root(&root, None, true),
                     dev::DevOptions::default(),
                     setup_bridge.as_ref(),
                     tui_bridge.as_ref(),
@@ -591,6 +635,7 @@ fn main() {
             answers: answer,
         }),
         Some(Command::Dev {
+            agent,
             url,
             host,
             port,
@@ -608,7 +653,7 @@ fn main() {
             context_size,
             logs,
         }) => block_on(dev::run(
-            &root,
+            &agent_root(&root, agent.as_deref(), url.is_none() && url_flag.is_none()),
             dev::DevOptions {
                 url: url.or(url_flag),
                 host,
@@ -630,11 +675,16 @@ fn main() {
             setup_bridge.as_ref(),
             tui_bridge.as_ref(),
         )),
-        Some(Command::Build { release }) => build::run(&root, release),
+        Some(Command::Build { agent, release }) => build::run(&root, release, agent.as_deref()),
         Some(Command::Deploy {
             non_interactive,
             yes,
-        }) => match adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes) {
+        }) => match adam_cli::deploy::validate_deploy_project(std::path::Path::new(&root))
+            .err()
+            .or_else(|| {
+                adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes)
+                    .map(str::to_string)
+            }) {
             Some(message) => {
                 eprintln!("{message}");
                 Ok(1)
@@ -678,6 +728,7 @@ fn main() {
             )
         }
         Some(Command::Eval {
+            agent,
             eval_ids,
             url,
             tags,
@@ -691,7 +742,7 @@ fn main() {
             skip_report,
             verbose,
         }) => eval::run(
-            &root,
+            &agent_root(&root, agent.as_deref(), url.is_none()),
             eval::EvalOptions {
                 eval_ids,
                 url,
@@ -707,43 +758,58 @@ fn main() {
                 verbose,
             },
         ),
-        Some(Command::Acp { url, header }) => block_on(acp::run(
-            &root,
+        Some(Command::Acp { agent, url, header }) => block_on(acp::run(
+            &agent_root(&root, agent.as_deref(), url.is_none()),
             acp::AcpOptions {
                 url,
                 headers: header,
             },
         )),
         Some(Command::Logs {
+            agent,
             logid,
             dump,
             events,
             action,
-        }) => match action {
-            Some(LogsAction::Ls { json }) => logs::ls(&root, json),
-            None => logs::show(&root, logid, dump, events),
-        },
+        }) => {
+            let root = agent_root(&root, agent.as_deref(), true);
+            match action {
+                Some(LogsAction::Ls { json }) => logs::ls(&root, json),
+                None => logs::show(&root, logid, dump, events),
+            }
+        }
         Some(Command::Traces {
+            agent,
             trace,
             verbose,
             json,
             action,
         }) => block_on(async move {
+            let root = agent_root(&root, agent.as_deref(), true);
             match action {
                 Some(TracesAction::Ls { json }) => traces::ls(&root, json).await,
                 None => traces::show(&root, trace, verbose, json).await,
             }
         }),
-        Some(Command::Info { json, no_build }) => info::run(&root, json, no_build),
-        Some(Command::Set { model, reasoning }) => set::run(&root, model, reasoning),
+        Some(Command::Info {
+            agent,
+            json,
+            no_build,
+        }) => info::run(&agent_root(&root, agent.as_deref(), true), json, no_build),
+        Some(Command::Set {
+            agent,
+            model,
+            reasoning,
+        }) => set::run(&agent_root(&root, agent.as_deref(), true), model, reasoning),
         Some(Command::Start {
+            agent,
             release,
             host,
             port,
             bind,
             no_build,
         }) => start::run(start::StartOptions {
-            root: root.clone(),
+            root: agent_root(&root, agent.as_deref(), true),
             release,
             port,
             host,
@@ -751,8 +817,8 @@ fn main() {
             no_build,
         }),
         Some(Command::Channels {
-            action: ChannelsAction::List { json },
-        }) => channels::run(&root, json),
+            action: ChannelsAction::List { agent, json },
+        }) => channels::run(&agent_root(&root, agent.as_deref(), true), json),
         Some(Command::Extension { action }) => match action {
             ExtensionAction::Init {
                 target,
@@ -762,6 +828,7 @@ fn main() {
             ExtensionAction::Build => extension_cmd::build(&root),
         },
         Some(Command::Add {
+            agent,
             item,
             overwrite,
             skip_install,
@@ -783,7 +850,7 @@ fn main() {
                 Ok(0)
             }
             Some(item) => block_on(registry_cmd::add(
-                &root,
+                &agent_root(&root, agent.as_deref(), true),
                 item,
                 registry_cmd::AddCliOptions {
                     overwrite,
@@ -816,13 +883,14 @@ fn main() {
         }),
         Some(Command::Integration { action }) => match action {
             IntegrationAction::Setup {
+                agent,
                 kind,
                 yes,
                 force,
                 non_interactive,
                 answer,
             } => integration::setup(
-                &root,
+                &agent_root(&root, agent.as_deref(), true),
                 &kind,
                 IntegrationSetupOptions {
                     yes,
@@ -835,13 +903,14 @@ fn main() {
             IntegrationAction::List { json } => integration::list(json),
         },
         Some(Command::Invoke {
+            agent,
             prompt,
             url,
             header,
             resume,
             json_schema,
         }) => block_on(invoke::run(
-            &root,
+            &agent_root(&root, agent.as_deref(), url.is_none()),
             prompt,
             invoke::InvokeOptions {
                 url,
@@ -858,6 +927,19 @@ fn main() {
         },
     };
     finish(outcome)
+}
+
+/// eve `agentCommand`'s `preAction` hook: the root an agent-scoped command runs against (the
+/// selected member of an `agents/` workspace). A terminal gets eve's "Select an agent" prompt.
+fn agent_root(root: &str, agent: Option<&str>, targets_local_agent: bool) -> String {
+    let prompt = |names: &[String]| adam_cli::agent_command::terminal_agent_prompt(names);
+    let prompt: adam_cli::agent_command::AgentPrompt<'_> =
+        adam_cli::link::has_interactive_terminal()
+            .then_some(&prompt as &dyn Fn(&[String]) -> anyhow::Result<String>);
+    match adam_cli::agent_command::resolve_agent_root(root, agent, targets_local_agent, prompt) {
+        Ok(root) => root,
+        Err(error) => finish(Err(error)),
+    }
 }
 
 fn finish(outcome: anyhow::Result<i32>) -> ! {

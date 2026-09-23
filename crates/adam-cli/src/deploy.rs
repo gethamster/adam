@@ -9,7 +9,36 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use adam_discover::project_context::ProjectContext;
+
+use crate::agent_command::project_context;
+use crate::link::validate_workspace_project_command;
 use crate::project::{cargo_build, package_name, resolve_project};
+
+/// eve `runDeployCommand`'s `validateWorkspaceProjectCommand` gate: refuse outside an agent and on
+/// one member of an `agents/` workspace (eve deploys every peer together from the workspace root).
+///
+/// eve's workspace-root deploy (`internal/vercel/build-agent-workspace.ts`: one Vercel Services
+/// project with every member routed under `/eve/<name>` behind a landing page) has no adam
+/// equivalent yet, because adam's deploy targets run one agent per binary process; the root is
+/// refused with that reason instead of deploying a binary that cannot pick an agent. The design
+/// for the port is in `HANDOFF.md`.
+pub fn validate_deploy_project(app_root: &Path) -> Result<(), String> {
+    validate_workspace_project_command(app_root, |root| {
+        format!(
+            "This agent belongs to the workspace at {root}. Run `adam deploy` from the workspace root to deploy every peer agent together."
+        )
+    })?;
+    if let Some(ProjectContext::Workspace { workspace, .. }) =
+        project_context(&app_root.to_string_lossy())
+    {
+        return Err(format!(
+            "`adam deploy` cannot deploy the agents/ workspace at {} yet: every deploy target runs one agent per binary, and serving all members behind one host (eve's /eve/<name> routes) is not ported. Run a member with `adam start --agent <name>` on your own host for now.",
+            workspace.root
+        ));
+    }
+    Ok(())
+}
 
 /// `runDeployCommand`'s non-interactive guard: `--non-interactive` deploys only with an explicit
 /// `--yes` confirming the production deployment.
@@ -143,6 +172,62 @@ fn relative_binary(app_root: &Path, binary: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    const MANIFEST: &str = "[package]\nname = \"host\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nadam = \"0\"\n";
+
+    #[test]
+    fn deploy_refuses_one_member_of_a_workspace_and_names_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("Cargo.toml"), MANIFEST);
+        write(
+            &dir.path().join("agents/support/agent/agent.rs"),
+            "adam::agent! {}\n",
+        );
+        let error = validate_deploy_project(&dir.path().join("agents/support")).unwrap_err();
+        assert!(
+            error.starts_with("This agent belongs to the workspace at "),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(
+                "Run `adam deploy` from the workspace root to deploy every peer agent together."
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn deploy_explains_that_a_workspace_root_is_not_deployable_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("Cargo.toml"), MANIFEST);
+        write(
+            &dir.path().join("agents/support/agent/agent.rs"),
+            "adam::agent! {}\n",
+        );
+        let error = validate_deploy_project(dir.path()).unwrap_err();
+        assert!(
+            error.contains("cannot deploy the agents/ workspace"),
+            "{error}"
+        );
+        assert!(error.contains("adam start --agent <name>"), "{error}");
+    }
+
+    #[test]
+    fn deploy_accepts_a_single_agent_and_refuses_a_non_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            validate_deploy_project(dir.path()),
+            Err(crate::link::NOT_AN_AGENT_MESSAGE.to_string())
+        );
+        write(&dir.path().join("Cargo.toml"), MANIFEST);
+        write(&dir.path().join("agent/agent.rs"), "adam::agent! {}\n");
+        assert_eq!(validate_deploy_project(dir.path()), Ok(()));
+    }
 
     #[test]
     fn non_interactive_deploys_require_yes() {

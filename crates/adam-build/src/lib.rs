@@ -7,6 +7,9 @@
 //! - `adam_modules.rs` (agents): a `#[path]` module tree for every slot file plus
 //!   `static ADAM_MANIFEST: adam::LinkedManifest` with markdown, skill packages and the sandbox
 //!   workspace embedded via `include_str!`/`include_bytes!`. `adam::main!()` includes it.
+//!   In an `agents/` workspace root (`agents/<name>/agent`, one package for every agent) the
+//!   file instead holds one `__adam_agent_<name>` module per member, each with its own
+//!   `ADAM_MANIFEST`, plus the `ADAM_WORKSPACE_AGENTS` table the binary selects from.
 //! - `adam_evals_modules.rs` (eval packages, via [`evals`]): a `#[path]` module per
 //!   `evals/**/*.eval.rs` plus the `ADAM_EVAL_FILES` id table and the `evals.config.rs`
 //!   accessor.
@@ -31,9 +34,13 @@ use adam_discover::discover_agent::{DiscoverAgentInput, DiscoverRole, discover_a
 use adam_discover::module_grammar::ModuleGrammar;
 use adam_discover::package_manifest::PackageManifest;
 use adam_discover::project::resolve_discovery_project;
+use adam_discover::project_context::{AgentWorkspace, ProjectContext, find_project_context};
 use adam_discover::project_source::DiskProjectSource;
 
-pub use codegen::{GeneratedSource, generate_agent_source, generate_extension_source};
+pub use codegen::{
+    GeneratedSource, WorkspaceMemberSource, generate_agent_source, generate_extension_source,
+    generate_workspace_source,
+};
 pub use evals::{GeneratedEvals, evals, evals_with, generate_evals_source};
 
 /// Options for [`agent_with`] / [`extension_with`].
@@ -106,6 +113,13 @@ pub fn dependency_packages() -> BTreeMap<String, String> {
     packages
 }
 
+/// `dir` with its symlinks resolved, so the roots linked into the binary are the same canonical
+/// paths the in-binary discovery resolves to however the project is reached (macOS temp dirs sit
+/// behind `/var` -> `/private/var`). Falls back to `dir` when it cannot be resolved.
+fn canonical_dir(dir: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
 fn emit(quiet: bool, line: &str) {
     if !quiet {
         println!("{line}");
@@ -114,10 +128,10 @@ fn emit(quiet: bool, line: &str) {
 
 /// Runs discovery and writes `adam_modules.rs`.
 pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
-    let manifest_dir = match &options.manifest_dir {
+    let manifest_dir = canonical_dir(match &options.manifest_dir {
         Some(dir) => dir.clone(),
         None => env_path("CARGO_MANIFEST_DIR")?,
-    };
+    });
     let out_dir = match &options.out_dir {
         Some(dir) => dir.clone(),
         None => env_path("OUT_DIR")?,
@@ -128,6 +142,17 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
     let source = DiskProjectSource;
     let cx = DiscoverContext::new(&source, &grammar);
     let start = manifest_dir.to_string_lossy().into_owned();
+    if let Some(ProjectContext::Workspace { workspace, .. }) =
+        find_project_context(cx, &start).map_err(|error| BuildError(error.to_string()))?
+    {
+        return agent_workspace(
+            &workspace,
+            &manifest_dir,
+            &out_dir,
+            &packages,
+            options.quiet,
+        );
+    }
     let project =
         resolve_discovery_project(cx, &start).map_err(|error| BuildError(error.to_string()))?;
     let result = discover_agent(
@@ -162,12 +187,84 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
     Ok(generated)
 }
 
+/// Links every member of an `agents/` workspace (eve `internal/project-context.ts`
+/// `resolveWorkspace`: `agents/<name>/` directories holding an `agent/` and no package manifest of
+/// their own) into one binary. Each member gets its own module (`__adam_agent_<name>`) with its
+/// own `ADAM_MANIFEST`; `ADAM_WORKSPACE_AGENTS` lists them and the binary picks one per run by
+/// `--agent <name>` or by the app root it is pointed at (`adam::entry::main_workspace`).
+fn agent_workspace(
+    workspace: &AgentWorkspace,
+    manifest_dir: &Path,
+    out_dir: &Path,
+    packages: &BTreeMap<String, String>,
+    quiet: bool,
+) -> Result<GeneratedSource, BuildError> {
+    if workspace.members.is_empty() {
+        return Err(BuildError(format!(
+            "The agents/ workspace at {} has no agents. Add one with `adam init <name>`.",
+            workspace.root
+        )));
+    }
+    let grammar = ModuleGrammar::rust_with_packages(packages.clone());
+    let source = DiskProjectSource;
+    let cx = DiscoverContext::new(&source, &grammar);
+    let mut members = Vec::new();
+    let mut agent_roots = Vec::new();
+    for member in &workspace.members {
+        let project = resolve_discovery_project(cx, &member.app_root)
+            .map_err(|error| BuildError(error.to_string()))?;
+        let result = discover_agent(
+            DiscoverAgentInput::new(&project.agent_root, &project.app_root)
+                .source(&source)
+                .grammar(&grammar)
+                .role(DiscoverRole::Agent),
+        )
+        .map_err(|error| BuildError(error.to_string()))?;
+        report_diagnostics(&result.diagnostics, quiet)?;
+        members.push(WorkspaceMemberSource {
+            name: member.name.clone(),
+            app_root: member.app_root.clone(),
+            manifest: result.manifest,
+        });
+        agent_roots.push(project.agent_root);
+    }
+    let generated = generate_workspace_source(&members, packages).map_err(BuildError)?;
+    let target = out_dir.join("adam_modules.rs");
+    std::fs::write(&target, &generated.source)
+        .map_err(|error| BuildError(format!("cannot write {}: {error}", target.display())))?;
+    // Adding or removing an `agents/<name>/` directory changes the member list.
+    emit(
+        quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("agents").display()
+        ),
+    );
+    for root in &agent_roots {
+        emit(quiet, &format!("cargo:rerun-if-changed={root}"));
+    }
+    emit(
+        quiet,
+        &format!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("Cargo.toml").display()
+        ),
+    );
+    for root in packages.values() {
+        emit(quiet, &format!("cargo:rerun-if-changed={root}"));
+    }
+    for path in &generated.watched_paths {
+        emit(quiet, &format!("cargo:rerun-if-changed={path}"));
+    }
+    Ok(generated)
+}
+
 /// Runs discovery over the extension's source root and writes `adam_extension.rs`.
 pub fn extension_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
-    let manifest_dir = match &options.manifest_dir {
+    let manifest_dir = canonical_dir(match &options.manifest_dir {
         Some(dir) => dir.clone(),
         None => env_path("CARGO_MANIFEST_DIR")?,
-    };
+    });
     let out_dir = match &options.out_dir {
         Some(dir) => dir.clone(),
         None => env_path("OUT_DIR")?,
@@ -271,4 +368,115 @@ fn report_diagnostics(diagnostics: &[DiscoverDiagnostic], quiet: bool) -> Result
         lines.push(format!("  source: {}", diagnostic.source_path));
     }
     Err(BuildError(lines.join("\n")))
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    //! `agents/` workspace linking (eve `internal/project-context.ts` workspace discovery, which
+    //! eve's `build-agent-workspace` builds every member of).
+
+    use super::*;
+
+    const MANIFEST: &str = "[package]\nname = \"ops\"\nversion = \"0.0.0\"\n\n[package.metadata.adam]\n\n[dependencies]\nadam = \"0\"\n";
+
+    fn project(name: &str, members: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("adam-build-workspace-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("agents")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), MANIFEST).unwrap();
+        for member in members {
+            let agent = root.join("agents").join(member).join("agent");
+            std::fs::create_dir_all(&agent).unwrap();
+            std::fs::write(agent.join("instructions.md"), "Help.\n").unwrap();
+        }
+        root
+    }
+
+    fn build(root: &Path) -> Result<GeneratedSource, BuildError> {
+        agent_with(BuildOptions {
+            manifest_dir: Some(root.to_path_buf()),
+            out_dir: Some(root.to_path_buf()),
+            quiet: true,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_workspace_root_links_every_member_under_its_own_module() {
+        let root = project("members", &["support", "research"]);
+        let source = build(&root).unwrap().source;
+        // Members are sorted by name, like eve's `resolveWorkspace`.
+        let research = source.find("pub mod __adam_agent_0_research {").unwrap();
+        let support = source.find("pub mod __adam_agent_1_support {").unwrap();
+        assert!(research < support);
+        assert_eq!(source.matches("pub static ADAM_MANIFEST").count(), 2);
+        assert!(
+            source.contains(
+                "pub static ADAM_WORKSPACE_AGENTS: &[::adam::entry::LinkedWorkspaceAgent]"
+            )
+        );
+        assert!(source.contains("name: \"research\""));
+        assert!(source.contains("manifest: &__adam_agent_1_support::ADAM_MANIFEST"));
+        assert!(source.contains("::adam::entry::main_workspace(ADAM_WORKSPACE_AGENTS)"));
+        assert_eq!(source.matches("fn __adam_main()").count(), 1);
+        assert!(
+            std::fs::read_to_string(root.join("adam_modules.rs"))
+                .unwrap()
+                .contains("__adam_agent_0_research")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_without_agents_names_the_command_that_adds_one() {
+        let root = project("empty", &[]);
+        let error = build(&root).unwrap_err().to_string();
+        assert!(
+            error.ends_with("has no agents. Add one with `adam init <name>`."),
+            "{error}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_single_agent_crate_keeps_its_root_manifest() {
+        let root = project("single", &[]);
+        std::fs::remove_dir_all(root.join("agents")).unwrap();
+        std::fs::create_dir_all(root.join("agent")).unwrap();
+        std::fs::write(root.join("agent/instructions.md"), "Help.\n").unwrap();
+        let source = build(&root).unwrap().source;
+        assert!(!source.contains("ADAM_WORKSPACE_AGENTS"));
+        assert!(source.contains("::adam::entry::main(&ADAM_MANIFEST)"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_member_naming_the_single_agent_module_root_gets_a_compile_error_with_its_real_path() {
+        let root = project("crate-root-path", &["alpha"]);
+        let lib = root.join("agents/alpha/agent/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("marker.rs"), "pub const MARKER: &str = \"m\";\n").unwrap();
+        std::fs::write(
+            lib.join("reader.rs"),
+            "//! Reads `crate::__adam_modules::lib::marker` (a comment is fine).\npub fn read() -> &'static str {\n    crate::__adam_modules::lib::marker::MARKER\n}\n",
+        )
+        .unwrap();
+        let source = build(&root).unwrap().source;
+        assert_eq!(source.matches("::core::compile_error!(").count(), 1);
+        assert!(source.contains("reader.rs:3: `crate::__adam_modules::...` only exists"));
+        assert!(source.contains("`crate::__adam_agent_0_alpha::__adam_modules::...`"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn member_modules_stay_distinct_for_names_that_sanitize_alike() {
+        assert_ne!(
+            codegen::workspace_member_module(0, "a-b"),
+            codegen::workspace_member_module(1, "a_b")
+        );
+        assert_eq!(
+            codegen::workspace_member_module(2, "type"),
+            "__adam_agent_2_type"
+        );
+    }
 }

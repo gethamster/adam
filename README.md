@@ -234,7 +234,7 @@ A tag with a pre-release suffix (`v0.2.0-rc.1`) publishes a pre-release.
 Run these before trusting a change (see `HANDOFF.md` for current status of each):
 
 ```bash
-cargo run -p xtask -- prepare-extensions  # build extension fixtures' dist/ (needed before workspace clippy/test)
+cargo run -p xtask -- prepare-extensions  # (re)build extension fixtures' dist/ after editing their source
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -250,7 +250,9 @@ cargo run -p xtask -- ci              # all of the above in CI order (.github/wo
 
 `xtask prepare-extensions` runs `adam extension build` for every extension fixture under `e2e/fixtures/` (in
 dependency order) so consuming fixtures find their gitignored `dist/`; `e2e`, `conformance`, and `ci` run it
-automatically. To run one fixture's evals by hand, run its evals binary from the fixture directory with a fresh
+automatically. An extension fixture's build script also builds a missing `dist/` itself, so a fresh clone's
+`cargo check --workspace` works without it. It never rebuilds an existing `dist/`, so rerun `prepare-extensions`
+after editing an extension's source. To run one fixture's evals by hand, run its evals binary from the fixture directory with a fresh
 store: `cd e2e/fixtures/<fixture> && ADAM_DB=/tmp/<fixture>.db cargo run -q -p <fixture>-evals`. Run fixtures one
 at a time; concurrent runs starve each other into timeouts.
 

@@ -125,6 +125,13 @@ pub async fn proxy_subagent_event(
     next_durable.state = next_state;
     let serialized = {
         let guard = ctx.lock();
+        // eve's `reconcileSessionContinuationToken(ctx, scopedSession)`: an alias the channel
+        // selected while handling the proxied event becomes the session's current address.
+        if let Some(token) = guard.get(&CONTINUATION_TOKEN_KEY)
+            && *token != next_durable.continuation_token
+        {
+            next_durable.continuation_token = token.clone();
+        }
         serialize_context(&guard).map_err(|error| error.to_string())?
     };
     Ok(SessionStateTransition {
@@ -177,3 +184,6 @@ fn write_emission_state(
     };
     set_harness_emission_state(&session, state).state
 }
+
+#[cfg(test)]
+mod tests;

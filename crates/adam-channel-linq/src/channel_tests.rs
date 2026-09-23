@@ -99,8 +99,7 @@ async fn uses_lazy_credentials_and_the_managed_credential_verifier() {
         api_key: Some(api_key),
         signing_secret: Some(signing_secret),
         webhook_verifier: Some(Arc::new(Managed)),
-    }))
-    .await;
+    }));
 
     // The managed verifier is used as-is (not an HMAC verifier over the signing secret).
     let unsigned = adam_channel::http::ChannelRequest::new(

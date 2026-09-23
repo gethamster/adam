@@ -12,8 +12,8 @@
 //! `McpClientConnectionDefinition`/`OpenApiConnectionDefinition`.
 //!
 //! [`render_channel`] is therefore the provider-agnostic *shape*: it assembles
-//! `adam::export!({provider}::{constructor}({config_type} { field: value, .. }))` from a field
-//! list the caller supplies. The caller — one integration's `setup.rs` (e.g.
+//! `adam::export!({provider}::{constructor}({config_type} { field: value, .. })
+//! .into_export())` from a field list the caller supplies. The caller — one integration's `setup.rs` (e.g.
 //! `crate::integrations::slack::setup`) — is the one with authoritative knowledge of its own
 //! provider crate's real config fields, so it builds that list; this module only guarantees the
 //! emitted Rust is syntactically tidy and wrapped the way every generated channel needs to be.
@@ -52,14 +52,21 @@ pub struct ChannelCodegen {
     /// The provider's config type, e.g. `SlackChannelConfig`.
     pub config_type: String,
     pub fields: Vec<ChannelField>,
+    /// Ends the struct literal with `..Default::default()`, for config types that implement
+    /// `Default` and have fields `fields` leaves out. With no fields at all the module calls
+    /// `<config_type>::default()` instead.
+    pub struct_update: bool,
     /// Extra `use` lines the field expressions need, verbatim.
     pub imports: Vec<String>,
+    /// Extra module doc lines, appended after the generated-file header.
+    pub notes: Vec<String>,
 }
 
 /// Renders `agent/channels/<slug>.rs` from a provider-supplied config (eve's per-provider
 /// `renderTemplate`, generalized; see the module doc for why the shape moved to the caller).
 pub fn render_channel(codegen: &ChannelCodegen) -> Result<String, minijinja::Error> {
     let mut env = Environment::new();
+    env.set_trim_blocks(true);
     env.add_template("channel", CHANNEL_TEMPLATE)?;
     let context = minijinja::context! {
         slug => codegen.slug,
@@ -67,7 +74,9 @@ pub fn render_channel(codegen: &ChannelCodegen) -> Result<String, minijinja::Err
         constructor => codegen.constructor,
         config_type => codegen.config_type,
         fields => codegen.fields.iter().map(|field| (field.name.clone(), field.value.clone())).collect::<Vec<_>>(),
+        struct_update => codegen.struct_update,
         imports => codegen.imports,
+        notes => codegen.notes,
     };
     env.get_template("channel")?.render(context)
 }
@@ -90,7 +99,9 @@ mod tests {
                 ),
                 ChannelField::new("app_id", "\"A0123\".to_string()"),
             ],
+            struct_update: true,
             imports: vec!["use adam_channel_slack::SlackChannelConfig;".to_string()],
+            notes: vec!["Credentials come from the environment.".to_string()],
         };
         let rendered = render_channel(&codegen).expect("renders");
         assert!(rendered.contains("use adam_channel_slack::SlackChannelConfig;"));
@@ -100,7 +111,13 @@ mod tests {
         );
         assert!(rendered.contains("bot_token_env: std::env::var(\"SLACK_BOT_TOKEN\").expect(\"SLACK_BOT_TOKEN must be set\"),"));
         assert!(rendered.contains("app_id: \"A0123\".to_string(),"));
-        assert!(rendered.trim_end().ends_with("}));"));
+        assert!(rendered.contains("//! Credentials come from the environment.\n"));
+        assert!(
+            rendered
+                .trim_end()
+                .ends_with("    ..Default::default()\n})\n.into_export());")
+        );
+        assert!(!rendered.contains("\n\n\n"), "{rendered}");
     }
 
     #[test]
@@ -111,11 +128,13 @@ mod tests {
             constructor: "web_channel".to_string(),
             config_type: "WebChannelConfig".to_string(),
             fields: Vec::new(),
+            struct_update: true,
             imports: Vec::new(),
+            notes: Vec::new(),
         };
         let rendered = render_channel(&codegen).expect("renders");
-        assert!(
-            rendered.contains("adam::export!(adam_channel_web::web_channel(WebChannelConfig {}));")
-        );
+        assert!(rendered.contains(
+            "adam::export!(adam_channel_web::web_channel(WebChannelConfig::default())\n.into_export());"
+        ));
     }
 }

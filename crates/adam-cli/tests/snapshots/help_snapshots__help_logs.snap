@@ -14,7 +14,8 @@ Arguments:
   [LOGID]  Log id (the most recent when omitted)
 
 Options:
-      --cwd <CWD>  Project directory (defaults to the current directory)
-      --dump       Prepend the log's environment dump
-      --events     Interleave session events from the local workflow store
-  -h, --help       Print help
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --dump          Prepend the log's environment dump
+      --events        Interleave session events from the local workflow store
+  -h, --help          Print help

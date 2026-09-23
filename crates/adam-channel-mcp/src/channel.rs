@@ -1,7 +1,7 @@
 //! `mcp_channel`: publishes the agent as a stateless MCP Streamable-HTTP server
 //! (`public/channels/mcp.ts`).
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use http::StatusCode;
 use regex::Regex;
@@ -22,7 +22,10 @@ use crate::protected_resource::{
     McpProtectedResourceMetadataOptions, create_mcp_protected_resource_metadata,
     create_mcp_resource_challenge,
 };
-use crate::server::handle_mcp_request;
+use crate::streamable_http_server::{
+    McpStreamableHttpServerOptions, create_mcp_streamable_http_server,
+};
+use crate::tools::invocation_server_tools;
 
 /// Hosted MCP clients receive this once per connection (`initialize`). Kept short: clients
 /// truncate or drop long instructions, and the details live in each tool description.
@@ -167,16 +170,24 @@ async fn authenticate_mcp_request(
         return agent_info_response;
     }
 
-    handle_mcp_request(
-        request,
-        args,
-        auth,
-        agent_name,
-        server_version,
-        MCP_SERVER_INSTRUCTIONS,
-        agent_description,
-    )
-    .await
+    let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
+    let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+        name: agent_name.to_string(),
+        version: server_version.to_string(),
+        instructions: Some(MCP_SERVER_INSTRUCTIONS.to_string()),
+        tools: invocation_server_tools(args, agent_description, public_access),
+        authenticate: Arc::new(move |_request| {
+            let auth = auth.clone();
+            Box::pin(async move { adam_channel::http::Outcome::Value(Some(auth)) })
+        }),
+    });
+    match server {
+        Ok(server) => server.handle(request).await,
+        Err(error) => ChannelResponse::json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::json!({ "error": error.to_string() }),
+        ),
+    }
 }
 
 fn protected_resource_metadata_routes(

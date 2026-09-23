@@ -196,7 +196,7 @@ mod tests {
         let item: crate::item::RegistryItem = serde_json::from_value(json!({
             "name": "channel/web",
             "type": "registry:item",
-            "meta": {"adam": {"setup": {"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "web"]}}}
+            "meta": {"adam": {"setup": {"package": "adam", "bin": "adam", "args": ["integration", "setup", "web"]}}}
         }))
         .unwrap();
         let setup = adam_metadata_from_registry_item(&item)
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(
             setup,
             vec![RegistrySetupCommand {
-                package: "adam-cli".to_string(),
+                package: "adam".to_string(),
                 bin: "adam".to_string(),
                 args: vec![
                     "integration".to_string(),

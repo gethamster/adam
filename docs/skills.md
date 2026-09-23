@@ -21,7 +21,7 @@ Loading a skill adds instructions, never a new execution surface. Tools stay vis
 
 ## Markdown vs the `skill!` macro
 
-The smallest skill is a flat markdown file. The content is the procedure, and the name comes from the path — this is what [`examples/weather-agent/agent/skills/forecasting/SKILL.md`](https://github.com/andrewsomervell/adam/blob/main/examples/weather-agent/agent/skills/forecasting/SKILL.md) uses:
+The smallest skill is a flat markdown file. The content is the procedure, and the name comes from the path — this is what [`examples/weather-agent/agent/skills/forecasting/SKILL.md`](https://github.com/gethamster/adam/blob/main/examples/weather-agent/agent/skills/forecasting/SKILL.md) uses:
 
 ```md title="agent/skills/forecasting/SKILL.md"
 ---
