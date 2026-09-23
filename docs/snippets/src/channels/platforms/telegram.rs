@@ -1,10 +1,10 @@
 //! Backing code for `docs/channels/telegram.md`.
 
+use adam::channels::telegram::channel::{TelegramChannelConfig, TelegramChannelCredentials};
+use adam::channels::telegram::defaults::default_telegram_auth;
+use adam::channels::telegram::telegram_channel;
 use adam_channel::compiled_channel::Channel;
 use adam_channel::upload_policy::{AllowedMediaTypes, UploadPolicyInput};
-use adam_channel_telegram::channel::{TelegramChannelConfig, TelegramChannelCredentials};
-use adam_channel_telegram::defaults::default_telegram_auth;
-use adam_channel_telegram::telegram_channel;
 
 type TelegramChannel = Channel;
 
@@ -53,7 +53,7 @@ pub fn telegram_channel_with_on_message() -> TelegramChannel {
         on_message: Some(std::sync::Arc::new(|_ctx, message| {
             Box::pin(async move {
                 Ok(default_telegram_auth(&message).map(|auth| {
-                    adam_channel_telegram::channel::TelegramInboundResult {
+                    adam::channels::telegram::channel::TelegramInboundResult {
                         auth: Some(auth),
                         context: None,
                         title: None,

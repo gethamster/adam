@@ -3,16 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use adam_channel_twilio::twilio_channel::{
+use adam::channels::twilio::twilio_channel::{
     TwilioChannel, TwilioChannelConfig, TwilioMessagingConfig,
 };
-use adam_channel_twilio::{TwilioAllowFrom, TwilioChannelCredentials, TwilioInboundResult};
+use adam::channels::twilio::{TwilioAllowFrom, TwilioChannelCredentials, TwilioInboundResult};
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 
 /// `agent/channels/twilio.rs`: account SID and auth token resolved from `TWILIO_ACCOUNT_SID` /
 /// `TWILIO_AUTH_TOKEN` at request time.
 pub fn twilio_channel_env_credentials() -> TwilioChannel {
-    adam_channel_twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
+    adam::channels::twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
         allow_from: Some(TwilioAllowFrom::from("+15551234567")),
         messaging: Some(TwilioMessagingConfig {
             from: Some("+15557654321".to_string()),
@@ -25,7 +25,7 @@ pub fn twilio_channel_env_credentials() -> TwilioChannel {
 
 /// Multiple allowed senders instead of one.
 pub fn twilio_channel_multiple_allowed_senders() -> TwilioChannel {
-    adam_channel_twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
+    adam::channels::twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
         allow_from: Some(TwilioAllowFrom::from(["+15551234567", "+15557654321"])),
         ..Default::default()
     })
@@ -34,7 +34,7 @@ pub fn twilio_channel_multiple_allowed_senders() -> TwilioChannel {
 /// Custom `on_text`: derives auth from the sender's number and stamps the recipient number as an
 /// attribute, mirroring eve's `onText` example.
 pub fn twilio_channel_with_on_text() -> TwilioChannel {
-    adam_channel_twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
+    adam::channels::twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
         allow_from: Some(TwilioAllowFrom::from("+15551234567")),
         on_text: Some(Arc::new(|_ctx, message| {
             Box::pin(async move {
@@ -62,7 +62,7 @@ pub fn twilio_channel_with_on_text() -> TwilioChannel {
 
 /// Explicit credentials instead of `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN`.
 pub fn twilio_channel_explicit_credentials() -> TwilioChannel {
-    adam_channel_twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
+    adam::channels::twilio::twilio_channel::twilio_channel(TwilioChannelConfig {
         allow_from: Some(TwilioAllowFrom::from("+15551234567")),
         credentials: Some(TwilioChannelCredentials {
             account_sid: Some("ACexample".into()),

@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{Question, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_channel_feature, render_channel,
     write_rendered_file,
 };
 use crate::integrations::shared::channel_credentials::{
@@ -31,8 +31,8 @@ use crate::registry_setup::protocol::RegistrySetupCompletion;
 
 /// The generated module's path inside the agent crate.
 pub const TEAMS_CHANNEL_RELATIVE_PATH: &str = "agent/channels/teams.rs";
-/// The provider crate the scaffolded channel module names.
-pub const TEAMS_PROVIDER_CRATE: &str = "adam-channel-teams";
+/// The `adam` facade feature that builds this channel (`adam::channels::teams`).
+pub const TEAMS_CHANNEL_FEATURE: &str = "channel-teams";
 
 /// eve's bot-name question, detected default included.
 pub fn teams_bot_name_question() -> Question {
@@ -92,13 +92,13 @@ pub fn render_teams_channel() -> SetupResult<String> {
     };
     render_channel(&ChannelCodegen {
         slug: "teams".to_string(),
-        provider_crate: "adam_channel_teams".to_string(),
+        provider_path: "adam::channels::teams".to_string(),
         constructor: "teams_channel".to_string(),
-        config_type: "adam_channel_teams::TeamsChannelConfig".to_string(),
+        config_type: "adam::channels::teams::TeamsChannelConfig".to_string(),
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "Some(adam_channel_teams::TeamsChannelCredentials {{
+                "Some(adam::channels::teams::TeamsChannelCredentials {{
         app_id: {},
         app_password: {},
         tenant_id: {},
@@ -190,7 +190,7 @@ pub async fn apply_teams_setup(
         &contents,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, TEAMS_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, TEAMS_CHANNEL_FEATURE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -248,7 +248,7 @@ mod tests {
     fn the_generated_module_reads_the_stored_credentials() {
         let rendered = render_teams_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
-        assert!(rendered.contains("adam_channel_teams::teams_channel"));
+        assert!(rendered.contains("adam::channels::teams::teams_channel"));
         for variable in [
             TEAMS_APP_ID_ENV,
             TEAMS_APP_PASSWORD_ENV,

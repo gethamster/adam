@@ -4,7 +4,7 @@
 //! The bot token (`TELEGRAM_BOT_TOKEN`) and webhook secret (`TELEGRAM_WEBHOOK_SECRET_TOKEN`) are
 //! read from the environment on every request (eve: `credentials.botToken`).
 
-adam::export!(adam_channel_telegram::telegram_channel(
-    adam_channel_telegram::channel::TelegramChannelConfig::default(),
+adam::export!(adam::channels::telegram::telegram_channel(
+    adam::channels::telegram::channel::TelegramChannelConfig::default(),
 )
 .into_export());

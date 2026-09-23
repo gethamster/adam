@@ -8,8 +8,18 @@ version = "0.1.0"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
+ "adam-channel-chat",
+ "adam-channel-discord",
  "adam-channel-eve",
+ "adam-channel-github",
+ "adam-channel-linear",
+ "adam-channel-linq",
  "adam-channel-mcp",
+ "adam-channel-photon",
+ "adam-channel-slack",
+ "adam-channel-teams",
+ "adam-channel-telegram",
+ "adam-channel-twilio",
  "adam-compiler",
  "adam-connections",
  "adam-context",
@@ -4500,18 +4510,6 @@ dependencies = [
  "adam",
  "adam-catalog",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-discord",
- "adam-channel-eve",
- "adam-channel-github",
- "adam-channel-linear",
- "adam-channel-linq",
- "adam-channel-mcp",
- "adam-channel-photon",
- "adam-channel-slack",
- "adam-channel-teams",
- "adam-channel-telegram",
- "adam-channel-twilio",
  "adam-chat-adapter",
  "adam-chat-adapter-imessage",
  "adam-chat-adapter-linq",
@@ -6921,6 +6919,20 @@ name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
+
+[[package]]
+name = "mcp-agent-channel-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-protocol",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "md-5"

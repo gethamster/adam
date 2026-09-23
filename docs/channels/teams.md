@@ -12,7 +12,7 @@ this builds on.
 
 ## Add the channel
 
-`agent/channels/teams.rs` wraps `adam_channel_teams::teams_channel::teams_channel` in
+`agent/channels/teams.rs` wraps `adam::channels::teams::teams_channel::teams_channel` in
 `adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
 `adam-channel-teams` as a direct dependency alongside `adam`.
 

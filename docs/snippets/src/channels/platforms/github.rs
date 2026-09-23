@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use adam_channel_github::auth::GitHubChannelCredentials;
-use adam_channel_github::defaults::default_github_auth;
-use adam_channel_github::github_channel::{
+use adam::channels::github::auth::GitHubChannelCredentials;
+use adam::channels::github::defaults::default_github_auth;
+use adam::channels::github::github_channel::{
     GitHubChannel, GitHubChannelConfig, GitHubInboundResult,
 };
 
@@ -12,7 +12,7 @@ use adam_channel_github::github_channel::{
 /// `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_WEBHOOK_SECRET` at request time, and
 /// `botName` falling back to `GITHUB_APP_SLUG`.
 pub fn github_channel_env_credentials() -> GitHubChannel {
-    adam_channel_github::github_channel::github_channel(GitHubChannelConfig {
+    adam::channels::github::github_channel::github_channel(GitHubChannelConfig {
         bot_name: Some("my-agent".into()),
         ..Default::default()
     })
@@ -20,7 +20,7 @@ pub fn github_channel_env_credentials() -> GitHubChannel {
 
 /// Bring-your-own GitHub App: credentials passed directly instead of read from the environment.
 pub fn github_channel_explicit_credentials() -> GitHubChannel {
-    adam_channel_github::github_channel::github_channel(GitHubChannelConfig {
+    adam::channels::github::github_channel::github_channel(GitHubChannelConfig {
         bot_name: Some("my-agent".into()),
         credentials: Some(GitHubChannelCredentials {
             app_id: Some("123456".into()),
@@ -38,7 +38,7 @@ pub fn github_channel_explicit_credentials() -> GitHubChannel {
 /// dispatch, mirroring eve's `onComment` / `onIssue` / `onPullRequest` example.
 pub fn github_channel_with_custom_hooks() -> GitHubChannel {
     let on_comment = Arc::new(
-        |ctx, comment: adam_channel_github::inbound_types::GitHubComment| {
+        |ctx, comment: adam::channels::github::inbound_types::GitHubComment| {
             Box::pin(async move {
                 let _ = &comment;
                 Ok(Some(GitHubInboundResult {
@@ -50,7 +50,7 @@ pub fn github_channel_with_custom_hooks() -> GitHubChannel {
         },
     );
 
-    adam_channel_github::github_channel::github_channel(GitHubChannelConfig {
+    adam::channels::github::github_channel::github_channel(GitHubChannelConfig {
         bot_name: Some("my-agent".into()),
         on_comment: Some(on_comment),
         on_issue: Some(Arc::new(|ctx, issue| {
@@ -70,7 +70,7 @@ pub fn github_channel_with_custom_hooks() -> GitHubChannel {
     })
 }
 
-fn issue_is_opened(issue: &adam_channel_github::GitHubIssueEvent) -> bool {
+fn issue_is_opened(issue: &adam::channels::github::GitHubIssueEvent) -> bool {
     // eve's example checks `issue.action === "opened"`; the adam port exposes the same
     // normalized `action` field on `GitHubIssueEvent`.
     issue.action == "opened"

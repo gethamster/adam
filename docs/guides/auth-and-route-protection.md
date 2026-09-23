@@ -16,7 +16,7 @@ for instance, rather than a generic fall-through):
 
 ```rust
 use adam_channel::http::ChannelRequest;
-use adam_channel_auth::{AuthError, AuthErrorOptions, AuthFn};
+use adam::channels::auth::{AuthError, AuthErrorOptions, AuthFn};
 use adam_protocol::SessionAuthContext;
 
 /// Resolves the caller from an application session header, falling through when unset — put
@@ -68,13 +68,13 @@ order, accepting on the first resolved `SessionAuthContext`. If every entry defe
 
 ```rust
 use adam_channel::http::{ChannelRequest, Outcome};
-use adam_channel_auth::{local_dev, route_auth};
+use adam::channels::auth::{local_dev, route_auth};
 use adam_protocol::SessionAuthContext;
 
 pub async fn ordered_walk_example(request: &ChannelRequest) -> Outcome<SessionAuthContext> {
     let auth = vec![app_session_auth(), local_dev()];
     route_auth(request, &auth).await.unwrap_or_else(|_error| {
-        Outcome::Response(adam_channel_auth::create_unauthorized_response(Default::default()))
+        Outcome::Response(adam::channels::auth::create_unauthorized_response(Default::default()))
     })
 }
 ```
@@ -105,7 +105,7 @@ extract the bearer token, then verify it yourself (useful when the route needs m
 helper alone, such as looking the subject up in an application table before accepting it):
 
 ```rust
-use adam_channel_auth::{
+use adam::channels::auth::{
     HmacAlgorithm, UnauthorizedChallenge, VerifyJwtHmacConfig, extract_bearer_token,
     verify_jwt_hmac, with_auth_challenges,
 };
@@ -142,7 +142,7 @@ pub fn hmac_auth(secret: String) -> AuthFn {
 The shipped `jwt_hmac(config)` strategy does the same thing in one call:
 
 ```rust
-use adam_channel_auth::jwt_hmac;
+use adam::channels::auth::jwt_hmac;
 
 pub fn hmac_auth_via_helper(secret: String) -> AuthFn {
     jwt_hmac(VerifyJwtHmacConfig {
@@ -163,7 +163,7 @@ pub fn hmac_auth_via_helper(secret: String) -> AuthFn {
 HTTP Basic, for operator/service access, with a custom realm:
 
 ```rust
-use adam_channel_auth::{HttpBasicAuthOptions, HttpBasicCredentials, http_basic};
+use adam::channels::auth::{HttpBasicAuthOptions, HttpBasicCredentials, http_basic};
 
 pub fn basic_auth() -> AuthFn {
     http_basic(
@@ -184,7 +184,7 @@ verification — `crates/adam-channel-auth/src/auth.rs`'s `verify_oidc`/`oidc`),
 explicit anonymous access:
 
 ```rust
-use adam_channel_auth::none;
+use adam::channels::auth::none;
 
 pub fn anonymous_auth() -> AuthFn {
     none()
@@ -203,7 +203,7 @@ verifier for cross-deployment trust if you need it.
 
 A verifier that returns `Err(AuthError)` short-circuits the walk with a specific status; a route
 handler that itself needs to reject can construct the same response type
-(`adam_channel_auth::create_unauthorized_response`/`AuthError::forbidden`) rather than returning
+(`adam::channels::auth::create_unauthorized_response`/`AuthError::forbidden`) rather than returning
 an ad hoc error.
 
 ## Declare OAuth protected-resource metadata
@@ -213,9 +213,9 @@ protected-resource metadata on top of it — see [the MCP channel](../channels/m
 for the full worked example:
 
 ```rust
-use adam_channel_auth::{OAuthResourceOptions, oauth_resource};
+use adam::channels::auth::{OAuthResourceOptions, oauth_resource};
 
-pub fn with_oauth_resource_metadata(auth: Vec<AuthFn>) -> Result<AuthFn, adam_channel_auth::BoxError> {
+pub fn with_oauth_resource_metadata(auth: Vec<AuthFn>) -> Result<AuthFn, adam::channels::auth::BoxError> {
     oauth_resource(auth, OAuthResourceOptions::issuer("https://auth.example.com"))
 }
 ```
@@ -231,12 +231,12 @@ Parse a CIDR/exact-IP allow list once and check a caller IP against it, cutting 
 before auth or model work starts:
 
 ```rust
-pub fn ip_allow_list_check(caller_ip: Option<&str>) -> Result<bool, adam_channel_auth::BoxError> {
-    let allow_list = adam_channel_auth::create_ip_allow_list(&[
+pub fn ip_allow_list_check(caller_ip: Option<&str>) -> Result<bool, adam::channels::auth::BoxError> {
+    let allow_list = adam::channels::auth::create_ip_allow_list(&[
         "10.0.0.0/8".to_string(),
         "203.0.113.7".to_string(),
     ])?;
-    Ok(adam_channel_auth::is_ip_allowed(caller_ip, &allow_list))
+    Ok(adam::channels::auth::is_ip_allowed(caller_ip, &allow_list))
 }
 ```
 

@@ -1,21 +1,21 @@
 //! Snippets for `docs/guides/auth-and-route-protection.md`.
 //!
-//! `adam_channel_auth` (facade: nothing yet re-exported from `adam::`, so authors import it
+//! `adam::channels::auth` (facade: nothing yet re-exported from `adam::`, so authors import it
 //! directly — see `docs/snippets/src/channels/eve_channel.rs` for the same convention) ports
 //! eve's `eve/channels/auth` module: `AuthFn`, `route_auth`, the verifier helpers, and the IP
-//! allow list. `EveChannelInput::new(auth)` (`adam_channel_eve`) is the channel-level home for an
+//! allow list. `EveChannelInput::new(auth)` (`adam::channels::eve`) is the channel-level home for an
 //! `AuthList`; this file exercises the lower-level pieces `route_auth` and the verifiers
 //! themselves, which back it.
 
 use std::collections::BTreeMap;
 
-use adam_channel::http::{ChannelRequest, Outcome};
-use adam_channel_auth::types::HmacAlgorithm;
-use adam_channel_auth::{
+use adam::channels::auth::types::HmacAlgorithm;
+use adam::channels::auth::{
     AuthError, AuthErrorOptions, AuthFn, HttpBasicAuthOptions, HttpBasicCredentials,
     OAuthResourceOptions, VerifyJwtHmacConfig, extract_bearer_token, http_basic, jwt_hmac,
     local_dev, none, oauth_resource, route_auth, verify_jwt_hmac, with_auth_challenges,
 };
+use adam_channel::http::{ChannelRequest, Outcome};
 use adam_protocol::SessionAuthContext;
 
 /// A custom `AuthFn` that resolves the caller from an application session cookie or header,
@@ -63,7 +63,7 @@ pub fn reject_unless_workspace_member(is_member: bool) -> AuthFn {
 pub async fn ordered_walk_example(request: &ChannelRequest) -> Outcome<SessionAuthContext> {
     let auth = vec![app_session_auth(), local_dev()];
     route_auth(request, &auth).await.unwrap_or_else(|_error| {
-        Outcome::Response(adam_channel_auth::create_unauthorized_response(
+        Outcome::Response(adam::channels::auth::create_unauthorized_response(
             Default::default(),
         ))
     })
@@ -93,7 +93,7 @@ pub fn hmac_auth(secret: String) -> AuthFn {
                 Ok(result.into_session_auth())
             }
         }),
-        vec![adam_channel_auth::UnauthorizedChallenge::bearer()],
+        vec![adam::channels::auth::UnauthorizedChallenge::bearer()],
     )
 }
 
@@ -127,7 +127,7 @@ pub fn basic_auth() -> AuthFn {
 /// (`oauthResource(...)` in eve).
 pub fn with_oauth_resource_metadata(
     auth: Vec<AuthFn>,
-) -> Result<AuthFn, adam_channel_auth::BoxError> {
+) -> Result<AuthFn, adam::channels::auth::BoxError> {
     oauth_resource(
         auth,
         OAuthResourceOptions::issuer("https://auth.example.com"),
@@ -151,12 +151,14 @@ pub fn trust_only_router_deployment() -> adam_channel::forwarded_principal::Trus
 
 /// Parses a CIDR/exact-IP allow list once and checks a caller IP against it (eve's
 /// `createIpAllowList` / `isIpAllowed`, cutting a request off before auth or model work starts).
-pub fn ip_allow_list_check(caller_ip: Option<&str>) -> Result<bool, adam_channel_auth::BoxError> {
-    let allow_list = adam_channel_auth::create_ip_allow_list(&[
+pub fn ip_allow_list_check(
+    caller_ip: Option<&str>,
+) -> Result<bool, adam::channels::auth::BoxError> {
+    let allow_list = adam::channels::auth::create_ip_allow_list(&[
         "10.0.0.0/8".to_string(),
         "203.0.113.7".to_string(),
     ])?;
-    Ok(adam_channel_auth::is_ip_allowed(caller_ip, &allow_list))
+    Ok(adam::channels::auth::is_ip_allowed(caller_ip, &allow_list))
 }
 
 #[cfg(test)]

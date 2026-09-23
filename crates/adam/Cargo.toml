@@ -21,6 +21,20 @@ adam-macros.workspace = true
 adam-channel.workspace = true
 adam-channel-auth.workspace = true
 adam-channel-eve.workspace = true
+# The named channels an app mounts as `adam::channels::<name>` (eve's `eve/channels/<name>`
+# package exports), one cargo feature each; all on by default, matching what `adam init` and
+# `adam integration setup` generate (a plain `adam` dependency).
+adam-channel-chat = { workspace = true, optional = true }
+adam-channel-discord = { workspace = true, optional = true }
+adam-channel-github = { workspace = true, optional = true }
+adam-channel-linear = { workspace = true, optional = true }
+adam-channel-linq = { workspace = true, optional = true }
+adam-channel-mcp = { workspace = true, optional = true }
+adam-channel-photon = { workspace = true, optional = true }
+adam-channel-slack = { workspace = true, optional = true }
+adam-channel-teams = { workspace = true, optional = true }
+adam-channel-telegram = { workspace = true, optional = true }
+adam-channel-twilio = { workspace = true, optional = true }
 adam-host.workspace = true
 adam-memory.workspace = true
 adam-runtime.workspace = true
@@ -51,6 +65,34 @@ futures-core = "0.3"
 regex = "1"
 http.workspace = true
 libc.workspace = true
+
+[features]
+default = ["channels"]
+# Every named channel (`adam::channels::{mcp,slack,discord,...}`).
+channels = [
+    "channel-chat-sdk",
+    "channel-discord",
+    "channel-github",
+    "channel-linear",
+    "channel-linq",
+    "channel-mcp",
+    "channel-photon",
+    "channel-slack",
+    "channel-teams",
+    "channel-telegram",
+    "channel-twilio",
+]
+channel-chat-sdk = ["dep:adam-channel-chat"]
+channel-discord = ["dep:adam-channel-discord"]
+channel-github = ["dep:adam-channel-github"]
+channel-linear = ["dep:adam-channel-linear"]
+channel-linq = ["dep:adam-channel-linq"]
+channel-mcp = ["dep:adam-channel-mcp"]
+channel-photon = ["dep:adam-channel-photon"]
+channel-slack = ["dep:adam-channel-slack"]
+channel-teams = ["dep:adam-channel-teams"]
+channel-telegram = ["dep:adam-channel-telegram"]
+channel-twilio = ["dep:adam-channel-twilio"]
 
 [dev-dependencies]
 # `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.

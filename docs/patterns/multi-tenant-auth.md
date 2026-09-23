@@ -107,7 +107,7 @@ adam uses that verified principal to pick the correct outbound credential.
 `eve_channel`/`EveChannelInput` come from `adam-channel-eve`, adam's default
 `/eve/v1/*` HTTP channel (the routes stay `/eve/v1/*` verbatim — adam never
 renamed them). `AuthFn::new(...)` and `local_dev()` come from
-`adam_channel_auth`; `EveChannelInput::new(auth)` walks the `auth: Vec<AuthFn>`
+`adam::channels::auth`; `EveChannelInput::new(auth)` walks the `auth: Vec<AuthFn>`
 list in order and rejects with 401 on exhaustion, so `local_dev()` at the end
 covers anonymous local development traffic without also accepting it in
 production.

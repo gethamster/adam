@@ -3,22 +3,22 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use adam_channel_slack::defaults::default_slack_auth;
-use adam_channel_slack::slack_channel::{
+use adam::channels::slack::defaults::default_slack_auth;
+use adam::channels::slack::slack_channel::{
     SlackChannel, SlackChannelConfig, SlackChannelCredentials, SlackContext, SlackMentionOutcome,
 };
-use adam_channel_slack::thread::{LoadThreadContextMessagesOptions, ThreadContextSince};
+use adam::channels::slack::thread::{LoadThreadContextMessagesOptions, ThreadContextSince};
 use adam_protocol::TurnPolicy;
 
 /// `agent/channels/slack.rs`: bot token and signing secret resolved from `SLACK_BOT_TOKEN` /
 /// `SLACK_SIGNING_SECRET` at request time (both fields left `None`).
 pub fn slack_channel_env_credentials() -> SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig::default())
+    adam::channels::slack::slack_channel::slack_channel(SlackChannelConfig::default())
 }
 
 /// Mounts the channel somewhere other than the default `/eve/v1/slack`.
 pub fn slack_channel_custom_route() -> SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig {
+    adam::channels::slack::slack_channel::slack_channel(SlackChannelConfig {
         route: Some("/hooks/slack".to_string()),
         ..Default::default()
     })
@@ -36,7 +36,7 @@ pub fn slack_channel_with_allowlist() -> SlackChannel {
     let conversations = allowed_conversations.clone();
     let users = allowed_users.clone();
     let on_app_mention = Arc::new(
-        move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
+        move |ctx, message: adam::channels::slack::inbound::SlackMessage| {
             let conversations = conversations.clone();
             let users = users.clone();
             Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
@@ -47,7 +47,7 @@ pub fn slack_channel_with_allowlist() -> SlackChannel {
     let conversations = allowed_conversations.clone();
     let users = allowed_users.clone();
     let on_direct_message = Arc::new(
-        move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
+        move |ctx, message: adam::channels::slack::inbound::SlackMessage| {
             let conversations = conversations.clone();
             let users = users.clone();
             Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
@@ -55,7 +55,7 @@ pub fn slack_channel_with_allowlist() -> SlackChannel {
         },
     );
 
-    adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig {
+    adam::channels::slack::slack_channel::slack_channel(SlackChannelConfig {
         credentials: SlackChannelCredentials::default(),
         on_app_mention: Some(on_app_mention),
         on_direct_message: Some(on_direct_message),
@@ -64,11 +64,11 @@ pub fn slack_channel_with_allowlist() -> SlackChannel {
 }
 
 fn gate(
-    ctx: &adam_channel_slack::slack_channel::SlackInboundMessageContext,
-    message: &adam_channel_slack::inbound::SlackMessage,
+    ctx: &adam::channels::slack::slack_channel::SlackInboundMessageContext,
+    message: &adam::channels::slack::inbound::SlackMessage,
     allowed_conversations: &HashSet<String>,
     allowed_users: &HashSet<String>,
-) -> Result<Option<SlackMentionOutcome>, adam_channel_slack::BoxError> {
+) -> Result<Option<SlackMentionOutcome>, adam::channels::slack::BoxError> {
     let user_id = message
         .author
         .as_ref()
@@ -93,7 +93,7 @@ fn gate(
 /// Loads earlier thread replies on every mention, but only what's new since this installed
 /// agent's last reply, so repeated mentions stay incremental.
 pub fn slack_channel_thread_context() -> SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig {
+    adam::channels::slack::slack_channel::slack_channel(SlackChannelConfig {
         thread_context: Some(LoadThreadContextMessagesOptions {
             since: Some(ThreadContextSince::LastAgentReply),
         }),
@@ -104,7 +104,7 @@ pub fn slack_channel_thread_context() -> SlackChannel {
 /// Every active turn finishes before Slack starts the next accepted message, instead of the
 /// default steering behavior.
 pub fn slack_channel_queue_turn_policy() -> SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(SlackChannelConfig {
+    adam::channels::slack::slack_channel::slack_channel(SlackChannelConfig {
         turn_policy: Some(TurnPolicy::Queue),
         ..Default::default()
     })

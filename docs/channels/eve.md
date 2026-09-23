@@ -22,9 +22,9 @@ facade crate), overriding the framework's own eve channel needs its concrete cra
 dependency too — add `adam-channel-eve` and `adam-channel-auth` next to `adam` in `Cargo.toml`:
 
 ```rust title="agent/channels/eve.rs"
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
-use adam_channel_auth::{local_dev, placeholder_auth};
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
+use adam::channels::auth::{local_dev, placeholder_auth};
 
 adam::export!(eve_channel(EveChannelInput::new(vec![local_dev(), placeholder_auth()])).into_export());
 ```
@@ -164,11 +164,11 @@ origins, methods, and headers. Route auth still runs on the actual session reque
 Enable or narrow CORS only when browser clients call the channel directly:
 
 ```rust title="agent/channels/eve.rs"
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::{
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::{
     EveChannelCors, EveChannelCorsOptions, EveChannelInput, EveCorsList, EveCorsOrigin,
 };
-use adam_channel_auth::{local_dev, placeholder_auth};
+use adam::channels::auth::{local_dev, placeholder_auth};
 
 adam::export!(
     eve_channel(
@@ -230,9 +230,9 @@ production. Set an explicit `EveChannelInput::audience(ChannelAudience::Public)`
 intentionally public traffic:
 
 ```rust title="agent/channels/eve.rs"
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
-use adam_channel_auth::{local_dev, placeholder_auth};
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
+use adam::channels::auth::{local_dev, placeholder_auth};
 use adam_protocol::ChannelAudience;
 
 adam::export!(
@@ -256,9 +256,9 @@ user message (eve's `onMessage`), and `EveChannelInput::events(..)` to observe s
 sessions this channel created:
 
 ```rust title="agent/channels/eve.rs"
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::{EveChannelEvents, EveChannelInput, EveMessageContext, EveMessageResult};
-use adam_channel_auth::{local_dev, placeholder_auth};
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::{EveChannelEvents, EveChannelInput, EveMessageContext, EveMessageResult};
+use adam::channels::auth::{local_dev, placeholder_auth};
 
 adam::export!(
     eve_channel(

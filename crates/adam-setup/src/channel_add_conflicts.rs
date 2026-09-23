@@ -57,11 +57,13 @@ pub fn inspect_channel_source(source: &str) -> ChannelSourceFacts {
         // Either the framework's own session channel, or a hand-written route
         // literal for the same path.
         owns_session_route: stripped.contains("eve_channel")
-            || stripped.contains("adam_channel")
+            || stripped.contains("adam_channel_eve")
+            || stripped.contains("channels::eve::")
             || stripped.contains(SESSION_ROUTE_PATH)
             || stripped.contains("EVE_SESSION_ROUTE_PATH"),
         is_slack_channel: stripped.contains("slack_channel")
             || stripped.contains("adam_channel_slack")
+            || stripped.contains("channels::slack")
             || stripped.contains("SlackChannel"),
     }
 }
@@ -226,6 +228,15 @@ mod tests {
     fn reads_a_slack_channel_out_of_a_source() {
         assert!(inspect_channel_source("adam::slack_channel(..)").is_slack_channel);
         assert!(!inspect_channel_source("adam::eve_channel()").is_slack_channel);
+        let facade = inspect_channel_source(
+            "adam::export!(adam::channels::slack::slack_channel::slack_channel(config).into_export());",
+        );
+        assert!(facade.is_slack_channel);
+        assert!(!facade.owns_session_route);
+        assert!(
+            inspect_channel_source("adam::channels::eve::channel::eve_channel(input)")
+                .owns_session_route
+        );
     }
 
     #[test]

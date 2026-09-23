@@ -16,8 +16,8 @@ This needs `adam-channel-mcp` and `adam-channel-auth` as direct crate dependenci
 `adam` (`crates/adam-channel-mcp/src/channel.rs`'s `McpChannelInput`/`mcp_channel`):
 
 ```rust title="agent/channels/mcp.rs"
-use adam_channel_auth::local_dev;
-use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
+use adam::channels::auth::local_dev;
+use adam::channels::mcp::channel::{McpChannelInput, mcp_channel};
 
 adam::export!(
     mcp_channel(McpChannelInput {
@@ -69,8 +69,8 @@ For an MCP client that should open a sign-in flow, configure adam as an OAuth pr
 Wrap the access-token verifier in `oauth_resource()`:
 
 ```rust title="agent/channels/mcp.rs"
-use adam_channel_auth::{OAuthResourceOptions, VerifyOidcConfig, oauth_resource, oidc};
-use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
+use adam::channels::auth::{OAuthResourceOptions, VerifyOidcConfig, oauth_resource, oidc};
+use adam::channels::mcp::channel::{McpChannelInput, mcp_channel};
 
 let issuer = "https://auth.example.com".to_string();
 let resource = "https://agent.example.com/eve/v1/mcp".to_string();
@@ -120,7 +120,7 @@ registration fails, the client stops before it ever reaches adam.
 ### Verify the bearer token yourself
 
 Use a custom `AuthFn` when token verification needs application-specific logic — call
-`adam_channel_auth::extract_bearer_token` and `adam_channel_auth::verify_oidc` directly instead of
+`adam::channels::auth::extract_bearer_token` and `adam::channels::auth::verify_oidc` directly instead of
 the `oidc()` helper, returning the verified `SessionAuthContext` on success or `None` to let the
 auth walk continue; when no strategy accepts the request, adam returns `401`.
 
@@ -147,7 +147,7 @@ clients can discover the authorization server. MCP protocol requests remain same
 
 `mcp_channel()` accepts the same inbound auth strategies as other adam channels: basic auth, HMAC
 or ECDSA JWTs, generic OIDC, custom `AuthFn` policies, or an ordered list of them
-(`adam_channel_auth::AuthList` — a `Vec<AuthFn>`). adam has no Vercel OIDC helper (no Vercel
+(`adam::channels::auth::AuthList` — a `Vec<AuthFn>`). adam has no Vercel OIDC helper (no Vercel
 dependency, by design). These modes do not automatically produce an interactive login unless
 wrapped in `oauth_resource()`; configure credentials in the MCP client out of band.
 
@@ -165,8 +165,8 @@ For the complete strategy and auth-walk model, see
 To intentionally expose the MCP endpoint without authentication, use `none()`:
 
 ```rust title="agent/channels/mcp.rs"
-use adam_channel_auth::none;
-use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
+use adam::channels::auth::none;
+use adam::channels::mcp::channel::{McpChannelInput, mcp_channel};
 
 adam::export!(
     mcp_channel(McpChannelInput { auth: vec![none()], /* .. */ ..base_input })

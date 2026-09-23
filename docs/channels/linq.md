@@ -3,9 +3,9 @@ title: Linq
 description: Connect an adam agent to iMessage and SMS through Linq.
 ---
 
-Use `adam_channel_linq::linq_channel` to receive and reply to iMessage and SMS conversations
+Use `adam::channels::linq::linq_channel` to receive and reply to iMessage and SMS conversations
 through Linq. It is a thin wrapper around the generic chat-adapter channel bridge
-(`adam_channel_chat::chat_channel`), configured with the `adam_chat_adapter_linq` adapter — see
+(`adam::channels::chat_sdk::chat_channel`), configured with the `adam_chat_adapter_linq` adapter — see
 `adam-channel-linq`'s module doc for the eve-file-to-adam-module mapping.
 
 `linq_channel` is a synchronous `fn(LinqChannelConfig) -> Channel`, as in eve: the API key and

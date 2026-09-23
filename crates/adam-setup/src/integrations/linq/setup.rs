@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{MultiSelectQuestion, Question, SelectOption, ask_as, ask_many_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_channel_feature, render_channel,
     write_rendered_file,
 };
 use crate::env::SystemEnv;
@@ -46,8 +46,8 @@ use crate::step::Signal;
 
 /// The generated module's path inside the agent crate.
 pub const LINQ_CHANNEL_RELATIVE_PATH: &str = "agent/channels/linq.rs";
-/// The provider crate the scaffolded channel module names.
-pub const LINQ_PROVIDER_CRATE: &str = "adam-channel-linq";
+/// The `adam` facade feature that builds this channel (`adam::channels::linq`).
+pub const LINQ_CHANNEL_FEATURE: &str = "channel-linq";
 
 /// The API-key environment variable.
 pub const LINQ_API_KEY_ENV: &str = "LINQ_API_KEY";
@@ -192,13 +192,13 @@ fn render_linq_channel(
 ) -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "linq".to_string(),
-        provider_crate: "adam_channel_linq".to_string(),
+        provider_path: "adam::channels::linq".to_string(),
         constructor: "linq_channel".to_string(),
-        config_type: "adam_channel_linq::LinqChannelConfig".to_string(),
+        config_type: "adam::channels::linq::LinqChannelConfig".to_string(),
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "Some(adam_channel_linq::LinqChannelCredentials {{
+                "Some(adam::channels::linq::LinqChannelCredentials {{
         api_key: {api_key},
         signing_secret: {signing_secret},
         webhook_verifier: None,
@@ -414,7 +414,7 @@ pub async fn apply_linq_setup(
         &contents,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, LINQ_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, LINQ_CHANNEL_FEATURE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),

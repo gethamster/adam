@@ -89,12 +89,15 @@ pub fn report_overwritten(log: &dyn crate::prompter::PrompterLog, results: &[Wri
     crate::integrations::shared::scaffold::report_overwritten_files(log, &overwritten);
 }
 
-/// Adds `crate_name` to `app_root/Cargo.toml`'s `[dependencies]` when it is missing, from the same
-/// source as the crate's `adam` dependency (a git tag, or a sibling path in a local checkout). A
-/// scaffolded channel module names its provider crate (`adam_channel_slack::..`), so the agent
-/// crate has to depend on it for the module to compile. Returns whether the manifest changed; a
-/// missing manifest is left alone.
-pub fn ensure_provider_dependency(app_root: &Path, crate_name: &str) -> SetupResult<bool> {
+/// Makes sure the agent crate's `adam` dependency compiles the channel a scaffolded module mounts.
+///
+/// A generated `agent/channels/<name>.rs` names its channel through the facade
+/// (`adam::channels::slack::..`, eve's `eve/channels/slack` import), so the agent crate needs no
+/// dependency of its own on the channel crate. The facade builds every channel by default (its
+/// `channels` feature), which is what `adam init` generates; only an `adam` dependency declared
+/// with `default-features = false` needs `feature` (`channel-slack`, ...) added to its `features`.
+/// Returns whether the manifest changed; a missing manifest or `adam` dependency is left alone.
+pub fn ensure_channel_feature(app_root: &Path, feature: &str) -> SetupResult<bool> {
     let manifest = app_root.join("Cargo.toml");
     let source = match std::fs::read_to_string(&manifest) {
         Ok(source) => source,
@@ -106,19 +109,56 @@ pub fn ensure_provider_dependency(app_root: &Path, crate_name: &str) -> SetupRes
             ));
         }
     };
-    let updated = adam_registry::dependency_edit::add_dependencies(
-        &source,
-        &[adam_registry::dependency_edit::DependencySpec::parse(
-            crate_name,
-        )],
-    )
-    .map_err(|error| SetupError::message(format!("editing {}: {error}", manifest.display())))?;
-    if updated == source {
+    let Some(updated) = add_adam_channel_feature(&source, feature)
+        .map_err(|error| SetupError::message(format!("editing {}: {error}", manifest.display())))?
+    else {
         return Ok(false);
-    }
+    };
     std::fs::write(&manifest, updated)
         .map_err(|error| SetupError::io(format!("writing {}", manifest.display()), error))?;
     Ok(true)
+}
+
+/// The edit behind [`ensure_channel_feature`]: `Some(updated manifest)` when the `adam`
+/// dependency opts out of default features and does not list `feature` (or `channels`) yet.
+fn add_adam_channel_feature(
+    source: &str,
+    feature: &str,
+) -> Result<Option<String>, toml_edit::TomlError> {
+    let mut document: toml_edit::DocumentMut = source.parse()?;
+    let Some(adam) = document
+        .get_mut("dependencies")
+        .and_then(|dependencies| dependencies.get_mut("adam"))
+    else {
+        return Ok(None);
+    };
+    let Some(table) = adam.as_table_like_mut() else {
+        // `adam = "<version>"`: default features, so every channel is already built.
+        return Ok(None);
+    };
+    let defaults_off = ["default-features", "default_features"].iter().any(|key| {
+        table
+            .get(key)
+            .and_then(|item| item.as_bool())
+            .is_some_and(|enabled| !enabled)
+    });
+    if !defaults_off {
+        return Ok(None);
+    }
+    let features = table
+        .entry("features")
+        .or_insert(toml_edit::value(toml_edit::Array::new()));
+    let Some(features) = features.as_array_mut() else {
+        return Ok(None);
+    };
+    if features
+        .iter()
+        .any(|value| matches!(value.as_str(), Some(name) if name == feature || name == "channels"))
+    {
+        return Ok(None);
+    }
+    features.push(feature);
+    Ok(Some(document.to_string()))
 }
 
 #[cfg(test)]
@@ -203,29 +243,60 @@ mod tests {
         assert!(warnings[0].contains("agent/channels/slack.rs"));
     }
 
-    #[test]
-    fn adds_a_provider_dependency_from_the_adam_source_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let manifest = dir.path().join("Cargo.toml");
+    fn write_manifest(dir: &Path, adam: &str) -> PathBuf {
+        let manifest = dir.join("Cargo.toml");
         std::fs::write(
             &manifest,
-            "[package]\nname = \"a\"\n\n[dependencies]\nadam = { path = \"/checkout/crates/adam\" }\n",
+            format!("[package]\nname = \"a\"\n\n[dependencies]\nadam = {adam}\n"),
         )
         .expect("write");
-        assert!(ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("adds"));
+        manifest
+    }
+
+    #[test]
+    fn a_default_features_adam_dependency_already_builds_every_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = write_manifest(dir.path(), "{ path = \"/checkout/crates/adam\" }");
+        let before = std::fs::read_to_string(&manifest).expect("read");
+        assert!(!ensure_channel_feature(dir.path(), "channel-slack").expect("no-op"));
+        assert_eq!(std::fs::read_to_string(&manifest).expect("read"), before);
+    }
+
+    #[test]
+    fn adds_the_channel_feature_when_default_features_are_off_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = write_manifest(
+            dir.path(),
+            "{ path = \"/checkout/crates/adam\", default-features = false }",
+        );
+        assert!(ensure_channel_feature(dir.path(), "channel-slack").expect("adds"));
         let written = std::fs::read_to_string(&manifest).expect("read");
         assert!(
-            written.contains(
-                "adam-channel-slack = { path = \"/checkout/crates/adam-channel-slack\" }"
-            ),
+            written.contains("features = [\"channel-slack\"]"),
             "{written}"
         );
-        assert!(!ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("no-op"));
+        assert!(!ensure_channel_feature(dir.path(), "channel-slack").expect("no-op"));
+        assert!(ensure_channel_feature(dir.path(), "channel-mcp").expect("adds"));
+        let written = std::fs::read_to_string(&manifest).expect("read");
+        assert!(
+            written.contains("features = [\"channel-slack\", \"channel-mcp\"]"),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn the_channels_feature_covers_every_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_manifest(
+            dir.path(),
+            "{ git = \"https://example.test/adam\", default-features = false, features = [\"channels\"] }",
+        );
+        assert!(!ensure_channel_feature(dir.path(), "channel-teams").expect("no-op"));
     }
 
     #[test]
     fn a_missing_manifest_is_left_alone() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(!ensure_provider_dependency(dir.path(), "adam-channel-slack").expect("no-op"));
+        assert!(!ensure_channel_feature(dir.path(), "channel-slack").expect("no-op"));
     }
 }

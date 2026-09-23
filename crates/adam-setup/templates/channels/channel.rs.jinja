@@ -10,7 +10,7 @@
 {% for import in imports %}
 {{ import }}
 {% endfor %}
-adam::export!({{ provider_crate }}::{{ constructor }}({% if fields %}{{ config_type }} {
+adam::export!({{ provider_path }}::{{ constructor }}({% if fields %}{{ config_type }} {
 {% for field in fields %}
     {{ field.0 }}: {{ field.1 }},
 {% endfor %}

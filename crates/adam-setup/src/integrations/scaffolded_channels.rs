@@ -33,19 +33,20 @@ pub struct ScaffoldedChannel {
     /// Where the setup writes it, relative to the agent crate.
     pub relative_path: &'static str,
     pub source: String,
-    /// The provider crate the setup adds to the agent crate's dependencies, if any.
-    pub provider_crate: Option<&'static str>,
+    /// The `adam` facade feature the module's channel needs (see
+    /// [`crate::codegen::ensure_channel_feature`]), if it mounts a named channel.
+    pub channel_feature: Option<&'static str>,
 }
 
 /// Every module the channel setups (and Linear's connection setup) write, one per template.
 pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
     const UID: &str = "sample-connector";
-    let entry = |kind, variant, relative_path, source, provider_crate| ScaffoldedChannel {
+    let entry = |kind, variant, relative_path, source, channel_feature| ScaffoldedChannel {
         kind,
         variant,
         relative_path,
         source,
-        provider_crate,
+        channel_feature,
     };
     Ok(vec![
         entry(
@@ -53,21 +54,21 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "default",
             SLACK_CHANNEL_RELATIVE_PATH,
             render_slack_channel(),
-            Some(super::slack::setup::SLACK_PROVIDER_CRATE),
+            Some(super::slack::setup::SLACK_CHANNEL_FEATURE),
         ),
         entry(
             "slack",
             "stored",
             SLACK_CHANNEL_RELATIVE_PATH,
             super::slack::setup::render_stored_slack_channel()?,
-            Some(super::slack::setup::SLACK_PROVIDER_CRATE),
+            Some(super::slack::setup::SLACK_CHANNEL_FEATURE),
         ),
         entry(
             "discord",
             "managed",
             DISCORD_CHANNEL_RELATIVE_PATH,
             render_discord_channel()?,
-            Some(super::discord::setup::DISCORD_PROVIDER_CRATE),
+            Some(super::discord::setup::DISCORD_CHANNEL_FEATURE),
         ),
         entry(
             "github",
@@ -80,7 +81,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
                     GitHubWebhookEvent::PullRequest,
                 ],
             )?,
-            Some(super::github::setup::GITHUB_PROVIDER_CRATE),
+            Some(super::github::setup::GITHUB_CHANNEL_FEATURE),
         ),
         entry(
             "linear",
@@ -94,35 +95,35 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "managed",
             LINQ_CHANNEL_RELATIVE_PATH,
             render_linq_managed_channel()?,
-            Some(super::linq::setup::LINQ_PROVIDER_CRATE),
+            Some(super::linq::setup::LINQ_CHANNEL_FEATURE),
         ),
         entry(
             "linq",
             "portable",
             LINQ_CHANNEL_RELATIVE_PATH,
             render_linq_portable_channel()?,
-            Some(super::linq::setup::LINQ_PROVIDER_CRATE),
+            Some(super::linq::setup::LINQ_CHANNEL_FEATURE),
         ),
         entry(
             "photon",
             "managed",
             PHOTON_CHANNEL_RELATIVE_PATH,
             render_photon_managed_channel()?,
-            Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
+            Some(super::photon::setup_flow::PHOTON_CHANNEL_FEATURE),
         ),
         entry(
             "photon",
             "portable",
             PHOTON_CHANNEL_RELATIVE_PATH,
             render_photon_portable_channel()?,
-            Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
+            Some(super::photon::setup_flow::PHOTON_CHANNEL_FEATURE),
         ),
         entry(
             "teams",
             "managed",
             TEAMS_CHANNEL_RELATIVE_PATH,
             render_teams_channel()?,
-            Some(super::teams::setup::TEAMS_PROVIDER_CRATE),
+            Some(super::teams::setup::TEAMS_CHANNEL_FEATURE),
         ),
         entry(
             "shopify",

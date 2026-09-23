@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::SetupResult;
 use crate::ask::{EditableSelectQuestion, EditableSpec, Question, SelectOption, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_channel_feature, render_channel,
     write_rendered_file,
 };
 use crate::env::SystemEnv;
@@ -44,8 +44,8 @@ use super::management::{
 
 /// The generated module's path inside the agent crate.
 pub const PHOTON_CHANNEL_RELATIVE_PATH: &str = "agent/channels/photon.rs";
-/// The provider crate the scaffolded channel module names.
-pub const PHOTON_PROVIDER_CRATE: &str = "adam-channel-photon";
+/// The `adam` facade feature that builds this channel (`adam::channels::photon`).
+pub const PHOTON_CHANNEL_FEATURE: &str = "channel-photon";
 
 /// Photon project environment variables.
 pub const IMESSAGE_PROJECT_ID_ENV: &str = "IMESSAGE_PROJECT_ID";
@@ -199,14 +199,14 @@ fn render_photon_channel(notes: Vec<String>, values: [String; 3]) -> SetupResult
     let [project_id, project_secret, webhook_secret] = values;
     render_channel(&ChannelCodegen {
         slug: "photon".to_string(),
-        provider_crate: "adam_channel_photon".to_string(),
+        provider_path: "adam::channels::photon".to_string(),
         constructor: "photon_imessage_channel".to_string(),
-        config_type: "adam_channel_photon::PhotonIMessageChannelConfig".to_string(),
+        config_type: "adam::channels::photon::PhotonIMessageChannelConfig".to_string(),
         fields: vec![
             ChannelField::new(
                 "credentials",
                 format!(
-                    "adam_channel_photon::photon_static_credentials(
+                    "adam::channels::photon::photon_static_credentials(
         {project_id},
         {project_secret},
     )"
@@ -410,7 +410,7 @@ async fn apply_with_project(
         &contents,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, PHOTON_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, PHOTON_CHANNEL_FEATURE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),

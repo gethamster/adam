@@ -1,12 +1,12 @@
 //! Backing code for `docs/channels/overview.md` and `docs/channels/eve.md`.
 
-use adam_channel::compiled_channel::Channel;
-use adam_channel_auth::{local_dev, placeholder_auth};
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::{
+use adam::channels::auth::{local_dev, placeholder_auth};
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::{
     EveChannelCors, EveChannelCorsOptions, EveChannelEvents, EveChannelInput, EveCorsList,
     EveCorsOrigin, EveMessageContext, EveMessageResult,
 };
+use adam_channel::compiled_channel::Channel;
 use adam_protocol::ChannelAudience;
 
 /// `agent/channels/eve.rs`: the minimal override — same routes, your own auth policy. adam has

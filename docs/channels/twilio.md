@@ -11,13 +11,13 @@ runs. The raw continuation token is `From:To`. See [Channels](./overview) for th
 builds on.
 
 **Gap versus eve**: the adam port has no HITL / approval reply-keyword parsing — checked
-exhaustively against eve's Twilio source (see `adam_channel_twilio::twilio_channel`'s module
+exhaustively against eve's Twilio source (see `adam::channels::twilio::twilio_channel`'s module
 doc). SMS and voice replies to a pending input request are not decoded automatically; you must
 handle `input.requested` yourself (see [Human-in-the-loop](#human-in-the-loop-hitl) below).
 
 ## Add the channel
 
-`agent/channels/twilio.rs` wraps `adam_channel_twilio::twilio_channel::twilio_channel` in
+`agent/channels/twilio.rs` wraps `adam::channels::twilio::twilio_channel::twilio_channel` in
 `adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
 `adam-channel-twilio` as a direct dependency alongside `adam`.
 

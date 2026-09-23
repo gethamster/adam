@@ -12,7 +12,7 @@ access token and webhook secret are always supplied the portable way. See
 
 ## Set up the Linear app
 
-`agent/channels/linear.rs` wraps `adam_channel_linear::linear_channel::linear_channel` in
+`agent/channels/linear.rs` wraps `adam::channels::linear::linear_channel::linear_channel` in
 `adam::export!` (there is no `channel!` macro yet — see [Custom channels](./custom)). Add
 `adam-channel-linear` as a direct dependency alongside `adam`. To let the agent search and update
 Linear through MCP, install the separate [Linear connection](../connections/linear).

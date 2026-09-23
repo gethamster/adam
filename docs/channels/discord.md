@@ -13,7 +13,7 @@ supplied the portable way — read from the environment or passed explicitly. Se
 ## Set up Discord
 
 There is no `channel!` macro yet (see [Custom channels](./custom)); `agent/channels/discord.rs`
-wraps `adam_channel_discord::discord_channel` in `adam::export!`, exactly like
+wraps `adam::channels::discord::discord_channel` in `adam::export!`, exactly like
 `e2e/fixtures/hello/agent/channels/webhook.rs` wraps `define_channel`. Add `adam-channel-discord`
 as a direct dependency alongside `adam`.
 

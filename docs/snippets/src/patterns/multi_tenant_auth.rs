@@ -34,10 +34,10 @@ pub fn require_tenant_caller(ctx: &dyn ToolContext) -> Result<(String, String), 
 /// already authenticated to the app and adam uses that verified principal to pick the outbound
 /// credential later.
 pub mod tenant_app_auth_channel {
-    use adam_channel_auth::auth::local_dev;
-    use adam_channel_auth::{AuthFn, AuthFnResult};
-    use adam_channel_eve::channel::eve_channel;
-    use adam_channel_eve::types::EveChannelInput;
+    use adam::channels::auth::auth::local_dev;
+    use adam::channels::auth::{AuthFn, AuthFnResult};
+    use adam::channels::eve::channel::eve_channel;
+    use adam::channels::eve::types::EveChannelInput;
     use adam_protocol::SessionAuthContext;
 
     use super::*;

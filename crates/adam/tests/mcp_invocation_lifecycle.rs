@@ -12,6 +12,10 @@
 //! execution crosses: the route session creator (task mode, continuation token, invocation
 //! attributes stamped by the session runtime), the host's `RouteInvocationRuns` over the engine,
 //! and input delivery back through the channel's `from(token)`.
+//!
+//! The whole scenario (the `ask_question` lifecycle, the legacy transport with cancellation, the
+//! failure probe and the rejected lookups) runs against a spawned app server in
+//! `e2e/fixtures/mcp-agent-channel/tests/mcp_agent_channel.rs`.
 
 // The test waits on a real worker running on its own tasks: bounded wall-clock polling is the
 // only way to observe it.
