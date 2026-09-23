@@ -8,7 +8,8 @@
 //! - described values lead with `description` because zod applies metadata to a clone that
 //!   references its parent;
 //! - `.optional()` only removes the key from `required`;
-//! - `.nullable()` becomes `anyOf: [inner, { type: "null" }]`.
+//! - `.nullable()` widens a bare primitive's `type` to `[T, "null"]`, and becomes
+//!   `anyOf: [inner, { type: "null" }]` otherwise.
 
 use adam_protocol::{JsonObject, JsonValue};
 use serde_json::json;
@@ -172,8 +173,16 @@ pub fn unknown() -> JsonValue {
     json!({})
 }
 
-/// `inner.nullable()`.
+/// `inner.nullable()`: a bare primitive (`{ "type": T }`) widens its `type` to `[T, "null"]`, as
+/// zod 4.5 emits it (eve's `test/runtime-subagent-registry.test.ts` pins the subagent tool's
+/// `agentId` as `type: ["string", "null"]`); any other schema becomes `anyOf: [inner, null]`.
 pub fn nullable(inner: JsonValue) -> JsonValue {
+    if let JsonValue::Object(object) = &inner
+        && object.len() == 1
+        && let Some(JsonValue::String(kind)) = object.get("type")
+    {
+        return json!({ "type": [kind, "null"] });
+    }
     json!({ "anyOf": [inner, { "type": "null" }] })
 }
 
@@ -225,7 +234,11 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&described(nullable(string()), "x")).unwrap(),
-            r#"{"description":"x","anyOf":[{"type":"string"},{"type":"null"}]}"#
+            r#"{"description":"x","type":["string","null"]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&nullable(loose_object(&[]))).unwrap(),
+            r#"{"anyOf":[{"type":"object","properties":{},"additionalProperties":{}},{"type":"null"}]}"#
         );
     }
 }

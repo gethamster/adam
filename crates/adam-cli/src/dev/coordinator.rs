@@ -28,6 +28,8 @@ use crate::dev::worker::{Worker, append_log_line, ephemeral_port, supervisor_log
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the run loop checks whether the served worker crashed.
+pub const CRASH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a shutting-down supervisor waits for its worker's graceful exit before killing it.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -63,16 +65,30 @@ impl WorkerLaunch {
     }
 }
 
+/// Runs one (blocking) candidate build off the async workers, so the proxy keeps serving and a
+/// shutdown signal can still be observed while `cargo build` runs.
+async fn build_candidate(
+    builder: &std::sync::Arc<dyn CandidateBuilder>,
+) -> anyhow::Result<PathBuf> {
+    let builder = builder.clone();
+    tokio::task::spawn_blocking(move || builder.build())
+        .await
+        .map_err(|error| anyhow::anyhow!("candidate build task failed: {error}"))?
+}
+
 pub struct DevSupervisor {
     app_root: PathBuf,
     package_name: String,
     proxy: DevProxy,
     current: Worker,
     generation: u64,
-    builder: Box<dyn CandidateBuilder>,
+    builder: std::sync::Arc<dyn CandidateBuilder>,
     launch: WorkerLaunch,
     /// The TUI's captured-output feed, once attached ([`DevSupervisor::attach_output`]).
     tap: OutputTap,
+    /// The crashed generation a restart was already attempted for: a replacement that fails to
+    /// build is retried on the next watched change, not on every crash poll.
+    crash_restart_attempted: Option<u64>,
 }
 
 /// Appends a supervisor line to `.adam/logs/dev.log` and shows it: through the TUI's captured
@@ -98,7 +114,8 @@ impl DevSupervisor {
         builder: Box<dyn CandidateBuilder>,
         launch: WorkerLaunch,
     ) -> anyhow::Result<Self> {
-        let executable = builder.build()?;
+        let builder: std::sync::Arc<dyn CandidateBuilder> = std::sync::Arc::from(builder);
+        let executable = build_candidate(&builder).await?;
         let addr: SocketAddr = format!("127.0.0.1:{}", ephemeral_port()?).parse().unwrap();
         let extra_env = (launch.extra_env_fn)(addr);
         let tap = OutputTap::default();
@@ -135,6 +152,7 @@ impl DevSupervisor {
             builder,
             launch,
             tap,
+            crash_restart_attempted: None,
         })
     }
 
@@ -240,7 +258,7 @@ impl DevSupervisor {
         self.log(&format!(
             "structural rebuild starting (generation {next_generation})"
         ));
-        let executable = match self.builder.build() {
+        let executable = match build_candidate(&self.builder).await {
             Ok(path) => path,
             Err(error) => {
                 self.lifecycle(
@@ -307,6 +325,25 @@ impl DevSupervisor {
         self.log(&format!("generation {} drained", next_generation - 1));
     }
 
+    /// eve's dev host restarts a worker that exits unexpectedly: when the served generation has
+    /// died, rebuild and promote a replacement so the public port keeps serving. Returns whether
+    /// a crash was found. The run loop polls this on [`CRASH_POLL_INTERVAL`].
+    pub async fn restart_if_crashed(&mut self) -> bool {
+        let Some(status) = self.current.exit_status() else {
+            return false;
+        };
+        if self.crash_restart_attempted == Some(self.generation) {
+            return false;
+        }
+        self.crash_restart_attempted = Some(self.generation);
+        self.log(&format!(
+            "generation {} exited unexpectedly ({status}); restarting",
+            self.generation
+        ));
+        self.structural_rebuild().await;
+        true
+    }
+
     /// Stops the supervisor: drains the current worker (its whole process group) and closes the
     /// public proxy. `adam dev` runs this on `SIGINT`/`SIGTERM`/`SIGHUP` and when the TUI exits,
     /// so no worker outlives its supervisor.
@@ -330,6 +367,6 @@ impl DevSupervisor {
     /// "candidate never becomes healthy" abort path without a second `DevSupervisor::start`.
     #[doc(hidden)]
     pub fn set_builder_for_test(&mut self, builder: Box<dyn CandidateBuilder>) {
-        self.builder = builder;
+        self.builder = std::sync::Arc::from(builder);
     }
 }

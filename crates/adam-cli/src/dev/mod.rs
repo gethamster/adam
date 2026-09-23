@@ -130,6 +130,26 @@ pub fn resolve_dev_url_target(
         .map_err(|error| anyhow::anyhow!(error))
 }
 
+/// eve `dev <url>`'s announcement of the connection target (`↗ remote mode targeting <host>`, or
+/// `local` for a development server on this machine; adam treats a loopback URL as local).
+pub fn remote_target_line(server_url: &str) -> String {
+    let mode = if crate::bridge::is_loopback_url(server_url) {
+        "local"
+    } else {
+        "remote"
+    };
+    let host = url::Url::parse(server_url)
+        .ok()
+        .and_then(|url| {
+            url.host_str().map(|host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+        .unwrap_or_else(|| server_url.to_string());
+    format!("↗ {mode} mode targeting {host}")
+}
+
 /// `resolveTuiDisplayOptions` (`cli/dev/ui-options.ts`): `adam dev`'s own defaults —
 /// `logs: stderr`, `reasoning: auto-collapsed`, `tools: auto-collapsed` — overridden by whichever
 /// flags were passed; `subagents`/`connection-auth`/`assistant-response-stats`/`context-size`
@@ -192,6 +212,7 @@ pub async fn run(
         anyhow::bail!("--input requires the interactive UI.");
     }
     if let Some(target) = remote_target {
+        println!("{}", remote_target_line(&target.server_url));
         if mode == DevUiMode::Headless {
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
             return Ok(0);
@@ -211,8 +232,8 @@ pub async fn run(
         return Ok(0);
     }
 
-    // Installed before the first worker exists, so a signal during the initial build is held
-    // until the supervisor can drain what it started rather than killing it mid-spawn.
+    // Installed before the first worker exists, so a signal during the initial build or health
+    // wait abandons the start (see below) instead of being lost.
     let mut shutdown = ShutdownSignals::install()?;
     let project = resolve_project(root)?;
     let app_root = PathBuf::from(&project.app_root);
@@ -235,7 +256,7 @@ pub async fn run(
     let caller_env = options.worker_env.clone();
     let connection_root = app_root.clone();
 
-    let started = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
+    let starting = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
         let mut launch = WorkerLaunch::serve_dev();
         // eve's workers inherit `EVE_MODEL_CONNECTION` / `EVE_MODEL_KEY_SOURCE` from the dev
         // host's environment, which its loader re-applies from the saved `/login` connection on
@@ -247,8 +268,17 @@ pub async fn run(
             env
         });
         launch
-    })
-    .await;
+    });
+    // eve's dev host returns promptly when signalled during startup: dropping the pending start
+    // drops (and so stops) any worker it already spawned, and the initial build is left behind.
+    let started = tokio::select! {
+        biased;
+        () = shutdown.recv() => {
+            sandbox_run.finish().await;
+            return Ok(0);
+        }
+        started = starting => started,
+    };
     let mut supervisor = match started {
         Ok(supervisor) => supervisor,
         Err(error) => {
@@ -280,6 +310,7 @@ pub async fn run(
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
         }
         println!("[dev] server listening at {server_url}");
+        let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
         loop {
             tokio::select! {
                 biased;
@@ -290,6 +321,9 @@ pub async fn run(
                 }
                 Some(command) = control_commands.recv() => {
                     on_control(&mut supervisor, &mut suspension, command).await;
+                }
+                _ = crash_poll.tick() => {
+                    supervisor.restart_if_crashed().await;
                 }
             }
         }
@@ -327,6 +361,7 @@ pub async fn run(
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);
 
+    let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
     let outcome = loop {
         tokio::select! {
             biased;
@@ -338,6 +373,9 @@ pub async fn run(
             }
             Some(command) = control_commands.recv() => {
                 on_control(&mut supervisor, &mut suspension, command).await;
+            }
+            _ = crash_poll.tick() => {
+                supervisor.restart_if_crashed().await;
             }
         }
     };

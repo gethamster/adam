@@ -297,7 +297,10 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
       only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
-    - The package-level `eve/test` suite (64 files missing).
+    - The package-level `eve/test` suite (#118 ported most of it): 20 files remain `missing`/`partial`, mostly
+      scenarios that need a real agent worker under `adam dev` (steering, turn-cancellation, workflow
+      generations, dynamic tools), packaged extension mounts (`mounted-extension-*`), or `cli.scenario`'s
+      real-build cases. `adam dev <url>` does not load the app's `.env*` files for the TUI.
 6. **Task-delivery policy leftovers (`claude/task-delivery-policy`).** eve's `agent-task-wake-policy` fixture
     (an `auto` schedule whose results report as they arrive) has no adam port. `channel/schedule.test.ts` "uses the
     schedule default unless send supplies %s" is ported only at its run-context half; the dispatcher forwards the
