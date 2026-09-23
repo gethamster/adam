@@ -497,11 +497,12 @@ async fn propagates_a_compaction_callback_failure_without_treating_it_as_a_model
     let mut session = accounting_session(0, 100);
     session.history = vec![ModelMessage::user_text("history ".repeat(1_000))];
 
-    let error = harness
+    let Err(error) = harness
         .run_step(session, Some(user_input("continue")))
         .await
-        .err()
-        .expect("the callback failure rejects the step");
+    else {
+        panic!("the callback failure rejects the step");
+    };
 
     assert!(
         matches!(&error, HarnessError::Message(message) if message == "memory recall failed"),
