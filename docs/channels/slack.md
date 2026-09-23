@@ -13,14 +13,14 @@ this builds on.
 ## Add the channel
 
 There is no `channel!` macro yet (see [Custom channels](./custom)), so `agent/channels/slack.rs`
-wraps `adam_channel_slack::slack_channel::slack_channel` in the generic `adam::export!` escape
+wraps `adam::channels::slack::slack_channel::slack_channel` in the generic `adam::export!` escape
 hatch, exactly like `e2e/fixtures/hello/agent/channels/webhook.rs` wraps `define_channel`. The
 crate is `adam-channel-slack`; add it as a direct dependency alongside `adam`.
 
 ```rust
-pub fn slack_channel_env_credentials() -> adam_channel_slack::slack_channel::SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(
-        adam_channel_slack::slack_channel::SlackChannelConfig::default(),
+pub fn slack_channel_env_credentials() -> adam::channels::slack::slack_channel::SlackChannel {
+    adam::channels::slack::slack_channel::slack_channel(
+        adam::channels::slack::slack_channel::SlackChannelConfig::default(),
     )
 }
 ```
@@ -52,7 +52,7 @@ token resolver for a self-managed multi-workspace app (the resolver receives `{ 
 Slack supplies the app installation workspace):
 
 ```rust
-pub fn slack_channel_with_allowlist() -> adam_channel_slack::slack_channel::SlackChannel {
+pub fn slack_channel_with_allowlist() -> adam::channels::slack::slack_channel::SlackChannel {
     // credentials: SlackChannelCredentials::default() resolves bot_token /
     // signing_secret from SLACK_BOT_TOKEN / SLACK_SIGNING_SECRET.
     // ...
@@ -68,9 +68,9 @@ below for the full example.)
 Override the default `/eve/v1/slack` mount with `route`:
 
 ```rust
-pub fn slack_channel_custom_route() -> adam_channel_slack::slack_channel::SlackChannel {
-    adam_channel_slack::slack_channel::slack_channel(
-        adam_channel_slack::slack_channel::SlackChannelConfig {
+pub fn slack_channel_custom_route() -> adam::channels::slack::slack_channel::SlackChannel {
+    adam::channels::slack::slack_channel::slack_channel(
+        adam::channels::slack::slack_channel::SlackChannelConfig {
             route: Some("/hooks/slack".to_string()),
             ..Default::default()
         },
@@ -146,7 +146,7 @@ pub fn slack_channel_with_allowlist() -> SlackChannel {
 
     let conversations = allowed_conversations.clone();
     let users = allowed_users.clone();
-    let on_app_mention = Arc::new(move |ctx, message: adam_channel_slack::inbound::SlackMessage| {
+    let on_app_mention = Arc::new(move |ctx, message: adam::channels::slack::inbound::SlackMessage| {
         let conversations = conversations.clone();
         let users = users.clone();
         Box::pin(async move { gate(&ctx, &message, &conversations, &users) })
@@ -299,7 +299,7 @@ callbacks reach their handlers.
 
 Inside inbound webhook handlers, `ctx.slack.request(operation, body)` (via the raw-API escape
 hatch on `SlackHandle`) is the raw-API call. Outside a handler context — a schedule resolving
-reactions on old messages, for example — call `adam_channel_slack::api::call_slack_api` directly
+reactions on old messages, for example — call `adam::channels::slack::api::call_slack_api` directly
 with a resolved `SlackBotToken`; `resolve_slack_bot_token` materializes a `SlackBotToken` to a
 string when you need the bearer token itself. `call_slack_api` form-encodes the body, since
 Slack's JSON support is partial (`conversations.replies` rejects JSON).

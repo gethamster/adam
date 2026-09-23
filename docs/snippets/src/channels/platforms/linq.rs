@@ -1,14 +1,14 @@
 //! Backing code for `docs/channels/linq.md`.
 //!
-//! `adam_channel_linq::linq_channel` is a synchronous `fn(LinqChannelConfig) -> Channel`, like
+//! `adam::channels::linq::linq_channel` is a synchronous `fn(LinqChannelConfig) -> Channel`, like
 //! eve's `linqChannel`: credential values resolve lazily, so the module can export it directly.
 
 use std::sync::Arc;
 
-use adam_channel::compiled_channel::Channel;
-use adam_channel_linq::{
+use adam::channels::linq::{
     LinqChannelConfig, LinqChannelCredentials, LinqCredentialValue, LinqInboundResult, linq_channel,
 };
+use adam_channel::compiled_channel::Channel;
 use adam_protocol::TurnPolicy;
 
 /// `agent/channels/linq.rs`: portable credentials read from `LINQ_API_KEY` /

@@ -2,22 +2,22 @@
 
 use std::sync::Arc;
 
-use adam_channel_teams::attachments::{TeamsAllowedHosts, TeamsFilesConfig};
-use adam_channel_teams::defaults::default_teams_auth;
-use adam_channel_teams::inbound::{TeamsConversationScope, TeamsMessageOrInvokeActivity};
-use adam_channel_teams::teams_channel::{
+use adam::channels::teams::attachments::{TeamsAllowedHosts, TeamsFilesConfig};
+use adam::channels::teams::defaults::default_teams_auth;
+use adam::channels::teams::inbound::{TeamsConversationScope, TeamsMessageOrInvokeActivity};
+use adam::channels::teams::teams_channel::{
     TeamsChannel, TeamsChannelConfig, TeamsChannelCredentials, TeamsInboundResultValue,
 };
 
 /// `agent/channels/teams.rs`: app id, password, and tenant id resolved from `MICROSOFT_APP_ID` /
 /// `MICROSOFT_APP_PASSWORD` / `MICROSOFT_TENANT_ID` at request time.
 pub fn teams_channel_env_credentials() -> TeamsChannel {
-    adam_channel_teams::teams_channel::teams_channel(TeamsChannelConfig::default())
+    adam::channels::teams::teams_channel::teams_channel(TeamsChannelConfig::default())
 }
 
 /// Explicit credentials and a custom mount path instead of the default `/eve/v1/teams`.
 pub fn teams_channel_explicit_credentials() -> TeamsChannel {
-    adam_channel_teams::teams_channel::teams_channel(TeamsChannelConfig {
+    adam::channels::teams::teams_channel::teams_channel(TeamsChannelConfig {
         credentials: Some(TeamsChannelCredentials {
             app_id: Some("app-id".into()),
             app_password: Some("app-password".into()),
@@ -33,7 +33,7 @@ pub fn teams_channel_explicit_credentials() -> TeamsChannel {
 /// Continues active threads without requiring another mention, using `isSubscribed()`, mirroring
 /// eve's `onMessage` example.
 pub fn teams_channel_continue_without_mention() -> TeamsChannel {
-    adam_channel_teams::teams_channel::teams_channel(TeamsChannelConfig {
+    adam::channels::teams::teams_channel::teams_channel(TeamsChannelConfig {
         on_message: Some(Arc::new(|ctx, message| {
             Box::pin(async move {
                 if message.from.role.as_deref() == Some("bot")
@@ -60,7 +60,7 @@ pub fn teams_channel_continue_without_mention() -> TeamsChannel {
 
 /// Opts in to inbound file downloads, restricted to Bot Connector hosts plus one SharePoint host.
 pub fn teams_channel_with_attachments() -> TeamsChannel {
-    adam_channel_teams::teams_channel::teams_channel(TeamsChannelConfig {
+    adam::channels::teams::teams_channel::teams_channel(TeamsChannelConfig {
         files: Some(TeamsFilesConfig {
             enabled: Some(true),
             allowed_hosts: Some(TeamsAllowedHosts::List(vec![

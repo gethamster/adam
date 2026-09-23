@@ -33,7 +33,7 @@ per-provider event normalization.
 use std::sync::Arc;
 
 use adam_chat_adapter::MemoryStateAdapter;
-use adam_channel_chat::channel::{ChatSdkChannelConfig, ChatSdkSendOptions, chat_channel};
+use adam::channels::chat_sdk::channel::{ChatSdkChannelConfig, ChatSdkSendOptions, chat_channel};
 
 // `MyAdapter` implements `adam_chat_adapter::ChatAdapter` for your surface.
 let bridge = chat_channel(
@@ -163,7 +163,7 @@ Override any default by passing `events` on `ChatSdkChannelConfig`. Handlers rec
 data and a `ChatSdkChannelContext` carrying the rebuilt thread:
 
 ```rust
-use adam_channel_chat::channel::ChatSdkChannelEvents;
+use adam::channels::chat_sdk::channel::ChatSdkChannelEvents;
 
 let mut config = ChatSdkChannelConfig::new("Resend Bot", state)
     .adapter("resend", Arc::new(MyResendAdapter::new()));
@@ -198,7 +198,7 @@ have.
 ### Attachments
 
 `send` takes plain text or a `UserContent` built from parts. To forward a message's attachments,
-convert it with `adam_channel_chat::message_to_user_content(&message)`, which returns the plain
+convert it with `adam::channels::chat_sdk::message_to_user_content(&message)`, which returns the plain
 text when there are no attachments and a multi-part `UserContent` (text plus one file part per
 attachment URL) when there are. See [File uploads](./custom#file-uploads) for how adam stages
 remote file URLs before the model call.

@@ -30,7 +30,7 @@ stamp the `growth` team attribute this tutorial's playbook resolver reads:
 
 ```rust title="agent/lib/auth.rs"
 use adam_channel::http::ChannelRequest;
-use adam_channel_auth::{AuthFn, HttpBasicAuthOptions, HttpBasicCredentials, http_basic, with_auth_challenges};
+use adam::channels::auth::{AuthFn, HttpBasicAuthOptions, HttpBasicCredentials, http_basic, with_auth_challenges};
 use adam_protocol::SessionAuthContext;
 use std::collections::BTreeMap;
 
@@ -72,9 +72,9 @@ Replace `agent/channels/eve.rs`, removing the earlier dev-only `dev_team()` entr
 messages, controls, and streams; `local_dev()` preserves local development access:
 
 ```rust title="agent/channels/eve.rs"
-use adam_channel_auth::local_dev;
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
+use adam::channels::auth::local_dev;
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
 use crate::lib::auth::app_auth;
 
 adam::export!(eve_channel(EveChannelInput::new(vec![app_auth(), local_dev()])).into_export());

@@ -88,10 +88,10 @@ wires real auth:
 
 ```rust title="agent/channels/eve.rs"
 use std::collections::BTreeMap;
-use adam_channel_auth::{AuthFn, local_dev, placeholder_auth};
+use adam::channels::auth::{AuthFn, local_dev, placeholder_auth};
 use adam_protocol::SessionAuthContext;
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
 
 // Dev-only: stamp a team so Step 6's playbook resolver has something to read.
 // Remove before Step 8.

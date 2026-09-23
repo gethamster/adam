@@ -1,11 +1,11 @@
 //! Backing code for `docs/channels/discord.md`.
 
-use adam_channel_discord::channel::{
+use adam::channels::discord::channel::{
     DiscordChannel, DiscordChannelConfig, DiscordChannelCredentials,
 };
-use adam_channel_discord::defaults::default_discord_auth;
-use adam_channel_discord::inbound::DiscordCommandInteraction;
-use adam_channel_discord::{discord_channel, discord_on_command};
+use adam::channels::discord::defaults::default_discord_auth;
+use adam::channels::discord::inbound::DiscordCommandInteraction;
+use adam::channels::discord::{discord_channel, discord_on_command};
 
 /// `agent/channels/discord.rs`: application id, bot token, and public key resolved from
 /// `DISCORD_APPLICATION_ID` / `DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY` at request time.
@@ -20,7 +20,7 @@ pub fn discord_channel_with_on_command() -> DiscordChannel {
         on_command: Some(discord_on_command(
             |_ctx, interaction: DiscordCommandInteraction| async move {
                 Ok(Some(
-                    adam_channel_discord::channel::DiscordCommandResultValue {
+                    adam::channels::discord::channel::DiscordCommandResultValue {
                         auth: Some(default_discord_auth(&interaction)),
                         ephemeral: None,
                         context: None,

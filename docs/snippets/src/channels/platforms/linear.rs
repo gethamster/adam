@@ -1,9 +1,9 @@
 //! Backing code for `docs/channels/linear.md`.
 
-use adam_channel_linear::auth::LinearChannelCredentials;
-use adam_channel_linear::defaults::default_linear_auth;
-use adam_channel_linear::inbound::LinearAgentSessionEvent;
-use adam_channel_linear::linear_channel::{
+use adam::channels::linear::auth::LinearChannelCredentials;
+use adam::channels::linear::defaults::default_linear_auth;
+use adam::channels::linear::inbound::LinearAgentSessionEvent;
+use adam::channels::linear::linear_channel::{
     LinearChannel, LinearChannelConfig, LinearInboundDispatch,
 };
 
@@ -11,13 +11,13 @@ use adam_channel_linear::linear_channel::{
 /// `LINEAR_ACCESS_TOKEN` / `LINEAR_API_KEY` / `LINEAR_API_TOKEN`, webhook secret from
 /// `LINEAR_WEBHOOK_SECRET`.
 pub fn linear_channel_env_credentials() -> LinearChannel {
-    adam_channel_linear::linear_channel::linear_channel(LinearChannelConfig::default())
+    adam::channels::linear::linear_channel::linear_channel(LinearChannelConfig::default())
 }
 
 /// Credentials passed explicitly instead of read from the environment, with a narrower webhook
 /// timestamp skew window than the 60-second default.
 pub fn linear_channel_explicit_credentials() -> LinearChannel {
-    adam_channel_linear::linear_channel::linear_channel(LinearChannelConfig {
+    adam::channels::linear::linear_channel::linear_channel(LinearChannelConfig {
         credentials: Some(LinearChannelCredentials {
             access_token: Some("lin_api_example".into()),
             webhook_secret: Some("whsec_example".into()),
@@ -31,7 +31,7 @@ pub fn linear_channel_explicit_credentials() -> LinearChannel {
 /// Restricts dispatch to `created`/`prompted` Agent Session events on issues in the `OPS` team,
 /// adding extra context, mirroring eve's `onAgentSession` example.
 pub fn linear_channel_restricted_to_ops_team() -> LinearChannel {
-    adam_channel_linear::linear_channel::linear_channel(LinearChannelConfig {
+    adam::channels::linear::linear_channel::linear_channel(LinearChannelConfig {
         on_agent_session: Some(std::sync::Arc::new(
             |_ctx, event: LinearAgentSessionEvent| {
                 Box::pin(async move {

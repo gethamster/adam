@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use adam_channel::compiled_channel::Channel;
-use adam_channel_photon::{
+use adam::channels::photon::{
     PhotonIMessageChannelConfig, default_photon_auth, photon_imessage_channel,
 };
+use adam_channel::compiled_channel::Channel;
 use adam_chat_adapter_imessage::client::IMessageCredentials;
 
 /// `agent/channels/photon.rs`: reads the Photon project id/secret from the environment on every
@@ -79,7 +79,7 @@ pub fn photon_channel_with_on_message() -> Channel {
                 if message.author.is_bot.is_true() {
                     return None;
                 }
-                Some(adam_channel_photon::PhotonInboundResult {
+                Some(adam::channels::photon::PhotonInboundResult {
                     auth: None,
                     context: vec![format!("The sender is {}.", message.author.full_name)],
                     title: None,
@@ -88,7 +88,7 @@ pub fn photon_channel_with_on_message() -> Channel {
                 as std::pin::Pin<
                     Box<
                         dyn std::future::Future<
-                                Output = Option<adam_channel_photon::PhotonInboundResult>,
+                                Output = Option<adam::channels::photon::PhotonInboundResult>,
                             > + Send,
                     >,
                 >

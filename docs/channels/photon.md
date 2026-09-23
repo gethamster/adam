@@ -3,9 +3,9 @@ title: Photon
 description: Connect an adam agent to iMessage through Photon.
 ---
 
-Use `adam_channel_photon::photon_imessage_channel` to receive and reply to iMessages through a
+Use `adam::channels::photon::photon_imessage_channel` to receive and reply to iMessages through a
 Photon project. It is a thin wrapper around the generic chat-adapter channel bridge
-(`adam_channel_chat::chat_channel`), configured with the `adam_chat_adapter_imessage` adapter —
+(`adam::channels::chat_sdk::chat_channel`), configured with the `adam_chat_adapter_imessage` adapter —
 see `adam-channel-photon`'s module doc for the eve-file-to-adam-module mapping.
 
 Unlike [Linq](./linq), `photon_imessage_channel` is a plain synchronous

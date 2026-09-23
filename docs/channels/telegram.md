@@ -10,7 +10,7 @@ cares about (private chats plus group messages that address the bot) to a reply 
 
 ## Add the channel
 
-`agent/channels/telegram.rs` wraps `adam_channel_telegram::telegram_channel` in `adam::export!`
+`agent/channels/telegram.rs` wraps `adam::channels::telegram::telegram_channel` in `adam::export!`
 (there is no `channel!` macro yet — see [Custom channels](./custom)). Add `adam-channel-telegram`
 as a direct dependency alongside `adam`.
 

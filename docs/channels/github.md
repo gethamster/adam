@@ -14,7 +14,7 @@ id, private key, and webhook secret are always supplied the portable way. See
 
 ## Set up the GitHub App
 
-`agent/channels/github.rs` wraps `adam_channel_github::github_channel` in `adam::export!` (there
+`agent/channels/github.rs` wraps `adam::channels::github::github_channel` in `adam::export!` (there
 is no `channel!` macro yet — see [Custom channels](./custom)). Add `adam-channel-github` as a
 direct dependency alongside `adam`.
 
