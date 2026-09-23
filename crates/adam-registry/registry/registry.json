@@ -1300,6 +1300,199 @@
       }
     },
     {
+      "name": "instrumentation/braintrust",
+      "type": "registry:item",
+      "title": "Braintrust",
+      "description": "Trace eve agent sessions in Braintrust, including turns, steps, tool calls, and subagent interactions.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "BRAINTRUST_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/braintrust.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/braintrust.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/posthog",
+      "type": "registry:item",
+      "title": "PostHog",
+      "description": "Send agent traces and generations to PostHog AI Observability.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "POSTHOG_PROJECT_TOKEN": "",
+        "POSTHOG_HOST": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/posthog.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/posthog.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/sentry",
+      "type": "registry:item",
+      "title": "Sentry",
+      "description": "Send agent traces to Sentry's OTLP endpoint for tracing and debugging.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "SENTRY_OTLP_TRACES_ENDPOINT": "",
+        "SENTRY_PUBLIC_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/sentry.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/sentry.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/datadog",
+      "type": "registry:item",
+      "title": "Datadog",
+      "description": "Export agent traces to Datadog APM alongside the rest of your stack.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "DATADOG_OTLP_TRACES_ENDPOINT": "",
+        "DD_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/datadog.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/datadog.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/honeycomb",
+      "type": "registry:item",
+      "title": "Honeycomb",
+      "description": "Send OpenTelemetry traces to Honeycomb and query every agent turn.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "HONEYCOMB_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/honeycomb.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/honeycomb.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/arize",
+      "type": "registry:item",
+      "title": "Arize",
+      "description": "Export traces to Arize AX for LLM observability and evaluation.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "ARIZE_SPACE_ID": "",
+        "ARIZE_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/arize.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/arize.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/raindrop",
+      "type": "registry:item",
+      "title": "Raindrop",
+      "description": "Send agent traces to Raindrop to detect and debug AI product issues.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "envVars": {
+        "RAINDROP_WRITE_KEY": ""
+      },
+      "files": [
+        {
+          "path": "instrumentation/raindrop.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/raindrop.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
+      "name": "instrumentation/jaeger",
+      "type": "registry:item",
+      "title": "Jaeger",
+      "description": "Trace your agent with a local or self-hosted Jaeger OTLP backend.",
+      "dependencies": [
+        "adam-tracing"
+      ],
+      "files": [
+        {
+          "path": "instrumentation/jaeger.rs",
+          "type": "registry:file",
+          "target": "agent/instrumentation/jaeger.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0"
+        }
+      }
+    },
+    {
       "name": "adam/self-modification",
       "type": "registry:item",
       "title": "Self-modification",
