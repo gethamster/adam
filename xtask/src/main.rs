@@ -10,9 +10,10 @@
 //!   build; `e2e`, `conformance`, and `ci` run it automatically (see `extension_fixtures.rs`).
 //!   `e2e`/`conformance` also accept `--fixture <dir>` (repeatable) to run only those fixtures.
 //! - `soak`: a long-running chaos soak over `adam-workflow` (see `soak.rs`).
-//! - `ci`: run the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, locally and
-//!   in the same order (decision 14's "Static gates"), so a contributor can reproduce a CI
-//!   failure without pushing. The workflow's Postgres service job and
+//! - `ci [lint|test|e2e]`: run the same static/test gates as `.github/workflows/ci.yml`'s
+//!   `lint`/`test`/`e2e` jobs (all of them when no group is given), locally and in the same order
+//!   (decision 14's "Static gates"), so a contributor can reproduce a CI failure without pushing.
+//!   `ci e2e --shard K/N` is the CI flavour of `e2e` (see `ci_e2e.rs`). The workflow's Postgres service job and
 //!   `.github/workflows/nightly-evals.yml`'s Postgres-world/real-model jobs are not reproduced
 //!   here (they need a running Postgres / live model credentials); the Postgres step runs locally
 //!   too when `ADAM_TEST_POSTGRES_URL` is already set in the environment, and `cargo run -p xtask
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{MetadataCommand, Package};
 
+mod ci_e2e;
 mod extension_fixtures;
 mod matrix;
 mod release;
@@ -277,7 +279,10 @@ fn main() -> Result<()> {
         "soak" => soak::run(soak::parse_args(
             &std::env::args().skip(2).collect::<Vec<_>>(),
         )?),
-        "ci" => ci(),
+        "ci" => ci(
+            std::env::args().nth(2).as_deref(),
+            &std::env::args().skip(3).collect::<Vec<_>>(),
+        ),
         "check-release-version" => {
             release::check_release_version(&std::env::args().skip(2).collect::<Vec<_>>())
         }
@@ -285,13 +290,13 @@ fn main() -> Result<()> {
             extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
         }
         _ => bail!(
-            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci|prepare-extensions|check-release-version>"
+            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions|check-release-version>"
         ),
     }
 }
 
 /// Runs a subprocess and turns a non-zero exit into an error, printing a banner first so the
-/// step boundaries are visible in the log (mirrors each `- name:` step of `ci.yml`'s `ci` job).
+/// step boundaries are visible in the log (mirrors each `- name:` step of `ci.yml`'s jobs).
 fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<()> {
     println!("xtask ci: {label}");
     let mut command = std::process::Command::new(cmd);
@@ -308,58 +313,75 @@ fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> 
     Ok(())
 }
 
-/// Runs the same static/test gates as `.github/workflows/ci.yml`'s `ci` job, in the same order:
-/// fmt, clippy, the workspace test suite, `cargo deny check`, `cargo xtask check-deps`, the
-/// `cargo doc` lint gate, and `cargo xtask e2e` (sqlite). The workflow's separate Postgres
-/// service-container job (`cargo test -p adam-workflow` against a live Postgres) only runs here
-/// when `ADAM_TEST_POSTGRES_URL` is already set, since this command has no service container of
-/// its own to start one; the nightly real-model eval job needs live model credentials and is
-/// never reproduced locally.
-fn ci() -> Result<()> {
+/// Runs the same static/test gates as `.github/workflows/ci.yml`, in the same order: fmt,
+/// clippy, `cargo deny check`, `cargo xtask check-deps`, the `cargo doc` lint gate (the `lint`
+/// job), the workspace test suite (the `test` job), and `cargo xtask e2e` (sqlite, the `e2e`
+/// job, via `ci_e2e`: sharded with `--shard K/N`, and tolerant only of the evals listed in
+/// `.github/e2e-known-failures.txt`). `group` selects one of those jobs (`lint`, `test`, `e2e`);
+/// `None` runs all three; `args` are the `e2e` group's arguments. The
+/// workflow's separate Postgres service-container job (`cargo test -p adam-workflow` against a
+/// live Postgres) only runs here, with every group, when `ADAM_TEST_POSTGRES_URL` is already
+/// set, since this command has no service container of its own to start one; the nightly
+/// real-model eval job needs live model credentials and is never reproduced locally.
+fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
+    let (lint, test, e2e_group) = match group {
+        None => (true, true, true),
+        Some("lint") => (true, false, false),
+        Some("test") => (false, true, false),
+        Some("e2e") => (false, false, true),
+        Some(other) => bail!("unknown ci group `{other}` (expected lint, test or e2e)"),
+    };
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
     println!("xtask ci: cargo xtask prepare-extensions");
     extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)?;
 
-    run_ci_step(
-        "cargo fmt --all -- --check",
-        &cargo,
-        &["fmt", "--all", "--", "--check"],
-        &[],
-    )?;
-    run_ci_step(
-        "cargo clippy --workspace --all-targets -- -D warnings",
-        &cargo,
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--",
-            "-D",
-            "warnings",
-        ],
-        &[],
-    )?;
-    run_ci_step(
-        "cargo test --workspace",
-        &cargo,
-        &["test", "--workspace"],
-        &[],
-    )?;
-    run_ci_step("cargo deny check", &cargo, &["deny", "check"], &[])?;
+    if lint {
+        run_ci_step(
+            "cargo fmt --all -- --check",
+            &cargo,
+            &["fmt", "--all", "--", "--check"],
+            &[],
+        )?;
+        run_ci_step(
+            "cargo clippy --workspace --all-targets -- -D warnings",
+            &cargo,
+            &[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            &[],
+        )?;
+        run_ci_step("cargo deny check", &cargo, &["deny", "check"], &[])?;
 
-    println!("xtask ci: cargo xtask check-deps");
-    check_deps()?;
+        println!("xtask ci: cargo xtask check-deps");
+        check_deps()?;
 
-    run_ci_step(
-        "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",
-        &cargo,
-        &["doc", "--workspace", "--no-deps"],
-        &[("RUSTDOCFLAGS", "-D warnings")],
-    )?;
+        run_ci_step(
+            "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",
+            &cargo,
+            &["doc", "--workspace", "--no-deps"],
+            &[("RUSTDOCFLAGS", "-D warnings")],
+        )?;
+    }
 
-    println!("xtask ci: cargo xtask e2e (sqlite)");
-    e2e(&[])?;
+    if test {
+        run_ci_step(
+            "cargo test --workspace --no-fail-fast",
+            &cargo,
+            &["test", "--workspace", "--no-fail-fast"],
+            &[],
+        )?;
+    }
+
+    if e2e_group {
+        println!("xtask ci: cargo xtask ci e2e (sqlite)");
+        ci_e2e::run(args)?;
+    }
 
     match std::env::var("ADAM_TEST_POSTGRES_URL") {
         Ok(url) => run_ci_step(
