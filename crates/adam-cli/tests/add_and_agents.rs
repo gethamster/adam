@@ -358,3 +358,84 @@ fn init_agents_refusals_happen_before_anything_is_written() {
         assert!(!parent.path().join("ops").exists(), "{args:?}");
     }
 }
+
+/// eve `cli/agent-command.ts` through the real CLI: agent-scoped commands at a workspace root
+/// select a member with `--agent`, and every refusal happens before cargo runs.
+#[test]
+fn agent_selection_in_a_workspace_refuses_before_building() {
+    let parent = tempfile::tempdir().unwrap();
+    let output = adam()
+        .current_dir(parent.path())
+        .args([
+            "init",
+            "ops",
+            "--agents",
+            "research,support",
+            "--non-interactive",
+        ])
+        .arg("--adam-path")
+        .arg(adam_checkout())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let root = parent.path().join("ops");
+    for (args, message) in [
+        (
+            vec!["build", "--agent", "missing"],
+            "Unknown agent \"missing\". Available agents: research, support.",
+        ),
+        (
+            vec!["info"],
+            "This command requires a specific agent. Pass --agent <name>. Available agents: research, support.",
+        ),
+        (
+            vec!["start", "--agent", "nope"],
+            "Unknown agent \"nope\". Available agents: research, support.",
+        ),
+        (
+            vec!["eval", "--agent", "support", "--url", "http://127.0.0.1:9"],
+            "--agent cannot be combined with a remote URL target.",
+        ),
+        (
+            vec!["logs", "ls", "--agent", "missing"],
+            "Unknown agent \"missing\".",
+        ),
+    ] {
+        let output = adam().current_dir(&root).args(&args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr(&output).contains(message),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+
+    // Inside a member, `--agent` may only name that member.
+    let output = adam()
+        .current_dir(root.join("agents/support"))
+        .args(["info", "--agent", "research"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output)
+            .contains("--agent can only select a member of the enclosing agents/ workspace."),
+        "{}",
+        stderr(&output)
+    );
+
+    // A standalone project refuses `--agent`.
+    let project = agent_project();
+    let output = adam()
+        .current_dir(project.path())
+        .args(["build", "--agent", "support"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output)
+            .contains("--agent can only select a member of the enclosing agents/ workspace."),
+        "{}",
+        stderr(&output)
+    );
+}

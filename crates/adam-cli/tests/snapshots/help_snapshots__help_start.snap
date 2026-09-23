@@ -7,10 +7,11 @@ Build the agent and serve it in the foreground
 Usage: adam start [OPTIONS]
 
 Options:
-      --cwd <CWD>    Project directory (defaults to the current directory)
-      --release      Build with the release profile
-      --host <HOST>  Host interface to bind (defaults to loopback)
-      --port <PORT>  Port to listen on (defaults to $PORT, then 3000)
-      --bind <BIND>  Bind address (host:port); overrides --host and --port
-      --no-build     Skip freezing the compiled manifest and run the built binary as-is
-  -h, --help         Print help
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --release       Build with the release profile
+      --host <HOST>   Host interface to bind (defaults to loopback)
+      --port <PORT>   Port to listen on (defaults to $PORT, then 3000)
+      --bind <BIND>   Bind address (host:port); overrides --host and --port
+      --no-build      Skip freezing the compiled manifest and run the built binary as-is
+  -h, --help          Print help
