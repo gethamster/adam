@@ -12,6 +12,10 @@ use adam_definitions::sandbox::{
     SandboxTemplateNotProvisionedError,
 };
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
+use adam_sandbox::local_template_prune::{
+    PruneTemplateDirectoriesInput, prune_template_directories, publish_template_directory,
+    temporary_template_directory, touch_template_directory,
+};
 use adam_sandbox::{build_sandbox_session, create_logging_sandbox_session, seed_workspace};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -173,32 +177,66 @@ impl SandboxBackend for ProcessBackend {
                 .join("templates")
                 .join(template_dir_name(&input.template_key));
             if template_dir.exists() {
+                touch_template_directory(&template_dir)?;
                 return Ok(SandboxBackendPrewarmResult { reused: true });
             }
-            tokio::fs::create_dir_all(&template_dir).await?;
-
-            let jail = Arc::new(Jail::open(&template_dir)?);
-            let session = build_sandbox_session(Arc::new(ProcessInternalSession {
-                jail,
-                id: input.template_key.clone(),
-                network: Arc::new(self.session_network(&root, &input.template_key)),
-            }));
-            let logging = create_logging_sandbox_session(session, input.log.clone());
-
-            // Seed files are written first so `bootstrap` can build on the authored workspace.
-            seed_workspace(logging.as_ref(), &input.seed_files).await?;
-
-            if let Some(bootstrap) = input.bootstrap {
-                let template_session = logging.clone();
-                let use_template: UseTemplateFn = Arc::new(move |_options| {
-                    let session = template_session.clone();
-                    Box::pin(async move { Ok(session) })
-                });
-                bootstrap(SandboxBootstrapContext { use_template }).await?;
+            // Build in a temporary sibling and rename it into place, so a crashed or failed
+            // build never leaves a half-built template that a later session would copy
+            // (eve's just-bash `prepare`).
+            let temporary = temporary_template_directory(&template_dir);
+            let network = Arc::new(self.session_network(&root, &input.template_key));
+            let built = build_template(&temporary, network, &input).await;
+            if let Err(error) = built {
+                let _ = tokio::fs::remove_dir_all(&temporary).await;
+                return Err(error);
             }
-            Ok(SandboxBackendPrewarmResult { reused: false })
+            let published = publish_template_directory(&temporary, &template_dir).await?;
+            Ok(SandboxBackendPrewarmResult { reused: !published })
         })
     }
+}
+
+/// Removes stale process-backend template directories for one application (eve
+/// `pruneJustBashSandboxTemplates`, the same rules over this backend's
+/// `<appRoot>/.adam/sandbox/templates`).
+pub async fn prune_process_sandbox_templates(
+    app_root: &str,
+    input: PruneTemplateDirectoriesInput,
+) -> Result<Vec<PathBuf>, BoxError> {
+    prune_template_directories(
+        &adam_sandbox::local_template_prune::process_templates_directory(app_root),
+        input,
+    )
+    .await
+}
+
+/// Seeds `directory` and runs the template's bootstrap in it.
+async fn build_template(
+    directory: &Path,
+    network: Arc<SessionNetwork>,
+    input: &SandboxBackendPrewarmInput,
+) -> Result<(), BoxError> {
+    tokio::fs::create_dir_all(directory).await?;
+    let jail = Arc::new(Jail::open(directory)?);
+    let session = build_sandbox_session(Arc::new(ProcessInternalSession {
+        jail,
+        id: input.template_key.clone(),
+        network,
+    }));
+    let logging = create_logging_sandbox_session(session, input.log.clone());
+
+    // Seed files are written first so `bootstrap` can build on the authored workspace.
+    seed_workspace(logging.as_ref(), &input.seed_files).await?;
+
+    if let Some(bootstrap) = &input.bootstrap {
+        let template_session = logging.clone();
+        let use_template: UseTemplateFn = Arc::new(move |_options| {
+            let session = template_session.clone();
+            Box::pin(async move { Ok(session) })
+        });
+        bootstrap(SandboxBootstrapContext { use_template }).await?;
+    }
+    Ok(())
 }
 
 async fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), BoxError> {
@@ -412,6 +450,116 @@ mod tests {
         SandboxBackendRuntimeContext {
             app_root: app_root.to_str().unwrap().to_string(),
         }
+    }
+
+    fn prewarm_input(app_root: &Path, template_key: &str) -> SandboxBackendPrewarmInput {
+        SandboxBackendPrewarmInput {
+            template_key: template_key.into(),
+            bootstrap: None,
+            log: None,
+            runtime_context: runtime_context(app_root),
+            seed_files: vec![adam_definitions::sandbox::SandboxSeedFile {
+                path: "seed.txt".into(),
+                content: Bytes::from_static(b"seeded"),
+            }],
+        }
+    }
+
+    fn template_entries(app_root: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(scratch_root(app_root.to_str().unwrap()).join("templates"))
+                .map(|entries| {
+                    entries
+                        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// eve just-bash `prepare`: the template is built in a temporary sibling, so a failed
+    /// bootstrap leaves neither a template a session would copy nor a temporary behind.
+    #[tokio::test]
+    async fn a_failed_prewarm_leaves_no_template_behind() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend::default();
+        let mut input = prewarm_input(app_root.path(), "tpl-fail");
+        input.bootstrap = Some(Arc::new(|_context| {
+            Box::pin(async { Err::<(), BoxError>("bootstrap exploded".into()) })
+        }));
+        let Err(error) = backend.prewarm(input).await else {
+            panic!("bootstrap fails")
+        };
+        assert!(error.to_string().contains("bootstrap exploded"));
+        assert_eq!(template_entries(app_root.path()), Vec::<String>::new());
+
+        let result = backend
+            .prewarm(prewarm_input(app_root.path(), "tpl-fail"))
+            .await
+            .unwrap();
+        assert!(!result.reused);
+        let entries = template_entries(app_root.path());
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].ends_with(".tmp"));
+    }
+
+    /// eve `pruneJustBashSandboxTemplates` over this backend's template directory: a reused
+    /// template is touched, so pruning keeps it and removes the stale one.
+    #[tokio::test]
+    async fn reusing_a_template_touches_it_and_pruning_removes_stale_ones() {
+        let app_root = tempfile::tempdir().unwrap();
+        let backend = ProcessBackend::default();
+        for key in ["tpl-old", "tpl-kept"] {
+            backend
+                .prewarm(prewarm_input(app_root.path(), key))
+                .await
+                .unwrap();
+        }
+        let templates = scratch_root(app_root.path().to_str().unwrap()).join("templates");
+        for name in template_entries(app_root.path()) {
+            filetime::set_file_mtime(
+                templates.join(name),
+                filetime::FileTime::from_unix_time(1, 0),
+            )
+            .unwrap();
+        }
+        let reused = backend
+            .prewarm(prewarm_input(app_root.path(), "tpl-kept"))
+            .await
+            .unwrap();
+        assert!(reused.reused);
+        std::fs::create_dir_all(templates.join("tpl-crashed.1.tmp")).unwrap();
+        filetime::set_file_mtime(
+            templates.join("tpl-crashed.1.tmp"),
+            filetime::FileTime::from_unix_time(1, 0),
+        )
+        .unwrap();
+
+        let removed = prune_process_sandbox_templates(
+            app_root.path().to_str().unwrap(),
+            PruneTemplateDirectoriesInput {
+                retain_count: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(removed.len(), 2);
+        let remaining = template_entries(app_root.path());
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].contains("tpl-kept"));
+
+        let handle = backend
+            .create(SandboxBackendCreateInput {
+                template_key: Some("tpl-old".into()),
+                session_key: "sess-pruned".into(),
+                existing_metadata: None,
+                tags: None,
+                runtime_context: runtime_context(app_root.path()),
+            })
+            .await;
+        assert!(handle.is_err(), "a pruned template must be re-provisioned");
     }
 
     #[tokio::test]

@@ -54,7 +54,7 @@ async fn slack_server() -> MockServer {
 fn credentials() -> SlackChannelCredentials {
     SlackChannelCredentials {
         bot_token: Some(SlackBotToken::from("xoxb-test")),
-        signing_secret: Some(SIGNING_SECRET.to_string()),
+        signing_secret: Some(SIGNING_SECRET.into()),
         webhook_verifier: None,
     }
 }
@@ -689,6 +689,48 @@ async fn rejects_requests_with_a_bad_signature() {
 
     assert_eq!(fired.response.status, http::StatusCode::UNAUTHORIZED);
     assert!(fired.runtime.create_calls.lock().is_empty());
+}
+
+/// adam-only: a resolver-backed signing secret is read on every request, so rotating it takes
+/// effect without rebuilding the channel, and a resolver failure answers 401.
+#[tokio::test]
+async fn resolves_a_lazy_signing_secret_on_every_request() {
+    let server = slack_server().await;
+    let current: Arc<Mutex<Result<String, String>>> =
+        Arc::new(Mutex::new(Ok("first-secret".to_string())));
+    let source = current.clone();
+    let channel = slack_channel(SlackChannelConfig {
+        credentials: SlackChannelCredentials {
+            signing_secret: Some(crate::verify::SlackSigningSecret::provider(move || {
+                let value = source.lock().clone();
+                async move { value.map_err(Into::into) }
+            })),
+            ..credentials()
+        },
+        ..config(&server)
+    });
+    let challenge = json!({ "type": "url_verification", "challenge": "abc123" }).to_string();
+    let signed = |secret: &str| {
+        signed_request_with(
+            &challenge,
+            "application/json",
+            crate::testing::FIXED_NOW_SECONDS,
+            secret,
+        )
+    };
+
+    let fired = fire_post(&channel, signed("first-secret")).await;
+    assert_eq!(fired.response.status, http::StatusCode::OK);
+
+    *current.lock() = Ok("rotated-secret".to_string());
+    let fired = fire_post(&channel, signed("first-secret")).await;
+    assert_eq!(fired.response.status, http::StatusCode::UNAUTHORIZED);
+    let fired = fire_post(&channel, signed("rotated-secret")).await;
+    assert_eq!(fired.response.status, http::StatusCode::OK);
+
+    *current.lock() = Err("vault unavailable".to_string());
+    let fired = fire_post(&channel, signed("rotated-secret")).await;
+    assert_eq!(fired.response.status, http::StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

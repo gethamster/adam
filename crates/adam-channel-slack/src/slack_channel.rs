@@ -199,7 +199,9 @@ pub struct SlackChannelCredentials {
     pub bot_token: Option<SlackBotToken>,
     /// Signing secret used to HMAC-verify inbound webhook requests. Falls back to
     /// `SLACK_SIGNING_SECRET` when neither this nor [`Self::webhook_verifier`] is supplied.
-    pub signing_secret: Option<String>,
+    /// A plain string converts with `.into()`; a resolver is called on every inbound request, so
+    /// a rotated secret applies without a restart.
+    pub signing_secret: Option<crate::verify::SlackSigningSecret>,
     /// Custom inbound webhook verifier. When supplied, adam skips the `SLACK_SIGNING_SECRET`
     /// fallback and delegates to it. Typically set by integrations that authenticate webhooks
     /// out-of-band.
@@ -1860,13 +1862,17 @@ async fn verify_inbound(
     request: &adam_channel::http::ChannelRequest,
     config: &SlackChannelConfig,
 ) -> Option<String> {
-    let signing_secret = config.credentials.signing_secret.clone().or_else(|| {
-        if config.credentials.webhook_verifier.is_some() {
-            None
-        } else {
-            config.transport.env.var("SLACK_SIGNING_SECRET")
-        }
-    });
+    let signing_secret = match &config.credentials.signing_secret {
+        Some(secret) => match secret.resolve().await {
+            Ok(secret) => Some(secret),
+            Err(error) => {
+                tracing::warn!(error = %error, "slack signing secret could not be resolved");
+                None
+            }
+        },
+        None if config.credentials.webhook_verifier.is_some() => None,
+        None => config.transport.env.var("SLACK_SIGNING_SECRET"),
+    };
     match crate::verify::verify_slack_request(
         request,
         &crate::verify::SlackVerifyOptions {

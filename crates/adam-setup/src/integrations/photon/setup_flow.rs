@@ -25,7 +25,7 @@ use crate::codegen::{
 use crate::env::SystemEnv;
 use crate::env_file::{AppendEnvOptions, append_env};
 use crate::integrations::shared::channel_credentials::{
-    VaultChannelCredentialStore, channel_credentials, credential_value_expr,
+    VaultChannelCredentialStore, channel_credentials, credential_secret_expr,
     skip_credential_validation, store_channel_credentials, stored_credentials_note,
     warn_validation_skipped,
 };
@@ -39,7 +39,7 @@ use crate::registry_setup::protocol::{
 
 use super::management::{
     PhotonManagedProject, find_dedicated_photon_line, photon_dashboard_url,
-    validate_photon_phone_number,
+    register_photon_webhook, validate_photon_phone_number,
 };
 
 /// The generated module's path inside the agent crate.
@@ -82,6 +82,10 @@ pub struct PhotonSetupPlan {
     pub photon_project_name: Option<String>,
     pub dedicated_line: Option<String>,
     pub phone_number: Option<String>,
+    /// The deployed agent's Photon route, when the deploy target already has a public URL. The
+    /// setup then registers the webhook itself and stores its signing secret (adam-only: eve
+    /// leaves the webhook as a manual step).
+    pub webhook_url: Option<String>,
 }
 
 /// The default project name eve derives from the agent directory.
@@ -170,8 +174,8 @@ pub fn photon_phone_number_question() -> Question {
 /// Renders the brokered `agent/channels/photon.rs` (eve `connectTemplate`).
 ///
 /// The channel resolves the project credentials the setup stored on each use (eve
-/// `connectPhotonCredentials(uid)`, which resolves at call time), and reads the webhook secret,
-/// falling back to the environment.
+/// `connectPhotonCredentials(uid)`, which resolves at call time), and the webhook secret the
+/// same way, each falling back to the environment variable of the same name.
 pub fn render_photon_managed_channel() -> SetupResult<String> {
     render_photon_channel(
         vec![stored_credentials_note(PHOTON_CREDENTIAL_PROVIDER)],
@@ -181,7 +185,7 @@ pub fn render_photon_managed_channel() -> SetupResult<String> {
         {IMESSAGE_PROJECT_SECRET_ENV:?},
     )"
         ),
-        credential_value_expr(PHOTON_CREDENTIAL_PROVIDER, IMESSAGE_WEBHOOK_SECRET_ENV),
+        credential_secret_expr(PHOTON_CREDENTIAL_PROVIDER, IMESSAGE_WEBHOOK_SECRET_ENV),
     )
 }
 
@@ -195,7 +199,7 @@ pub fn render_photon_portable_channel() -> SetupResult<String> {
         std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default(),
     )"
         ),
-        format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
+        format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok().map(Into::into)"),
     )
 }
 
@@ -284,6 +288,10 @@ pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<
         photon_project_name: chose_create.then(|| project.text.clone().unwrap_or(default_name)),
         dedicated_line,
         phone_number,
+        webhook_url: context
+            .environment
+            .resolution()
+            .and_then(super::connect::photon_webhook_url),
     })
 }
 
@@ -354,51 +362,68 @@ async fn apply_with_project(
     context: &SetupApplyContext,
     managed: &PhotonManagedProject,
 ) -> SetupResult<RegistrySetupCompletion> {
+    let webhook_secret = register_webhook(plan, context, managed).await?;
     let contents = match plan.credentials {
         PhotonCredentials::Managed => {
+            let mut stored = vec![
+                (IMESSAGE_PROJECT_ID_ENV, managed.project_id.as_str()),
+                (IMESSAGE_PROJECT_SECRET_ENV, managed.project_secret.as_str()),
+            ];
+            if let Some(secret) = &webhook_secret {
+                stored.push((IMESSAGE_WEBHOOK_SECRET_ENV, secret.as_str()));
+            }
             store_channel_credentials(
                 &VaultChannelCredentialStore::default(),
                 context.presenter.as_ref(),
                 &context.app_root,
                 PHOTON_CREDENTIAL_PROVIDER,
                 "Photon",
-                &channel_credentials([
-                    (IMESSAGE_PROJECT_ID_ENV, managed.project_id.as_str()),
-                    (IMESSAGE_PROJECT_SECRET_ENV, managed.project_secret.as_str()),
-                ]),
+                &channel_credentials(stored),
             )
             .await?;
             context.signal.throw_if_aborted()?;
-            context.presenter.next_steps(&[
-                "Deploy the agent, then create a Photon webhook pointing to https://<your-host>/eve/v1/photon.".to_string(),
-                format!(
-                    "Set {IMESSAGE_WEBHOOK_SECRET_ENV} to the webhook signing secret in your host's encrypted environment variables."
-                ),
-            ]);
+            if webhook_secret.is_none() {
+                context.presenter.next_steps(&[
+                    "Deploy the agent, then create a Photon webhook pointing to https://<your-host>/eve/v1/photon.".to_string(),
+                    format!(
+                        "Set {IMESSAGE_WEBHOOK_SECRET_ENV} to the webhook signing secret in your host's encrypted environment variables, or run `adam integration setup photon` again with the existing project once the agent is deployed to register the webhook and store its secret automatically."
+                    ),
+                ]);
+            }
             render_photon_managed_channel()?
         }
         PhotonCredentials::Environment => {
+            let mut entries = vec![
+                (
+                    IMESSAGE_PROJECT_ID_ENV.to_string(),
+                    managed.project_id.clone(),
+                ),
+                (
+                    IMESSAGE_PROJECT_SECRET_ENV.to_string(),
+                    managed.project_secret.clone(),
+                ),
+            ];
+            if let Some(secret) = &webhook_secret {
+                entries.push((IMESSAGE_WEBHOOK_SECRET_ENV.to_string(), secret.clone()));
+            }
             append_env(
                 &context.project_root.join(".env.local"),
-                &[
-                    (
-                        IMESSAGE_PROJECT_ID_ENV.to_string(),
-                        managed.project_id.clone(),
-                    ),
-                    (
-                        IMESSAGE_PROJECT_SECRET_ENV.to_string(),
-                        managed.project_secret.clone(),
-                    ),
-                ],
+                &entries,
                 AppendEnvOptions::default(),
             )
             .await?;
-            context.presenter.next_steps(&[
-                "Deploy the agent, then create a Photon webhook pointing to https://<your-host>/eve/v1/photon.".to_string(),
-                format!(
-                    "Copy the webhook signing secret into {IMESSAGE_WEBHOOK_SECRET_ENV}, alongside {IMESSAGE_PROJECT_ID_ENV} and {IMESSAGE_PROJECT_SECRET_ENV}, in your host's encrypted environment variables."
-                ),
-            ]);
+            if webhook_secret.is_some() {
+                context.presenter.next_steps(&[format!(
+                    "Copy {IMESSAGE_PROJECT_ID_ENV}, {IMESSAGE_PROJECT_SECRET_ENV} and {IMESSAGE_WEBHOOK_SECRET_ENV} from .env.local into your host's encrypted environment variables."
+                )]);
+            } else {
+                context.presenter.next_steps(&[
+                    "Deploy the agent, then create a Photon webhook pointing to https://<your-host>/eve/v1/photon.".to_string(),
+                    format!(
+                        "Copy the webhook signing secret into {IMESSAGE_WEBHOOK_SECRET_ENV}, alongside {IMESSAGE_PROJECT_ID_ENV} and {IMESSAGE_PROJECT_SECRET_ENV}, in your host's encrypted environment variables."
+                    ),
+                ]);
+            }
             render_photon_portable_channel()?
         }
     };
@@ -446,6 +471,47 @@ async fn apply_with_project(
         facts,
         deployment_required: true,
     })
+}
+
+/// Registers the deployed agent's webhook with Photon and returns its signing secret, when the
+/// deploy target has a public URL and provider calls are not skipped. A registration failure is
+/// reported as a warning with the manual steps, never a failed setup: the project and its
+/// credentials are still good.
+async fn register_webhook(
+    plan: &PhotonSetupPlan,
+    context: &SetupApplyContext,
+    managed: &PhotonManagedProject,
+) -> SetupResult<Option<String>> {
+    let Some(webhook_url) = plan.webhook_url.as_deref() else {
+        return Ok(None);
+    };
+    if skip_credential_validation(&SystemEnv) {
+        return Ok(None);
+    }
+    context.signal.throw_if_aborted()?;
+    match register_photon_webhook(
+        &managed.project_id,
+        &managed.project_secret,
+        webhook_url,
+        &context.signal,
+    )
+    .await
+    {
+        Ok(secret) => {
+            context
+                .presenter
+                .log()
+                .success(&format!("Registered Photon webhook: {webhook_url}"));
+            Ok(Some(secret))
+        }
+        Err(error) => {
+            context.signal.throw_if_aborted()?;
+            context.presenter.log().warning(&format!(
+                "Could not register the Photon webhook automatically: {error}"
+            ));
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -502,7 +568,7 @@ mod tests {
         let rendered = render_photon_managed_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("photon_imessage_channel"));
-        // The project credentials resolve on each use; the webhook secret is a plain string.
+        // The project credentials and the webhook secret resolve on each use.
         assert!(rendered.contains(&format!(
             "adam::channels::credential(\"photon\").photon_credentials(
         \"{IMESSAGE_PROJECT_ID_ENV}\",
@@ -510,7 +576,7 @@ mod tests {
     )"
         )));
         assert!(rendered.contains(&format!(
-            "adam::channels::credential(\"photon\").value(\"{IMESSAGE_WEBHOOK_SECRET_ENV}\")"
+            "adam::channels::credential(\"photon\").secret(\"{IMESSAGE_WEBHOOK_SECRET_ENV}\").map(Into::into)"
         )));
         assert!(!rendered.contains("import "));
     }

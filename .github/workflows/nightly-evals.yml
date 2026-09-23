@@ -45,10 +45,10 @@ permissions:
 jobs:
   postgres-e2e:
     name: xtask e2e --world postgres (every fixture)
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_USER: adam
           POSTGRES_PASSWORD: adam
@@ -75,7 +75,7 @@ jobs:
 
   real-model-evals:
     name: nightly real-model evals (anthropic, openai)
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     steps:
       - uses: actions/checkout@v4
 

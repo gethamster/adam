@@ -39,6 +39,7 @@ adam-setup.workspace = true
 adam-model.workspace = true
 adam-tui.workspace = true
 adam-oauth.workspace = true
+adam-sandbox.workspace = true
 adam-sandbox-docker.workspace = true
 clap.workspace = true
 serde.workspace = true

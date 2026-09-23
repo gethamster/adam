@@ -175,7 +175,7 @@ pub struct DevSandboxRun {
 
 impl DevSandboxRun {
     /// Mints the run id (`createDevelopmentSandboxRunId`) and, in the background, reconciles
-    /// crashed runs' intents and prunes stale template images (eve's
+    /// crashed runs' intents and prunes stale template images and directories (eve's
     /// `reconcileCleanupIntents` / `pruneLocalSandboxTemplatesInBackground`, neither of which
     /// delays startup).
     pub fn mint(app_root: &Path) -> Self {
@@ -193,6 +193,19 @@ impl DevSandboxRun {
             let root = background_root.to_string_lossy().into_owned();
             if let Err(error) =
                 adam_sandbox_docker::development::prune_local_sandbox_templates(&root).await
+            {
+                log.line(&format!(
+                    "failed to prune stale local sandbox templates: {error}"
+                ));
+            }
+            // The shell and process backends' template directories (eve's
+            // `pruneJustBashSandboxTemplates`).
+            if let Err(error) =
+                adam_sandbox::local_template_prune::prune_local_template_directories(
+                    &root,
+                    Default::default(),
+                )
+                .await
             {
                 log.line(&format!(
                     "failed to prune stale local sandbox templates: {error}"

@@ -16,8 +16,16 @@ name: CI
 #             `.github/e2e-known-failures.txt` (open gaps tracked in HANDOFF.md) are reported as
 #             XFAIL; any other failure fails the job.
 #
-# Every job frees the runner's preinstalled toolchains first (.github/actions/free-disk), builds
-# without debuginfo or incremental state, and prints `df -h` around each heavy step.
+# Runners: every job runs on gethamster's self-hosted ARC pool (`gethamster-arc`, the same pool
+# gethamster/studio's heavy jobs use). The runner image bakes a rustup-managed stable toolchain
+# (runner-writable, so dtolnay/rust-toolchain and rust-toolchain.toml's components install on
+# top), and each pod has a dind sidecar serving `docker` (the e2e job's `docker build` and
+# agent-tools-sandbox's sandbox sessions) and the Postgres service container. Service images come
+# from `mirror.gcr.io`, as studio's do, to stay clear of Docker Hub pull limits.
+#
+# Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
+# runner also deletes the preinstalled toolchains), builds without debuginfo or incremental state,
+# and prints `df -h` around each heavy step.
 # `adam-workflow`'s Postgres-backed tests need a running Postgres and are unsafe to run
 # concurrently with anything else that touches the same database (see
 # crates/adam-workflow/tests/engine.rs), so they get their own job with a service container.
@@ -54,7 +62,7 @@ permissions:
 jobs:
   lint:
     name: fmt, clippy, deny, check-deps, doc
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +118,7 @@ jobs:
 
   test:
     name: cargo test --workspace --no-fail-fast
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -147,7 +155,7 @@ jobs:
 
   e2e:
     name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -168,6 +176,10 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The ARC pod's docker daemon is its dind sidecar (reached via the runner's DOCKER_HOST).
+      - name: docker info
+        run: docker version && docker info --format '{{.ServerVersion}} {{.Driver}} {{.NCPU}}cpu {{.MemTotal}}B'
+
       # agent-tools-sandbox's evals start docker sandbox sessions from this image
       # (crates/adam-sandbox-docker refuses to serve without it).
       - name: docker build adam-sandbox-base
@@ -182,11 +194,11 @@ jobs:
 
   postgres:
     name: adam-workflow tests (postgres)
-    runs-on: ubuntu-latest
+    runs-on: gethamster-arc
     timeout-minutes: 60
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_USER: adam
           POSTGRES_PASSWORD: adam
@@ -200,6 +212,8 @@ jobs:
           --health-retries=5
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

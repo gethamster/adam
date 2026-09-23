@@ -734,3 +734,22 @@ async fn resume_attaches_to_an_existing_session() {
     assert_eq!(completed_texts(&events), vec!["Welcome back."]);
     assert_eq!(server.posts()[0].0, "/eve/v1/session/sess_9");
 }
+
+/// `resolveLocalDevelopmentClientOptions({ interactiveClient: true })`: only a local target's
+/// client claims the interactive terminal, and a caller-supplied copy cannot change its value.
+#[test]
+fn a_local_dev_client_claims_the_interactive_terminal_and_a_remote_one_does_not() {
+    let hint = "x-eve-dev-interactive-client";
+    let local = development_client_headers(vec![(hint.to_string(), "0".to_string())], true);
+    assert_eq!(
+        local
+            .iter()
+            .filter(|(name, _)| name == hint)
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
+        ["1"]
+    );
+    assert!(local.iter().any(|(name, _)| name == "user-agent"));
+    let remote = development_client_headers(Vec::new(), false);
+    assert!(!remote.iter().any(|(name, _)| name == hint));
+}

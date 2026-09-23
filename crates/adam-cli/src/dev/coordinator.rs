@@ -156,6 +156,12 @@ impl DevSupervisor {
         self.tap.line(source, line);
     }
 
+    /// Turns on the public proxy's parent-owned duties (signed client addresses, the
+    /// runtime-artifacts routes).
+    pub fn configure_proxy(&self, control: crate::dev::proxy::ProxyControl) {
+        self.proxy.configure(control);
+    }
+
     pub fn public_addr(&self) -> SocketAddr {
         self.proxy.local_addr
     }

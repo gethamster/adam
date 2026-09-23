@@ -352,7 +352,7 @@ pub fn test_channel_context(
         session.clone(),
         &crate::slack_channel::SlackChannelCredentials {
             bot_token: Some(crate::api::SlackBotToken::from("xoxb-test")),
-            signing_secret: Some(SIGNING_SECRET.to_string()),
+            signing_secret: Some(SIGNING_SECRET.into()),
             webhook_verifier: None,
         },
         &transport,

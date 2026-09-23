@@ -1,17 +1,72 @@
 //! Inbound webhook verification for the Slack route (`public/channels/slack/verify.ts`).
 
+use std::sync::Arc;
+
 use adam_channel::http::ChannelRequest;
 
-use crate::BoxError;
 use crate::chat_adapter_slack::webhook::{
     SlackWebhookError, SlackWebhookVerifier, SlackWebhookVerifyOptions,
     verify_slack_request as verify_webhook_request,
 };
 use crate::clock::SharedClock;
+use crate::{BoxError, BoxFuture};
 
 pub use crate::chat_adapter_slack::webhook::{
     SlackWebhookVerifier as SlackWebhookVerifierFn, SlackWebhookVerifierOutcome,
 };
+
+/// The Slack app's signing secret: a literal string, or a resolver called on every inbound
+/// request so a rotated secret applies without rebuilding the channel (for example
+/// `adam::channels::credential("slack").secret("SLACK_SIGNING_SECRET")`).
+#[derive(Clone)]
+pub enum SlackSigningSecret {
+    /// A fixed secret.
+    Literal(String),
+    /// A per-request resolver.
+    Provider(Arc<dyn Fn() -> BoxFuture<'static, Result<String, BoxError>> + Send + Sync>),
+}
+
+impl SlackSigningSecret {
+    /// Wraps an asynchronous resolver, called once per inbound request.
+    pub fn provider<F, Fut>(resolve: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, BoxError>> + Send + 'static,
+    {
+        SlackSigningSecret::Provider(Arc::new(move || Box::pin(resolve())))
+    }
+
+    /// The current secret.
+    pub async fn resolve(&self) -> Result<String, BoxError> {
+        match self {
+            SlackSigningSecret::Literal(secret) => Ok(secret.clone()),
+            SlackSigningSecret::Provider(resolve) => resolve().await,
+        }
+    }
+}
+
+impl std::fmt::Debug for SlackSigningSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SlackSigningSecret::Literal(_) => {
+                f.write_str("SlackSigningSecret::Literal(<redacted>)")
+            }
+            SlackSigningSecret::Provider(_) => f.write_str("SlackSigningSecret::Provider(..)"),
+        }
+    }
+}
+
+impl From<&str> for SlackSigningSecret {
+    fn from(value: &str) -> Self {
+        SlackSigningSecret::Literal(value.to_string())
+    }
+}
+
+impl From<String> for SlackSigningSecret {
+    fn from(value: String) -> Self {
+        SlackSigningSecret::Literal(value)
+    }
+}
 
 /// Verification inputs for adam's Slack webhook route.
 #[derive(Clone)]
