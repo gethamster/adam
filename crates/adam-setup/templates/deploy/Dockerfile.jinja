@@ -27,6 +27,16 @@ RUN --mount=type=secret,id=github_token,required=false \
         GIT_CONFIG_VALUE_0="https://github.com/"; \
     fi \
  && cargo build --release --locked --bin {{ binary }}
+# Freeze the compiled manifest next to the sources: the runtime image has no
+# build tree to compile from, so it serves the frozen .adam/compile output.
+{% if workspace -%}
+RUN for agent in agents/*/agent; do \
+      name="$(basename "$(dirname "$agent")")"; \
+      ./target/release/{{ binary }} --agent "$name" adam-compile "/src/agents/$name" > /dev/null; \
+    done
+{% else -%}
+RUN ./target/release/{{ binary }} adam-compile /src > /dev/null
+{% endif -%}
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update \
@@ -39,10 +49,12 @@ COPY --from=build /src/target/release/{{ binary }} /usr/local/bin/{{ binary }}
 {% if workspace -%}
 # Every agent in the agents/ workspace, served together by `serve --workspace`:
 # the landing page at /, and each agent's routes under /eve/<name>.
-# Owned by the service user: each agent keeps its local state under agents/<name>/.adam.
+# Owned by the service user: each agent keeps its frozen manifest and local state
+# under agents/<name>/.adam.
 COPY --from=build --chown=adam:adam /src/agents ./agents
 {% else -%}
 COPY --from=build /src/agent ./agent
+COPY --from=build --chown=adam:adam /src/.adam ./.adam
 {% endif -%}
 ENV ADAM_DB=/var/lib/adam/state/adam.db
 ENV ADAM_BIND=0.0.0.0:{{ port }}

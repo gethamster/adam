@@ -171,6 +171,11 @@ async fn serve_workspace(
         if let Some(db) = &shared_db {
             command.env(DB_ENV, member_db_path(db, agent.name));
         }
+        // A member's output is piped through this process; keep its log lines plain unless they
+        // end up on a terminal.
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            command.env("NO_COLOR", "1");
+        }
         let mut child = command.spawn()?;
         forward_output(agent.name, &mut child);
         members.push(RunningMember {

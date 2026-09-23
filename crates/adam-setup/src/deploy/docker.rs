@@ -410,8 +410,17 @@ mod tests {
             dockerfile.contains("CMD [\"serve\", \"--workspace\"]"),
             "{dockerfile}"
         );
+        // The runtime image has no build tree, so every member's manifest is frozen at build time.
+        assert!(
+            dockerfile.contains(
+                "./target/release/agent --agent \"$name\" adam-compile \"/src/agents/$name\""
+            ),
+            "{dockerfile}"
+        );
         let single = render_dockerfile("agent", "agent", 8080).expect("render");
         assert!(single.contains("COPY --from=build /src/agent ./agent"));
+        assert!(single.contains("RUN ./target/release/agent adam-compile /src"));
+        assert!(single.contains("COPY --from=build --chown=adam:adam /src/.adam ./.adam"));
         assert!(single.contains("CMD [\"serve\"]"));
     }
 
