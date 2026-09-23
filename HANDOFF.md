@@ -200,6 +200,11 @@ no network at all).
 9. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
     - `workflow-runtime.test.ts` (16, #79).
+    - `execution/session/turn-step.test.ts`: 3 remaining `turnStep` cases. "keeps one task stream open while
+      hiding a scheduled fallback from delivery hooks", "projects inherited task tool activity while routing HITL
+      only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
+      the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
+      `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
 10. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
