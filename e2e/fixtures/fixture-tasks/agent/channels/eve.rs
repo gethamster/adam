@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 
 use adam::Export;
-use adam_channel_auth::AuthFn;
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::{EveChannelInput, EveMessageContext, EveMessageResult};
+use adam::channels::auth::AuthFn;
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::{EveChannelInput, EveMessageContext, EveMessageResult};
 use adam_protocol::session::SessionAuthContext;
 
 const SESSION_INITIATOR_AUTHORIZATION: &str = "Bearer e2e-task-session-initiator";
@@ -89,7 +89,7 @@ pub fn __adam_default() -> Export {
         .on_message(|ctx: EveMessageContext, _message| async move {
             let anonymous = header(&ctx.eve.request, ANONYMOUS_TASK_CREATOR_HEADER).as_deref()
                 == Some("1");
-            Ok::<_, adam_channel_eve::BoxError>(EveMessageResult {
+            Ok::<_, adam::channels::eve::BoxError>(EveMessageResult {
                 auth: if anonymous { None } else { ctx.eve.caller },
                 context: None,
                 title: None,

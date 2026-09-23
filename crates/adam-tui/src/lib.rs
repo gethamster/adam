@@ -26,7 +26,9 @@ pub mod blocks;
 pub mod client_turns;
 pub mod clipboard;
 pub mod command_typeahead;
+pub mod dev_host;
 pub mod dev_rebuild_status;
+pub mod dev_watcher_log;
 pub mod diagnostic_presentation;
 pub mod diagnostics;
 pub mod env;
@@ -56,6 +58,7 @@ pub mod remote_connection_types;
 pub mod remote_startup;
 pub mod run_loop;
 pub mod runner;
+pub mod runtime_artifacts;
 pub mod screen;
 pub mod session_hooks;
 pub mod setup_bridge;
@@ -97,9 +100,8 @@ pub use mock::{MockScreen, MockUserInput};
 pub use runner::{
     AgentTUIAgentHeader, AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer,
     AgentTUISessionOptions, AgentTUIStreamEvent, AgentTUIStreamUsage, AgentTUIToolApprovalRequest,
-    AgentTUIToolApprovalResponse, ConnectionAuthState, ConnectionAuthUpdate, OnOnboardingEvent,
-    OnboardingEvent, OnboardingResult, OnboardingStep, Runner, RunnerOptions, ScriptedTurnSource,
-    TurnSource,
+    AgentTUIToolApprovalResponse, ConnectionAuthState, ConnectionAuthUpdate, OnboardingReporter,
+    Runner, RunnerOptions, ScriptedTurnSource, TurnSource,
 };
 pub use screen::{Cell, Screen, ScreenGrid};
 pub use setup_bridge::SetupBridge;

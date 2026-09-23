@@ -55,6 +55,10 @@ macro_rules! wire_enum {
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $wire),+ }
             }
+            /// The value for a wire name.
+            pub fn parse(value: &str) -> Option<Self> {
+                match value { $($wire => Some(Self::$variant),)+ _ => None }
+            }
         }
     };
 }
@@ -184,32 +188,24 @@ pub fn track_setup_terminal(
     }));
 }
 
-/// Routes one `adam dev --onboard` TUI event into the `onboarding` setup flow.
-pub fn track_onboarding_event(event: adam_tui::OnboardingEvent) {
-    fn step(step: adam_tui::OnboardingStep) -> SetupStep {
-        match step {
-            adam_tui::OnboardingStep::ModelProvider => SetupStep::ModelProvider,
-            adam_tui::OnboardingStep::ConnectionReady => SetupStep::ConnectionReady,
-            adam_tui::OnboardingStep::FirstResponse => SetupStep::FirstResponse,
-        }
-    }
-    match event {
-        adam_tui::OnboardingEvent::Step(onboarding_step) => {
-            track_setup_step(SetupFlow::Onboarding, step(onboarding_step));
-        }
-        adam_tui::OnboardingEvent::Terminal {
-            step: onboarding_step,
-            result,
-        } => track_setup_terminal(
-            SetupFlow::Onboarding,
-            step(onboarding_step),
-            match result {
-                adam_tui::OnboardingResult::Completed => SetupTerminalResult::Completed,
-                adam_tui::OnboardingResult::Cancelled => SetupTerminalResult::Cancelled,
-                adam_tui::OnboardingResult::Error => SetupTerminalResult::Error,
-            },
-            None,
-        ),
+/// The `adam dev --onboard` TUI's onboarding reporter (eve's `onOnboardingStep:
+/// telemetry.trackSetupStep` / `onOnboardingTerminal: telemetry.trackSetupTerminal`), routing
+/// its stages into the `onboarding` setup flow. Names outside the bounded vocabulary are
+/// dropped.
+pub fn onboarding_reporter() -> adam_tui::OnboardingReporter {
+    adam_tui::OnboardingReporter {
+        step: Arc::new(|step| {
+            if let Some(step) = SetupStep::parse(step) {
+                track_setup_step(SetupFlow::Onboarding, step);
+            }
+        }),
+        terminal: Arc::new(|step, result| {
+            if let (Some(step), Some(result)) =
+                (SetupStep::parse(step), SetupTerminalResult::parse(result))
+            {
+                track_setup_terminal(SetupFlow::Onboarding, step, result, None);
+            }
+        }),
     }
 }
 

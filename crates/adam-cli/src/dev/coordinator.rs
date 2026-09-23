@@ -16,7 +16,13 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use adam_tui::dev_watcher_log::{
+    AUTHORED_ARTIFACTS_UPDATED_LOG_LINE, STRUCTURAL_RELOAD_LOG_LINE, format_rebuild_failed_log_line,
+};
+use adam_tui::terminal_renderer::CapturedOutputSource;
+
 use crate::dev::classify::{RebuildOutcome, classify_batch};
+use crate::dev::output::{OutputTap, change_detected_line};
 use crate::dev::proxy::DevProxy;
 use crate::dev::worker::{Worker, append_log_line, ephemeral_port, supervisor_log_path};
 
@@ -65,11 +71,21 @@ pub struct DevSupervisor {
     generation: u64,
     builder: Box<dyn CandidateBuilder>,
     launch: WorkerLaunch,
+    /// The TUI's captured-output feed, once attached ([`DevSupervisor::attach_output`]).
+    tap: OutputTap,
+}
+
+/// Appends a supervisor line to `.adam/logs/dev.log` and shows it: through the TUI's captured
+/// output while one is attached (so it cannot tear the frame), on stderr otherwise.
+fn log_to(app_root: &Path, tap: &OutputTap, line: &str) {
+    append_log_line(&supervisor_log_path(app_root), line);
+    if !tap.line(CapturedOutputSource::Stdout, &format!("[dev] {line}")) {
+        eprintln!("[dev] {line}");
+    }
 }
 
 fn log(app_root: &Path, line: &str) {
-    append_log_line(&supervisor_log_path(app_root), line);
-    eprintln!("[dev] {line}");
+    log_to(app_root, &OutputTap::default(), line);
 }
 
 impl DevSupervisor {
@@ -85,7 +101,16 @@ impl DevSupervisor {
         let executable = builder.build()?;
         let addr: SocketAddr = format!("127.0.0.1:{}", ephemeral_port()?).parse().unwrap();
         let extra_env = (launch.extra_env_fn)(addr);
-        let mut worker = Worker::spawn(&executable, &app_root, 0, addr, &launch.args, &extra_env)?;
+        let tap = OutputTap::default();
+        let mut worker = Worker::spawn_with_tap(
+            &executable,
+            &app_root,
+            0,
+            addr,
+            &launch.args,
+            &extra_env,
+            &tap,
+        )?;
         if !worker.wait_healthy(HEALTH_TIMEOUT).await {
             anyhow::bail!("generation 0 did not become healthy on {addr}");
         }
@@ -109,7 +134,26 @@ impl DevSupervisor {
             generation: 0,
             builder,
             launch,
+            tap,
         })
+    }
+
+    /// Routes the workers' output and the supervisor's own lines into the TUI's captured-output
+    /// feed from now on — generation 0 included, whose log pump already holds the tap.
+    pub fn attach_output(&self, sender: adam_tui::dev_host::CapturedOutputSender) {
+        self.tap.attach(sender);
+    }
+
+    fn log(&self, line: &str) {
+        log_to(&self.app_root, &self.tap, line);
+    }
+
+    /// One rebuild lifecycle line in eve's watcher grammar, which the TUI condenses into its
+    /// in-place status row (and a failure it holds back until the next prompt). Headless runs
+    /// keep them in `.adam/logs/dev.log` only.
+    fn lifecycle(&self, source: CapturedOutputSource, line: &str) {
+        append_log_line(&supervisor_log_path(&self.app_root), line);
+        self.tap.line(source, line);
     }
 
     pub fn public_addr(&self) -> SocketAddr {
@@ -130,18 +174,22 @@ impl DevSupervisor {
     pub async fn handle_batch(&mut self, paths: &[PathBuf]) -> RebuildOutcome {
         match classify_batch(&self.app_root, paths) {
             RebuildOutcome::Unchanged => {
-                log(
-                    &self.app_root,
-                    &format!("{} path(s): unchanged", paths.len()),
-                );
+                self.log(&format!("{} path(s): unchanged", paths.len()));
                 RebuildOutcome::Unchanged
             }
             RebuildOutcome::Runtime => {
+                self.lifecycle(
+                    CapturedOutputSource::Stdout,
+                    &change_detected_line(&self.app_root, paths),
+                );
                 if self.try_runtime_rebuild().await {
+                    self.lifecycle(
+                        CapturedOutputSource::Stdout,
+                        AUTHORED_ARTIFACTS_UPDATED_LOG_LINE,
+                    );
                     RebuildOutcome::Runtime
                 } else {
-                    log(
-                        &self.app_root,
+                    self.log(
                         "runtime rebuild unavailable on this worker; falling back to a structural rebuild",
                     );
                     self.structural_rebuild().await;
@@ -149,6 +197,10 @@ impl DevSupervisor {
                 }
             }
             RebuildOutcome::Structural => {
+                self.lifecycle(
+                    CapturedOutputSource::Stdout,
+                    &change_detected_line(&self.app_root, paths),
+                );
                 self.structural_rebuild().await;
                 RebuildOutcome::Structural
             }
@@ -165,14 +217,11 @@ impl DevSupervisor {
         let ok = adam_client::dev_routes::rebuild_development_runtime_artifacts(&ctx, false)
             .await
             .is_some();
-        log(
-            &self.app_root,
-            &format!(
-                "runtime rebuild on generation {}: {}",
-                self.generation,
-                if ok { "ok" } else { "unavailable" }
-            ),
-        );
+        self.log(&format!(
+            "runtime rebuild on generation {}: {}",
+            self.generation,
+            if ok { "ok" } else { "unavailable" }
+        ));
         ok
     }
 
@@ -181,56 +230,59 @@ impl DevSupervisor {
     /// current generation keeps serving.
     pub async fn structural_rebuild(&mut self) {
         let next_generation = self.generation + 1;
-        log(
-            &self.app_root,
-            &format!("structural rebuild starting (generation {next_generation})"),
-        );
+        self.lifecycle(CapturedOutputSource::Stdout, STRUCTURAL_RELOAD_LOG_LINE);
+        self.log(&format!(
+            "structural rebuild starting (generation {next_generation})"
+        ));
         let executable = match self.builder.build() {
             Ok(path) => path,
             Err(error) => {
-                log(
-                    &self.app_root,
-                    &format!(
-                        "build failed, keeping generation {}: {error}",
-                        self.generation
-                    ),
+                self.lifecycle(
+                    CapturedOutputSource::Stderr,
+                    &format_rebuild_failed_log_line(&error.to_string()),
                 );
+                self.log(&format!(
+                    "build failed, keeping generation {}: {error}",
+                    self.generation
+                ));
                 return;
             }
         };
         let addr: SocketAddr = match ephemeral_port() {
             Ok(port) => format!("127.0.0.1:{port}").parse().unwrap(),
             Err(error) => {
-                log(
-                    &self.app_root,
-                    &format!("could not pick a candidate port: {error}"),
-                );
+                self.log(&format!("could not pick a candidate port: {error}"));
                 return;
             }
         };
         let extra_env = (self.launch.extra_env_fn)(addr);
-        let mut candidate = match Worker::spawn(
+        let mut candidate = match Worker::spawn_with_tap(
             &executable,
             &self.app_root,
             next_generation,
             addr,
             &self.launch.args,
             &extra_env,
+            &self.tap,
         ) {
             Ok(worker) => worker,
             Err(error) => {
-                log(
-                    &self.app_root,
-                    &format!("could not spawn generation {next_generation}: {error}"),
-                );
+                self.log(&format!(
+                    "could not spawn generation {next_generation}: {error}"
+                ));
                 return;
             }
         };
         if !candidate.wait_healthy(HEALTH_TIMEOUT).await {
-            log(
-                &self.app_root,
-                &format!("generation {next_generation} failed its health check; discarding it"),
+            self.lifecycle(
+                CapturedOutputSource::Stderr,
+                &format_rebuild_failed_log_line(&format!(
+                    "generation {next_generation} failed its health check"
+                )),
             );
+            self.log(&format!(
+                "generation {next_generation} failed its health check; discarding it"
+            ));
             candidate.drain(Duration::from_secs(2)).await;
             return;
         }
@@ -239,20 +291,14 @@ impl DevSupervisor {
         // connections on the old worker's own socket are untouched by this swap.
         self.proxy.upstream.set(addr);
         self.generation = next_generation;
-        log(
-            &self.app_root,
-            &format!(
-                "generation {next_generation} (pid {}) healthy on {addr}; swapped",
-                candidate.pid().unwrap_or_default()
-            ),
-        );
+        self.log(&format!(
+            "generation {next_generation} (pid {}) healthy on {addr}; swapped",
+            candidate.pid().unwrap_or_default()
+        ));
 
         let outgoing = std::mem::replace(&mut self.current, candidate);
         outgoing.drain(DRAIN_TIMEOUT).await;
-        log(
-            &self.app_root,
-            &format!("generation {} drained", next_generation - 1),
-        );
+        self.log(&format!("generation {} drained", next_generation - 1));
     }
 
     /// Stops the supervisor: drains the current worker (its whole process group) and closes the
@@ -261,9 +307,11 @@ impl DevSupervisor {
     pub async fn shutdown(self) {
         let generation = self.generation;
         let app_root = self.app_root.clone();
+        let tap = self.tap.clone();
         self.current.drain(SHUTDOWN_DRAIN_TIMEOUT).await;
-        log(
+        log_to(
             &app_root,
+            &tap,
             &format!("generation {generation} drained; supervisor stopped"),
         );
     }

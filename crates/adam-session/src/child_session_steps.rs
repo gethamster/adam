@@ -133,6 +133,28 @@ fn decode_error(value: &JsonValue) -> SessionError {
     }
 }
 
+/// The address of every blocking workflow tool run the cancelled turn waits on. An
+/// unreadable session reads as none, as eve's step logs and skips.
+fn blocking_workflow_tool_runs_to_cancel(
+    session_state: &DurableSessionState,
+) -> Vec<WorkflowToolRunAddress> {
+    let Ok(session) = crate::durable_session_store::read_durable_session(session_state) else {
+        return Vec::new();
+    };
+    let turn_id =
+        adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref())
+            .map(|batch| batch.event.turn_id)
+            .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
+        session.state.as_ref(),
+        Some(&turn_id),
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|run| run.address)
+    .collect()
+}
+
 fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
     if let Some(error) = recorded.get("error") {
         return Err(decode_error(error));
@@ -149,24 +171,6 @@ fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
         WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
         WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
     }
-}
-
-/// The blocking workflow tool runs of the turn being cancelled: the pending coordination batch's
-/// turn, else the emission state's (`cancel-descendant-turns-step.ts`).
-fn cancelled_turn_workflow_tool_runs(
-    session_state: &DurableSessionState,
-) -> SessionResult<Vec<WorkflowToolRunAddress>> {
-    let session = crate::durable_session_store::read_durable_session(session_state)?;
-    let turn_id =
-        adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref())
-            .map(|batch| batch.event.turn_id)
-            .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
-    let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
-        session.state.as_ref(),
-        Some(&turn_id),
-    )
-    .map_err(|error| SessionError::message(error.to_string()))?;
-    Ok(runs.into_iter().map(|run| run.address).collect())
 }
 
 fn to_json<T: Serialize>(value: &T) -> JsonValue {
@@ -204,41 +208,48 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         let (context, state) = (serialized_context.clone(), session_state.clone());
+        // `cancelDescendantTurnsStep` also cancels every workflow tool run the cancelled turn is
+        // waiting on (`getBlockingWorkflowToolRuns` of the pending batch's turn, else the
+        // emission turn), in the same step as the delegated children.
+        let runs = blocking_workflow_tool_runs_to_cancel(session_state);
+        let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            // eve's `cancelDescendantTurnsStep` also cancels the workflow tool runs the cancelled
-            // turn was waiting on (`cancelWorkflowToolRun`); without it the run kept executing
-            // after its caller was gone.
-            let runs = cancelled_turn_workflow_tool_runs(&state)?;
-            if !runs.is_empty() {
-                self.ctx
-                    .step(
-                        "cancelWorkflowToolRuns",
-                        serde_json::to_value(&runs)?,
-                        |step, input| async move {
-                            let runs: Vec<WorkflowToolRunAddress> =
-                                serde_json::from_value(input)
-                                    .map_err(|error| StepError::fatal(error.to_string()))?;
+            let recorded = self
+                .ctx
+                .step(
+                    "cancelDescendantTurns",
+                    JsonValue::Null,
+                    move |step, _input| {
+                        let (inner, context, state, runs) = (
+                            Arc::clone(&inner),
+                            context.clone(),
+                            state.clone(),
+                            runs.clone(),
+                        );
+                        async move {
                             let runtime = crate::tools::workflow::cancel::EngineCancelRuntime(
-                                Arc::clone(step.engine()),
+                                step.engine.clone(),
                             );
-                            futures::future::join_all(runs.iter().map(|run| {
+                            let cancel_runs = futures::future::join_all(runs.iter().map(|run| {
                                 crate::tools::workflow::cancel::cancel_workflow_tool_run(
                                     &runtime,
                                     run,
                                     "The turn that called the tool was cancelled.",
                                 )
-                            }))
-                            .await;
-                            Ok(JsonValue::Null)
-                        },
-                    )
-                    .await?;
-            }
-            self.step("cancelDescendantTurns", JsonValue::Null, move |inner| {
-                let (context, state) = (context.clone(), state.clone());
-                async move { inner.cancel_descendant_turns(&context, &state).await }
-            })
-            .await
+                            }));
+                            let (_, result) = futures::join!(
+                                cancel_runs,
+                                inner.cancel_descendant_turns(&context, &state)
+                            );
+                            Ok(match result {
+                                Ok(()) => serde_json::json!({ "ok": null }),
+                                Err(error) => serde_json::json!({ "error": encode_error(&error) }),
+                            })
+                        }
+                    },
+                )
+                .await?;
+            decode_envelope(recorded)
         })
     }
 

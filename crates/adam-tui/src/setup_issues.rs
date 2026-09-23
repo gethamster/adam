@@ -38,7 +38,7 @@ pub struct BootDetectionContext<'a> {
     /// Best-effort agent truth from the header fetch; `None` when unavailable.
     pub info: Option<&'a AgentModelSnapshot>,
     /// Whether a path exists. Injected so detections stay testable without a real filesystem.
-    pub path_exists: &'a dyn Fn(&Path) -> bool,
+    pub path_exists: &'a (dyn Fn(&Path) -> bool + Send + Sync),
 }
 
 impl std::fmt::Debug for BootDetectionContext<'_> {
@@ -243,13 +243,17 @@ pub fn normalize_local_model_endpoint(
     Some(info)
 }
 
+/// A boxed detection result (eve's `SetupIssue[] | Promise<SetupIssue[]>`).
+pub type DetectFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<SetupIssue>> + Send + 'a>>;
+
 /// One installation-state check run at TUI boot, before the user hits the failure mid-
 /// conversation (eve's `BootDetection`).
 pub trait BootDetection: Send + Sync {
     /// A stable identity, so a detection can be replaced in tests.
     fn id(&self) -> &'static str;
     /// The issues this check found.
-    fn detect(&self, context: &BootDetectionContext<'_>) -> Vec<SetupIssue>;
+    fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a>;
 }
 
 /// eve's gateway-credential detection: a gateway-routed agent with no usable credential.
@@ -261,13 +265,14 @@ impl BootDetection for GatewayCredentialsDetection {
         "gateway-credentials"
     }
 
-    fn detect(&self, context: &BootDetectionContext<'_>) -> Vec<SetupIssue> {
-        match model_provider_access(context.env, context.info) {
+    fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a> {
+        let issues = match model_provider_access(context.env, context.info) {
             ModelProviderAccess::Gateway {
                 runtime: GatewayRuntime::Disconnected,
             } => vec![SetupIssue::attention("AI Gateway credentials", "/model")],
             _ => Vec::new(),
-        }
+        };
+        Box::pin(std::future::ready(issues))
     }
 }
 
@@ -280,16 +285,15 @@ impl BootDetection for EnvironmentFileDetection {
         "environment-file"
     }
 
-    fn detect(&self, context: &BootDetectionContext<'_>) -> Vec<SetupIssue> {
-        if resolve_gateway_credential(context.env).is_some() {
-            return Vec::new();
-        }
-        let env_local = context.app_root.join(".env.local");
-        if (context.path_exists)(&env_local) {
+    fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a> {
+        let issues = if resolve_gateway_credential(context.env).is_some()
+            || (context.path_exists)(&context.app_root.join(".env.local"))
+        {
             Vec::new()
         } else {
             vec![SetupIssue::attention("Environment file", "/login")]
-        }
+        };
+        Box::pin(std::future::ready(issues))
     }
 }
 
@@ -302,21 +306,66 @@ pub fn default_boot_detections() -> Vec<Box<dyn BootDetection>> {
     ]
 }
 
-/// Runs `detections` and returns their issues, de-duplicated, in detection order.
-#[must_use]
-pub fn detect_setup_issues(
+/// Runs `detections` concurrently (eve's `Promise.all`) and returns their issues,
+/// de-duplicated, in detection order.
+pub async fn detect_setup_issues(
     detections: &[Box<dyn BootDetection>],
     context: &BootDetectionContext<'_>,
 ) -> Vec<SetupIssue> {
+    let results =
+        futures::future::join_all(detections.iter().map(|detection| detection.detect(context)))
+            .await;
     let mut issues: Vec<SetupIssue> = Vec::new();
-    for detection in detections {
-        for issue in detection.detect(context) {
-            if !issues.contains(&issue) {
-                issues.push(issue);
-            }
+    for issue in results.into_iter().flatten() {
+        if !issues.contains(&issue) {
+            issues.push(issue);
         }
     }
     issues
+}
+
+/// eve's `LOGIN_SETUP_ISSUE`: the logged-out hint the runner's off-critical-path auth probe
+/// reports. Deliberately not a [`BootDetection`] — confirming login is a subprocess, too costly
+/// for the cheap detections that run before the first prompt.
+#[must_use]
+pub fn login_setup_issue() -> SetupIssue {
+    SetupIssue::attention("not logged in", "/deploy")
+}
+
+/// eve's `CLI_MISSING_SETUP_ISSUE`: the same probe's hint when the `vercel` binary is absent.
+#[must_use]
+pub fn cli_missing_setup_issue() -> SetupIssue {
+    SetupIssue::attention("Vercel CLI not found", "/deploy")
+}
+
+/// eve's `orderedSetupIssues`: places the auth issue before boot-time setup issues.
+#[must_use]
+pub fn ordered_setup_issues(
+    boot_issues: &[SetupIssue],
+    auth_issue: Option<&SetupIssue>,
+) -> Vec<SetupIssue> {
+    auth_issue
+        .into_iter()
+        .cloned()
+        .chain(boot_issues.iter().cloned())
+        .collect()
+}
+
+/// eve's `formatSetupIssuesLine`: the attention line's body (`1 setup issue: label · /command`);
+/// the renderer prefixes the warning glyph and paints the command.
+#[must_use]
+pub fn format_setup_issues_line(issues: &[SetupIssue]) -> String {
+    let noun = if issues.len() == 1 {
+        "setup issue"
+    } else {
+        "setup issues"
+    };
+    let entries = issues
+        .iter()
+        .map(|issue| format!("{} · {}", issue.label, issue.command))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{} {noun}: {entries}", issues.len())
 }
 
 #[cfg(test)]
@@ -327,7 +376,7 @@ mod tests {
     fn context<'a>(
         env: &'a dyn EnvReader,
         info: Option<&'a AgentModelSnapshot>,
-        exists: &'a dyn Fn(&Path) -> bool,
+        exists: &'a (dyn Fn(&Path) -> bool + Send + Sync),
     ) -> BootDetectionContext<'a> {
         BootDetectionContext {
             app_root: PathBuf::from("/app"),
@@ -381,8 +430,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn disconnected_gateway_points_at_slash_model() {
+    #[tokio::test]
+    async fn disconnected_gateway_points_at_slash_model() {
         let env = MapEnv::empty();
         let info = AgentModelSnapshot {
             model_id: Some("openai/gpt-5".into()),
@@ -396,29 +445,31 @@ mod tests {
         let issues = detect_setup_issues(
             &default_boot_detections(),
             &context(&env, Some(&info), &exists),
-        );
+        )
+        .await;
         assert_eq!(
             issues,
             vec![SetupIssue::attention("AI Gateway credentials", "/model")]
         );
     }
 
-    #[test]
-    fn a_missing_env_file_points_at_slash_login() {
+    #[tokio::test]
+    async fn a_missing_env_file_points_at_slash_login() {
         let env = MapEnv::empty();
         let exists = |_: &Path| false;
         let issues = detect_setup_issues(
             &[Box::new(EnvironmentFileDetection) as Box<dyn BootDetection>],
             &context(&env, None, &exists),
-        );
+        )
+        .await;
         assert_eq!(
             issues,
             vec![SetupIssue::attention("Environment file", "/login")]
         );
     }
 
-    #[test]
-    fn external_routing_is_never_an_issue() {
+    #[tokio::test]
+    async fn external_routing_is_never_an_issue() {
         let env = MapEnv::empty();
         let info = AgentModelSnapshot {
             model_id: Some("x".into()),
@@ -431,7 +482,27 @@ mod tests {
                 &default_boot_detections(),
                 &context(&env, Some(&info), &exists)
             )
+            .await
             .is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn formats_one_issue_and_places_the_auth_issue_first() {
+        let boot = vec![SetupIssue::attention("AI Gateway credentials", "/model")];
+        assert_eq!(
+            format_setup_issues_line(&boot),
+            "1 setup issue: AI Gateway credentials · /model"
+        );
+        let ordered = ordered_setup_issues(&boot, Some(&login_setup_issue()));
+        assert_eq!(
+            format_setup_issues_line(&ordered),
+            "2 setup issues: not logged in · /deploy, AI Gateway credentials · /model"
         );
     }
 }

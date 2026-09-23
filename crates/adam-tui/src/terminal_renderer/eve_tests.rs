@@ -25,6 +25,7 @@ use crate::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolU
 mod commands;
 mod logs;
 mod questions;
+mod rebuild;
 mod setup;
 mod startup;
 mod status;

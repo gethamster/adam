@@ -41,3 +41,5 @@ parking_lot = { workspace = true }
 [dev-dependencies]
 insta = { workspace = true }
 pretty_assertions = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

@@ -17,7 +17,7 @@ use adam_tui::log_display_mode::LogDisplayMode;
 use adam_tui::runner::{
     AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer, AgentTUISessionOptions,
     AgentTUIStreamEvent, AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, RendererFuture,
-    ResultTone, Runner, RunnerOptions, TurnSource,
+    ResultTone, Runner, RunnerOptions, SessionCommandStatus, TurnEndState, TurnSource,
 };
 use adam_tui::target::{DevelopmentTargetBase, DevelopmentTuiTarget};
 
@@ -138,23 +138,31 @@ impl TurnSource for RecordingTurns {
         self.cancels.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn clear(&self) -> RendererFuture<'_, TuiResult<()>> {
+    fn clear(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
         self.clears.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(std::future::ready(Ok(SessionCommandStatus::Accepted)))
     }
 
-    fn compact(&self) -> RendererFuture<'_, TuiResult<()>> {
+    fn compact(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
         self.compacts.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(std::future::ready(Ok(SessionCommandStatus::Accepted)))
     }
 
-    fn reset(&self) -> RendererFuture<'_, TuiResult<Option<String>>> {
+    fn reset(&self) -> RendererFuture<'_, TuiResult<()>> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         let error = self.reset_error.lock().clone();
         Box::pin(std::future::ready(match error {
             Some(message) => Err(adam_tui::errors::TuiError::Other(message)),
-            None => Ok(self.session.lock().take()),
+            None => {
+                self.session.lock().take();
+                Ok(())
+            }
         }))
+    }
+
+    /// eve's `sessionYielding` turns settle on their stream's boundary.
+    fn turn_end(&self) -> Option<TurnEndState> {
+        Some(TurnEndState::waiting())
     }
 
     fn session_id(&self) -> Option<String> {
