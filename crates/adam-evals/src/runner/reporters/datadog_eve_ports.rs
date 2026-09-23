@@ -2,8 +2,8 @@
 //!
 //! eve mocks the dd-trace LLM Observability client; adam's reporter takes a
 //! [`DatadogExperimentsClient`], so [`Recording`] captures every call it receives.
-//! "uses the dd-trace project environment variable by default" writes the process environment, so it runs alone in
-//! `tests/datadog_project_env.rs`.
+//! "uses the dd-trace project environment variable by default" writes the process
+//! environment, so it runs alone in `tests/datadog_project_env.rs`.
 
 use std::sync::{Arc, Mutex};
 

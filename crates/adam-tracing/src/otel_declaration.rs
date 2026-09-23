@@ -39,6 +39,8 @@ pub enum Sampler {
     AlwaysOff,
     TraceIdRatio(f64),
     ParentBased(Box<Sampler>),
+    /// An authored sampler object (eve's `{ shouldSample, toString }` form).
+    Custom(std::sync::Arc<dyn opentelemetry_sdk::trace::ShouldSample>),
 }
 
 /// The process-wide OpenTelemetry settings, declared by [`otel()`].
