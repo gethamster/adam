@@ -154,8 +154,10 @@ fn derive_key_parts_in_env(
     template_plan: &RuntimeSandboxTemplatePlan,
 ) -> KeyParts {
     let metadata = load_compile_metadata(session, source).ok().flatten();
+    let bundled_identity = resolve_bundled_sandbox_app_identity(session, source);
     derive_key_parts_with(
         metadata,
+        bundled_identity.as_deref(),
         env,
         backend_name,
         source,
@@ -168,6 +170,7 @@ fn derive_key_parts_in_env(
 /// [`derive_key_parts`] over already-loaded compile metadata and an injected environment.
 fn derive_key_parts_with(
     metadata: Option<std::sync::Arc<CompileMetadata>>,
+    bundled_identity: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
     backend_name: &str,
     source: &RuntimeCompiledArtifactsSource,
@@ -175,7 +178,7 @@ fn derive_key_parts_with(
     source_id: &str,
     template_plan: &RuntimeSandboxTemplatePlan,
 ) -> KeyParts {
-    let scope = resolve_runtime_sandbox_scope(backend_name, source, env);
+    let scope = resolve_runtime_sandbox_scope(backend_name, source, bundled_identity, env);
     let version_hash = match template_plan {
         RuntimeSandboxTemplatePlan::None => None,
         RuntimeSandboxTemplatePlan::Bootstrap {
@@ -241,15 +244,45 @@ fn build_session_key(
     ))
 }
 
+/// The stable per-application identity of a bundled source: the root agent's name plus a hash of
+/// the compiled manifest's app root (`bundled:<name>:<sha256(appRoot)>`). `None` for a disk
+/// source (its realpath already scopes it) or when the session holds no bundled manifest.
+///
+/// eve scopes every bundled source by `hash("bundled")`, which is harmless there (bundled builds
+/// deploy to Vercel, scoped by project id), but every adam binary is a bundled build: without
+/// this, two apps on one host with the same node/source ids would share Docker template and
+/// session keys. Changing the scope only changes key names, so templates keyed under the old
+/// shared scope are simply rebuilt once under the new one (and their images age out through the
+/// per-app template marker pruning).
+pub fn resolve_bundled_sandbox_app_identity(
+    session: &RuntimeSession,
+    source: &RuntimeCompiledArtifactsSource,
+) -> Option<String> {
+    if !matches!(source, RuntimeCompiledArtifactsSource::Bundled) {
+        return None;
+    }
+    let bundled = session.compiled_artifacts()?;
+    Some(bundled_sandbox_app_identity(
+        &bundled.manifest.config.name,
+        &bundled.manifest.app_root,
+    ))
+}
+
+/// `bundled:<name>:<sha256(appRoot)>` (see [`resolve_bundled_sandbox_app_identity`]).
+pub fn bundled_sandbox_app_identity(name: &str, app_root: &str) -> String {
+    format!("bundled:{name}:{}", stable_hash(app_root))
+}
+
 /// The partition scope shared by template and session keys.
 ///
 /// On Vercel the scope is the project id (env var or OIDC token claim), never a
 /// deployment-scoped identifier: a key that varies per deployment would orphan sandbox state on
 /// every redeploy. Everywhere else the scope falls back to the realpath of the app root, then
-/// the compiled-artifacts cache key.
+/// (adam-only) the bundled app identity, then the compiled-artifacts cache key.
 fn resolve_runtime_sandbox_scope(
     backend_name: &str,
     source: &RuntimeCompiledArtifactsSource,
+    bundled_identity: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     if backend_name == "vercel"
@@ -262,6 +295,9 @@ fn resolve_runtime_sandbox_scope(
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|_| app_root.to_string());
         return stable_hash(&real)[..16].to_string();
+    }
+    if let Some(identity) = bundled_identity {
+        return stable_hash(identity)[..16].to_string();
     }
     stable_hash(&source.cache_key())[..16].to_string()
 }
@@ -532,6 +568,7 @@ mod tests {
         };
         let parts = derive_key_parts_with(
             metadata.map(std::sync::Arc::new),
+            None,
             &lookup,
             backend_name,
             &RuntimeCompiledArtifactsSource::Bundled,
