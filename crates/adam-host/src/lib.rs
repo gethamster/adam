@@ -57,6 +57,7 @@ pub mod dispatch;
 pub mod drain;
 pub mod home;
 pub mod path_pattern;
+pub mod request_tracing;
 pub mod serve;
 pub mod state;
 pub mod static_bundle;

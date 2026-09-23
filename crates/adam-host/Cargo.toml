@@ -18,6 +18,9 @@ adam-channel-eve.workspace = true
 adam-runtime.workspace = true
 adam-model.workspace = true
 adam-workflow.workspace = true
+adam-instrumentation-runtime.workspace = true
+adam-tracing.workspace = true
+opentelemetry = "0.31"
 serde_json.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
@@ -43,3 +46,5 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 async-trait.workspace = true
+adam-instrumentation.workspace = true
+opentelemetry_sdk = { version = "0.31", features = ["testing"] }
