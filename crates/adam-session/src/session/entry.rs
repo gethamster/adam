@@ -116,7 +116,11 @@ async fn run_session_entry(
                 input.activity_collector_run_id.as_deref(),
             )
             .await?;
-            return Ok(WorkflowEntryResult::default());
+            // eve's `if (boot === undefined) return { output: "" }`.
+            return Ok(WorkflowEntryResult {
+                output: JsonValue::String(String::new()),
+                ..Default::default()
+            });
         }
         return Err(fail_session(
             &ctx,
