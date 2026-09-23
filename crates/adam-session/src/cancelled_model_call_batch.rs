@@ -7,8 +7,13 @@
 
 use adam_context::SharedContext;
 use adam_context::serialize_context;
+use adam_context::serialized_dynamic_model_selection::preserve_serialized_session_dynamic_model_selection;
 use adam_harness::types::{HarnessSession, StepInput, StepResult};
 use adam_protocol::JsonObject;
+use adam_protocol::serialized_observability_state::{
+    SERIALIZED_AGENT_TRACE_STATE_KEY, preserve_serialized_background_task_observability_state,
+    preserve_serialized_instrumentation_state,
+};
 
 use crate::durable_session_store::create_durable_session_state;
 use crate::error::SessionResult;
@@ -16,16 +21,25 @@ use crate::session::turn_step_types::{
     DurableStepAction, DurableStepResult, DurableStepResultFields,
 };
 
-/// Context slots that always carry forward from the interrupted batch.
-const CARRIED_FORWARD_SLOTS: [&str; 5] = [
-    "eve.turnDeliveryIds",
-    // `adam_tracing::agent_trace_context_codec::AGENT_TRACE_CONTEXT_KEY` (eve's `AgentTraceContextKey`).
-    "eve.harness.agentTrace",
-    // adam-instrumentation's `INSTRUMENTATION_STATE_KEY` (`SERIALIZED_INSTRUMENTATION_STATE_KEYS.providerState`).
-    "eve.harness.instrumentationState",
-    "eve.sessionDynamicModelReference",
-    "eve.activityRootTurnId",
-];
+/// The delivery ids of the interrupted turn (`TurnDeliveryIdsKey`), which always move forward.
+const TURN_DELIVERY_IDS_SLOT: &str = "eve.turnDeliveryIds";
+
+/// Keeps only framework trace state from an interrupted step's context changes
+/// (`preserveSerializedAgentTraceState`; the instrumentation runtime owns the same helper, which
+/// this crate cannot reach).
+fn preserve_serialized_agent_trace_state(
+    original: &JsonObject,
+    interrupted: &JsonObject,
+) -> JsonObject {
+    let mut next = original.clone();
+    if let Some(trace_state) = interrupted.get(SERIALIZED_AGENT_TRACE_STATE_KEY) {
+        next.insert(
+            SERIALIZED_AGENT_TRACE_STATE_KEY.to_string(),
+            trace_state.clone(),
+        );
+    }
+    next
+}
 
 /// The last model call that completed inside a cancelled batch.
 #[derive(Clone, Debug)]
@@ -78,20 +92,32 @@ pub async fn create_cancelled_model_call_batch_result(
         Some(checkpoint) => checkpoint.serialized_context.clone(),
         None => before_batch_context.clone(),
     };
-    for slot in CARRIED_FORWARD_SLOTS {
-        match interrupted_context.get(slot) {
-            Some(value) => {
-                checkpoint_context.insert(slot.to_string(), value.clone());
-            }
-            None => {
-                checkpoint_context.remove(slot);
-            }
+    match interrupted_context.get(TURN_DELIVERY_IDS_SLOT) {
+        Some(value) => {
+            checkpoint_context.insert(TURN_DELIVERY_IDS_SLOT.to_string(), value.clone());
+        }
+        None => {
+            checkpoint_context.remove(TURN_DELIVERY_IDS_SLOT);
         }
     }
+    let serialized_context = preserve_serialized_instrumentation_state(
+        &preserve_serialized_agent_trace_state(
+            &preserve_serialized_session_dynamic_model_selection(
+                &checkpoint_context,
+                &interrupted_context,
+            ),
+            &interrupted_context,
+        ),
+        &interrupted_context,
+    );
     let (background_task_context, background_task_state, background_tasks) =
         match (background_task_session, background_tasks) {
             (Some(_), Some(tasks)) => (
-                Some(checkpoint_context.clone()),
+                Some(preserve_serialized_background_task_observability_state(
+                    before_batch_context,
+                    &interrupted_context,
+                    tasks.iter().map(|task| task.task_id.as_str()),
+                )),
                 Some(create_durable_session_state(&cancelled_session)),
                 Some(tasks),
             ),
@@ -104,7 +130,7 @@ pub async fn create_cancelled_model_call_batch_result(
             background_task_context,
             background_task_state,
             background_tasks,
-            serialized_context: checkpoint_context,
+            serialized_context,
             session_state: create_durable_session_state(&cancelled_session),
         },
     })
