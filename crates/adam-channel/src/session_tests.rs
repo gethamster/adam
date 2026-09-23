@@ -197,7 +197,10 @@ async fn dispatches_every_operation_through_the_stable_session_id() {
         .unwrap();
     session.compact().await.unwrap();
     session.clear().await.unwrap();
-    session.reset(Some("fresh start".to_string())).await.unwrap();
+    session
+        .reset(Some("fresh start".to_string()))
+        .await
+        .unwrap();
 
     let commands = session_commands(&runtime);
     assert!(commands.iter().all(|(id, _)| id == "sess_1"));

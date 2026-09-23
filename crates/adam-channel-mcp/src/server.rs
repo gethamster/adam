@@ -3,7 +3,8 @@
 //!
 //! adam's server is stateless per request rather than per connection (there is no
 //! `McpServer`/session object to construct once and reuse): every POST is parsed, dispatched
-//! against `initialize` / `tools/list` / `tools/call` / `notifications/initialized`, and
+//! against `initialize` / `server/discover` / `tools/list` / `tools/call` /
+//! `notifications/initialized`, and
 //! answered with a single JSON response body. eve's dual-era (2025 vs. 2026-07-28) legacy
 //! compatibility shimming around the official TypeScript SDK's `createMcpHandler` is not
 //! reproduced: that logic exists to work around a specific TS SDK version-negotiation gap
@@ -25,6 +26,12 @@ use crate::tools;
 /// Upper bound for any MCP POST body. Tool arguments are small JSON; the largest legitimate
 /// payload is an `outputSchema`, itself capped at 64 KiB (`MCP_REQUEST_BODY_MAX_BYTES`).
 pub const MCP_REQUEST_BODY_MAX_BYTES: usize = 1024 * 1024;
+
+/// The per-request-envelope MCP revision (`MCP_PROTOCOL_VERSION`).
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+/// The connection-oriented revision older clients negotiate through `initialize`
+/// (`MCP_LEGACY_PROTOCOL_VERSION`).
+pub const MCP_LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// `createMcpStreamableHttpServer(options)(request)`: handles one already-authenticated MCP HTTP
 /// request.
@@ -89,6 +96,17 @@ async fn handle_post(
                     .with_instructions(instructions.to_string());
             json_rpc_success(id, serde_json::to_value(result).unwrap_or(JsonValue::Null))
         }
+        // MCP 2026-07-28 clients discover the server per request instead of initializing a
+        // connection; the answer carries the same server info and instructions.
+        "server/discover" => json_rpc_success(
+            id,
+            json!({
+                "capabilities": { "tools": { "listChanged": false } },
+                "instructions": instructions,
+                "serverInfo": { "name": server_name, "version": server_version },
+                "supportedVersions": [MCP_PROTOCOL_VERSION, MCP_LEGACY_PROTOCOL_VERSION],
+            }),
+        ),
         "notifications/initialized" | "ping" => {
             // Notifications carry no `id` and get no response body in the wire protocol; a
             // bare 202 acknowledges receipt without a JSON-RPC envelope. `ping` is answered as
@@ -100,7 +118,8 @@ async fn handle_post(
             }
         }
         "tools/list" => {
-            let tools = tools::invocation_tools(agent_description);
+            let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
+            let tools = tools::invocation_tools(agent_description, public_access);
             json_rpc_success(id, json!({ "tools": tools }))
         }
         "tools/call" => {

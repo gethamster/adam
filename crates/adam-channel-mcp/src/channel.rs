@@ -53,8 +53,12 @@ pub struct McpChannelInput {
 }
 
 /// `mcpChannel(input)`. The route path is fixed at construction time to satisfy the OAuth
-/// protected-resource metadata route's own binding.
-pub fn mcp_channel(input: McpChannelInput) -> Channel {
+/// protected-resource metadata route's own binding. Fails closed when `auth` is empty: public
+/// access must be explicit (`none()`).
+pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
+    if input.auth.is_empty() {
+        return Err("mcpChannel requires auth. Use none() for explicit public access.".into());
+    }
     let path = input
         .route
         .clone()
@@ -107,7 +111,7 @@ pub fn mcp_channel(input: McpChannelInput) -> Channel {
         ));
     }
 
-    define_channel(ChannelDefinition::<()>::new(routes))
+    Ok(define_channel(ChannelDefinition::<()>::new(routes)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,16 +258,15 @@ fn protected_resource_metadata_response(
         resource: &resource,
         scopes_supported: options.scopes.as_deref(),
     });
-    let response = ChannelResponse::json(StatusCode::OK, &metadata)
+    let mut response = ChannelResponse::json(StatusCode::OK, &metadata)
         .with_header("access-control-allow-origin", "*")
         .with_header("cache-control", "no-store");
     if head {
-        ChannelResponse::new(response.status)
-            .with_header("access-control-allow-origin", "*")
-            .with_header("cache-control", "no-store")
-    } else {
-        response
+        // `new Response(null, { headers: response.headers })`: every header, including the
+        // JSON content type, without the body.
+        response.body = adam_channel::http::ResponseBody::Bytes(Default::default());
     }
+    response
 }
 
 fn protected_resource_metadata_options_response(request: &ChannelRequest) -> ChannelResponse {
@@ -298,11 +301,14 @@ fn add_resource_challenge(
         .clone()
         .unwrap_or_else(|| request.url.origin().ascii_serialization());
     let metadata_url = join_url(&public_base, &metadata_path);
-    let existing = response
+    // `Headers.get` joins repeated fields; the auth response carries one field per challenge.
+    let existing_values: Vec<&str> = response
         .headers
-        .get("www-authenticate")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
+        .get_all("www-authenticate")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    let existing = (!existing_values.is_empty()).then(|| existing_values.join(", "));
     let mut response = response;
     if response.status == StatusCode::UNAUTHORIZED {
         let merged = merge_mcp_bearer_challenge(
@@ -522,6 +528,10 @@ fn read_challenge_scheme(value: &str) -> Option<String> {
 
 /// Kept for symmetry with eve's `McpChannel` type alias.
 pub type McpChannel = Channel;
+
+#[cfg(test)]
+#[path = "mcp_channel_tests.rs"]
+mod eve_mcp_channel_tests;
 
 #[cfg(test)]
 mod tests {
