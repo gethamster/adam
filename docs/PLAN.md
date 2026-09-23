@@ -80,7 +80,7 @@ Artifacts under `.eve/` (adam: `.adam/`): `discovery/agent-discovery-manifest.js
 ### Public definition API (to become Rust traits/macros)
 - `defineAgent {description?, model: string|dynamic, modelContextWindowTokens?, modelOptions?, reasoning: provider-default|
   none|minimal|low|medium|high|xhigh, limits:{sessionTimeoutMs (default 30d), maxInputTokensPerSession (40M), maxOutput..,
-  maxTokenCostUsd..}, compaction?, defaultTools (true), tool (true), outputSchema?, experimental:{tasks?, workflow:{
+  maxTokenCostUsd..}, compaction?, defaultTools (true), tool (true), outputSchema?, experimental:{workflow:{
   modelCallsPerStep=1, retention, world}}, build?}`. No `name` field ever.
 - `defineTool {description, inputSchema, outputSchema?, execute(input, ctx) -> T | Stream<T>, approval: auto|always|once|
   never|fn, approvalKey?, label:{start,delta?,complete?}, toModelOutput?, availableInSubagents (true), execution?:
