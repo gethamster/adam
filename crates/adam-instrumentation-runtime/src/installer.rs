@@ -11,9 +11,9 @@ use std::sync::Arc;
 use adam_definitions::{BoxFuture, Export};
 use adam_instrumentation::provider::{as_instrumentation_provider, is_instrumentation_disabled};
 use adam_session::session::instrumentation::{
-    BindSessionInstrumentationInput, BoundSessionInstrumentation,
-    PublishBackgroundTaskSettlementsInput, SessionInstrumentationInstaller,
-    install_session_instrumentation,
+    BindSessionInstrumentationInput, BindTerminalSessionEventInput, BoundSessionInstrumentation,
+    BoundTerminalSessionEvent, PublishBackgroundTaskSettlementsInput,
+    SessionInstrumentationInstaller, install_session_instrumentation,
 };
 use adam_tracing::otel_declaration::collect_otel_pipeline;
 
@@ -162,6 +162,34 @@ impl SessionInstrumentationInstaller for RuntimeSessionInstrumentationInstaller 
             .await;
             execution.flush().await;
             true
+        })
+    }
+
+    /// `emitTerminalSessionEvent`'s binding: `bindSessionInstrumentation(...)` then
+    /// `createHandleEvent({ handleEvent, turnId })`, flushed after the event.
+    fn bind_terminal_session_event(
+        &self,
+        input: BindTerminalSessionEventInput<'_>,
+    ) -> Option<BoundTerminalSessionEvent> {
+        let execution = bind_session_instrumentation(
+            input.ctx,
+            input.agent_name,
+            input.root_session_id,
+            input.session_id,
+        )?;
+        let handle_event = execution
+            .create_handle_event(
+                Some(input.handle_event.clone()),
+                input.turn_id.map(str::to_string),
+            )
+            .unwrap_or(input.handle_event);
+        let execution = Arc::new(execution);
+        Some(BoundTerminalSessionEvent {
+            handle_event,
+            flush: Arc::new(move || {
+                let execution = Arc::clone(&execution);
+                Box::pin(async move { execution.flush().await })
+            }),
         })
     }
 }
