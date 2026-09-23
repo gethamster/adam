@@ -1,11 +1,13 @@
 //! The bootstrap context of one run (`execution/runtime-context.ts`).
 
+use adam_channel::conversation_context::build_conversation_context;
 use adam_channel::runtime::RunInput;
-use adam_context::ContextContainer;
 use adam_context::keys::*;
+use adam_context::{ContextContainer, ContextReaderExt};
+use adam_protocol::ConversationEnvironment;
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CompiledBundle};
 
-use crate::channel_context::set_channel_context;
+use crate::channel_context::set_named_channel_context;
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 
@@ -19,10 +21,22 @@ pub fn build_run_context(
 ) -> SessionResult<ContextContainer> {
     let mut ctx = ContextContainer::new();
     ctx.set(&BUNDLE_KEY, bundle);
-    set_channel_context(&mut ctx, run.adapter.clone());
+    seed_run_context(&mut ctx, run);
+    Ok(ctx)
+}
+
+/// Everything [`build_run_context`] seeds besides the compiled bundle.
+fn seed_run_context(ctx: &mut ContextContainer, run: &RunInput) {
     if let Some(conversation_id) = &run.conversation_id {
         ctx.set(&CONVERSATION_ID_KEY, conversation_id.clone());
     }
+    set_named_channel_context(ctx, run.adapter.clone(), run.channel_name.as_deref());
+    // Every run classifies its conversation at start; a subagent inherits only the parent's
+    // audience (or the forwarded origin audience), never its channel, mode or principal.
+    ctx.set(
+        &CONVERSATION_CONTEXT_KEY,
+        build_conversation_context(run, conversation_environment()),
+    );
     if run.parent.is_none() {
         // eve: `deriveSessionTitle(run.title ?? run.input.message)`.
         let title = match &run.title {
@@ -34,7 +48,21 @@ pub fn build_run_context(
         }
     }
     if let Some(metadata) = &run.channel_metadata {
-        ctx.set(&CHANNEL_INSTRUMENTATION_KEY, metadata.clone());
+        // The run's own adapter keeps its kind; only the parent's custom metadata is grafted.
+        let existing = ctx.get(&CHANNEL_INSTRUMENTATION_KEY).cloned();
+        ctx.set(
+            &CHANNEL_INSTRUMENTATION_KEY,
+            ChannelInstrumentationProjection {
+                channel_type: existing
+                    .as_ref()
+                    .and_then(|existing| existing.channel_type.clone())
+                    .or_else(|| metadata.channel_type.clone()),
+                kind: existing
+                    .map(|existing| existing.kind)
+                    .unwrap_or_else(|| metadata.kind.clone()),
+                metadata: metadata.metadata.clone(),
+            },
+        );
     }
     if let Some(continuation_token) = &run.continuation_token {
         ctx.set(&CONTINUATION_TOKEN_KEY, continuation_token.clone());
@@ -76,8 +104,17 @@ pub fn build_run_context(
     if let Some(trace) = &run.parent_trace_context {
         ctx.set(&PARENT_TRACE_CONTEXT_KEY, trace.clone());
     }
-    if let Some(conversation) = &run.inherited_conversation {
-        ctx.set(&CONVERSATION_CONTEXT_KEY, conversation.clone());
-    }
-    Ok(ctx)
 }
+
+/// `resolveInstrumentationEnvironment()` as a conversation environment.
+fn conversation_environment() -> ConversationEnvironment {
+    match crate::node_step::instrumentation_environment() {
+        "development" => ConversationEnvironment::Development,
+        "preview" => ConversationEnvironment::Preview,
+        _ => ConversationEnvironment::Production,
+    }
+}
+
+#[cfg(test)]
+#[path = "runtime_context_tests.rs"]
+mod tests;
