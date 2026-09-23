@@ -32,7 +32,7 @@ is a global flag that overrides directory inference. Running `adam` with no comm
 | `adam acp [url]` | Serve the local application or an existing server URL as an ACP v1 agent over stdio |
 | `adam logs [logid]` / `adam logs ls` | Print or list `adam dev` diagnostic logs |
 | `adam traces [trace]` / `adam traces ls` | Show or list locally captured agent traces |
-| `adam link` | Link the directory to a Docker or systemd deploy target |
+| `adam link` | Link the directory to a Docker, systemd, Fly.io or SSH deploy target |
 | `adam deploy` | Deploy the agent to the linked target (links first if needed) |
 | `adam eval` | Run evals against the local app or a remote target |
 | `adam channels list` | List user-authored channels |
@@ -46,7 +46,8 @@ is a global flag that overrides directory inference. Running `adam` with no comm
 ## `adam init`
 
 ```bash
-adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>] [-y]
+adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>] [--channel-web] [-y]
+adam init --non-interactive --answer 'init-target="subdirectory"' --answer 'init-target-name="my-agent"'
 ```
 
 Creates a new agent crate or adds an agent to an existing crate. Always installs dependencies
@@ -56,10 +57,21 @@ Creates a new agent crate or adds an agent to an existing crate. Always installs
 | --- | --- |
 | `adam init my-agent` | Creates an agent crate in `my-agent/` |
 | `adam init` or `adam init .` in an empty directory | Creates an agent crate in the current directory |
-| `adam init` or `adam init .` in a non-empty directory with no `Cargo.toml` | Asks whether to use the directory anyway or create a named subdirectory; refuses when non-interactive |
+| `adam init` or `adam init .` in a non-empty directory with no `Cargo.toml` | Asks whether to use the directory anyway or create a named subdirectory; refuses when non-interactive unless `--answer` supplies the choice |
 | `adam init` or `adam init .` in an existing crate | Adds `agent/` plus missing dependencies. Requires `Cargo.toml` and no existing `agent/` files |
 | `adam init path/to/crate` | Adds an agent to the existing crate at `path/to/crate` |
 | Any target that is already an adam project | Refuses, and tells you to run `adam dev` from that directory instead |
+
+`--channel-web` (eve's `--channel-web-nextjs`) also scaffolds the Web Chat client crate under
+`web/`; it is refused when adding an agent to an existing crate (run `adam integration setup web`
+afterwards instead).
+
+Without a terminal, answer init's questions with `--non-interactive` and repeatable
+`--answer key=<JSON value>`. Values are JSON, so quote strings. The keys are `init-target`
+(`"subdirectory"` or `"current-directory"`) and `init-target-name` (the subdirectory name);
+any other key is refused. An answer that fails validation, or a required question left
+unanswered, prints a `blocked` NDJSON event naming the question on stderr and exits 2. eve's
+`init` has no `--answer`; this is an adam addition.
 
 A target counts as an existing adam project when it is itself an agent root, when it has a
 project marker (`Cargo.toml` or `adam.toml`) plus an `agent/` agent root, or when it has a
@@ -151,7 +163,7 @@ adam registry list [--registry <source>] [--json]
 adam registry search browser [--registry <source>] [--limit <n>] [--json]
 adam registry view @acme/my-extension [--json]
 adam integration list [--json]
-adam integration setup slack [--non-interactive --answer key=value ...] [--force] [-y]
+adam integration setup slack [--non-interactive --answer 'key=<JSON value>' ...] [--force] [-y]
 ```
 
 `adam add` installs a registry item (relative addresses use the official adam registry): it checks
@@ -159,13 +171,20 @@ the item's adam-version requirement, adds its crate dependencies to `Cargo.toml`
 transactionally (`--overwrite` replaces existing ones), and lists any setup flows the item
 declares. Run those with `adam integration setup <kind>`; `/add` in the terminal UI runs them for
 you. `--skip-setup` installs without listing the declared setup, and `--skip-install` lists it again
-without reinstalling the files. `--non-interactive`, `--answer key=value` (which requires
+without reinstalling the files. `--non-interactive`, `--answer key=<JSON value>` (which requires
 `--non-interactive`) and `-y` are accepted for eve compatibility; adam does not yet run a registry
 item's declared setup commands itself. `adam registry add` (alias `add-mapping`) records a namespace
 mapping in `Cargo.toml`; `adam registry view` (alias `show`) prints one item's manifest; `--limit`
 accepts 1 to 100.
 `adam integration setup <kind>` runs a built-in setup flow directly; with `--non-interactive`,
-supply answers with repeatable `--answer key=value`. Do not put secrets in command-line answers.
+supply answers with repeatable `--answer key=<JSON value>` (`mode="portable"`,
+`enabled=true`, `events=["issues","pull_request"]`). A bare string is refused: quote it. `-y`
+takes each question's detected or recommended value; `--force` alone overwrites files the setup
+already wrote. A non-interactive run prints one NDJSON event: `completed` on stdout, or on stderr a
+`blocked` event (exit 2) naming the question to answer (`input_required`, with an
+`invalid_answer` issue when a supplied answer failed validation) or the missing prerequisite
+(`prerequisite_required`). Do not put secrets in command-line answers; secret questions read their
+environment variable instead.
 
 ## `adam info`
 
@@ -310,11 +329,24 @@ Reads the local trace segments under `.adam/traces/v1`, so `adam dev` need not b
 ## `adam link`
 
 ```bash
-adam link [--target docker|systemd] [--non-interactive]
+adam link [--target docker|systemd|fly|ssh]
+adam link --non-interactive --target <kind> --project <name> [--answer 'key=<JSON value>' ...]
 ```
 
-Links the current directory to a self-hosted deploy target. adam has no Vercel dependency; the
-built-in targets are Docker and systemd. See [Deployment](../guides/deployment/overview).
+Links the current directory to a self-hosted deploy target by writing `adam.toml [deploy]`. adam
+has no Vercel dependency: eve's Vercel project becomes a named deployment on one of the built-in
+targets (Docker, systemd, Fly.io, SSH). Interactively, `adam link` runs the same target and
+deployment pickers as onboarding; an already-linked directory first shows its current link.
+
+Without a terminal, pass `--non-interactive` with `--project <name>` (eve's
+`--project <name-or-id>`) and `--target` (optional once the directory is linked). The target's
+link questions take `--answer` values or their recommended defaults: `deploy.docker.image`,
+`deploy.docker.port`, `deploy.systemd.unit`/`.path`/`.user`, `deploy.fly.app`/`deploy.fly.region`,
+`deploy.ssh.host`/`deploy.ssh.path`. Unknown keys are refused, and a required question with no
+answer (the SSH host) prints a `blocked` NDJSON event and exits 2. eve's `--team` has no adam
+equivalent. `adam link` refuses outside an agent and on one member of an `agents/` workspace (link
+from the workspace root), and without a terminal it refuses unless `--non-interactive` is set.
+See [Deployment](../guides/deployment/overview).
 
 ## `adam deploy`
 
