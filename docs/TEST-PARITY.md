@@ -1167,7 +1167,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
 | `eve/test/bin-bootstrap.test.ts` | 10 | — | 0 | adapted | hand-checked: all 10 cases test eve's `bin/eve.js` Node launcher (Node.js engine-range checks, rebuilding the CLI with `tsc` and the vendor/post-build scripts when `dist/` is missing or stale, importing the compiled `run.js`); adam's CLI is a compiled cargo binary with no launcher or self-rebuild |
-| `eve/test/build-profile-report.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
+| `eve/test/build-profile-report.test.ts` | 4 | — | 0 | adapted | hand-checked: all 4 cases test eve's repository build-profiling script (`scripts/build-profile-report`: phase comparisons of JS build profiles, Vercel prewarm regression checks, E2E log rendering); adam has no bundler build profile to report |
 | `eve/test/client.test.ts` | 30 | `adam-client/src/client_test_eve_ports.rs` | 30 | ported | this branch: all 30 cases ported by name over an in-memory fetch mock; fixed: a `MessageResponse` could be consumed more than once (eve throws `MessageResponse has already been consumed.`), and `HandleMessageStreamEvent` was not exported |
 | `eve/test/default-backend.test.ts` | 5 | `adam-sandbox/tests/default_backend.rs` | 4 | ported | this branch: 4 cases ported by name over stub backends registered under the docker/microvm/shell chain (eve's microsandbox/just-bash) with per-test availability probes; the lazy-construction case uses a `define_sandbox` factory selecting through `default_backend`. Adapted: "prefers Vercel Sandbox when deploying on Vercel, before any local probe" (no Vercel backend) |
 | `eve/test/dev-request-headers.test.ts` | 11 | `adam-client/src/dev_request_headers/tests.rs`, `adam-client/src/dev_request_headers.rs` | 11 | ported | this branch: all 11 cases ported (`create_development_request_headers`, environment injected) |
@@ -1228,7 +1228,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/next-entrypoint-isolation.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/nitro-bundle-report.scenario.test.ts` | 6 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/nitro-rolldown-packed.scenario.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `eve/test/scenarios/post-build-scripts.scenario.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/post-build-scripts.scenario.test.ts` | 4 | — | 0 | adapted | hand-checked: all 4 cases run eve's npm package post-build scripts (`copy-compiled-assets.mjs` vendor lock, `copy-docs.mjs` README handling, `stamp-version-tokens.mjs` over bundled chunks); adam ships a cargo binary with no JS package build |
 | `eve/test/scenarios/production-build-isolation.scenario.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/public-api-portability.scenario.test.ts` | 0 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/recursive-session-result.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
