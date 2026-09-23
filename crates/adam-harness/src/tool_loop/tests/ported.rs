@@ -12,6 +12,7 @@ use adam_model::{
 mod approval_resume;
 mod compaction_accounting;
 mod dynamic_model;
+mod logging;
 mod provider_search;
 mod recovery;
 mod steering;
