@@ -1539,3 +1539,432 @@ async fn preserves_the_gateway_cached_prompt_prefix_across_tool_steps_and_user_t
         vec!["add".to_string(), "lookup".to_string()]
     );
 }
+
+// --- lifecycle resolvers ----------------------------------------------------------------------
+
+/// eve dispatches a real `instructions/context.ts` resolver from `handleEvent`; that dispatcher
+/// lives in adam-runtime (`dispatch_dynamic_instruction_event`), which adam-harness cannot
+/// depend on, so the handler here does what it does for a user-role result: read the resolve
+/// messages the harness prepared plus the results queued so far, then queue its own.
+#[tokio::test]
+async fn commits_dynamic_user_instructions_before_the_current_delivery_in_model_history() {
+    use adam_context::keys::{
+        DYNAMIC_INSTRUCTION_RESOLVE_MESSAGES_KEY, PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY,
+    };
+    let model = ok_model();
+    let snapshots: StdArc<PlMutex<Vec<Vec<String>>>> = StdArc::default();
+    let log = StdArc::clone(&snapshots);
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &EventCollector::new(),
+    );
+    config.handle_event = Some(Arc::new(move |event, messages| {
+        let content = match event.event_type() {
+            "session.started" => "Session context.",
+            "turn.started" => "Turn context.",
+            _ => return Box::pin(async { Ok(()) }),
+        };
+        let ctx = adam_context::current_context().expect("an active context");
+        let mut guard = ctx.lock();
+        let mut resolve = guard
+            .get_cloned(&DYNAMIC_INSTRUCTION_RESOLVE_MESSAGES_KEY)
+            .unwrap_or_else(|| messages.unwrap_or_default());
+        let mut pending = guard
+            .get_cloned(&PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY)
+            .unwrap_or_default();
+        resolve.extend(pending.iter().cloned());
+        log.lock().push(
+            resolve
+                .iter()
+                .map(|message| serde_json::to_value(message).unwrap()["content"].to_string())
+                .map(|content| content.trim_matches('"').to_string())
+                .collect(),
+        );
+        pending.push(ModelMessage::framework_user(
+            adam_protocol::UserMessageKind::ContextInstruction,
+            content.to_string(),
+        ));
+        guard.set_virtual_context(&PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY, pending);
+        Box::pin(async { Ok(()) })
+    }));
+    let hidden = ModelMessage::user_text("Hidden context.");
+    let hidden_projection = hidden.clone();
+    config.history_projector = Some(Arc::new(move |messages, _| {
+        messages
+            .iter()
+            .filter(|message| **message != hidden_projection)
+            .cloned()
+            .collect()
+    }));
+    let mut session = test_session();
+    session.agent.system = "You are a test assistant.".into();
+    session.history = vec![ModelMessage::user_text("Static context."), hidden];
+
+    let result = adam_context::scoped(
+        context_with(|_| {}),
+        ToolLoopHarness::new(config).run_step(session, Some(user_input("Hello."))),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        *snapshots.lock(),
+        vec![
+            vec!["Static context.".to_string()],
+            vec![
+                "Static context.".to_string(),
+                "Session context.".to_string()
+            ],
+        ]
+    );
+    assert_eq!(
+        system_contents(&model),
+        vec!["You are a test assistant.".to_string()]
+    );
+    assert_eq!(
+        prompt_json(&model),
+        vec![
+            user_message("Static context."),
+            framework_message("context.instruction", "Session context."),
+            framework_message("context.instruction", "Turn context."),
+            user_message("Hello."),
+        ]
+    );
+    assert_eq!(
+        history_json(&result.session),
+        json!([
+            user_message("Static context."),
+            user_message("Hidden context."),
+            framework_message("context.instruction", "Session context."),
+            framework_message("context.instruction", "Turn context."),
+            user_message("Hello."),
+            { "content": [{ "type": "text", "text": "ok" }], "role": "assistant" },
+        ])
+    );
+}
+
+/// eve: "passes deferred input and history to turn resolvers while a session limit is open
+/// (memory: false)". The `memory: true` case recalls through adam-runtime's memory lifecycle,
+/// which adam-harness cannot drive (see the audit table).
+#[tokio::test]
+async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_limit_is_open() {
+    let model = hello_model();
+    let snapshots: StdArc<PlMutex<Vec<Vec<JsonValue>>>> = StdArc::default();
+    let log = StdArc::clone(&snapshots);
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &EventCollector::new(),
+    );
+    config.handle_event = Some(Arc::new(move |event, messages| {
+        if event.event_type() == "turn.started" {
+            log.lock().push(
+                messages
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|message| serde_json::to_value(message).unwrap())
+                    .collect(),
+            );
+        }
+        Box::pin(async { Ok(()) })
+    }));
+    let hidden = ModelMessage::user_text("Hidden history");
+    let hidden_projection = hidden.clone();
+    config.history_projector = Some(Arc::new(move |messages, _| {
+        messages
+            .iter()
+            .filter(|message| **message != hidden_projection)
+            .cloned()
+            .collect()
+    }));
+    let harness = ToolLoopHarness::new(config);
+    let mut session = create_limit_reached_session();
+    session.history = vec![hidden];
+
+    let first = adam_context::scoped(
+        test_context(),
+        harness.run_step(session, Some(user_input("Hi again"))),
+    )
+    .await
+    .unwrap();
+    let second = adam_context::scoped(
+        test_context(),
+        harness.run_step(
+            first.session,
+            Some(
+                StepInput {
+                    context: Some(vec!["Current context".into()]),
+                    message: Some(UserContent::Text("Alice has a follow-up question.".into())),
+                    ..StepInput::default()
+                }
+                .with_client_context(Some(vec!["Current page".into()])),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let snapshots = snapshots.lock().clone();
+    assert_eq!(snapshots.len(), 2);
+    assert!(snapshots[1].contains(&user_message("Hi again")));
+    assert!(!snapshots[1].contains(&user_message("Hidden history")));
+    assert_eq!(
+        snapshots[1][snapshots[1].len() - 3..],
+        [
+            framework_message("context.instruction", "Current page"),
+            framework_message("context.instruction", "Current context"),
+            user_message("Alice has a follow-up question."),
+        ]
+    );
+    assert!(
+        !history_json(&second.session)
+            .to_string()
+            .contains("Alice has a follow-up question.")
+    );
+    assert!(second.next.is_park(), "{:?}", second.next);
+    assert_eq!(model.calls(), 0);
+}
+
+// --- coordination and input batches in one step -----------------------------------------------
+
+fn pending_bash_approval_session() -> HarnessSession {
+    let mut session = session_with_model("anthropic/claude-opus-4.6", None);
+    session.agent.system = "You are a test assistant.".into();
+    crate::pending_input_batches::append_pending_input_batch(
+        &session,
+        None,
+        None,
+        vec![
+            serde_json::from_value(json!({
+                "action": {
+                    "callId": "call-1",
+                    "input": { "command": "pwd" },
+                    "kind": "tool-call",
+                    "toolName": "bash",
+                },
+                "allowFreeform": false,
+                "display": "confirmation",
+                "kind": "tool-approval",
+                "options": [{ "id": "approve", "label": "Approve" }, { "id": "cancel", "label": "Cancel" }],
+                "prompt": "Approve tool call: bash",
+                "requestId": "approval-1",
+            }))
+            .unwrap(),
+        ],
+        None,
+        messages(json!([{
+            "content": [
+                { "input": { "command": "pwd" }, "toolCallId": "call-1", "toolName": "bash", "type": "tool-call" },
+                { "approvalId": "approval-1", "toolCallId": "call-1", "type": "tool-approval-request" },
+            ],
+            "role": "assistant",
+        }])),
+    )
+}
+
+/// eve's mock hands the approved `bash` result back in the step's response messages; adam runs
+/// the approved call itself, so the tool map also carries `bash`, and the gate's approval
+/// request comes from an `always` policy on `add` rather than from the mocked step content.
+#[tokio::test]
+async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_approval() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, index| {
+        Ok(match index {
+            0 => vec![
+                tool_call("gate-1", "add", json!({ "action": "run" })),
+                tool_call("delegate-1", "delegate", json!({ "message": "probe" })),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ],
+            _ => reply("Unexpected.", FinishReason::Stop),
+        })
+    });
+    let mut add = inline_tool("add", json!("42"));
+    add.approval = Some(Approval::always());
+    let mut delegate = HarnessToolDefinition::new(
+        "delegate",
+        "Delegate to a subagent.",
+        object(json!({ "type": "object" })),
+    );
+    delegate.workflow_id = Some("workflow//./agent/subagents/researcher//execute".into());
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![
+            add,
+            delegate,
+            inline_tool("bash", json!("/workspace")),
+        ]),
+        &model,
+        &collector,
+    ));
+
+    let parked = adam_context::scoped(
+        test_context(),
+        harness.run_step(
+            pending_bash_approval_session(),
+            Some(respond("approve", "approval-1")),
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(parked.next.is_park(), "{:?}", parked.next);
+    let batch = crate::coordination::get_pending_coordination_batch(parked.session.state.as_ref())
+        .expect("a coordination batch");
+    let tasks = serde_json::to_value(&batch.tasks).unwrap();
+    assert_eq!(tasks.as_array().unwrap().len(), 1, "{tasks}");
+    assert_eq!(tasks[0]["callId"], json!("delegate-1"));
+    assert_eq!(tasks[0]["kind"], json!("workflow-task"));
+    assert!(crate::pending_input_batches::has_pending_input_batch(
+        parked.session.state.as_ref()
+    ));
+    assert_eq!(events_of(&collector, "input.requested").len(), 1);
+    let call_one_results = history_json(&parked.session)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|part| {
+            part["type"] == json!("tool-result") && part["toolCallId"] == json!("call-1")
+        })
+        .count();
+    assert_eq!(call_one_results, 1);
+
+    let mut running = parked.session.clone();
+    let mut state = running.state.clone().unwrap_or_default();
+    state.insert(
+        crate::handles::store::AGENT_HANDLES_STATE_KEY.into(),
+        json!({
+            "handles": [{
+                "address": {
+                    "continuationToken": "delegate-token",
+                    "kind": "agent/local",
+                    "sessionId": "delegate-session",
+                },
+                "identity": { "id": "ag_delegate:delegate", "name": "delegate", "nodeId": "workers" },
+                "operation": {
+                    "callId": "delegate-1",
+                    "id": "delegate-operation",
+                    "kind": "start",
+                    "parentTurnId": "turn_0",
+                },
+                "phase": "running",
+            }],
+        }),
+    );
+    running.state = Some(state);
+    let input: StepInput = serde_json::from_value(json!({
+        "runtimeActionResults": [{
+            "callId": "delegate-1",
+            "kind": "subagent-result",
+            "origin": "child",
+            "outcome": {
+                "kind": "terminal",
+                "result": { "kind": "succeeded", "output": "delegated-done" },
+                "usageDelta": { "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 0, "outputTokens": 0 },
+            },
+            "output": "delegated-done",
+            "subagentName": "delegate",
+        }],
+    }))
+    .unwrap();
+
+    let reparked = adam_context::scoped(test_context(), harness.run_step(running, Some(input)))
+        .await
+        .unwrap();
+
+    assert!(reparked.next.is_park(), "{:?}", reparked.next);
+    assert!(
+        crate::coordination::get_pending_coordination_batch(reparked.session.state.as_ref())
+            .is_none()
+    );
+    assert!(crate::pending_input_batches::has_pending_input_batch(
+        reparked.session.state.as_ref()
+    ));
+    let tool_messages: Vec<JsonValue> = history_json(&reparked.session)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == json!("tool"))
+        .cloned()
+        .collect();
+    assert!(
+        json!(tool_messages).to_string().contains("delegated-done"),
+        "{tool_messages:?}"
+    );
+    assert_eq!(events_of(&collector, "subagent.completed").len(), 1);
+    assert_eq!(collector.types().last(), Some(&"session.waiting"));
+}
+
+// --- compaction -------------------------------------------------------------------------------
+
+/// eve mocks `shouldCompact`/`compactMessages` to return a summary whose tail trails with the
+/// assistant answer plus the framework continuation; adam runs its real summarizer (the third
+/// model call) over a long earlier reply that forces compaction, with a threshold and recent
+/// window that keep the whole last turn verbatim, so the real compaction produces that tail.
+#[tokio::test]
+async fn compaction_appends_a_framework_continuation_when_recent_window_trails_with_assistant() {
+    let model = ScriptedModel::new(|_, index| {
+        Ok(match index {
+            0 => vec![
+                tool_call("call-1", "add", json!({})),
+                finish(FinishReason::ToolCalls, ModelUsage::default()),
+            ],
+            1 => reply("The answer is 42.", FinishReason::Stop),
+            2 => reply("summary", FinishReason::Stop),
+            _ => reply("Sure.", FinishReason::Stop),
+        })
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("42"))]),
+        &model,
+        &EventCollector::new(),
+    ));
+    let mut session = test_session();
+    session.history = vec![
+        ModelMessage::user_text("old question"),
+        ModelMessage::assistant_text("old answer ".repeat(400)),
+    ];
+
+    let first = harness
+        .run_step(session, Some(user_input("add stuff")))
+        .await
+        .unwrap();
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    assert_eq!(
+        history_json(&first.session)
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["role"],
+        json!("tool")
+    );
+    let second = harness.run_step(first.session, None).await.unwrap();
+    assert!(second.next.is_park(), "{:?}", second.next);
+    assert_eq!(
+        history_json(&second.session)
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!({ "content": [{ "type": "text", "text": "The answer is 42." }], "role": "assistant" })
+    );
+
+    let mut compacting = second.session;
+    compacting.compaction.threshold = 300;
+    compacting.compaction.recent_window_size = 4;
+    harness
+        .run_step(compacting, Some(StepInput::default()))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 4);
+    assert_eq!(
+        request_messages(&model, 3).last().unwrap(),
+        &framework_message("execution.continuation", "Continue.")
+    );
+}
