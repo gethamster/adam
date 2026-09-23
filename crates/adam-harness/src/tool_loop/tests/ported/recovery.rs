@@ -106,7 +106,10 @@ impl HarnessInstrumentation for RecordingInstrumentation {
         self.attempts.lock().push(input);
         None
     }
-    fn resolve_runtime_context(&self, input: &RuntimeContextInput) -> JsonObject {
+    fn resolve_runtime_context(
+        &self,
+        input: &RuntimeContextInput,
+    ) -> Result<JsonObject, adam_definitions::BoxError> {
         self.contexts.lock().push(input.clone());
         let attempt = if input
             .instructions
@@ -117,7 +120,7 @@ impl HarnessInstrumentation for RecordingInstrumentation {
         } else {
             "original"
         };
-        object(json!({ "test.attempt": attempt }))
+        Ok(object(json!({ "test.attempt": attempt })))
     }
 }
 
