@@ -1187,7 +1187,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/runtime-prompt-compose.test.ts` | 8 | `adam-runtime/tests/runtime_prompt_compose.rs` | 8 | ported | this branch: all 8 cases ported by name |
 | `eve/test/runtime-schedule-registration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-schedule-resolution.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `eve/test/runtime-subagent-registry.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
+| `eve/test/runtime-subagent-registry.test.ts` | 4 | `adam-runtime/tests/runtime_subagent_registry.rs` | 4 | ported | this branch: all 4 cases ported by name (prepared descriptors through their JSON form; the zod `parse` as validation against the published schema). Fixed: the subagent tool's nullable `agentId` was emitted as `anyOf: [string, null]`; eve's schema (zod 4.5) is `type: ["string", "null"]`, which adam-tools' `nullable` now emits for a bare primitive |
 | `eve/test/runtime-tool-registry.test.ts` | 7 | `adam-runtime/tests/runtime_tool_registry.rs` | 7 | ported | this branch: all 7 cases ported by name; prepared descriptors compared through their JSON form |
 | `eve/test/scenarios/add-to-chat.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/agent-info-route.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
