@@ -295,7 +295,10 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
       only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
-    - The package-level `eve/test` suite (64 files missing).
+    - The package-level `eve/test` suite (#118 ported most of it): 20 files remain `missing`/`partial`, mostly
+      scenarios that need a real agent worker under `adam dev` (steering, turn-cancellation, workflow
+      generations, dynamic tools), packaged extension mounts (`mounted-extension-*`), or `cli.scenario`'s
+      real-build cases. `adam dev <url>` does not load the app's `.env*` files for the TUI.
 6. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
