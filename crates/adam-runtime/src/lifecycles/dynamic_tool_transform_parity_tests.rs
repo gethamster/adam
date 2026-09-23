@@ -1054,6 +1054,8 @@ async fn hoists_execute_inside_a_map_callback() {
 
 /// eve: "hoists execute inside an IIFE".
 #[tokio::test]
+// The immediately-invoked closure is the shape under test (eve's IIFE).
+#[allow(clippy::redundant_closure_call)]
 async fn hoists_execute_inside_an_iife() {
     let (ctx, tools) = resolve_session("iife", |_, _| {
         Ok(DynamicToolResult::Single((|| helper_tool("iife"))()))
