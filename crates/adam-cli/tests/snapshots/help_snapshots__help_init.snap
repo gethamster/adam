@@ -18,4 +18,8 @@ Options:
                                [env: ADAM_PATH=]
   -y, --yes                    Skip interactive prompts (refuses instead of guessing where a prompt
                                is required)
+      --channel-web            Add the Web Chat client (eve: --channel-web-nextjs)
+      --non-interactive        Run without interactive prompts; answer them with --answer
+      --answer <key=value>     Answer a setup question with JSON (init-target, init-target-name);
+                               requires --non-interactive; repeatable
   -h, --help                   Print help

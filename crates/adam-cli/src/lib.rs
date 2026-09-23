@@ -16,6 +16,7 @@ pub mod info;
 pub mod init;
 pub mod integration;
 pub mod invoke;
+pub mod link;
 pub mod logs;
 pub mod project;
 pub mod registry_cmd;
