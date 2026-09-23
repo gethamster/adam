@@ -29,6 +29,7 @@ use adam_context::keys::{
     PARENT_SESSION_KEY, PARENT_TRACE_CONTEXT_KEY, SCHEDULE_ID_KEY, SESSION_TITLE_KEY,
     SESSION_TRACE_SEED_KEY,
 };
+use adam_context::serialize::{deserialize_context, serialize_context};
 use adam_harness::types::{HarnessInstrumentation, PrepareAttemptInput};
 use adam_instrumentation::dispatch::{
     CreateInstrumentationHooksOptions, InstrumentationHooks, create_instrumentation_hooks,
@@ -1087,6 +1088,53 @@ async fn uses_the_directional_decision_from_the_existing_trace_seed() {
         .set(&SESSION_TRACE_SEED_KEY, seed(Some(record(true, false)), 1));
     let instrumentation = bind(&ctx, Some(Runtime::default().build()));
     assert_eq!(read_telemetry(instrumentation).await, (true, false));
+}
+
+/// Saves `ctx` and loads it back with its durable trace seed replaced by `raw_seed`, the way a
+/// session resumes from a persisted context whose seed was written by another build.
+async fn reload_with_seed(ctx: &SharedContext, raw_seed: Value) -> SharedContext {
+    let mut data = serialize_context(&ctx.lock()).expect("serialize context");
+    data.insert(SESSION_TRACE_SEED_KEY.name().to_string(), raw_seed);
+    share(
+        deserialize_context(data)
+            .await
+            .expect("a malformed seed must not fail the context load"),
+    )
+}
+
+#[tokio::test]
+async fn fails_a_malformed_durable_trace_decision_closed() {
+    let ctx = create_context(ChannelAudience::Public);
+    let ctx = reload_with_seed(
+        &ctx,
+        json!({
+            "decision": { "action": "record", "recordInputs": "yes", "recordOutputs": true },
+            "spanId": SEED_SPAN,
+            "traceFlags": 1,
+            "traceId": SEED_TRACE,
+        }),
+    )
+    .await;
+    let instrumentation = bind(&ctx, Some(Runtime::default().build()));
+    assert_eq!(read_telemetry(instrumentation).await, (false, false));
+}
+
+#[tokio::test]
+async fn fails_a_malformed_durable_forwarded_assertion_closed() {
+    let ctx = create_context(ChannelAudience::Public);
+    let ctx = reload_with_seed(
+        &ctx,
+        json!({
+            "decision": { "action": "record", "recordInputs": true, "recordOutputs": true },
+            "forwardedTracePolicy": { "originAudience": "public" },
+            "spanId": SEED_SPAN,
+            "traceFlags": 1,
+            "traceId": SEED_TRACE,
+        }),
+    )
+    .await;
+    let instrumentation = bind(&ctx, Some(Runtime::default().build()));
+    assert_eq!(read_telemetry(instrumentation).await, (false, false));
 }
 
 #[tokio::test]
