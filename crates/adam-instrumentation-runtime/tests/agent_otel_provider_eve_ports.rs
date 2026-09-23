@@ -138,6 +138,7 @@ struct Options {
     trace_policy: Policy,
     extra: Vec<Arc<dyn SpanProcessor>>,
     samples_trace: Option<SamplesTraceFn>,
+    sampler: Option<RecordingSampler>,
 }
 
 impl Default for Options {
@@ -147,6 +148,7 @@ impl Default for Options {
             trace_policy: Policy::RecordAll,
             extra: Vec::new(),
             samples_trace: None,
+            sampler: None,
         }
     }
 }
@@ -159,6 +161,9 @@ fn create_runtime(options: Options) -> TestRuntime {
         .with_span_processor(SimpleSpanProcessor::new(exporter.clone()));
     for processor in options.extra {
         builder = builder.with_span_processor(ArcProcessor(processor));
+    }
+    if let Some(sampler) = options.sampler {
+        builder = builder.with_sampler(sampler);
     }
     let provider = builder.build();
     let tracer = provider.tracer("eve.agent");
@@ -3979,4 +3984,258 @@ async fn keeps_a_composed_workflow_intact_while_emitting_independent_nested_call
     assert_eq!(first.parent_span_id, span_id_of(outer));
     assert_eq!(second.parent_span_id, span_id_of(outer));
     assert!(matches!(second.status, Status::Error { .. }));
+}
+
+// --- production workflow projection -----------------------------------------------------------
+
+type SampledOperations = Arc<Mutex<Vec<(String, Vec<opentelemetry::KeyValue>)>>>;
+
+/// A sampler that records and samples everything, keeping what it was asked about.
+#[derive(Clone, Debug, Default)]
+struct RecordingSampler(SampledOperations);
+
+impl opentelemetry_sdk::trace::ShouldSample for RecordingSampler {
+    fn should_sample(
+        &self,
+        parent_context: Option<&opentelemetry::Context>,
+        _trace_id: TraceId,
+        name: &str,
+        _span_kind: &opentelemetry::trace::SpanKind,
+        attributes: &[opentelemetry::KeyValue],
+        _links: &[opentelemetry::trace::Link],
+    ) -> opentelemetry::trace::SamplingResult {
+        self.0.lock().push((name.to_string(), attributes.to_vec()));
+        opentelemetry::trace::SamplingResult {
+            decision: opentelemetry::trace::SamplingDecision::RecordAndSample,
+            attributes: Vec::new(),
+            trace_state: parent_context
+                .map(|cx| cx.span().span_context().trace_state().clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn workflow_tool(
+    name: &str,
+    description: &str,
+) -> adam_harness::execute_tool::HarnessToolDefinition {
+    adam_harness::execute_tool::HarnessToolDefinition {
+        workflow_id: Some(format!("workflow//./agent/tools/{name}//execute")),
+        ..adam_harness::execute_tool::HarnessToolDefinition::new(
+            name,
+            description,
+            serde_json::Map::new(),
+        )
+    }
+}
+
+#[tokio::test]
+async fn projects_production_workflow_actions_and_classifies_only_gen_ai_composition() {
+    use adam_harness::action_presentation::create_presented_runtime_action_request_from_tool_call;
+    use adam_harness::step_hooks::StepToolCall;
+    use adam_instrumentation_runtime::{
+        ActiveAttempt, AgentInvocationIdentity, CreateInstrumentationHandleEventInput,
+        PrepareAgentInvocationTraceInput, create_instrumentation_handle_event,
+        prepare_agent_invocation_trace,
+    };
+    use adam_protocol::action_types::{RuntimeActionResult, SubagentResult};
+    use adam_protocol::message::create_action_result_event;
+    use adam_protocol::{ActionsRequestedData, StreamEventBody};
+
+    let sampler = RecordingSampler::default();
+    let ctx = share(ContextContainer::new());
+    let scope = scope_json("session-workflow", "turn-1", None, true);
+    let runtime = create_runtime(Options {
+        sampler: Some(sampler.clone()),
+        ..context_store_options()
+    });
+    let noop: adam_harness::types::HandleEventFn = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+    let handle_input = |get_attempt_scope| CreateInstrumentationHandleEventInput {
+        agent_name: None,
+        channel_kind: None,
+        channel_audience: None,
+        ctx: ctx.clone(),
+        environment: ConversationEnvironment::Production,
+        get_attempt_scope,
+        handle_event: Some(noop.clone()),
+        hooks: Some(runtime.hooks.clone()),
+        parent_lineage: None,
+        parent_trace_context: None,
+        root_session_id: None,
+        schedule_id: None,
+        session_id: "session-workflow".into(),
+        title: None,
+        turn_id: None,
+    };
+
+    let settled = scoped(ctx.clone(), async {
+        publish_turn_started(
+            &runtime.hooks,
+            "session-workflow",
+            "turn-1",
+            0,
+            TurnStart::default(),
+        )
+        .await;
+        start_attempt(&runtime.hooks, &scope).await;
+
+        let tools: adam_harness::types::HarnessToolMap = [
+            ("coordinate".to_string(), workflow_tool("coordinate", "Coordinate research.")),
+            ("wait".to_string(), workflow_tool("wait", "Wait durably.")),
+        ]
+        .into_iter()
+        .collect();
+        let projections: Vec<_> = [
+            json!({ "input": { "query": "review" }, "toolCallId": "workflow", "toolName": "coordinate" }),
+            json!({ "input": { "delay": "1m" }, "toolCallId": "wait", "toolName": "wait" }),
+        ]
+        .into_iter()
+        .map(|call| {
+            let call: StepToolCall = serde_json::from_value(call).expect("tool call");
+            create_presented_runtime_action_request_from_tool_call(&call, &tools)
+                .expect("projects")
+        })
+        .collect();
+        assert!(
+            projections
+                .iter()
+                .all(|projection| projection.action.is_workflow_tool_action())
+        );
+
+        let attempt_scope: adam_instrumentation::lifecycle::InstrumentationAttemptScope =
+            serde_json::from_value(scope.clone()).unwrap();
+        let handle_event = create_instrumentation_handle_event(handle_input(Some(Arc::new(
+            move || {
+                Some(ActiveAttempt {
+                    scope: attempt_scope.clone(),
+                    runtime_context: Default::default(),
+                })
+            },
+        ))))
+        .expect("hooks wrap the handler");
+        handle_event(
+            StreamEventBody::ActionsRequested(ActionsRequestedData {
+                actions: projections.into_iter().map(|p| p.action).collect(),
+                presentation: None,
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn-1".into(),
+            }),
+            None,
+        )
+        .await
+        .expect("handled");
+
+        let serialized = serialize_context(&ctx.lock()).expect("serialize context");
+        let session_state = json!({
+            "eve.workflowTool": {
+                "version": 3,
+                "runs": [{
+                    "callId": "workflow",
+                    "toolName": "coordinate",
+                    "lifetime": "turn",
+                    "origin": { "turnId": "turn-1", "stepIndex": 0 },
+                    "address": { "runId": "workflow-run", "hookToken": "workflow-hook" },
+                }],
+            },
+        });
+        let nested = prepare_agent_invocation_trace(PrepareAgentInvocationTraceInput {
+            conversation: None,
+            invocation: AgentInvocationIdentity {
+                call_id: "workflow:child".into(),
+                kind: adam_tracing::agent_trace_state::AgentInvocationKind::SubagentCall,
+                name: "research".into(),
+            },
+            owner_id: "workflow-run",
+            serialized_context: &serialized,
+            session_id: "session-workflow",
+            session_state: session_state.as_object(),
+            start_time_ms: 2.0,
+            task_id: None,
+            turn_id: "turn-1",
+        });
+        let failure: SubagentResult = serde_json::from_value(json!({
+            "callId": "workflow:child",
+            "isError": true,
+            "kind": "subagent-result",
+            "origin": "dispatch",
+            "output": "unavailable",
+            "subagentName": "research",
+        }))
+        .expect("subagent result");
+        nested.fail(&failure, now_ms() as f64)
+    })
+    .await;
+
+    let restored = share(
+        deserialize_context(settled)
+            .await
+            .expect("restored context"),
+    );
+    scoped(restored.clone(), async {
+        let terminal = create_instrumentation_handle_event(CreateInstrumentationHandleEventInput {
+            ctx: restored.clone(),
+            ..handle_input(None)
+        })
+        .expect("hooks wrap the handler");
+        for (call_id, tool_name) in [("workflow", "coordinate"), ("wait", "wait")] {
+            let result: RuntimeActionResult = serde_json::from_value(json!({
+                "callId": call_id,
+                "kind": "tool-result",
+                "output": { "done": true },
+                "toolName": tool_name,
+            }))
+            .expect("tool result");
+            terminal(
+                create_action_result_event(None, false, result, 0, 0, "turn-1"),
+                None,
+            )
+            .await
+            .expect("handled");
+        }
+        complete_attempt(&runtime.hooks, &scope).await;
+        complete_turn(&runtime.hooks, "session-workflow", "turn-1").await;
+    })
+    .await;
+
+    let spans = runtime.spans();
+    let workflow = by_name(&spans, "invoke_workflow coordinate")[0];
+    let wait = spans
+        .iter()
+        .find(|span| attr(span, "agent.action.call_id") == Some(json!("wait")))
+        .expect("wait action");
+    assert_eq!(
+        attr(workflow, "gen_ai.operation.name"),
+        Some(json!("invoke_workflow"))
+    );
+    assert_eq!(
+        attr(workflow, "gen_ai.workflow.name"),
+        Some(json!("coordinate"))
+    );
+    assert_eq!(wait.name, "agent.action");
+    assert_eq!(attr(wait, "gen_ai.operation.name"), None);
+    let sampled = sampler.0.lock();
+    let (name, attributes) = sampled
+        .iter()
+        .find(|(_, attributes)| {
+            attributes.iter().any(|kv| {
+                kv.key.as_str() == "agent.action.call_id" && kv.value.as_str() == "workflow"
+            })
+        })
+        .expect("the workflow action was sampled");
+    assert_eq!(name, "agent.action");
+    let sampled_attr = |key: &str| {
+        attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.to_string())
+    };
+    assert_eq!(
+        sampled_attr("gen_ai.operation.name").as_deref(),
+        Some("invoke_workflow")
+    );
+    assert_eq!(
+        sampled_attr("gen_ai.workflow.name").as_deref(),
+        Some("coordinate")
+    );
 }
