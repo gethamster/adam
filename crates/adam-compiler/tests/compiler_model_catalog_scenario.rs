@@ -271,7 +271,11 @@ fn hydrates_compiled_compaction_limits_from_ai_gateway_and_persists_the_cache() 
     ]));
     let config = compiled_config(compile(
         "compaction-model",
-        with_compaction(config(id("example/primary-model")), "example/summary-model", None),
+        with_compaction(
+            config(id("example/primary-model")),
+            "example/summary-model",
+            None,
+        ),
         &catalog,
     ));
     assert_match_object(
@@ -361,13 +365,9 @@ fn reuses_stale_cached_ai_gateway_metadata_when_refresh_fails() {
 #[test]
 fn uses_fresh_cached_metadata_when_a_cache_miss_refresh_fails() {
     let catalog = Counting::new(gateway(&[]));
-    let error = compile(
-        "cache-miss",
-        config(id("example/missing-model")),
-        &catalog,
-    )
-    .err()
-    .expect("compile fails");
+    let error = compile("cache-miss", config(id("example/missing-model")), &catalog)
+        .err()
+        .expect("compile fails");
     assert!(
         error.contains(
             "Cannot compile agent compaction because the primary compaction trigger model \"example/missing-model\" does not have known AI Gateway context window metadata."
@@ -443,7 +443,11 @@ fn uses_authored_model_context_window_tokens_for_source_backed_models_and_skips_
     let catalog = Counting::new(Unreachable);
     let mut definition = config(source_model("gpt-4o-mini"));
     definition.model_context_window_tokens = Some(128_000);
-    let config = compiled_config(compile("authored-window-source-model", definition, &catalog));
+    let config = compiled_config(compile(
+        "authored-window-source-model",
+        definition,
+        &catalog,
+    ));
     assert_match_object(
         &config["model"],
         &json!({

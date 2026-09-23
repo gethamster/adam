@@ -151,7 +151,11 @@ async fn evicts_oldest_first_under_the_size_budget_without_breaching_the_floor()
         },
     )
     .await;
-    assert!(result.reasons.contains(&LocalTracePruneReason::MaxTotalBytes));
+    assert!(
+        result
+            .reasons
+            .contains(&LocalTracePruneReason::MaxTotalBytes)
+    );
     // The budget wants one trace; the floor guarantees two.
     assert_eq!(list_trace_ids(root.path()), ["trace-0", "trace-1"]);
 }

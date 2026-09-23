@@ -214,7 +214,10 @@ async fn rejects_relative_paths() {
     let sandbox = sandbox(&[]);
     let ctx = scope(&sandbox, &[]);
     let error = write(&ctx, &sandbox, "foo.ts", "hello").await.unwrap_err();
-    assert!(error.contains("filePath must be an absolute path"), "{error}");
+    assert!(
+        error.contains("filePath must be an absolute path"),
+        "{error}"
+    );
     // Nothing was written, not even under the sandbox's resolved workspace path.
     assert!(sandbox.files.lock().is_empty());
 }

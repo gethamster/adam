@@ -13,7 +13,8 @@ use adam_source_change::{
     SourceEdit, apply_model_selection_to_source, read_model_selection_from_source,
 };
 
-const SCAFFOLD: &str = "use adam::prelude::*;\n\nadam::agent! {\n    model: \"anthropic/claude-sonnet-5\",\n}\n";
+const SCAFFOLD: &str =
+    "use adam::prelude::*;\n\nadam::agent! {\n    model: \"anthropic/claude-sonnet-5\",\n}\n";
 
 fn applied(edit: SourceEdit) -> (String, String) {
     match edit {
@@ -28,8 +29,14 @@ fn applied(edit: SourceEdit) -> (String, String) {
 #[test]
 fn switches_a_gateway_string_to_chatgpt_and_adds_its_import() {
     let source = "use adam::prelude::*;\n\nadam::agent! {\n    model: \"openai/gpt-5.5\",\n}\n";
-    let (_, next) = applied(apply_model_selection_to_source(source, "chatgpt/gpt-5.6-sol"));
-    assert!(next.contains("model: adam::models::chatgpt(\"gpt-5.6-sol\")"), "{next}");
+    let (_, next) = applied(apply_model_selection_to_source(
+        source,
+        "chatgpt/gpt-5.6-sol",
+    ));
+    assert!(
+        next.contains("model: adam::models::chatgpt(\"gpt-5.6-sol\")"),
+        "{next}"
+    );
     assert_eq!(
         read_model_selection_from_source(&next).as_deref(),
         Some("chatgpt/gpt-5.6-sol")
@@ -45,7 +52,10 @@ fn switches_chatgpt_back_to_a_gateway_string_and_removes_its_sole_import() {
         "anthropic/claude-sonnet-5",
     ));
     assert!(!next.contains("adam::models"), "{next}");
-    assert!(next.contains("model: \"anthropic/claude-sonnet-5\""), "{next}");
+    assert!(
+        next.contains("model: \"anthropic/claude-sonnet-5\""),
+        "{next}"
+    );
 }
 
 // "switches the documented no-argument chatgpt() call back to Gateway"
@@ -62,8 +72,12 @@ fn switches_the_documented_no_argument_chatgpt_call_back_to_gateway() {
 // "normalizes an openai-prefixed chatgpt() argument when changing models"
 #[test]
 fn normalizes_an_openai_prefixed_chatgpt_argument_when_changing_models() {
-    let source = "use adam::models::chatgpt;\nadam::agent! { model: chatgpt(\"openai/gpt-5.5\") }\n";
-    let (from, next) = applied(apply_model_selection_to_source(source, "chatgpt/gpt-5.6-sol"));
+    let source =
+        "use adam::models::chatgpt;\nadam::agent! { model: chatgpt(\"openai/gpt-5.5\") }\n";
+    let (from, next) = applied(apply_model_selection_to_source(
+        source,
+        "chatgpt/gpt-5.6-sol",
+    ));
     assert_eq!(from, "chatgpt/gpt-5.5");
     assert!(next.contains("model: chatgpt(\"gpt-5.6-sol\")"), "{next}");
 }
@@ -145,7 +159,10 @@ fn switches_a_gateway_string_to_a_provider_helper_and_back_safely() {
             "anthropic/claude-sonnet-5",
         ));
         assert!(!back.contains(&format!("adam::models::{helper}")), "{back}");
-        assert!(back.contains("model: \"anthropic/claude-sonnet-5\""), "{back}");
+        assert!(
+            back.contains("model: \"anthropic/claude-sonnet-5\""),
+            "{back}"
+        );
     }
 }
 
@@ -153,8 +170,7 @@ fn switches_a_gateway_string_to_a_provider_helper_and_back_safely() {
 // foreign `openai` import is left alone and the helper is called by its qualified path.
 #[test]
 fn refuses_to_shadow_a_custom_provider_import() {
-    let source =
-        "use ai_sdk::openai;\nadam::agent! { model: \"anthropic/claude-sonnet-5\" }\n";
+    let source = "use ai_sdk::openai;\nadam::agent! { model: \"anthropic/claude-sonnet-5\" }\n";
     let (_, next) = applied(apply_model_selection_to_source(
         source,
         "openai-api/gpt-5.6-luna-fast",

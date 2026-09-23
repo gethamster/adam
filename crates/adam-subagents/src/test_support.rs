@@ -69,7 +69,12 @@ impl Runtime for RecordingRuntime {
                     session_id: session_id.to_string(),
                 },
             )),
-            _ => Err("only cancellation is used by these tests".into()),
+            SessionCommand::Reset(_) => Ok(SessionCommandResult::Reset(
+                adam_protocol::ResetSessionResult::Reset {
+                    previous_session_id: session_id.to_string(),
+                },
+            )),
+            _ => Err("only cancellation and reset are used by these tests".into()),
         }
     }
     async fn resolve_continuation(

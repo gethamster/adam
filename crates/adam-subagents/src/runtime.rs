@@ -48,11 +48,11 @@ use crate::parent_notification::{
 use crate::parent_result::{
     create_delegated_subagent_error_result, create_delegated_subagent_success_result,
 };
-use crate::remote_dispatch::{reset_remote_agent_session, resolve_remote_agent_for_action};
 use crate::start_local::{
     StartLocalSubagent, start_local_subagent, subagent_adapter_from_registry,
 };
 use crate::start_remote::{StartRemoteSubagent, start_remote_subagent};
+use crate::terminate_child_sessions::{RemoteTerminationContext, terminate_child_handles};
 use crate::tool::BuildSubagentRunInput;
 use crate::tools::emit_event_step::emit_subagent_event;
 use crate::tools::invoke_preparation::{plan_agent_dispatch, resolve_agent_invocation_action};
@@ -349,56 +349,62 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
+            let handles = Self::handles(session_state);
+            if handles.is_empty() {
+                return Ok(());
+            }
+            let has_remote = handles.iter().any(|handle| {
+                handle
+                    .address()
+                    .is_some_and(|address| matches!(address, AgentAddress::Remote { .. }))
+            });
+            if !has_remote {
+                terminate_child_handles(
+                    &handles,
+                    &session_state.session_id,
+                    &self.config,
+                    self.http(),
+                    None,
+                )
+                .await;
+                return Ok(());
+            }
             let container = deserialize_context(serialized_context.clone())
                 .await
                 .map_err(SessionError::from)?;
-            let bundle = {
-                container
-                    .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
-                    .cloned()
+            let bundle = container
+                .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+                .cloned()
+                .ok_or_else(|| {
+                    SessionError::message("Child finalization requires serialized runtime context.")
+                })?;
+            let mut resolver_registries = vec![bundle.subagent_registry()];
+            resolver_registries.push(&bundle.graph.root.subagent_registry);
+            resolver_registries.extend(
+                bundle
+                    .graph
+                    .nodes_by_node_id
+                    .values()
+                    .map(|node| &node.subagent_registry),
+            );
+            let dynamic_selection = |node_id: &str| {
+                adam_runtime::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection(
+                    &container, node_id,
+                )
             };
-            for handle in Self::handles(session_state) {
-                let identity = handle.identity().clone();
-                let Some(address) = handle.address() else {
-                    continue;
-                };
-                match address {
-                    AgentAddress::Remote {
-                        session_id, url, ..
-                    } => {
-                        let Some(bundle) = &bundle else { continue };
-                        let resolved = resolve_remote_agent_for_action(
-                            bundle.subagent_registry(),
-                            &identity.node_id,
-                            &identity.name,
-                            None,
-                            None,
-                        );
-                        let Ok(remote) = resolved else { continue };
-                        let remote = adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
-                            url: url.clone(),
-                            ..remote
-                        };
-                        if let Err(error) =
-                            reset_remote_agent_session(self.http(), &remote, session_id, None).await
-                        {
-                            tracing::warn!(agent_id = %identity.id, %error, "failed to reset a remote child session");
-                        }
-                    }
-                    other => {
-                        if let Err(error) = self
-                            .runtime_for(Some(&identity.node_id))
-                            .reset_session(
-                                other.session_id(),
-                                Some("Parent session ended".to_string()),
-                            )
-                            .await
-                        {
-                            tracing::warn!(agent_id = %identity.id, %error, "failed to reset a child session");
-                        }
-                    }
-                }
-            }
+            let remote = RemoteTerminationContext {
+                registry: bundle.subagent_registry(),
+                resolver_registries,
+                dynamic_selection: &dynamic_selection,
+            };
+            terminate_child_handles(
+                &handles,
+                &session_state.session_id,
+                &self.config,
+                self.http(),
+                Some(&remote),
+            )
+            .await;
             Ok(())
         })
     }

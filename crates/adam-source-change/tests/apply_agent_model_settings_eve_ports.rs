@@ -8,7 +8,8 @@ use adam_source_change::{
     apply_agent_model_settings_to_source, check_agent_config_source,
 };
 
-const SCAFFOLD: &str = "use adam::prelude::*;\n\nadam::agent! {\n    model: \"anthropic/claude-sonnet-5\",\n}\n";
+const SCAFFOLD: &str =
+    "use adam::prelude::*;\n\nadam::agent! {\n    model: \"anthropic/claude-sonnet-5\",\n}\n";
 
 fn applied(edit: AgentModelSettingsEdit) -> (Vec<AgentModelSetting>, String) {
     match edit {
