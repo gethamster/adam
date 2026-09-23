@@ -44,3 +44,7 @@ pub use provider::*;
 pub use state::*;
 pub use telemetry_budget::*;
 pub use trace_policy::*;
+#[cfg(test)]
+mod content_eve_ports;
+#[cfg(test)]
+mod lineage_principal_eve_ports;
