@@ -618,7 +618,9 @@ mod tests {
     };
     use crate::credentials::test_support::MapEnv;
     use crate::extension::adam_add::test_support::{COMPLETED, FakeRunner, app_root};
-    use crate::extension::subagents::agent::tools::search_registry::clear_registry_index_cache;
+    use crate::extension::subagents::agent::tools::search_registry::{
+        CACHE_TEST_LOCK, clear_registry_index_cache,
+    };
     use parking_lot::Mutex;
     use serde_json::json;
     use std::sync::Arc as StdArc;
@@ -681,6 +683,8 @@ mod tests {
     }
 
     struct Harness {
+        // Held for the test's lifetime; released after `Drop` clears the cache.
+        _cache: tokio::sync::MutexGuard<'static, ()>,
         server: MockServer,
         root: tempfile::TempDir,
         events: StdArc<Mutex<Vec<&'static str>>>,
@@ -688,8 +692,10 @@ mod tests {
 
     impl Harness {
         async fn new() -> Self {
+            let cache = CACHE_TEST_LOCK.lock().await;
             clear_registry_index_cache();
             Self {
+                _cache: cache,
                 server: index_server().await,
                 root: app_root().await,
                 events: StdArc::new(Mutex::new(Vec::new())),
