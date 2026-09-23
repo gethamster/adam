@@ -10,7 +10,7 @@
 //! eve's `ensureChannel` (Next.js/JS scaffolding, `setup/scaffold/update/channels.ts`) has no
 //! adam equivalent in this module group (see `web/setup.rs`'s module doc for why); this module
 //! writes `agent/channels/slack.rs` itself through [`crate::codegen`], calling the real
-//! `adam_channel_slack::slack_channel(SlackChannelConfig::default())` entry point, whose
+//! `adam::channels::slack::slack_channel(SlackChannelConfig::default())` entry point, whose
 //! `SlackChannelCredentials` already falls back to the `SLACK_BOT_TOKEN`/`SLACK_SIGNING_SECRET`
 //! environment variables — so the "portable credentials" path needs nothing more from this
 //! module than telling the user to set them.
@@ -37,7 +37,7 @@ use futures::future::BoxFuture;
 use crate::SetupResult;
 use crate::ask::{Asker, Question, SelectOption, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_channel_feature, render_channel,
     write_rendered_file,
 };
 use crate::connect_provisioning::webhook_trigger_url;
@@ -59,8 +59,8 @@ use crate::slack::{
 };
 
 pub const SLACK_CHANNEL_RELATIVE_PATH: &str = "agent/channels/slack.rs";
-/// The provider crate the scaffolded channel module names.
-pub const SLACK_PROVIDER_CRATE: &str = "adam-channel-slack";
+/// The `adam` facade feature that builds this channel (`adam::channels::slack`).
+pub const SLACK_CHANNEL_FEATURE: &str = "channel-slack";
 const SLACK_TRIGGER_PATH: &str = "/eve/v1/slack";
 const CREATE_SLACK_APP_OPTION_ID: &str = "create";
 
@@ -185,8 +185,8 @@ pub fn render_slack_channel() -> String {
      //! (`crates/adam-setup/src/integrations/slack/setup.rs`, porting eve's\n\
      //! `setup/integrations/slack/setup.ts`). Edit freely; this file is only ever regenerated on\n\
      //! request.\n\
-     adam::export!(adam_channel_slack::slack_channel::slack_channel(\n    \
-     adam_channel_slack::slack_channel::SlackChannelConfig::default(),\n\
+     adam::export!(adam::channels::slack::slack_channel::slack_channel(\n    \
+     adam::channels::slack::slack_channel::SlackChannelConfig::default(),\n\
      )\n\
      .into_export());\n"
         .to_string()
@@ -199,7 +199,7 @@ fn write_slack_channel(project_root: &std::path::Path, force: bool) -> SetupResu
         &render_slack_channel(),
         force,
     )?;
-    ensure_provider_dependency(project_root, SLACK_PROVIDER_CRATE)?;
+    ensure_channel_feature(project_root, SLACK_CHANNEL_FEATURE)?;
     Ok(match written.action {
         WriteOutcome::Overwritten => vec![written.path.display().to_string()],
         _ => Vec::new(),
@@ -328,13 +328,13 @@ pub fn slack_signing_secret_question() -> Question {
 pub fn render_stored_slack_channel() -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "slack".to_string(),
-        provider_crate: "adam_channel_slack::slack_channel".to_string(),
+        provider_path: "adam::channels::slack::slack_channel".to_string(),
         constructor: "slack_channel".to_string(),
-        config_type: "adam_channel_slack::slack_channel::SlackChannelConfig".to_string(),
+        config_type: "adam::channels::slack::slack_channel::SlackChannelConfig".to_string(),
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "adam_channel_slack::slack_channel::SlackChannelCredentials {{
+                "adam::channels::slack::slack_channel::SlackChannelCredentials {{
         bot_token: {}.map(Into::into),
         signing_secret: {},
         webhook_verifier: None,
@@ -410,7 +410,7 @@ pub async fn apply_stored_slack_setup(
         &render_stored_slack_channel()?,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, SLACK_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, SLACK_CHANNEL_FEATURE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),

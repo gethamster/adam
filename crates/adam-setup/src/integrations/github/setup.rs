@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::SetupResult;
 use crate::ask::{MultiSelectQuestion, Question, SelectOption, ask_as, ask_many_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, ensure_provider_dependency, render_channel, write_rendered_file,
+    ChannelCodegen, ChannelField, ensure_channel_feature, render_channel, write_rendered_file,
 };
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
@@ -32,8 +32,8 @@ use crate::registry_setup::protocol::RegistrySetupCompletion;
 
 /// The generated module's path inside the agent crate.
 pub const GITHUB_CHANNEL_RELATIVE_PATH: &str = "agent/channels/github.rs";
-/// The provider crate the scaffolded channel module names.
-pub const GITHUB_PROVIDER_CRATE: &str = "adam-channel-github";
+/// The `adam` facade feature that builds this channel (`adam::channels::github`).
+pub const GITHUB_CHANNEL_FEATURE: &str = "channel-github";
 
 /// The webhook events the picker offers (eve `GITHUB_EVENT_OPTIONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -162,7 +162,7 @@ pub fn render_github_channel(bot_name: &str, events: &[GitHubWebhookEvent]) -> S
         ChannelField::new(
             "credentials",
             format!(
-                "Some(adam_channel_github::GitHubChannelCredentials {{
+                "Some(adam::channels::github::GitHubChannelCredentials {{
         app_id: {},
         private_key: {},
         webhook_secret: {},
@@ -180,17 +180,17 @@ pub fn render_github_channel(bot_name: &str, events: &[GitHubWebhookEvent]) -> S
     // dispatches newly opened items; comment events run through the channel's defaults.
     let opened_handler = |event_type: &str| {
         format!(
-            "Some(std::sync::Arc::new(|ctx, event: adam_channel_github::{event_type}| {{
+            "Some(std::sync::Arc::new(|ctx, event: adam::channels::github::{event_type}| {{
         Box::pin(async move {{
             if event.action != \"opened\" {{
                 return Ok(None);
             }}
-            Ok(Some(adam_channel_github::GitHubInboundResult {{
-                auth: Some(adam_channel_github::default_github_auth(&ctx)),
+            Ok(Some(adam::channels::github::GitHubInboundResult {{
+                auth: Some(adam::channels::github::default_github_auth(&ctx)),
                 context: None,
                 title: None,
             }}))
-        }}) as adam_channel_github::GitHubInboundResultFuture
+        }}) as adam::channels::github::GitHubInboundResultFuture
     }}))"
         )
     };
@@ -208,9 +208,9 @@ pub fn render_github_channel(bot_name: &str, events: &[GitHubWebhookEvent]) -> S
     }
     render_channel(&ChannelCodegen {
         slug: "github".to_string(),
-        provider_crate: "adam_channel_github".to_string(),
+        provider_path: "adam::channels::github".to_string(),
         constructor: "github_channel".to_string(),
-        config_type: "adam_channel_github::GitHubChannelConfig".to_string(),
+        config_type: "adam::channels::github::GitHubChannelConfig".to_string(),
         fields,
         struct_update: true,
         imports: Vec::new(),
@@ -315,7 +315,7 @@ pub async fn apply_github_setup(
         &contents,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, GITHUB_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, GITHUB_CHANNEL_FEATURE)?;
     report_overwritten_files(
         context.presenter.log(),
         &match written.action {
@@ -387,7 +387,7 @@ mod tests {
         )
         .expect("render");
         assert!(rendered.contains("adam::export!"));
-        assert!(rendered.contains("adam_channel_github::github_channel"));
+        assert!(rendered.contains("adam::channels::github::github_channel"));
         for variable in [
             GITHUB_APP_ID_ENV,
             GITHUB_APP_PRIVATE_KEY_ENV,

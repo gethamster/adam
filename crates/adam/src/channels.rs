@@ -1,4 +1,40 @@
-//! Framework channel slots (`framework/sources/modules/{eve-channel,home-channel}.ts`).
+//! Channels: the named channel entry points an app mounts, and the framework channel slots
+//! (`framework/sources/modules/{eve-channel,home-channel}.ts`).
+//!
+//! # Named channels
+//!
+//! eve publishes each channel as a package export (`eve/channels/mcp`, `eve/channels/slack`,
+//! ...), so an app's `agent/channels/<name>.ts` imports it from `eve` alone. adam mirrors that
+//! map: each channel crate is re-exported here, and an authored `agent/channels/<name>.rs` names
+//! it through the facade without depending on the channel crate itself:
+//!
+//! ```ignore
+//! adam::export!(adam::channels::mcp::mcp_channel(adam::channels::mcp::McpChannelInput { .. })?
+//!     .into_export());
+//! ```
+//!
+//! | eve export | adam path | cargo feature |
+//! | --- | --- | --- |
+//! | `eve/channels/eve` | [`eve`] | always |
+//! | `eve/channels/auth` | [`auth`] | always |
+//! | `eve/channels/mcp` | `mcp` | `channel-mcp` |
+//! | `eve/channels/slack` | `slack` | `channel-slack` |
+//! | `eve/channels/chat-sdk` | `chat_sdk` | `channel-chat-sdk` |
+//! | `eve/channels/photon` | `photon` | `channel-photon` |
+//! | `eve/channels/linq` | `linq` | `channel-linq` |
+//! | `eve/channels/github` | `github` | `channel-github` |
+//! | `eve/channels/discord` | `discord` | `channel-discord` |
+//! | `eve/channels/twilio` | `twilio` | `channel-twilio` |
+//! | `eve/channels/telegram` | `telegram` | `channel-telegram` |
+//! | `eve/channels/teams` | `teams` | `channel-teams` |
+//! | `eve/channels/linear` | `linear` | `channel-linear` |
+//!
+//! Every feature is on by default (the `channels` feature), which is what `adam init` and
+//! `adam integration setup` generate; an app that turns default features off enables the
+//! `channel-<name>` features it mounts. eve's `eve/channels` index (`defineChannel`, the route
+//! helpers) is [`crate::channel`].
+//!
+//! # Framework slots
 //!
 //! These are the real runtime channels, not descriptors: the compiled manifest's channel route
 //! plan and the resolved runtime bundle both load them through the same
@@ -6,6 +42,44 @@
 //! disagree about what `channels/eve` is.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `eve/channels/auth`: route-level authentication (`local_dev`, `none`, OIDC, HMAC, ...).
+pub use adam_channel_auth as auth;
+/// `eve/channels/chat-sdk`: the generic Chat SDK channel.
+#[cfg(feature = "channel-chat-sdk")]
+pub use adam_channel_chat as chat_sdk;
+/// `eve/channels/discord`.
+#[cfg(feature = "channel-discord")]
+pub use adam_channel_discord as discord;
+/// `eve/channels/eve`: the canonical `/eve/v1` HTTP channel.
+pub use adam_channel_eve as eve;
+/// `eve/channels/github`.
+#[cfg(feature = "channel-github")]
+pub use adam_channel_github as github;
+/// `eve/channels/linear`.
+#[cfg(feature = "channel-linear")]
+pub use adam_channel_linear as linear;
+/// `eve/channels/linq`.
+#[cfg(feature = "channel-linq")]
+pub use adam_channel_linq as linq;
+/// `eve/channels/mcp`: the agent as an MCP Streamable-HTTP server.
+#[cfg(feature = "channel-mcp")]
+pub use adam_channel_mcp as mcp;
+/// `eve/channels/photon`.
+#[cfg(feature = "channel-photon")]
+pub use adam_channel_photon as photon;
+/// `eve/channels/slack`.
+#[cfg(feature = "channel-slack")]
+pub use adam_channel_slack as slack;
+/// `eve/channels/teams`.
+#[cfg(feature = "channel-teams")]
+pub use adam_channel_teams as teams;
+/// `eve/channels/telegram`.
+#[cfg(feature = "channel-telegram")]
+pub use adam_channel_telegram as telegram;
+/// `eve/channels/twilio`.
+#[cfg(feature = "channel-twilio")]
+pub use adam_channel_twilio as twilio;
 
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::route_context::HomeRouteMetadata;

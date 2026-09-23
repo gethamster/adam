@@ -2,16 +2,17 @@
 //! created by `adam init`.
 //!
 //! The setups themselves need vendor accounts, so this test writes each module through the same
-//! renderer the setup calls (`adam_setup::integrations::scaffolded_channels`), adds the provider
-//! crate the setup adds, and runs `adam build`. Ignored by default because it compiles the full
-//! adam crate graph; run it with
+//! renderer the setup calls (`adam_setup::integrations::scaffolded_channels`), enables the facade
+//! channel feature the setup would (a no-op for the default-features `adam` dependency `adam init`
+//! writes: modules name their channel as `adam::channels::<name>`), and runs `adam build`.
+//! Ignored by default because it compiles the full adam crate graph; run it with
 //! `cargo test -p adam-cli --test integration_channels_compile -- --ignored`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use adam_setup::codegen::ensure_provider_dependency;
+use adam_setup::codegen::ensure_channel_feature;
 use adam_setup::integrations::scaffolded_channels::scaffolded_channels;
 
 const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -49,8 +50,8 @@ fn every_scaffolded_channel_compiles_in_a_generated_project() {
         let path = target.join(&relative);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(&path, &channel.source).expect("write module");
-        if let Some(provider) = channel.provider_crate {
-            ensure_provider_dependency(&target, provider).expect("add provider dependency");
+        if let Some(feature) = channel.channel_feature {
+            ensure_channel_feature(&target, feature).expect("enable the channel feature");
         }
     }
 

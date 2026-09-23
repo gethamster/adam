@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{Question, ask_as};
 use crate::codegen::{
-    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_channel_feature, render_channel,
     write_rendered_file,
 };
 use crate::env::SystemEnv;
@@ -36,8 +36,8 @@ use crate::registry_setup::protocol::{
 
 /// The generated module's path inside the agent crate.
 pub const DISCORD_CHANNEL_RELATIVE_PATH: &str = "agent/channels/discord.rs";
-/// The provider crate the scaffolded channel module names.
-pub const DISCORD_PROVIDER_CRATE: &str = "adam-channel-discord";
+/// The `adam` facade feature that builds this channel (`adam::channels::discord`).
+pub const DISCORD_CHANNEL_FEATURE: &str = "channel-discord";
 
 /// Where the user creates or opens a Discord application.
 pub const DISCORD_APPLICATIONS_URL: &str = "https://discord.com/developers/applications";
@@ -116,13 +116,13 @@ pub fn render_discord_channel() -> SetupResult<String> {
     };
     render_channel(&ChannelCodegen {
         slug: "discord".to_string(),
-        provider_crate: "adam_channel_discord".to_string(),
+        provider_path: "adam::channels::discord".to_string(),
         constructor: "discord_channel".to_string(),
-        config_type: "adam_channel_discord::DiscordChannelConfig".to_string(),
+        config_type: "adam::channels::discord::DiscordChannelConfig".to_string(),
         fields: vec![ChannelField::new(
             "credentials",
             format!(
-                "Some(adam_channel_discord::DiscordChannelCredentials {{
+                "Some(adam::channels::discord::DiscordChannelCredentials {{
         application_id: {},
         bot_token: {},
         public_key: {},
@@ -355,7 +355,7 @@ pub async fn apply_discord_setup(
         &contents,
         context.force,
     )?;
-    ensure_provider_dependency(&context.app_root, DISCORD_PROVIDER_CRATE)?;
+    ensure_channel_feature(&context.app_root, DISCORD_CHANNEL_FEATURE)?;
     if written.action == WriteOutcome::Overwritten {
         report_overwritten_files(
             context.presenter.log(),
@@ -426,7 +426,7 @@ mod tests {
     fn the_generated_module_reads_the_stored_credentials() {
         let rendered = render_discord_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
-        assert!(rendered.contains("adam_channel_discord::discord_channel"));
+        assert!(rendered.contains("adam::channels::discord::discord_channel"));
         for variable in [
             DISCORD_BOT_TOKEN_ENV,
             DISCORD_APPLICATION_ID_ENV,
