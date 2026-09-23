@@ -24,10 +24,13 @@
 //!   of an untyped JavaScript object; `AgentDefinition` has none of these fields, so the Rust
 //!   compiler rejects them before adam's compiler runs.
 //!
-//! Not yet ported: "compiles the provided sleep definition as a workflow tool" (needs
-//! `adam-tools`' real `sleep` definition, which this crate cannot depend on), "composes a mounted
-//! extension's tools into the consuming agent" and "compiles extension-variant authored modules
-//! from a fixture app" (need a packaged extension mount in the memory project).
+//! - "compiles extension-variant authored modules from a fixture app": the fixture mixes
+//!   `.cjs`/`.cts`/`.mts`/`.mjs` authored modules to exercise JavaScript module-format loading;
+//!   adam authors every module as `.rs`.
+//!
+//! "compiles the provided sleep definition as a workflow tool" is ported in
+//! `adam-tools/tests/compile_agent_sleep_scenario.rs` (it needs the real `sleep` definition, and
+//! `adam-tools` depends on this crate).
 //!
 //! Within ported cases, the type-level halves are dropped: the omitted-`model` rejection in
 //! "uses the framework default model when agent.ts is omitted" (`AgentDefinition::new` requires
@@ -80,11 +83,26 @@ impl App {
     /// `name` keeps each test's artifacts apart; `files` are agent-root relative (content only
     /// matters for markdown); `directories` are agent-root relative empty directories.
     fn new(name: &str, files: &[(&str, &str)], directories: &[&str]) -> Self {
+        Self::with_app_files(name, files, directories, &[])
+    }
+
+    /// As [`App::new`], plus app-root relative files (e.g. an installed extension package).
+    fn with_app_files(
+        name: &str,
+        files: &[(&str, &str)],
+        directories: &[&str],
+        app_files: &[(&str, &str)],
+    ) -> Self {
         let project = build_memory_agent_project(
             MemoryAgentProjectInput::default()
                 .package_name("test-agent")
                 .agent_files(files.iter().map(|(p, c)| (p.to_string(), c.to_string())))
-                .agent_directories(directories.iter().map(|d| d.to_string())),
+                .agent_directories(directories.iter().map(|d| d.to_string()))
+                .app_files(
+                    app_files
+                        .iter()
+                        .map(|(p, c)| (p.to_string(), c.to_string())),
+                ),
         );
         let framework = test_framework_registry(&project.grammar);
         Self {
@@ -102,6 +120,14 @@ impl App {
     /// Serves `export` as the default export of the agent-root relative `logical_path`.
     fn export(mut self, logical_path: &str, export: Export) -> Self {
         let source_path = path::join2(&self.project.agent_root, logical_path);
+        self.loader
+            .insert(source_path, ModuleNamespace::default_export(export));
+        self
+    }
+
+    /// Serves `export` as the default export of the app-root relative `app_path`.
+    fn app_export(mut self, app_path: &str, export: Export) -> Self {
+        let source_path = path::join2(&self.project.app_root, app_path);
         self.loader
             .insert(source_path, ModuleNamespace::default_export(export));
         self
@@ -833,4 +859,66 @@ fn materializes_typescript_authored_skill_package_files_as_workspace_resources()
     assert!(!compiled.contains("Find primary sources"));
     assert!(!compiled.contains("query-template.bin"));
     assert!(!read(&result.paths.module_map_path).contains("Find primary sources"));
+}
+
+#[test]
+fn composes_a_mounted_extensions_tools_into_the_consuming_agent() {
+    let app = App::with_app_files(
+        "mounted-extension",
+        &[
+            ("agent.mjs", ""),
+            ("instructions.md", "You are a precise assistant.\n"),
+            (
+                "extensions/crm.ts",
+                "export { default } from \"@acme/crm\";\n",
+            ),
+        ],
+        &[],
+        &[
+            (
+                "node_modules/@acme/crm/package.json",
+                r#"{"name":"@acme/crm","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/index.mjs"}}"#,
+            ),
+            (
+                "node_modules/@acme/crm/extension/_manifest.json",
+                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"instructions":1}}"#,
+            ),
+            ("node_modules/@acme/crm/extension/index.mjs", ""),
+            (
+                "node_modules/@acme/crm/extension/instructions/policy.md",
+                "Prefer the CRM over guessing.",
+            ),
+            ("node_modules/@acme/crm/extension/tools/crm_search.mjs", ""),
+        ],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .app_export(
+        "node_modules/@acme/crm/extension/tools/crm_search.mjs",
+        tool("Search the CRM."),
+    );
+    let result = app.compiled();
+    let manifest = json(&result.manifest);
+    let composed = manifest["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "crm__crm_search")
+        .unwrap_or_else(|| panic!("no composed tool in {:#}", manifest["tools"]))
+        .clone();
+    assert_eq!(composed["sourceId"], "ext:crm:tools/crm_search.mjs");
+    assert_eq!(composed["description"], "Search the CRM.");
+    let instructions = serde_json::to_string(&manifest["instructions"]).unwrap();
+    assert!(
+        instructions.contains("Prefer the CRM over guessing."),
+        "{instructions}"
+    );
+    let module_map = read(&result.paths.module_map_path);
+    assert!(
+        module_map.contains("@acme/crm/extension/tools/crm_search.mjs"),
+        "{module_map}"
+    );
+    assert!(
+        module_map.contains("\"ext:crm:tools/crm_search.mjs\""),
+        "{module_map}"
+    );
 }
