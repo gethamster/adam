@@ -25,20 +25,13 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::http::ChannelResponse;
 use adam_channel::routes::post;
-use adam_compiler::artifacts::CompilerArtifactLocations;
-use adam_compiler::compile_agent::{CompileAgentResult, compile_agent_in_workspace};
-use adam_compiler::loader::MapAuthoredModuleLoader;
-use adam_compiler::manifest::{CompiledAgentManifest, ROOT_COMPILED_AGENT_NODE_ID};
-use adam_compiler::model_catalog::BuiltInModelCatalog;
-use adam_compiler::module_map::{CompiledModuleMap, create_programmatic_compiled_module_map};
-use adam_compiler::namespace::ModuleNamespace;
-use adam_compiler::normalize_helpers::CompileEnvironment;
+use adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID;
+use adam_compiler::module_map::CompiledModuleMap;
 use adam_definitions::agent::{AgentDefinition, Compaction};
 use adam_definitions::connection::{
     ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider,
@@ -50,8 +43,6 @@ use adam_definitions::schedule::ScheduleDefinition;
 use adam_definitions::skill::{SkillDefinition, SkillHandle};
 use adam_definitions::tool::{ToolContext, ToolDefinition, ToolError, ToolExecution, ToolOutcome};
 use adam_definitions::{BoxError, BoxFuture, Export};
-use adam_discover::path;
-use adam_discover::testing::{MemoryAgentProjectInput, build_memory_agent_project};
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::compiled_agent_cache::{
     CompiledRuntimeAgentBundle, get_compiled_runtime_agent_bundle,
@@ -61,11 +52,11 @@ use adam_runtime::loaders::{
 };
 use adam_runtime::resolve_agent_graph::resolve_runtime_agent_graph;
 use adam_runtime::runtime_session::{
-    BundledCompiledArtifacts, ModuleMapLoader, RuntimeSession, with_bundled_compiled_artifacts,
-    with_runtime_session,
+    BundledCompiledArtifacts, RuntimeSession, with_bundled_compiled_artifacts, with_runtime_session,
 };
 use adam_runtime::turn::PreparedRuntimeToolKind;
 use adam_runtime::types::{ResolvedAgent, ResolvedAgentModel, ResolvedToolDefinition};
+use common::disk_app::{App, LinkedModuleMapLoader};
 use serde_json::{Value, json};
 
 // --- linked modules -----------------------------------------------------------------------------
@@ -114,130 +105,11 @@ fn slack_channel() -> Export {
 
 // --- scenario app -------------------------------------------------------------------------------
 
-/// Builds disk module maps from the linked modules (the dev host's loader).
-struct LinkedModuleMapLoader(HashMap<String, ModuleNamespace>);
-
-impl ModuleMapLoader for LinkedModuleMapLoader {
-    fn load(
-        &self,
-        manifest: &CompiledAgentManifest,
-        _app_root: &str,
-    ) -> Result<CompiledModuleMap, BoxError> {
-        let mut loader = MapAuthoredModuleLoader::new();
-        for (source_path, namespace) in &self.0 {
-            loader.insert(source_path.clone(), namespace.clone());
-        }
-        let framework = common::framework_registry();
-        create_programmatic_compiled_module_map(manifest, &[&framework], &loader)
-            .map_err(|error| -> BoxError { error.to_string().into() })
-    }
-}
-
-/// eve's `createAppRoot(..., { packageName: "runtime-loader-test-agent" })` plus the authored
-/// modules it wrote. Artifacts land in a temporary directory read back as a disk source.
-struct App {
-    dir: tempfile::TempDir,
-    files: Vec<(String, String)>,
-    modules: HashMap<String, ModuleNamespace>,
-}
-
-impl App {
-    fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-            files: Vec::new(),
-            modules: HashMap::new(),
-        }
-    }
-
-    /// An agent-root relative file whose content matters to discovery (markdown).
-    fn file(mut self, logical_path: &str, content: &str) -> Self {
-        self.files.push((logical_path.into(), content.into()));
-        self
-    }
-
-    /// An agent-root relative module whose default export is `export`.
-    fn module(mut self, logical_path: &str, export: Export) -> Self {
-        self.files.push((logical_path.into(), String::new()));
-        self.modules
-            .insert(logical_path.into(), ModuleNamespace::default_export(export));
-        self
-    }
-
-    /// Replaces a linked module's export (an authored edit followed by a rebuild).
-    fn relink(&mut self, logical_path: &str, export: Export) {
-        self.modules
-            .insert(logical_path.into(), ModuleNamespace::default_export(export));
-    }
-
-    fn app_root(&self) -> String {
-        self.dir.path().to_str().unwrap().to_string()
-    }
-
-    fn project(&self) -> adam_discover::testing::MemoryAgentProject {
-        build_memory_agent_project(
-            MemoryAgentProjectInput::default()
-                .package_name("runtime-loader-test-agent")
-                .agent_files(self.files.clone()),
-        )
-    }
-
-    /// Modules keyed by absolute source path under the memory project's agent root.
-    fn linked(&self) -> HashMap<String, ModuleNamespace> {
-        let project = self.project();
-        self.modules
-            .iter()
-            .map(|(logical_path, namespace)| {
-                (
-                    path::join2(&project.agent_root, logical_path),
-                    namespace.clone(),
-                )
-            })
-            .collect()
-    }
-
-    fn compile(&self) -> CompileAgentResult {
-        let project = self.project();
-        let framework = common::framework_registry();
-        let catalog = BuiltInModelCatalog::new();
-        let mut loader = MapAuthoredModuleLoader::new();
-        for (source_path, namespace) in self.linked() {
-            loader.insert(source_path, namespace);
-        }
-        let env = CompileEnvironment {
-            framework_registry: &framework,
-            source_registries: vec![],
-            model_catalog: &catalog,
-            authored_loader: &loader,
-            project_source: &project.source,
-            grammar: &project.grammar,
-        };
-        compile_agent_in_workspace(
-            &env,
-            &project.app_root,
-            CompilerArtifactLocations {
-                published_root: path::join2(&project.app_root, ".adam"),
-                write_root: format!("{}/.adam", self.app_root()),
-            },
-        )
-        .unwrap_or_else(|error| panic!("compile failed: {error}"))
-    }
-
-    fn source(&self) -> RuntimeCompiledArtifactsSource {
-        RuntimeCompiledArtifactsSource::disk(self.app_root())
-    }
-
-    /// A runtime session that rebuilds this app's disk module maps from its linked modules.
-    fn session(&self) -> Arc<RuntimeSession> {
-        let session = RuntimeSession::new("runtime-loaders-test");
-        session.set_module_map_loader(Arc::new(LinkedModuleMapLoader(self.linked())));
-        session
-    }
-}
+const PACKAGE_NAME: &str = "runtime-loader-test-agent";
 
 /// eve's `writeRuntimeLoaderFixture`.
 fn runtime_loader_fixture() -> App {
-    App::new()
+    App::new(PACKAGE_NAME)
         .module("channels/slack.mjs", slack_channel())
         .module("agent.mjs", agent(AgentDefinition::new("openai/gpt-5.4")))
         .module(
@@ -278,7 +150,7 @@ fn runtime_loader_fixture() -> App {
 fn runtime_loader_subagent_fixture() -> App {
     let mut researcher = AgentDefinition::new("openai/gpt-5.4");
     researcher.description = Some("Research one topic in depth.".into());
-    App::new()
+    App::new(PACKAGE_NAME)
         .module("agent.mjs", agent(AgentDefinition::new("openai/gpt-5.4")))
         .file(
             "instructions.md",
@@ -425,10 +297,12 @@ async fn loads_resolved_compaction_config_from_compiled_authored_artifacts() {
         threshold_percent: Some(0.75),
         ..Default::default()
     });
-    let app = App::new().module("agent.mjs", agent(definition)).file(
-        "instructions.md",
-        "You are a precise runtime loader test agent.\n",
-    );
+    let app = App::new(PACKAGE_NAME)
+        .module("agent.mjs", agent(definition))
+        .file(
+            "instructions.md",
+            "You are a precise runtime loader test agent.\n",
+        );
     app.compile();
 
     let bundle = load_bundle(app.session(), app.source()).await;
@@ -778,7 +652,7 @@ async fn reloads_disk_backed_tool_modules_after_authored_source_changes() {
 
 #[test]
 fn rejects_invalid_compiled_manifests() {
-    let app = App::new();
+    let app = App::new(PACKAGE_NAME);
     let paths = resolve_runtime_compiler_artifact_paths(&app.app_root());
     std::fs::create_dir_all(&paths.compile_directory_path).unwrap();
     std::fs::write(
@@ -797,7 +671,7 @@ fn rejects_invalid_compiled_manifests() {
 
 #[test]
 fn rejects_discovery_manifests_written_to_the_compiled_manifest_path() {
-    let app = App::new()
+    let app = App::new(PACKAGE_NAME)
         .module("agent.mjs", agent(AgentDefinition::new("openai/gpt-5.4")))
         .file("instructions.md", "You are a precise assistant.\n");
     app.compile();
