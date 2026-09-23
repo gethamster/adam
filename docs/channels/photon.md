@@ -42,7 +42,9 @@ pub fn photon_channel_env_credentials() -> Channel {
         route: None,
         turn_policy: None,
         user_name: Some("my-agent".to_string()),
-        webhook_secret: std::env::var("IMESSAGE_WEBHOOK_SECRET").ok(),
+        webhook_secret: std::env::var("IMESSAGE_WEBHOOK_SECRET")
+            .ok()
+            .map(Into::into),
         webhook_verifier: None,
         base_url: None,
     })
@@ -61,6 +63,16 @@ After deploying the agent:
 2. Copy its signing secret into `IMESSAGE_WEBHOOK_SECRET`.
 3. Set `IMESSAGE_PROJECT_ID`, `IMESSAGE_PROJECT_SECRET`, and `IMESSAGE_WEBHOOK_SECRET` in the
    host's encrypted environment variables.
+
+`adam integration setup photon` does steps 1 and 2 itself when the agent's deploy target already
+has a public URL: it registers the webhook through Photon's API, which returns the signing secret
+only in that response, and stores the secret in the agent's vault (brokered credentials) or
+`.env.local` (portable credentials). A webhook already registered for the same URL is replaced,
+since Photon cannot show its secret again.
+
+`webhook_secret` takes a plain string (`.into()`) or a lazily resolved secret, such as
+`adam::channels::credential("photon").secret("IMESSAGE_WEBHOOK_SECRET").map(Into::into)`, which
+the channel reads on every inbound request, so a rotated secret applies without a restart.
 
 A new accepted message steers the active turn by default. Steering can interrupt pending model
 generation before answer output or local tool execution begins. Executing tools finish first;
@@ -92,7 +104,7 @@ pub fn photon_channel_with_on_message() -> Channel {
         route: None,
         turn_policy: None,
         user_name: Some("my-agent".to_string()),
-        webhook_secret: Some("whsec_example".to_string()),
+        webhook_secret: Some("whsec_example".into()),
         webhook_verifier: None,
         base_url: None,
     })

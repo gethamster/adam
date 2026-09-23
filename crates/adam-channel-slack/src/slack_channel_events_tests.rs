@@ -901,7 +901,7 @@ async fn keeps_a_large_tool_input_out_of_the_slack_button_callback() {
     let compiled = slack_channel(SlackChannelConfig {
         credentials: SlackChannelCredentials {
             bot_token: Some(SlackBotToken::from("xoxb-test")),
-            signing_secret: Some(crate::testing::SIGNING_SECRET.to_string()),
+            signing_secret: Some(crate::testing::SIGNING_SECRET.into()),
             webhook_verifier: None,
         },
         transport: test_transport(&server),
@@ -2065,7 +2065,7 @@ fn hitl_channel(server: &MockServer) -> crate::slack_channel::SlackChannel {
     slack_channel(SlackChannelConfig {
         credentials: SlackChannelCredentials {
             bot_token: Some(SlackBotToken::from("xoxb-test")),
-            signing_secret: Some(crate::testing::SIGNING_SECRET.to_string()),
+            signing_secret: Some(crate::testing::SIGNING_SECRET.into()),
             webhook_verifier: None,
         },
         transport: test_transport(server),

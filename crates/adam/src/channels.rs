@@ -425,7 +425,7 @@ impl ChannelCredential {
 /// One stored credential, resolved from the vault (else the environment) each time a channel
 /// uses it. Built by [`ChannelCredential::secret`]; converts into each channel's lazy credential
 /// type (`DiscordSecret`, `TeamsSecret`, GitHub's `LazyString`, `LinqCredentialValue`,
-/// `SlackBotToken`).
+/// `SlackBotToken`, `SlackSigningSecret`, `PhotonWebhookSecret`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialSecret {
     credential: ChannelCredential,
@@ -493,6 +493,26 @@ impl From<CredentialSecret> for adam_channel_linq::LinqCredentialValue {
 impl From<CredentialSecret> for adam_channel_slack::api::SlackBotToken {
     fn from(secret: CredentialSecret) -> Self {
         Self::async_provider(move |_context| {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
+        })
+    }
+}
+
+#[cfg(feature = "channel-slack")]
+impl From<CredentialSecret> for adam_channel_slack::verify::SlackSigningSecret {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::provider(move || {
+            let secret = secret.clone();
+            async move { secret.resolve().await }
+        })
+    }
+}
+
+#[cfg(feature = "channel-photon")]
+impl From<CredentialSecret> for adam_channel_photon::PhotonWebhookSecret {
+    fn from(secret: CredentialSecret) -> Self {
+        Self::resolver(move || {
             let secret = secret.clone();
             async move { secret.resolve().await }
         })
@@ -578,6 +598,8 @@ mod credential_tests {
         let _: adam_channel_teams::api::TeamsSecret = secret.clone().into();
         let _: adam_channel_linq::LinqCredentialValue = secret.clone().into();
         let _: adam_channel_slack::api::SlackBotToken = secret.clone().into();
+        let signing_secret: adam_channel_slack::verify::SlackSigningSecret = secret.clone().into();
+        let webhook_secret: adam_channel_photon::PhotonWebhookSecret = secret.clone().into();
         assert_eq!(runtime.block_on(bot_token.resolve()).unwrap(), "first");
 
         runtime.block_on(store(&root, "discord", "ADAM_TEST_ROTATED_TOKEN", "second"));
@@ -587,6 +609,14 @@ mod credential_tests {
         );
         assert_eq!(runtime.block_on(bot_token.resolve()).unwrap(), "second");
         assert_eq!(runtime.block_on(app_slug.resolve()).unwrap(), "second");
+        assert_eq!(
+            runtime.block_on(signing_secret.resolve()).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            runtime.block_on(webhook_secret.resolve()).unwrap(),
+            "second"
+        );
         assert_eq!(runtime.block_on(secret.resolve()).unwrap(), "second");
 
         let photon = credential("discord")
@@ -638,12 +668,22 @@ mod credential_tests {
             bot_token: crate::channels::credential("slack")
                 .secret("SLACK_BOT_TOKEN")
                 .map(Into::into),
-            signing_secret: crate::channels::credential("slack").value("SLACK_SIGNING_SECRET"),
+            signing_secret: crate::channels::credential("slack")
+                .secret("SLACK_SIGNING_SECRET")
+                .map(Into::into),
             webhook_verifier: None,
         };
         let _: adam_channel_photon::IMessageCredentialProvider =
             crate::channels::credential("photon")
                 .photon_credentials("IMESSAGE_PROJECT_ID", "IMESSAGE_PROJECT_SECRET");
+        let _: Option<adam_channel_photon::PhotonWebhookSecret> =
+            crate::channels::credential("photon")
+                .secret("IMESSAGE_WEBHOOK_SECRET")
+                .map(Into::into);
+        let _: Option<adam_channel_photon::PhotonWebhookSecret> =
+            std::env::var("IMESSAGE_WEBHOOK_SECRET")
+                .ok()
+                .map(Into::into);
     }
 
     #[test]
