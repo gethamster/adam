@@ -37,6 +37,51 @@ pub type ModelCatalogFuture =
 /// picker then offers eve's static shortlist with unknown capabilities.
 pub type ModelCatalogFetch = Arc<dyn Fn() -> ModelCatalogFuture + Send + Sync>;
 
+/// A boxed future returned by a [`HelperModelFetch`].
+pub type HelperModelFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>>;
+
+/// Where `/model` lists the ids a helper connection (`openai-api/…`, `anthropic-api/…`,
+/// `chatgpt/…`) can use (eve's `availableHelperModels`). Unlike the Gateway catalog, a failure
+/// fails the flow, as eve's does; the message never carries a credential.
+pub type HelperModelFetch =
+    Arc<dyn Fn(adam_definitions::agent::ModelHelper) -> HelperModelFuture + Send + Sync>;
+
+/// The live helper listing (`adam_model::model_auth::available_models`).
+#[must_use]
+pub fn live_helper_models() -> HelperModelFetch {
+    Arc::new(|helper| {
+        Box::pin(async move {
+            let ctx = adam_model::model_auth::gateway_credential::ModelAuthContext::process();
+            adam_model::model_auth::available_models::available_helper_models(helper, &ctx, None)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    })
+}
+
+/// Picker choices for a helper connection's model ids: each value carries the helper prefix and
+/// each label is the bare id (eve's `{ value: prefix + id, label: id }`).
+#[must_use]
+pub fn helper_model_choices(
+    helper: adam_definitions::agent::ModelHelper,
+    ids: &[String],
+) -> Vec<ModelChoice> {
+    let info = helper.info();
+    let provider = match helper {
+        adam_definitions::agent::ModelHelper::Chatgpt => "ChatGPT",
+        adam_definitions::agent::ModelHelper::Openai => "OpenAI",
+        adam_definitions::agent::ModelHelper::Anthropic => "Anthropic",
+    };
+    ids.iter()
+        .map(|id| ModelChoice {
+            id: format!("{}{id}", info.prefix),
+            name: id.clone(),
+            provider: provider.to_string(),
+            ..ModelChoice::default()
+        })
+        .collect()
+}
+
 /// The live AI Gateway listing (eve's `fetchGatewayCatalog`); any failure reads as unavailable.
 #[must_use]
 pub fn live_model_catalog() -> ModelCatalogFetch {
@@ -208,6 +253,20 @@ mod tests {
     use super::*;
     use crate::model_picker::{ALL_REASONING_LEVELS, ReasoningEffort};
     use adam_model::gateway_models::GatewayCatalogPricing;
+
+    /// eve `runModelFlow`: a helper connection's ids are offered as `prefix + id`, labelled by id.
+    #[test]
+    fn offers_helper_connection_models_with_their_prefix() {
+        let choices = helper_model_choices(
+            adam_definitions::agent::ModelHelper::Anthropic,
+            &["claude-sonnet-5".to_string()],
+        );
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].id, "anthropic-api/claude-sonnet-5");
+        assert_eq!(choices[0].name, "claude-sonnet-5");
+        assert_eq!(choices[0].provider, "Anthropic");
+        assert_eq!(choices[0].known_capabilities(), None);
+    }
 
     fn entry(id: &str) -> GatewayCatalogModel {
         GatewayCatalogModel {

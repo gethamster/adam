@@ -7,6 +7,13 @@
 //! per request through a [`ModelAuth`] — under `adam dev` the local gateway connection `/login`
 //! selected — and lands only in the `Authorization` (and team) headers, never in the model's
 //! `Debug` form, its URL or the request body.
+//!
+//! Every request carries the headers `@ai-sdk/gateway` 4.x sends for an evaluation model
+//! (`createGateway`'s auth headers plus `GatewayEvaluationModel.getModelConfigHeaders` and the
+//! observability headers): `ai-gateway-protocol-version`, `ai-gateway-auth-method`,
+//! `ai-evaluation-model-specification-version`, `ai-model-id`, and `ai-o11y-*` for whichever of
+//! `VERCEL_DEPLOYMENT_ID` / `VERCEL_ENV` / `VERCEL_REGION` / `VERCEL_PROJECT_ID` are set. The SDK's
+//! per-request `ai-o11y-request-id` comes from Vercel's request context, which adam does not have.
 
 use adam_protocol::JsonValue;
 use serde_json::json;
@@ -27,6 +34,37 @@ pub const AI_GATEWAY_EVALUATION_MODEL_URL: &str =
 /// Names the evaluation model on each request.
 pub const AI_MODEL_ID_HEADER: &str = "ai-model-id";
 
+/// `AI_GATEWAY_PROTOCOL_VERSION` in `@ai-sdk/gateway`.
+pub const AI_GATEWAY_PROTOCOL_VERSION: &str = "0.0.1";
+/// `GATEWAY_AUTH_METHOD_HEADER`: `api-key` or `oidc`.
+pub const AI_GATEWAY_AUTH_METHOD_HEADER: &str = "ai-gateway-auth-method";
+/// The evaluation-model specification version the SDK declares.
+pub const AI_EVALUATION_MODEL_SPECIFICATION_VERSION: &str = "4";
+
+/// `createO11yHeaders`: environment variable → header.
+const O11Y_HEADERS: [(&str, &str); 4] = [
+    ("VERCEL_DEPLOYMENT_ID", "ai-o11y-deployment-id"),
+    ("VERCEL_ENV", "ai-o11y-environment"),
+    ("VERCEL_REGION", "ai-o11y-region"),
+    ("VERCEL_PROJECT_ID", "ai-o11y-project-id"),
+];
+
+/// How the gateway credential was obtained (`ai-gateway-auth-method`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayAuthMethod {
+    ApiKey,
+    Oidc,
+}
+
+impl GatewayAuthMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api-key",
+            Self::Oidc => "oidc",
+        }
+    }
+}
+
 const PROVIDER: &str = "gateway";
 
 /// An evaluation model reached through the AI Gateway.
@@ -35,6 +73,8 @@ pub struct GatewayEvaluationModel {
     model_id: String,
     auth: ModelAuth,
     url: String,
+    auth_method: GatewayAuthMethod,
+    o11y: Vec<(&'static str, String)>,
 }
 
 impl std::fmt::Debug for GatewayEvaluationModel {
@@ -42,6 +82,7 @@ impl std::fmt::Debug for GatewayEvaluationModel {
         f.debug_struct("GatewayEvaluationModel")
             .field("model_id", &self.model_id)
             .field("url", &self.url)
+            .field("auth_method", &self.auth_method)
             .finish_non_exhaustive()
     }
 }
@@ -52,7 +93,45 @@ impl GatewayEvaluationModel {
             model_id: model_id.into(),
             auth: auth.into(),
             url: AI_GATEWAY_EVALUATION_MODEL_URL.to_string(),
+            // eve's local gateway passes a placeholder `apiKey`, so the SDK always reports
+            // `api-key` there; an OIDC credential from the environment says so instead.
+            auth_method: GatewayAuthMethod::ApiKey,
+            o11y: o11y_headers(&ModelAuthEnv::process()),
         }
+    }
+
+    /// Sets the `ai-gateway-auth-method` this model reports.
+    pub fn with_auth_method(mut self, method: GatewayAuthMethod) -> Self {
+        self.auth_method = method;
+        self
+    }
+
+    /// Replaces the observability headers with those `env` implies.
+    pub fn with_o11y_env(mut self, env: &ModelAuthEnv) -> Self {
+        self.o11y = o11y_headers(env);
+        self
+    }
+
+    /// The AI SDK's default gateway provider (`getGatewayAuthToken`): `AI_GATEWAY_API_KEY`, else
+    /// `VERCEL_OIDC_TOKEN`. `None` when neither is set.
+    pub fn from_env(model_id: impl Into<String>) -> Option<Self> {
+        Self::from_env_in(&ModelAuthEnv::process(), model_id)
+    }
+
+    /// [`Self::from_env`] against an explicit environment.
+    pub fn from_env_in(env: &ModelAuthEnv, model_id: impl Into<String>) -> Option<Self> {
+        let (token, method) = match env.non_blank(crate::resolve::AI_GATEWAY_API_KEY_ENV) {
+            Some(key) => (key, GatewayAuthMethod::ApiKey),
+            None => (
+                env.non_blank(crate::model_auth::env::VERCEL_OIDC_TOKEN_ENV)?,
+                GatewayAuthMethod::Oidc,
+            ),
+        };
+        Some(
+            Self::new(model_id, token)
+                .with_auth_method(method)
+                .with_o11y_env(env),
+        )
     }
 
     /// Points the model at another gateway origin (tests, self-hosted gateways).
@@ -76,6 +155,7 @@ impl GatewayEvaluationModel {
                 model_id,
                 ModelAuth::Source(std::sync::Arc::new(LocalGatewaySource::default())),
             )
+            .with_o11y_env(env)
         })
     }
 
@@ -102,14 +182,20 @@ impl GatewayEvaluationModel {
         let body = json!({ "state": input.state, "questions": input.questions });
         let response =
             send_authenticated(PROVIDER, &self.auth, input.abort.as_ref(), |credential| {
-                apply_bearer(
-                    http::client()
-                        .post(&self.url)
-                        .header("user-agent", USER_AGENT)
-                        .header(AI_MODEL_ID_HEADER, &self.model_id)
-                        .json(&body),
-                    credential,
-                )
+                let mut builder = http::client()
+                    .post(&self.url)
+                    .header("user-agent", USER_AGENT)
+                    .header("ai-gateway-protocol-version", AI_GATEWAY_PROTOCOL_VERSION)
+                    .header(AI_GATEWAY_AUTH_METHOD_HEADER, self.auth_method.as_str())
+                    .header(
+                        "ai-evaluation-model-specification-version",
+                        AI_EVALUATION_MODEL_SPECIFICATION_VERSION,
+                    )
+                    .header(AI_MODEL_ID_HEADER, &self.model_id);
+                for (name, value) in &self.o11y {
+                    builder = builder.header(*name, value);
+                }
+                apply_bearer(builder.json(&body), credential)
             })
             .await?;
         let value: JsonValue = response.json().await.map_err(|_| ModelError::Parse {
@@ -136,6 +222,13 @@ impl GatewayEvaluationModel {
             },
         })
     }
+}
+
+fn o11y_headers(env: &ModelAuthEnv) -> Vec<(&'static str, String)> {
+    O11Y_HEADERS
+        .iter()
+        .filter_map(|(var, header)| env.non_blank(var).map(|value| (*header, value)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -180,6 +273,70 @@ mod tests {
         .expect("a local gateway evaluation model");
         assert_eq!(model.model_id(), "typesafe-ai/jev");
         assert_eq!(model.provider(), "gateway");
+    }
+
+    /// The headers `@ai-sdk/gateway`'s evaluation model sends, and the environment credential
+    /// the SDK's default gateway provider reads (`AI_GATEWAY_API_KEY`, then `VERCEL_OIDC_TOKEN`).
+    #[tokio::test]
+    async fn sends_the_ai_sdk_gateway_headers_with_an_environment_credential() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let env = |pairs: &[(&str, &str)]| ModelAuthEnv::from_map(pairs.iter().copied());
+        assert!(GatewayEvaluationModel::from_env_in(&env(&[]), "typesafe-ai/jev").is_none());
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v4/ai/evaluation-model"))
+            .and(header("authorization", "Bearer oidc-secret"))
+            .and(header("ai-gateway-protocol-version", "0.0.1"))
+            .and(header("ai-gateway-auth-method", "oidc"))
+            .and(header("ai-evaluation-model-specification-version", "4"))
+            .and(header("ai-model-id", "typesafe-ai/jev"))
+            .and(header("ai-o11y-environment", "preview"))
+            .and(header("ai-o11y-project-id", "prj_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "answers": { "route": { "type": "choice", "choice": "fast" } }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let model = GatewayEvaluationModel::from_env_in(
+            &env(&[
+                ("VERCEL_OIDC_TOKEN", "oidc-secret"),
+                ("VERCEL_ENV", "preview"),
+                ("VERCEL_PROJECT_ID", "prj_1"),
+            ]),
+            "typesafe-ai/jev",
+        )
+        .expect("an OIDC gateway evaluation model")
+        .with_origin(server.uri());
+        assert!(!format!("{model:?}").contains("oidc-secret"));
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "route".to_string(),
+            EvaluationQuestion::Choice {
+                instructions: "Choose.".into(),
+                criteria: IndexMap::from([("fast".to_string(), "Routine".to_string())]),
+            },
+        );
+        let result = model
+            .evaluate(&EvaluateInput::new(json!("state"), questions))
+            .await
+            .expect("evaluate");
+        assert_eq!(result.answers["route"].choice(), Some("fast"));
+        let received = server.received_requests().await.unwrap_or_default();
+        assert!(!received[0].headers.contains_key("ai-o11y-region"));
+        assert!(!received[0].url.as_str().contains("oidc-secret"));
+
+        let key = GatewayEvaluationModel::from_env_in(
+            &env(&[
+                ("AI_GATEWAY_API_KEY", "gateway-key"),
+                ("VERCEL_OIDC_TOKEN", "oidc-secret"),
+            ]),
+            "typesafe-ai/jev",
+        )
+        .expect("an API-key gateway evaluation model");
+        assert!(format!("{key:?}").contains("ApiKey"));
     }
 
     #[tokio::test]
