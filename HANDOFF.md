@@ -184,11 +184,16 @@ no network at all).
 5. **Task/step leftovers.** `adam_session::tasks::child::emit_task_activity_step` has no production caller.
    `create_hook`/`set_attributes` called inside a step still journal (#77). `shared/serialized-observability-state`
    (`preserveSerializedBackgroundTaskObservabilityState`) is not ported (#72).
-6. **Sandbox housekeeping (#51, #71).** eve's `stopDevelopmentSandboxResources` (dev-run container cleanup and crash
-   reconciliation) is not ported, and `adam dev` mints no run id. Stopped session containers accumulate. A bundled
-   artifacts source scopes sandbox keys by `hash("bundled")` (`adam-runtime/src/artifacts_source.rs`), so every adam
-   binary on a host shares one template/session key scope, and apps with equal node/source ids could collide. The
-   Linux deny-all (`unshare`) paths have only run in CI.
+6. **Sandbox housekeeping (#51, #71, PR_NUMBER).** Dev-run cleanup is ported: `adam dev` mints a run id
+   (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
+   (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
+   `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
+   Bundled sandbox keys are scoped by `bundled:<root agent>:<sha256(app root)>` (`adam-runtime/src/sandbox_keys.rs`).
+   What remains:
+   - Stopped session containers still accumulate. eve has no retention policy either and removes a container only on
+     an explicit session delete.
+   - The shell and process backends' directory templates are not pruned. eve's just-bash backend prunes its own.
+   - The Linux deny-all (`unshare`) paths have only run in CI.
 7. **MCP channel (#67).** No SSE response mode: every response is a single JSON body. `DELETE` is a no-op 204.
 8. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were

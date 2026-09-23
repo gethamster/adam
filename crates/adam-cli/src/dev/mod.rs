@@ -276,6 +276,7 @@ pub async fn run(
     // supervisor forwards its workers' stdout/stderr and its rebuild lifecycle lines into the
     // TUI from here on, and the recorder backs the transcript's `details:` pointers.
     let (output_sender, output_feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+    sandbox_run.attach_output(output_sender.clone());
     supervisor.attach_output(output_sender);
     let dev_host = adam_tui::dev_host::DevHost {
         output: Some(output_feed),

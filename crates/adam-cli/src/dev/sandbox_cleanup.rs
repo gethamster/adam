@@ -12,7 +12,10 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
+use adam_tui::dev_host::CapturedOutputSender;
+use adam_tui::terminal_renderer::CapturedOutputSource;
 use serde::{Deserialize, Serialize};
 
 const PREFIX: &str = "dev-cleanup-intent.";
@@ -119,12 +122,37 @@ pub fn is_process_alive(pid: u32) -> bool {
     }
 }
 
-/// Stops the Docker containers one dev run started, logging failures to stderr.
-fn stop_run_resources(app_root: PathBuf) -> impl Fn(String) -> StopFuture {
+/// Where the run's `[dev]` messages go: stderr until the TUI attaches its captured-output feed
+/// ([`DevSandboxRun::attach_output`]), then that feed (so a background prune or reconcile failure
+/// is painted as captured output instead of tearing through the TUI), and stderr again once the
+/// TUI has gone away.
+#[derive(Clone, Default)]
+pub struct DevLog(Arc<parking_lot::Mutex<Option<CapturedOutputSender>>>);
+
+impl DevLog {
+    /// Writes one `[dev]`-prefixed line.
+    pub fn line(&self, message: &str) {
+        let line = format!("[dev] {message}");
+        if let Some(sender) = self.0.lock().as_ref()
+            && sender.send(CapturedOutputSource::Stderr, format!("{line}\n"))
+        {
+            return;
+        }
+        eprintln!("{line}");
+    }
+
+    fn attach(&self, sender: CapturedOutputSender) {
+        *self.0.lock() = Some(sender);
+    }
+}
+
+/// Stops the Docker containers one dev run started, logging failures through `log`.
+fn stop_run_resources(app_root: PathBuf, log: DevLog) -> impl Fn(String) -> StopFuture {
     move |run_id: String| {
         let app_root = app_root.to_string_lossy().into_owned();
+        let log = log.clone();
         Box::pin(async move {
-            let log = |message: &str| eprintln!("[dev] {message}");
+            let log = |message: &str| log.line(message);
             adam_sandbox_docker::development::stop_development_sandbox_resources(
                 adam_sandbox_docker::development::StopDevelopmentSandboxResourcesInput {
                     app_root: &app_root,
@@ -142,6 +170,7 @@ pub struct DevSandboxRun {
     app_root: PathBuf,
     run_id: String,
     intent_path: Option<PathBuf>,
+    log: DevLog,
 }
 
 impl DevSandboxRun {
@@ -154,16 +183,20 @@ impl DevSandboxRun {
             app_root: app_root.to_path_buf(),
             run_id: uuid::Uuid::new_v4().to_string(),
             intent_path: None,
+            log: DevLog::default(),
         };
         let background_root = run.app_root.clone();
+        let log = run.log.clone();
         tokio::spawn(async move {
-            let stop = stop_run_resources(background_root.clone());
+            let stop = stop_run_resources(background_root.clone(), log.clone());
             reconcile_cleanup_intents(&background_root, &is_process_alive, &stop).await;
             let root = background_root.to_string_lossy().into_owned();
             if let Err(error) =
                 adam_sandbox_docker::development::prune_local_sandbox_templates(&root).await
             {
-                eprintln!("[dev] failed to prune stale local sandbox templates: {error}");
+                log.line(&format!(
+                    "failed to prune stale local sandbox templates: {error}"
+                ));
             }
         });
         run
@@ -189,13 +222,20 @@ impl DevSandboxRun {
         };
         match record_cleanup_intent(&self.app_root, &intent) {
             Ok(path) => self.intent_path = Some(path),
-            Err(error) => eprintln!("[dev] failed to record sandbox cleanup intent: {error}"),
+            Err(error) => self
+                .log
+                .line(&format!("failed to record sandbox cleanup intent: {error}")),
         }
+    }
+
+    /// Routes this run's `[dev]` messages into the TUI's captured output from now on.
+    pub fn attach_output(&self, sender: CapturedOutputSender) {
+        self.log.attach(sender);
     }
 
     /// Stops this run's sandbox containers, then removes its intent.
     pub async fn finish(self) {
-        stop_run_resources(self.app_root.clone())(self.run_id.clone()).await;
+        stop_run_resources(self.app_root.clone(), self.log.clone())(self.run_id.clone()).await;
         if let Some(path) = &self.intent_path {
             remove_cleanup_intent(path).ok();
         }
@@ -207,6 +247,24 @@ mod tests {
     use super::*;
     use parking_lot::Mutex;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn dev_log_feeds_the_attached_tui_output_as_stderr() {
+        let (sender, feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+        let log = DevLog::default();
+        log.attach(sender);
+        log.line("failed to prune stale local sandbox templates: boom");
+        let mut receiver = feed.take().expect("feed attached");
+        let (source, text) = receiver.recv().await.expect("one chunk");
+        assert_eq!(source, CapturedOutputSource::Stderr);
+        assert_eq!(
+            text,
+            "[dev] failed to prune stale local sandbox templates: boom\n"
+        );
+        drop(receiver);
+        // Once the TUI is gone the line falls back to stderr instead of being lost.
+        log.line("still reported");
+    }
 
     fn recorder() -> (
         Arc<Mutex<Vec<String>>>,
