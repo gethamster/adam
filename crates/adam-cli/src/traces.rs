@@ -4,9 +4,9 @@
 //! Ported: reference resolution (`resolveLocalTraces`: exact trace id, exact conversation id — every
 //! trace of that conversation, oldest first — or an unambiguous prefix of either), the `ls` table
 //! and JSON summaries, the show header rows, the parent/child span tree with subtree-extent
-//! durations, and the JSON dump shape. Not yet ported: `trace-detail.ts`'s per-span metric chips
-//! (tokens, cost, tool name), the header's model/token/cost/error aggregates, and `--verbose`'s
-//! transcript-style detail tree (adam prints each span's attributes and events as flat lines).
+//! durations, and the JSON dump shape, plus [`crate::trace_detail`]'s per-span metric chips, the
+//! header's model/token/cost/error aggregates, and `--verbose`'s detail tree. Not yet ported:
+//! `describeLocalTraceSpan`'s bracketed span details.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,15 +18,19 @@ use anyhow::anyhow;
 use serde_json::json;
 
 use crate::project::resolve_project;
-use crate::ui::{Row, Theme, render_section};
+use crate::trace_detail::{
+    SpanDetailOptions, format_cost_usd, format_token_summary, is_error_span,
+    render_span_detail_tree, span_metric_chips, summarize_local_trace,
+};
+use crate::ui::{Row, Theme, render_section, sanitize_for_terminal};
 
 const TRACE_DISPLAY_DIRECTORY: &str = ".adam/traces/v1";
 
-fn duration_ms(start: u128, end: u128) -> f64 {
+pub(crate) fn duration_ms(start: u128, end: u128) -> f64 {
     end.saturating_sub(start) as f64 / 1_000_000.0
 }
 
-fn started_at(nanoseconds: u128) -> String {
+pub(crate) fn started_at(nanoseconds: u128) -> String {
     let millis = i64::try_from(nanoseconds / 1_000_000).unwrap_or(i64::MAX);
     chrono::DateTime::from_timestamp_millis(millis)
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -320,6 +324,7 @@ async fn show_in(
                 ),
                 Row::new("Spans", trace.spans.len().to_string()),
             ];
+            let rows = with_summary_rows(rows, &trace.spans);
             format!(
                 "{}\n\nSpans\n{}",
                 render_section(&theme, "Trace", &rows),
@@ -329,6 +334,37 @@ async fn show_in(
         .collect();
     println!("{}", rendered.join("\n\n"));
     Ok(0)
+}
+
+/// `traceHeaderRows`' usage rows: models, tokens, cost and errors, each only when present.
+fn with_summary_rows(mut rows: Vec<Row>, spans: &[LocalTraceSpan]) -> Vec<Row> {
+    let summary = summarize_local_trace(spans);
+    if !summary.models.is_empty() {
+        rows.push(Row::new("Models", summary.models.join(", ")));
+    }
+    if summary.input_tokens != 0.0 || summary.output_tokens != 0.0 {
+        rows.push(Row::new("Tokens", format_token_summary(&summary)));
+    }
+    if let Some(cost) = summary.cost_usd {
+        rows.push(Row::new("Cost", format_cost_usd(cost)));
+    }
+    if summary.error_count > 0 {
+        rows.push(Row::new(
+            "Errors",
+            format!(
+                "{} span{}",
+                summary.error_count,
+                if summary.error_count == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    rows
+}
+
+/// eve's `terminalWidth`: stdout's column count when it is at least 40, else 100.
+fn terminal_width() -> usize {
+    // No terminal-size probe is wired into `adam-cli`; eve's fallback width applies.
+    100
 }
 
 /// `renderSpanTree`: roots (spans whose parent is absent) with `├─ `/`└─ ` connectors; a span
@@ -393,15 +429,19 @@ fn render_span_tree(spans: &[LocalTraceSpan], verbose: bool) -> String {
                 Some((start, end)) if recorded == 0.0 => duration_ms(*start, *end),
                 _ => recorded,
             };
-            let error = if span.status_code.eq_ignore_ascii_case("error") || span.status_code == "2"
-            {
-                " ERROR"
+            let error = if is_error_span(span) { " ERROR" } else { "" };
+            let chips: Vec<String> = span_metric_chips(span)
+                .iter()
+                .map(|chip| sanitize_for_terminal(chip))
+                .collect();
+            let metrics = if chips.is_empty() {
+                String::new()
             } else {
-                ""
+                format!("  {}", chips.join(" "))
             };
             self.lines.push(format!(
-                "{prefix}{connector}{}  {}{error}",
-                span.name,
+                "{prefix}{connector}{}  {}{metrics}{error}",
+                sanitize_for_terminal(&span.name),
                 format_elapsed(elapsed)
             ));
             let child_prefix = format!(
@@ -418,23 +458,17 @@ fn render_span_tree(spans: &[LocalTraceSpan], verbose: bool) -> String {
                 .cloned()
                 .unwrap_or_default();
             if self.verbose {
-                let bar = if descendants.is_empty() {
-                    "   "
-                } else {
-                    "│  "
-                };
-                for (key, value) in &span.attributes {
-                    self.lines
-                        .push(format!("{child_prefix}{bar}{key} = {value}"));
-                }
-                for event in &span.events {
-                    let offset = duration_ms(span.start_time_ns, event.time_ns);
-                    self.lines.push(format!(
-                        "{child_prefix}{bar}event {} (+{})",
-                        event.name,
-                        format_elapsed(offset)
-                    ));
-                }
+                // Detail entries render as `tree(1)`-style entries beneath the span's row.
+                let mute = |text: &str| text.to_string();
+                self.lines.extend(render_span_detail_tree(
+                    span,
+                    &SpanDetailOptions {
+                        children_follow: !descendants.is_empty(),
+                        margin: &child_prefix,
+                        mute: &mute,
+                        width: terminal_width(),
+                    },
+                ));
             }
             let count = descendants.len();
             for (index, child) in descendants.into_iter().enumerate() {

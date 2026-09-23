@@ -27,6 +27,7 @@ pub mod set;
 pub mod setup_tui_bridge;
 pub mod start;
 pub mod telemetry;
+pub mod trace_detail;
 pub mod traces;
 pub mod tui_trace_store;
 pub mod ui;
