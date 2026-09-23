@@ -1,7 +1,5 @@
 //! Settles each distinct eval-owned session root once (`evals/session-cleanup.ts`).
 
-use std::collections::BTreeMap;
-
 use crate::abort::{EvalSignal, run_until_aborted};
 use crate::session::EvalSession;
 
@@ -13,7 +11,8 @@ pub async fn cleanup_eval_sessions(
     sessions: &[EvalSession],
     signal: &EvalSignal,
 ) -> Vec<Result<(), String>> {
-    let mut known: BTreeMap<String, EvalSession> = BTreeMap::new();
+    // First-seen order, as eve's `Map` keeps it: sessions reset in the order the eval met them.
+    let mut known: indexmap::IndexMap<String, EvalSession> = indexmap::IndexMap::new();
     for session in sessions {
         let session_id = session.session_id();
         if session_id.is_empty() {
