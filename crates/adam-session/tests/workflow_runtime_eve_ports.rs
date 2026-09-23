@@ -1209,8 +1209,7 @@ async fn cancels_the_collector_when_root_workflow_startup_fails() {
         .runtime
         .create_session(activity_input("hello"))
         .await
-        .err()
-        .expect("root start fails");
+        .expect_err("root start fails");
     assert!(error.to_string().contains("root start failed"), "{error}");
 
     let collectors = runs_of(&h, activity_collector_workflow_id()).await;

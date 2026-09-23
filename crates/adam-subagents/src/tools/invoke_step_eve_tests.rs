@@ -161,6 +161,7 @@ impl Dispatch {
         self.runtimes.runtime.sent.lock().unwrap().clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         entry: OwnerAgentDispatchPlanEntry,

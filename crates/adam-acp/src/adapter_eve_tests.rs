@@ -248,12 +248,12 @@ fn updates(notifications: &Notifications) -> Vec<JsonValue> {
         .collect()
 }
 
+/// The receiving half of a [`channel_turn`], taken by the one turn it opens.
+type PendingTurn = Arc<StdMutex<Option<tokio::sync::mpsc::UnboundedReceiver<JsonValue>>>>;
+
 /// A replacement `send` whose turn yields `events` as the test pushes them; the channel closes
 /// when the sender drops.
-fn channel_turn() -> (
-    tokio::sync::mpsc::UnboundedSender<JsonValue>,
-    Arc<StdMutex<Option<tokio::sync::mpsc::UnboundedReceiver<JsonValue>>>>,
-) {
+fn channel_turn() -> (tokio::sync::mpsc::UnboundedSender<JsonValue>, PendingTurn) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     (tx, Arc::new(StdMutex::new(Some(rx))))
 }
