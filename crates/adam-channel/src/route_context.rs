@@ -274,3 +274,11 @@ impl RemoteAgentStreamHeadersResolver {
         (self.0)(input)
     }
 }
+
+/// The durable run store behind protocol-neutral agent invocations
+/// ([`crate::invocation::InvocationRuns`]). The host installs it when it owns a workflow engine;
+/// channels that publish invocations (MCP) build a
+/// [`crate::invocation::WorkflowAgentInvocationExecution`] from it plus the route's
+/// [`RouteSessionCreator`] and `from`.
+#[derive(Clone)]
+pub struct RouteInvocationRuns(pub Arc<dyn crate::invocation::InvocationRuns>);

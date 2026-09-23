@@ -50,12 +50,15 @@ hex.workspace = true
 futures-core = "0.3"
 regex = "1"
 http.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 # `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.
 adam-harness.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"
+# `tests/mcp_invocation_lifecycle.rs` serves the MCP channel over the real host and session runtime.
+adam-channel-mcp.workspace = true
 # `tests/concurrent_session_boot.rs` drives the real host router (`adam-host`) over the real
 # session runtime (`adam-session`); only the facade may depend on both.
 axum = "0.8"

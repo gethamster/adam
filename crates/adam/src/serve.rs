@@ -38,7 +38,7 @@ use crate::channels::framework_channel_export;
 use crate::compile::{compile_linked, linked_grammar};
 use crate::link::LinkedLoader;
 
-type BoxError = adam_definitions::BoxError;
+pub(crate) type BoxError = adam_definitions::BoxError;
 
 /// Environment variable selecting the durable store: `memory` for a volatile engine, anything
 /// else (or unset) opens `<app_root>/.adam/adam.db`.
@@ -562,8 +562,14 @@ pub async fn build_deployment(
 
     let public_url = resolve_public_url(options);
     crate::self_modification::install_dev_capability(&app_root, options.development);
-    let subagent_routing =
-        crate::subagents::install_subagents(engine.clone(), source.clone(), public_url.as_deref());
+    let subagent_routing = crate::subagents::install_subagents(
+        engine.clone(),
+        source.clone(),
+        public_url
+            .as_deref()
+            .map(with_public_route_prefix)
+            .as_deref(),
+    );
     // Only now load the compiled bundle: its adapter registry is a snapshot of the framework
     // adapters registered so far, and the subagent adapter `install_subagents` registers must be
     // in it for a parent to start a local child.
@@ -591,7 +597,7 @@ pub async fn build_deployment(
         .unwrap_or_else(|| format!("http://{}", loopback_origin(bind_addr)));
     // `adam::connections::broker_authorization` connections build their brokers over these
     // stores, with the OAuth redirect registered against the same origin.
-    crate::connections::install_oauth_runtime(&oauth, deployment_origin.clone());
+    crate::connections::install_oauth_runtime(&oauth, with_public_route_prefix(&deployment_origin));
     adam_session::workflow_callback_url::install_deployment_origin(deployment_origin);
     let clock: adam_workflow::SharedClock = Arc::new(adam_workflow::clock::SystemClock);
     let mut host = HostConfig::new(
@@ -633,6 +639,21 @@ fn resolve_public_url(options: &ServeOptions) -> Option<String> {
         .clone()
         .or_else(|| std::env::var(PUBLIC_URL_ENV).ok())
         .filter(|value| !value.trim().is_empty())
+}
+
+/// `url` under this process's public mount (`EVE_PUBLIC_ROUTE_PREFIX`, set for each member of a
+/// `serve --workspace` deployment): the base remote-child callbacks and OAuth redirects are
+/// minted against, since the gateway only routes `/eve/<name>/v1/*` to this member. Workflow
+/// callback URLs add the prefix themselves (`resolve_workflow_callback_base_url`).
+fn with_public_route_prefix(url: &str) -> String {
+    use adam_session::workflow_callback_url::{
+        PUBLIC_ROUTE_PREFIX_ENV, normalize_public_route_prefix,
+    };
+    let base = url.trim_end_matches('/');
+    match normalize_public_route_prefix(std::env::var(PUBLIC_ROUTE_PREFIX_ENV).ok().as_deref()) {
+        Some(prefix) if !base.ends_with(&prefix) => format!("{base}{prefix}"),
+        _ => url.to_string(),
+    }
 }
 
 /// Overrides the retention-sweep interval (milliseconds); `off` disables the sweeper. Mainly a
@@ -711,7 +732,7 @@ fn requested_bind(options: &ServeOptions) -> Option<String> {
     Some(join_host_port(host, &port))
 }
 
-fn resolve_bind_addr(options: &ServeOptions) -> Result<std::net::SocketAddr, BoxError> {
+pub(crate) fn resolve_bind_addr(options: &ServeOptions) -> Result<std::net::SocketAddr, BoxError> {
     let raw = requested_bind(options)
         .or_else(|| {
             std::env::var(BIND_ENV)
@@ -878,7 +899,7 @@ pub fn block_on<F: std::future::Future<Output = Result<(), BoxError>>>(future: F
 
 /// The address a process can reach its own bound listener on: an unspecified bind address
 /// (`0.0.0.0` / `::`) is reachable on the loopback interface of the same family.
-fn loopback_origin(bind_addr: std::net::SocketAddr) -> String {
+pub(crate) fn loopback_origin(bind_addr: std::net::SocketAddr) -> String {
     match bind_addr.ip() {
         std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
             format!("127.0.0.1:{}", bind_addr.port())

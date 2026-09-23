@@ -841,7 +841,7 @@ fn derive_background_task_activity_observer(
 }
 
 /// `root:<sha256(JSON.stringify([sessionId, turnId]))>` (`deriveRootTurnActivityWorkId`).
-fn derive_root_turn_activity_work_id(session_id: &str, turn_id: &str) -> String {
+pub(crate) fn derive_root_turn_activity_work_id(session_id: &str, turn_id: &str) -> String {
     use sha2::Digest;
     let tuple = serde_json::json!([session_id, turn_id]);
     let digest = sha2::Sha256::digest(tuple.to_string().as_bytes());

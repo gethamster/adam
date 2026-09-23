@@ -339,6 +339,8 @@ enum Command {
         #[arg(long, value_name = "effort")]
         reasoning: Option<String>,
     },
+    // At an agents/ workspace root without --agent, `start` serves every agent under /eve/<name>
+    // behind one listener (`start::run_workspace`).
     /// Build the agent and serve it in the foreground.
     Start {
         /// Select an agent from an agents/ workspace
@@ -853,6 +855,28 @@ fn main() {
             model,
             reasoning,
         }) => set::run(&agent_root(&root, agent.as_deref(), true), model, reasoning),
+        Some(Command::Start {
+            agent,
+            release,
+            host,
+            port,
+            bind,
+            no_build,
+        }) if agent.is_none()
+            && matches!(
+                adam_cli::agent_command::project_context(&root),
+                Some(adam_discover::project_context::ProjectContext::Workspace { .. })
+            ) =>
+        {
+            start::run_workspace(start::StartOptions {
+                root: root.clone(),
+                release,
+                port,
+                host,
+                bind,
+                no_build,
+            })
+        }
         Some(Command::Start {
             agent,
             release,

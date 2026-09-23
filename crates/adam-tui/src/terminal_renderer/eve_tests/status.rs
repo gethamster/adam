@@ -357,3 +357,44 @@ async fn keeps_the_model_and_vercel_segments_across_reset_while_tokens_stay_clea
     assert!(!snapshot.contains("↑ 500"));
     assert!(!snapshot.contains("hello"));
 }
+
+/// "suppresses the status line while a setup flow panel is open"
+#[test]
+fn suppresses_the_status_line_while_a_setup_flow_panel_is_open() {
+    use crate::setup_flow::{SetupFlowIndicator, SetupFlowRenderer};
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.render_notice("anchor");
+    header_with(
+        renderer,
+        agent_info_with_model(
+            "anthropic/claude-sonnet-5",
+            Some(json!({"kind": "gateway", "connected": true, "credential": "oidc"})),
+        ),
+    );
+    renderer.set_vercel_status(vercel_status());
+    assert!(
+        harness
+            .screen
+            .snapshot()
+            .contains("· ai-gateway(oidc:my-agent)"),
+        "{}",
+        harness.screen.snapshot()
+    );
+    let flow: &dyn SetupFlowRenderer = renderer.setup_flow().unwrap();
+    flow.begin("Connect to Vercel", SetupFlowIndicator::Spinner);
+    assert!(
+        !harness
+            .screen
+            .snapshot()
+            .contains("· ai-gateway(oidc:my-agent)")
+    );
+    flow.end(false);
+    assert!(
+        harness
+            .screen
+            .snapshot()
+            .contains("· ai-gateway(oidc:my-agent)")
+    );
+    renderer.shutdown();
+}

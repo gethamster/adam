@@ -23,7 +23,10 @@ use crate::stream_format::{TerminalKey, TextFraming};
 use crate::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate};
 
 mod commands;
+mod logs;
 mod questions;
+mod setup;
+mod startup;
 mod status;
 mod turns;
 

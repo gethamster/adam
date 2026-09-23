@@ -17,10 +17,17 @@ pub const OAUTH_CALLBACK_ROUTE_PATH: &str = "/eve/v1/oauth/callback";
 
 /// Builds the redirect URI to register with an identity provider.
 pub fn oauth_callback_redirect_uri(public_url: &str) -> String {
-    format!(
-        "{}{OAUTH_CALLBACK_ROUTE_PATH}",
-        public_url.trim_end_matches('/')
-    )
+    // A named workspace mount (`https://host/eve/<name>`) takes the compact `/eve/<name>/v1/...`
+    // form the workspace gateway routes (`joinEveRoutePath`).
+    let Ok(mut url) = url::Url::parse(public_url) else {
+        return format!(
+            "{}{OAUTH_CALLBACK_ROUTE_PATH}",
+            public_url.trim_end_matches('/')
+        );
+    };
+    let joined = adam_protocol::routes::join_eve_route_path(url.path(), OAUTH_CALLBACK_ROUTE_PATH);
+    url.set_path(&joined);
+    url.to_string()
 }
 
 /// What the host should answer with.
@@ -163,6 +170,10 @@ mod tests {
         assert_eq!(
             oauth_callback_redirect_uri("https://agent.example/agents/one"),
             "https://agent.example/agents/one/eve/v1/oauth/callback"
+        );
+        assert_eq!(
+            oauth_callback_redirect_uri("https://agent.example/eve/support"),
+            "https://agent.example/eve/support/v1/oauth/callback"
         );
     }
 

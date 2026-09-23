@@ -1,11 +1,10 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 163
 expression: screen.transcript_snapshot()
 ---
 === logs=all shows both streams ===
 
-│ sandbox · LOGLEVEL_STDOUT_MARK_4f2
+│ sandbox · sandbox LOGLEVEL_STDOUT_MARK_4f2
 
 ○ stderr
 │ LOGLEVEL_STDERR_MARK_8d5
@@ -20,23 +19,23 @@ expression: screen.transcript_snapshot()
 
 === /loglevel all restores the streams ===
 
-│ sandbox · LOGLEVEL_STDOUT_MARK_4f2
+│ sandbox · sandbox LOGLEVEL_STDOUT_MARK_4f2
 
 ○ stderr
 │ LOGLEVEL_STDERR_MARK_8d5
 
-│ sandbox · LOGLEVEL_HIDDEN_MARK_1a9
+│ sandbox · sandbox LOGLEVEL_HIDDEN_MARK_1a9
 
 ❯ Send a message…
 
 
 === final ===
 
-│ sandbox · LOGLEVEL_STDOUT_MARK_4f2
+│ sandbox · sandbox LOGLEVEL_STDOUT_MARK_4f2
 
 ○ stderr
 │ LOGLEVEL_STDERR_MARK_8d5
 
-│ sandbox · LOGLEVEL_HIDDEN_MARK_1a9
+│ sandbox · sandbox LOGLEVEL_HIDDEN_MARK_1a9
 
 ❯ Send a message…

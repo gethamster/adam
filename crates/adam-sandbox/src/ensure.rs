@@ -69,6 +69,11 @@ pub struct EnsureSandboxAccessInput {
     pub on_session: Option<SandboxOnSessionFn>,
     pub session: SessionInfo,
     pub on_template_missing: Option<OnTemplateMissingFn>,
+    /// Awaited before every templated `create()` (a `template_key` is set): waits out a
+    /// background development prewarm and any other process's in-flight prewarm of the same
+    /// template (`waitForDevelopmentSandboxPrewarm` + `waitForSandboxTemplatePrewarmLock`), so a
+    /// session never opens from a half-built template.
+    pub before_templated_create: Option<OnTemplateMissingFn>,
     pub run_on_session_step: Option<RunOnSessionStepFn>,
 }
 
@@ -90,6 +95,7 @@ pub fn ensure_sandbox_access(input: EnsureSandboxAccessInput) -> Arc<InstalledSa
             on_session: input.on_session,
             session: input.session,
             on_template_missing: input.on_template_missing,
+            before_templated_create: input.before_templated_create,
             run_on_session_step: input.run_on_session_step,
             self_ref: weak.clone(),
             slot: Mutex::new(Slot {
@@ -118,6 +124,7 @@ pub struct InstalledSandboxAccess {
     on_session: Option<SandboxOnSessionFn>,
     session: SessionInfo,
     on_template_missing: Option<OnTemplateMissingFn>,
+    before_templated_create: Option<OnTemplateMissingFn>,
     run_on_session_step: Option<RunOnSessionStepFn>,
     self_ref: Weak<InstalledSandboxAccess>,
     slot: Mutex<Slot>,
@@ -162,6 +169,11 @@ impl InstalledSandboxAccess {
                     && persisted.session_key == self.session_key
             })
             .cloned();
+        if self.template_key.is_some()
+            && let Some(wait) = &self.before_templated_create
+        {
+            wait().await?;
+        }
         if reattach.is_none() {
             slot.initialized = false;
         }
@@ -212,9 +224,7 @@ impl InstalledSandboxAccess {
             Err(error) => {
                 let should_retry = input.template_key.is_some()
                     && self.on_template_missing.is_some()
-                    && error
-                        .downcast_ref::<SandboxTemplateNotProvisionedError>()
-                        .is_some();
+                    && is_template_not_provisioned(error.as_ref());
                 if !should_retry {
                     return Err(error);
                 }
@@ -224,6 +234,19 @@ impl InstalledSandboxAccess {
             }
         }
     }
+}
+
+/// `SandboxTemplateNotProvisionedError.is`: the typed error anywhere in the error's source chain,
+/// so a backend (or a copy of one loaded by a dev runtime) that wraps it is still recognized.
+fn is_template_not_provisioned(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(candidate) = current {
+        if candidate.is::<SandboxTemplateNotProvisionedError>() {
+            return true;
+        }
+        current = candidate.source();
+    }
+    false
 }
 
 impl SandboxAccess for InstalledSandboxAccess {
@@ -464,6 +487,7 @@ mod tests {
             on_session: None,
             session: session_info(),
             on_template_missing: None,
+            before_templated_create: None,
             run_on_session_step: None,
         }
     }
@@ -571,3 +595,7 @@ mod tests {
         assert_eq!(handle.name(), "greeter");
     }
 }
+
+#[cfg(test)]
+#[path = "ensure_tests.rs"]
+mod ensure_tests;

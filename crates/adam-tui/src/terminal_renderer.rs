@@ -529,6 +529,22 @@ struct RendererState {
     /// The active setup-flow question's rows (`self.prompter`'s pending
     /// select/text/acknowledge/picker/choice), painted by [`TerminalRenderer::pump_setup_input`].
     setup_panel: Option<Vec<Line<'static>>>,
+    /// The embedded setup flow's surface (the same handle as [`TerminalRenderer::prompter`]),
+    /// read on every paint for the flow panel's title, progress and status (eve's
+    /// `#setupFlow`).
+    flow: Option<Arc<crate::tui_prompter::TuiPrompter>>,
+    /// The open question's title (eve's `flow.questionTitle`).
+    setup_question_title: Option<String>,
+    /// eve's `#startupEditor`: the prompt is editable (and queues on Enter) before the agent is
+    /// ready. The draft itself lives in `editor`.
+    startup_draft: bool,
+    /// eve's `#startupHeader`: the card painted until the real agent header commits.
+    startup_title: Option<String>,
+    /// eve's `#diagnostics`: the per-process diagnostic recorder, when the host attached one.
+    diagnostics: Option<Arc<dyn crate::diagnostics::DevDiagnostics>>,
+    /// eve's `#stdoutLogBuffer` / `#stderrLogBuffer`: captured output awaiting its newline.
+    stdout_log_buffer: String,
+    stderr_log_buffer: String,
     /// How many connections are parked on an OAuth callback (eve's
     /// `#connectionAuthPendingCount`).
     connection_auth_pending: usize,
@@ -666,6 +682,62 @@ impl RenderTurnState {
     }
 }
 
+/// Repaints the flow panel and commits flow lines on the renderer's behalf (the
+/// [`crate::tui_prompter::FlowSink`] eve's renderer is to its own `setupFlow`).
+struct RendererFlowSink {
+    state: std::sync::Weak<Mutex<RendererState>>,
+}
+
+impl crate::tui_prompter::FlowSink for RendererFlowSink {
+    fn changed(&self) {
+        // A change reported while the renderer itself holds its lock is painted by that holder.
+        if let Some(state) = self.state.upgrade()
+            && let Some(mut state) = state.try_lock()
+        {
+            state.paint();
+        }
+    }
+
+    fn commit(&self, tone: crate::setup_flow::LineTone, text: &str) {
+        if let Some(state) = self.state.upgrade() {
+            let mut state = state.lock();
+            let title = match tone {
+                crate::setup_flow::LineTone::Info => "info",
+                crate::setup_flow::LineTone::Success => "success",
+                crate::setup_flow::LineTone::Warning => "warning",
+                crate::setup_flow::LineTone::Error => "error",
+            };
+            state.push_block(Block {
+                kind: BlockKind::Flow,
+                title: Some(title.to_string()),
+                body: Some(text.to_string()),
+                live: Some(false),
+                ..Block::default()
+            });
+            state.paint();
+        }
+    }
+}
+
+/// Which captured stream a [`TerminalRenderer::capture_output`] chunk came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapturedOutputSource {
+    /// The agent process's stdout.
+    Stdout,
+    /// The agent process's stderr.
+    Stderr,
+}
+
+/// What [`TerminalRenderer::finish_startup_draft`] hands the runner (eve's
+/// `finishStartupDraft()` result).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupDraft {
+    /// The unsent draft.
+    pub draft: String,
+    /// The messages queued while the agent started, joined as one prompt.
+    pub queued_prompt: Option<String>,
+}
+
 /// The transcript renderer (eve's `TerminalRenderer`).
 pub struct TerminalRenderer {
     state: Arc<Mutex<RendererState>>,
@@ -732,6 +804,13 @@ impl TerminalRenderer {
             current_submitted_prompt: None,
             next_submitted_prompt_origin: None,
             setup_panel: None,
+            flow: None,
+            setup_question_title: None,
+            startup_draft: false,
+            startup_title: None,
+            diagnostics: None,
+            stdout_log_buffer: String::new(),
+            stderr_log_buffer: String::new(),
             connection_auth_pending: 0,
             status: STATUS_PROCESSING.to_string(),
             streaming: false,
@@ -772,12 +851,17 @@ impl TerminalRenderer {
             answer: None,
             answer_waker: None,
         }));
+        let prompter = Arc::new(crate::tui_prompter::TuiPrompter::default());
+        state.lock().flow = Some(prompter.clone());
+        prompter.set_sink(Arc::new(RendererFlowSink {
+            state: Arc::downgrade(&state),
+        }));
         Self {
             subagents: Arc::new(RendererSubagents {
                 state: state.clone(),
                 mode: subagent_mode,
             }),
-            prompter: Arc::new(crate::tui_prompter::TuiPrompter::default()),
+            prompter,
             keys_ready: Arc::new(tokio::sync::Notify::new()),
             state,
         }
@@ -877,6 +961,147 @@ impl TerminalRenderer {
         state.paint();
     }
 
+    /// eve's `beginStartupDraft`: an editable prompt before the agent is ready. Enter queues the
+    /// draft (the queue panel shows it) instead of submitting; the startup card and the
+    /// `Starting agent…` status paint until [`Self::finish_startup_draft`].
+    pub fn begin_startup_draft(&self, initial_draft: Option<&str>, title: &str) {
+        let mut state = self.state.lock();
+        state.input_active = true;
+        state.prompt_placeholder_active = true;
+        state.startup_phase = Some(StartupPhase::Starting);
+        state.startup_title = Some(title.to_string());
+        state.editor = LineState::new(crate::stream_format::strip_prompt_control_characters(
+            initial_draft.unwrap_or(""),
+        ));
+        state.startup_draft = true;
+        state.paint();
+    }
+
+    /// eve's `finishStartupDraft`: hands the unsent draft and the queued prompt to the runner.
+    pub fn finish_startup_draft(&self) -> StartupDraft {
+        let mut state = self.state.lock();
+        let draft = state.editor.text().to_string();
+        let queued_prompt = state.message_queue.take_prompt();
+        state.startup_draft = false;
+        state.input_active = false;
+        state.prompt_placeholder_active = false;
+        state.editor = LineState::default();
+        state.paint();
+        StartupDraft {
+            draft,
+            queued_prompt,
+        }
+    }
+
+    /// eve's `#startupConsumer`: one key while the startup draft owns input. Returns `false` when
+    /// the key belongs to someone else (an open setup question).
+    fn consume_startup_key(&self, key: &crate::stream_format::TerminalKey) -> bool {
+        use crate::stream_format::TerminalKey;
+        if !self.state.lock().startup_draft || self.prompter.has_open_question() {
+            return false;
+        }
+        let trap = self.prompter.pending_interrupt();
+        match key {
+            TerminalKey::Escape if trap.is_some() => {
+                self.prompter
+                    .answer_interrupt(crate::setup_flow::SetupFlowInterrupt::Escape);
+                return true;
+            }
+            TerminalKey::CtrlC if trap.is_some() => {
+                self.state.lock().exit_requested = true;
+                self.prompter
+                    .answer_interrupt(crate::setup_flow::SetupFlowInterrupt::CtrlC);
+                return true;
+            }
+            _ => {}
+        }
+        let mut state = self.state.lock();
+        if let Some(edited) = crate::line_editor::apply_line_editor_key(
+            &state.editor,
+            key,
+            crate::line_editor::LineEditorOptions { multiline: true },
+        ) {
+            state.editor = edited;
+            state.caret_visible = true;
+            state.paint();
+            return true;
+        }
+        match key {
+            TerminalKey::Enter if !state.editor.text().trim().is_empty() => {
+                let text = state.editor.text().to_string();
+                if state.message_queue.enqueue(text) {
+                    state.editor = LineState::default();
+                }
+                state.paint();
+            }
+            TerminalKey::CtrlC => state.exit_requested = true,
+            _ => {}
+        }
+        true
+    }
+
+    /// Attaches the per-process diagnostic recorder (eve's `diagnostics` option): captured
+    /// output, sandbox lines and eve's own log records are appended to it, and its log records
+    /// display through the stderr path until shutdown releases the subscription.
+    pub fn set_diagnostics(&self, diagnostics: Arc<dyn crate::diagnostics::DevDiagnostics>) {
+        let weak = Arc::downgrade(&self.state);
+        diagnostics.subscribe_log_records(Arc::new(move |record| {
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let fields = record
+                .fields
+                .as_ref()
+                .map(|fields| format!(" {fields}"))
+                .unwrap_or_default();
+            let mut state = state.lock();
+            state.handle_captured_stderr(&format!(
+                "[eve:{}] {}{fields}",
+                record.namespace, record.message
+            ));
+            state.paint();
+        }));
+        self.state.lock().diagnostics = Some(diagnostics);
+    }
+
+    /// eve's `#handleForeignOutput`: one chunk of output captured from the agent process.
+    /// Complete lines commit as log blocks (the display filter applies at render time, so
+    /// `/loglevel` can reveal them later); a trailing partial line waits for its newline.
+    pub fn capture_output(&self, source: CapturedOutputSource, text: &str) {
+        let mut state = self.state.lock();
+        let buffer = match source {
+            CapturedOutputSource::Stdout => &mut state.stdout_log_buffer,
+            CapturedOutputSource::Stderr => &mut state.stderr_log_buffer,
+        };
+        let combined = format!("{buffer}{text}");
+        let Some(last_newline) = combined.rfind('\n') else {
+            *buffer = combined;
+            return;
+        };
+        *buffer = combined[last_newline + 1..].to_string();
+        let content = crate::terminal_text::strip_ansi(&combined[..last_newline])
+            .trim_end()
+            .to_string();
+        if content.trim().is_empty() {
+            return;
+        }
+        let source_name = match source {
+            CapturedOutputSource::Stdout => "stdout",
+            CapturedOutputSource::Stderr => "stderr",
+        };
+        if let Some(diagnostics) = &state.diagnostics {
+            diagnostics.append(crate::diagnostics::DevDiagnosticEntry::new(
+                source_name,
+                content.clone(),
+            ));
+        }
+        match source {
+            CapturedOutputSource::Stdout => state.handle_captured_stdout(&content),
+            CapturedOutputSource::Stderr => state.handle_captured_stderr(&content),
+        }
+        state.paint();
+    }
+
     /// Closes the prompt, as `read_prompt` does once a draft is submitted.
     pub fn end_prompt(&self) {
         let mut state = self.state.lock();
@@ -905,6 +1130,9 @@ impl TerminalRenderer {
     /// queue is eve's `#keyBuffer`: keys land here whether or not anything is reading yet, and the
     /// next reader — the prompt editor or the setup pump, whichever is active — drains them.
     pub fn push_key(&self, key: crate::stream_format::TerminalKey) {
+        if self.consume_startup_key(&key) {
+            return;
+        }
         self.state.lock().keys.push_back(key);
         self.keys_ready.notify_waiters();
     }
@@ -1094,8 +1322,10 @@ impl TerminalRenderer {
     }
 
     /// Paints (or clears) the active setup-flow question in the footer.
-    fn set_setup_panel(&self, lines: Option<Vec<Line<'static>>>) {
+    fn set_setup_panel(&self, panel: Option<(String, Vec<Line<'static>>)>) {
         let mut state = self.state.lock();
+        let (title, lines) = panel.unzip();
+        state.setup_question_title = title;
         state.setup_panel = lines;
         state.paint();
     }
@@ -1147,7 +1377,10 @@ impl TerminalRenderer {
             let theme = self.theme();
             let width = self.state.lock().width();
             match &current {
-                Some(pending) => self.set_setup_panel(Some(pending.render(&theme, width))),
+                Some(pending) => self.set_setup_panel(Some((
+                    pending.question_title(),
+                    pending.render(&theme, width),
+                ))),
                 None => self.set_setup_panel(None),
             }
             let key = if current.is_some()
@@ -1599,18 +1832,103 @@ impl RendererState {
         }
     }
 
+    /// eve's `#handleCapturedStdout`: sandbox lifecycle lines become sandbox blocks; the rest of
+    /// one write stays one log block.
+    fn handle_captured_stdout(&mut self, content: &str) {
+        let mut pending: Vec<&str> = Vec::new();
+        let flush = |state: &mut Self, pending: &mut Vec<&str>| {
+            let body = pending.join("\n");
+            pending.clear();
+            if body.trim().is_empty() {
+                return;
+            }
+            state.push_block(Block {
+                kind: BlockKind::Log,
+                title: Some("stdout".to_string()),
+                body: Some(body),
+                live: Some(false),
+                ..Block::default()
+            });
+        };
+        for line in content.split('\n') {
+            if let Some(message) = crate::diagnostics::parse_sandbox_log_line(line.trim_end()) {
+                flush(self, &mut pending);
+                self.push_block(Block {
+                    kind: BlockKind::Sandbox,
+                    body: Some(message),
+                    live: Some(false),
+                    ..Block::default()
+                });
+                continue;
+            }
+            pending.push(line);
+        }
+        flush(self, &mut pending);
+    }
+
+    /// eve's `#handleCapturedStderr`: with a recorder attached, long diagnostics show a concise
+    /// stored copy under `stderr` and the full text under `all`.
+    fn handle_captured_stderr(&mut self, content: &str) {
+        let log = |body: String, visibility: Option<LogVisibility>| Block {
+            kind: BlockKind::Log,
+            title: Some("stderr".to_string()),
+            body: Some(body),
+            log_visibility: visibility,
+            live: Some(false),
+            ..Block::default()
+        };
+        let Some(diagnostics) = self.diagnostics.clone() else {
+            self.push_block(log(content.to_string(), None));
+            return;
+        };
+        match crate::diagnostic_presentation::present_diagnostic(
+            content,
+            &diagnostics.display_path(),
+        ) {
+            crate::diagnostic_presentation::DiagnosticPresentation::Inline { text } => {
+                self.push_block(log(text, None));
+            }
+            crate::diagnostic_presentation::DiagnosticPresentation::Stored(stored) => {
+                self.push_block(log(
+                    crate::diagnostic_presentation::format_stored_diagnostic(&stored),
+                    Some(LogVisibility::StderrOnly),
+                ));
+                self.push_block(log(content.to_string(), Some(LogVisibility::AllOnly)));
+            }
+        }
+    }
+
     /// eve's `#isHiddenLog`: whether the current `/loglevel` filters this block out.
-    fn is_hidden_log(&self, kind: BlockKind, visibility: Option<LogVisibility>) -> bool {
-        if kind != BlockKind::Log && kind != BlockKind::Sandbox {
+    fn is_hidden_log(
+        &self,
+        kind: BlockKind,
+        visibility: Option<LogVisibility>,
+        title: Option<&str>,
+    ) -> bool {
+        if kind == BlockKind::Sandbox {
+            return !self.should_render_log("sandbox");
+        }
+        if kind != BlockKind::Log {
             return false;
         }
+        match visibility {
+            Some(LogVisibility::StderrOnly) => self.logs != LogDisplayMode::Stderr,
+            Some(LogVisibility::AllOnly) => self.logs != LogDisplayMode::All,
+            None => !self.should_render_log(if title == Some("stderr") {
+                "stderr"
+            } else {
+                "stdout"
+            }),
+        }
+    }
+
+    /// eve's `#shouldRenderLog`.
+    fn should_render_log(&self, source: &str) -> bool {
         match self.logs {
-            LogDisplayMode::All => false,
-            LogDisplayMode::None => true,
-            LogDisplayMode::Stderr => {
-                kind == BlockKind::Sandbox || visibility == Some(LogVisibility::AllOnly)
-            }
-            LogDisplayMode::Sandbox => kind != BlockKind::Sandbox,
+            LogDisplayMode::None => false,
+            LogDisplayMode::Stderr => source == "stderr",
+            LogDisplayMode::Sandbox => source == "sandbox",
+            LogDisplayMode::All => true,
         }
     }
 
@@ -1688,7 +2006,11 @@ impl RendererState {
                         self.block_index.remove(id);
                     }
                 }
-                if self.is_hidden_log(group.display.kind, group.display.log_visibility) {
+                if self.is_hidden_log(
+                    group.display.kind,
+                    group.display.log_visibility,
+                    group.display.title.as_deref(),
+                ) {
                     continue;
                 }
                 let rows = self.render_block(&group.display, width, previous.as_ref());
@@ -1707,7 +2029,11 @@ impl RendererState {
         // cannot be corrected once written.
         let mut flat: Vec<Line<'static>> = Vec::new();
         for group in &groups[settled..] {
-            if self.is_hidden_log(group.display.kind, group.display.log_visibility) {
+            if self.is_hidden_log(
+                group.display.kind,
+                group.display.log_visibility,
+                group.display.title.as_deref(),
+            ) {
                 continue;
             }
             let rows = self.render_block(&group.display, width, previous.as_ref());
@@ -1745,7 +2071,11 @@ impl RendererState {
         let mut previous: Option<OwnedPreviousBlock> = None;
         for block in &blocks {
             let display = DisplayBlock::from(block.clone());
-            if self.is_hidden_log(display.kind, display.log_visibility) {
+            if self.is_hidden_log(
+                display.kind,
+                display.log_visibility,
+                display.title.as_deref(),
+            ) {
                 continue;
             }
             let rows = self.render_block(&display, width, previous.as_ref());
@@ -1763,6 +2093,83 @@ impl RendererState {
         self.paint();
     }
 
+    /// eve's `#setupFlowIndicator`: the spinner frame, or the build-phase pulse.
+    fn setup_flow_indicator(
+        &self,
+        indicator: crate::setup_flow::SetupFlowIndicator,
+        status: Option<&crate::setup_flow::SetupFlowStatus>,
+    ) -> crate::setup_panel::FlowPanelIndicator {
+        use crate::setup_panel::{FlowPanelIndicator, IndicatorColor};
+        match indicator {
+            crate::setup_flow::SetupFlowIndicator::Spinner => FlowPanelIndicator {
+                glyph: self.theme.spinner_frame(self.spinner_index).to_string(),
+                color: IndicatorColor::Yellow,
+            },
+            crate::setup_flow::SetupFlowIndicator::Pulse => FlowPanelIndicator {
+                glyph: self.theme.glyph.square.to_string(),
+                color: if matches!(
+                    status,
+                    Some(crate::setup_flow::SetupFlowStatus::ExternalAction { .. })
+                ) {
+                    IndicatorColor::Yellow
+                } else {
+                    IndicatorColor::Green
+                },
+            },
+        }
+    }
+
+    /// eve's `#footerRows` flow branch: the whole setup flow panel — title, recent progress, and
+    /// the open question, live status, output preview or idle pulse — while a flow runs.
+    fn setup_flow_rows(&self, width: usize) -> Option<Vec<Line<'static>>> {
+        use crate::setup_panel::{FlowPanelContent, FlowPanelState, FlowPanelStatus};
+        let flow = self.flow.as_ref();
+        let active = flow.is_some_and(|flow| flow.is_active());
+        if !active && self.setup_panel.is_none() {
+            return None;
+        }
+        let title = flow.and_then(|flow| flow.title());
+        let (title, indicator_kind) = title.unwrap_or_default();
+        let status_source = flow.and_then(|flow| flow.status());
+        let indicator = self.setup_flow_indicator(indicator_kind, status_source.as_ref());
+        let status = status_source.map(|status| match status {
+            crate::setup_flow::SetupFlowStatus::Working(text) => FlowPanelStatus::Progress {
+                text,
+                indicator: indicator.clone(),
+            },
+            crate::setup_flow::SetupFlowStatus::ExternalAction { text, emphasis } => {
+                FlowPanelStatus::ExternalAction {
+                    text,
+                    emphasis,
+                    indicator: indicator.clone(),
+                }
+            }
+        });
+        let preview = flow.and_then(|flow| flow.preview());
+        let content = match (&self.setup_panel, status, preview) {
+            (Some(rows), status, _) => FlowPanelContent::Question {
+                title: self.setup_question_title.clone(),
+                rows: rows.clone(),
+                status,
+            },
+            (None, Some(status), preview) => FlowPanelContent::Status { status, preview },
+            (None, None, Some(text)) => FlowPanelContent::Preview { text, indicator },
+            (None, None, None) => FlowPanelContent::Idle { indicator },
+        };
+        let lines = flow.map(|flow| flow.panel_lines()).unwrap_or_default();
+        let state = FlowPanelState {
+            title,
+            navigation: flow.and_then(|flow| flow.navigation()),
+            lines,
+            content,
+        };
+        Some(crate::setup_panel::render_flow_panel(
+            &state,
+            &self.theme,
+            width,
+        ))
+    }
+
     /// eve's `#footerRows`: everything pinned below the transcript.
     fn footer_rows(&self, width: usize) -> Vec<Line<'static>> {
         let mut rows: Vec<Line<'static>> = vec![Line::default()];
@@ -1770,10 +2177,39 @@ impl RendererState {
         // A live setup flow (`/login`, `/add`, `/deploy`, `/model`, the onboarding wizard) owns
         // the footer exactly like the HITL question overlay below — both suspend the idle prompt,
         // and eve never shows them at once, so whichever is open takes the same slot.
-        if let Some(panel) = &self.setup_panel {
-            rows.extend(panel.iter().cloned());
+        let startup_owns_footer = self.startup_draft && self.setup_panel.is_none();
+        if let Some(startup) = &self.startup_title {
+            rows.extend(crate::agent_header::build_agent_header(
+                &crate::agent_header::AgentHeaderInput {
+                    name: Some(startup.as_str()),
+                    info: None,
+                    theme: &self.theme,
+                    width,
+                },
+            ));
             rows.push(Line::default());
-            self.push_status_line(&mut rows, width);
+        }
+        if startup_owns_footer
+            && let Some(flow) = self.flow.as_ref().filter(|flow| flow.is_active())
+        {
+            // The composer keeps its row; the flow's progress rides above it.
+            rows.extend(
+                crate::setup_panel::flow_message_rows(&flow.panel_lines(), &self.theme)
+                    .into_iter()
+                    .map(|row| {
+                        if row.spans.iter().all(|span| span.content.is_empty()) {
+                            row
+                        } else {
+                            let mut spans = vec![ratatui::text::Span::raw(" ")];
+                            spans.extend(row.spans);
+                            clip_visible(&Line::from(spans), width)
+                        }
+                    }),
+            );
+        } else if let Some(flow_rows) = self.setup_flow_rows(width) {
+            // No status line under an open flow panel: the flow is mutating the very state the
+            // line shows (link, pending deploy, model), so mid-flow values are guaranteed stale.
+            rows.extend(flow_rows);
             return rows;
         }
 
@@ -1788,7 +2224,9 @@ impl RendererState {
 
         // The setup attention line rides above the pinned panels as a live element, so resolving
         // its issue clears it instead of leaving it stale in scrollback.
-        if let Some(attention) = &self.setup_attention {
+        if self.startup_phase.is_none()
+            && let Some(attention) = &self.setup_attention
+        {
             rows.extend(render_attention_rows(attention, width, &self.theme));
             rows.push(Line::default());
         }
@@ -1848,7 +2286,9 @@ impl RendererState {
                 .saturating_sub(1 + rows.len() + 1 + status_rows.len())
                 .max(1);
             let placeholder = if self.prompt_placeholder_active && self.editor.is_empty() {
-                Some(if self.has_user_message {
+                Some(if self.startup_draft {
+                    "Message · Enter to queue".to_string()
+                } else if self.has_user_message {
                     String::new()
                 } else {
                     "Send a message…".to_string()
@@ -1984,6 +2424,32 @@ impl RendererState {
 
     /// eve's `#pushStatusLine`: the persistent bottom line, when there is one to show.
     fn push_status_line(&self, rows: &mut Vec<Line<'static>>, width: usize) {
+        if let Some(phase) = self.startup_phase {
+            let label = self
+                .flow
+                .as_ref()
+                .and_then(|flow| flow.status())
+                .map(|status| match status {
+                    crate::setup_flow::SetupFlowStatus::Working(text)
+                    | crate::setup_flow::SetupFlowStatus::ExternalAction { text, .. } => text,
+                })
+                .unwrap_or_else(|| {
+                    match phase {
+                        StartupPhase::Starting => "Starting agent…",
+                        StartupPhase::Connecting => "Reading saved connection…",
+                        StartupPhase::Updating => "Loading selected model…",
+                    }
+                    .to_string()
+                });
+            rows.push(clip_visible(
+                &self
+                    .theme
+                    .dim(format!("{} {label}", self.activity_pulse()))
+                    .into(),
+                width,
+            ));
+            return;
+        }
         if self.connection_auth_pending > 0 {
             rows.push(clip_visible(
                 &Line::from(vec![
@@ -3167,10 +3633,20 @@ impl AgentTUIRenderer for TerminalRenderer {
     }
 
     fn render_sandbox_log(&self, text: &str) {
+        let content = crate::terminal_text::strip_terminal_controls(text);
+        let Some(message) = crate::diagnostics::parse_sandbox_log_line(&content) else {
+            return;
+        };
         let mut state = self.state.lock();
+        if let Some(diagnostics) = &state.diagnostics {
+            diagnostics.append(crate::diagnostics::DevDiagnosticEntry::new(
+                "sandbox",
+                message.clone(),
+            ));
+        }
         state.push_block(Block {
             kind: BlockKind::Sandbox,
-            body: Some(text.to_string()),
+            body: Some(message),
             preformatted: Some(true),
             live: Some(false),
             ..Block::default()
@@ -3519,6 +3995,18 @@ impl AgentTUIRenderer for TerminalRenderer {
             return;
         }
         state.shut_down = true;
+        // eve's `#removeLogCapture`: release the record subscription and keep any partial line.
+        if let Some(diagnostics) = state.diagnostics.clone() {
+            diagnostics.unsubscribe_log_records();
+            for (source, buffer) in [
+                ("stdout", std::mem::take(&mut state.stdout_log_buffer)),
+                ("stderr", std::mem::take(&mut state.stderr_log_buffer)),
+            ] {
+                if !buffer.is_empty() {
+                    diagnostics.append(crate::diagnostics::DevDiagnosticEntry::new(source, buffer));
+                }
+            }
+        }
         let _ = state.screen.set_live_region(&[]);
         // The parting line: the boot banner's dim counterpart, the session's last scrollback
         // row. Gated on the session having ever gone live and printed at most once (the

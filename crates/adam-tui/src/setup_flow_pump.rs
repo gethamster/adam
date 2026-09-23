@@ -25,7 +25,9 @@ use crate::setup_flow::{
     ChannelSetupChoiceOptions, SetupEditableSelectResult, SetupSelectRequest,
     SetupSelectRequestBase, SetupSelectResult,
 };
-use crate::setup_panel::{self, SetupPanelOption};
+use crate::setup_panel::{
+    self, SetupPanelOption, SetupSelectKind, SetupSelectPanelBase, SetupSelectPanelState,
+};
 use crate::setup_selection_input::{
     InitialSelectionStateInput, SelectionOption, SelectionState, SetupSelectInputKind,
     SetupSelectInputResult, SetupSelectInputState, initial_selection_state,
@@ -43,20 +45,8 @@ fn speed_options() -> Vec<SetupPanelOption> {
     ]
 }
 
-/// Converts a rendering-facing row into the shared selection reducer's row shape. `group` rows
-/// become disabled selection rows: unfocusable, exactly like eve's non-interactive headings.
-fn to_selection_option(option: &SetupPanelOption) -> SelectionOption {
-    SelectionOption {
-        value: option.value.clone(),
-        label: option.label.clone(),
-        hint: option.hint.clone(),
-        disabled: option.disabled || option.group,
-        ..SelectionOption::default()
-    }
-}
-
 fn to_selection_options(options: &[SetupPanelOption]) -> Vec<SelectionOption> {
-    options.iter().map(to_selection_option).collect()
+    options.to_vec()
 }
 
 fn base(request: &SetupSelectRequest) -> &SetupSelectRequestBase {
@@ -97,8 +87,8 @@ fn select_navigation(
 ) -> Option<crate::setup_selection_input::SetupSelectNavigation> {
     base(request).navigation.as_ref().map(|navigation| {
         crate::setup_selection_input::SetupSelectNavigation {
-            can_go_back: navigation.can_go_back,
-            can_go_forward: navigation.can_go_forward,
+            can_go_back: setup_panel::can_navigate_back(navigation),
+            can_go_forward: setup_panel::can_navigate_forward(navigation),
         }
     })
 }
@@ -258,7 +248,7 @@ fn model_picker_options(
             .into_iter()
             .map(|mut option| {
                 if (option.value == "priority") == draft.fast {
-                    option.badge = Some("current".to_string());
+                    option.checked = true;
                 }
                 option
             })
@@ -328,6 +318,8 @@ pub(crate) enum PendingSetup {
     Choice {
         options: ChannelSetupChoiceOptions,
         select: SelectionState,
+        /// eve's `cursor: undefined`: no action is focused until navigation enters the group.
+        focused: bool,
     },
 }
 
@@ -422,11 +414,9 @@ impl PendingSetup {
             });
         }
         if let Some(pending) = prompter.pending_text() {
-            let editor = pending
-                .default_value
-                .as_deref()
-                .map(line_editor::line_of)
-                .unwrap_or_else(line_editor::empty_line);
+            // eve's `#readSetupText`: the field starts empty and shows the default as its
+            // placeholder; Enter on an empty field submits the default.
+            let editor = line_editor::empty_line();
             return Some(Self::Text {
                 pending,
                 editor,
@@ -447,7 +437,11 @@ impl PendingSetup {
                 options: &selection,
                 ..InitialSelectionStateInput::default()
             });
-            return Some(Self::Choice { options, select });
+            return Some(Self::Choice {
+                options,
+                select,
+                focused: false,
+            });
         }
         None
     }
@@ -460,10 +454,11 @@ impl PendingSetup {
                 let options = to_selection_options(&base(&request).options);
                 let kind = select_kind(&request);
                 let navigation = select_navigation(&request);
+                let search_action = request_search_action(&request);
                 let outcome = reduce_setup_select_input(&SetupSelectInputState {
                     key: key.clone(),
                     options: &options,
-                    search_action: None,
+                    search_action: search_action.as_ref(),
                     select: select.clone(),
                     kind,
                     navigation,
@@ -519,7 +514,30 @@ impl PendingSetup {
                 TerminalKey::Enter => PumpKeyOutcome::AnswerAcknowledge,
                 _ => PumpKeyOutcome::Ignored(Self::Acknowledge { pending }),
             },
-            Self::Choice { options, select } => {
+            Self::Choice {
+                options,
+                select,
+                focused,
+            } => {
+                if !focused {
+                    return match key {
+                        TerminalKey::Up | TerminalKey::Down => {
+                            PumpKeyOutcome::Update(Self::Choice {
+                                options,
+                                select,
+                                focused: true,
+                            })
+                        }
+                        TerminalKey::CtrlC | TerminalKey::Escape => {
+                            PumpKeyOutcome::AnswerChoice(None)
+                        }
+                        _ => PumpKeyOutcome::Ignored(Self::Choice {
+                            options,
+                            select,
+                            focused,
+                        }),
+                    };
+                }
                 let rows: Vec<SetupPanelOption> = options
                     .actions
                     .iter()
@@ -540,9 +558,17 @@ impl PendingSetup {
                         PumpKeyOutcome::AnswerChoice(values.into_iter().next())
                     }
                     SetupSelectInputResult::Update { select } => {
-                        PumpKeyOutcome::Update(Self::Choice { options, select })
+                        PumpKeyOutcome::Update(Self::Choice {
+                            options,
+                            select,
+                            focused,
+                        })
                     }
-                    _ => PumpKeyOutcome::Ignored(Self::Choice { options, select }),
+                    _ => PumpKeyOutcome::Ignored(Self::Choice {
+                        options,
+                        select,
+                        focused,
+                    }),
                 }
             }
         }
@@ -557,7 +583,11 @@ impl PendingSetup {
         match key {
             TerminalKey::CtrlC | TerminalKey::Escape => PumpKeyOutcome::AnswerText(None),
             TerminalKey::Enter => {
-                let text = editor.text().to_string();
+                let text = if editor.text().is_empty() {
+                    pending.default_value.clone().unwrap_or_default()
+                } else {
+                    editor.text().to_string()
+                };
                 PumpKeyOutcome::AnswerText(Some(text))
             }
             _ => match line_editor::apply_line_editor_key(
@@ -1024,13 +1054,26 @@ impl PendingSetup {
         }
     }
 
-    /// Draws the active question with `crate::setup_panel`'s row primitives.
+    /// eve's `#beginSetupQuestion(title)`: the flow panel's title while this question is open.
+    /// The question's own panel renders with an empty message beneath it.
+    #[must_use]
+    pub fn question_title(&self) -> String {
+        match self {
+            Self::Select { request, .. } => base(request).message.clone(),
+            Self::EditableSelect { pending, .. } => pending.message.clone(),
+            Self::ProviderPicker { request, .. } => request.message.clone(),
+            Self::ModelPicker { phase, .. } => model_picker_title(*phase).to_string(),
+            Self::Text { pending, .. } => pending.message.clone(),
+            Self::Acknowledge { pending } => pending.message.clone(),
+            Self::Choice { .. } => String::new(),
+        }
+    }
+
+    /// Draws the active question with eve's `setup-panel.ts` painters.
     #[must_use]
     pub fn render(&self, theme: &Theme, width: usize) -> Vec<Line<'static>> {
         match self {
-            Self::Select { request, select } => {
-                render_select(base(request), &select_kind(request), select, theme, width)
-            }
+            Self::Select { request, select } => render_select(request, select, theme, width),
             Self::EditableSelect {
                 pending,
                 select,
@@ -1044,103 +1087,139 @@ impl PendingSetup {
             Self::ModelPicker {
                 request,
                 phase,
+                pages,
                 select,
                 draft,
-                ..
-            } => render_model_picker(request, *phase, select, draft, theme, width),
+            } => render_model_picker(request, *phase, pages, select, draft, theme, width),
             Self::Text {
                 pending,
                 editor,
                 error,
-            } => {
-                let state = setup_panel::SetupTextPanelState {
-                    message: pending.message.clone(),
+            } => setup_panel::render_text_question(
+                &setup_panel::SetupTextPanelState {
+                    message: String::new(),
                     editor: editor.clone(),
-                    placeholder: pending.placeholder.clone(),
+                    placeholder: pending
+                        .placeholder
+                        .clone()
+                        .or_else(|| pending.default_value.clone()),
                     mask: pending.mask,
                     error: error.clone(),
-                    caret_visible: true,
-                };
-                let mut lines = setup_panel::render_text_panel(&state, width, theme);
-                lines.extend(setup_panel::render_notices(&pending.notices, theme));
-                lines
-            }
-            Self::Acknowledge { pending } => {
-                let mut lines = vec![Line::from(vec![
-                    theme.cyan(format!("{} ", theme.glyph.question)),
-                    theme.bold(pending.message.clone()),
-                ])];
-                for line in &pending.lines {
-                    lines.push(theme.plain_span(format!("  {line}")).into());
-                }
-                lines.push(theme.dim("  Press enter to continue").into());
-                lines
-            }
-            Self::Choice { options, select } => {
-                let rows: Vec<SetupPanelOption> = options
-                    .actions
-                    .iter()
-                    .map(|action| SetupPanelOption::new(action.value.clone(), action.label.clone()))
-                    .collect();
-                let base = SetupSelectRequestBase {
-                    message: options.context.clone(),
-                    options: rows,
-                    ..SetupSelectRequestBase::default()
-                };
-                render_select(&base, &SetupSelectInputKind::Single, select, theme, width)
-            }
+                    notices: pending.notices.clone(),
+                },
+                theme,
+                width,
+                true,
+            ),
+            Self::Acknowledge { pending } => setup_panel::render_acknowledge_question(
+                &setup_panel::SetupAcknowledgePanelState {
+                    message: String::new(),
+                    lines: pending.lines.clone(),
+                },
+                theme,
+                width,
+            ),
+            Self::Choice {
+                options,
+                select,
+                focused,
+            } => setup_panel::render_select_question(
+                &SetupSelectPanelState::Actions(setup_panel::SetupActionsPanelState {
+                    context: options.context.clone(),
+                    actions: options
+                        .actions
+                        .iter()
+                        .map(|action| {
+                            SetupPanelOption::new(action.value.clone(), action.label.clone())
+                        })
+                        .collect(),
+                    cursor: focused.then_some(select.cursor),
+                }),
+                theme,
+                width,
+            ),
         }
     }
 }
 
+fn panel_base(base: &SetupSelectRequestBase, select: &SelectionState) -> SetupSelectPanelBase {
+    SetupSelectPanelBase {
+        message: String::new(),
+        description: base.description.clone(),
+        metadata: (!base.metadata.is_empty()).then(|| base.metadata.clone()),
+        notices: (!base.notices.is_empty()).then(|| base.notices.clone()),
+        navigation: base.navigation.clone(),
+        options: base.options.clone(),
+        select: select.clone(),
+        ..SetupSelectPanelBase::default()
+    }
+}
+
+/// The request's search action in the select reducer's shape: a virtual row labeled from the
+/// live query.
+fn request_search_action(
+    request: &SetupSelectRequest,
+) -> Option<crate::setup_selection_input::SearchActionOption> {
+    let SetupSelectRequest::Search {
+        search_action: Some(action),
+        ..
+    } = request
+    else {
+        return None;
+    };
+    let label = action.label.clone();
+    Some(crate::setup_selection_input::SearchActionOption::new(
+        move |query: &str| label.replace("{query}", query),
+    ))
+}
+
+/// eve's `panelState()` for `#readSetupSelect`: the request's discriminant chooses the panel kind.
 fn render_select(
-    base: &SetupSelectRequestBase,
-    kind: &SetupSelectInputKind,
+    request: &SetupSelectRequest,
     select: &SelectionState,
     theme: &Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        theme.cyan(format!("{} ", theme.glyph.question)),
-        theme.bold(base.message.clone()),
-    ])];
-    if let Some(description) = &base.description {
-        lines.push(theme.dim(format!("  {description}")).into());
-    }
-    lines.extend(setup_panel::render_metadata(&base.metadata, theme));
-    let visible = setup_panel::filter_options(&base.options, &select.filter);
-    for (index, option) in visible.iter().enumerate() {
-        let focused = index == select.cursor;
-        let checked = kind.is_multi_select() && select.selected.contains(&option.value);
-        let state = setup_panel::resolve_option_row_state(option, focused, checked);
-        lines.push(setup_panel::render_option_row(option, state, theme));
-    }
-    if kind.is_multi_select() {
-        let submit_focused = select.cursor == visible.len();
-        let marker = if submit_focused {
-            theme.cyan(format!("{} ", theme.glyph.selected_pointer))
-        } else {
-            theme.plain_span("  ")
-        };
-        let label = if submit_focused {
-            theme.bold("Submit".to_string())
-        } else {
-            theme.plain_span("Submit".to_string())
-        };
-        lines.push(Line::from(vec![marker, label]));
-    }
-    if kind.is_searchable_select() {
-        lines.push(theme.dim(format!("  {}", select.filter)).into());
-    }
-    lines.extend(setup_panel::render_notices(&base.notices, theme));
-    if let Some(navigation) = &base.navigation {
-        lines.push(setup_panel::render_navigation(navigation, theme));
-    }
-    lines
-        .into_iter()
-        .map(|line| crate::terminal_text::clip_visible(&line, width))
-        .collect()
+    let mut panel = panel_base(base(request), select);
+    let kind = match request {
+        SetupSelectRequest::Single { layout, .. } => match layout {
+            crate::setup_flow::SingleSelectLayout::Single => SetupSelectKind::Single,
+            crate::setup_flow::SingleSelectLayout::Stacked => SetupSelectKind::Stacked,
+            crate::setup_flow::SingleSelectLayout::TaskList => SetupSelectKind::TaskList,
+        },
+        SetupSelectRequest::Search {
+            task_list_layout,
+            placeholder,
+            search_action,
+            ..
+        } => {
+            let _ = search_action;
+            panel.search_action = request_search_action(request);
+            SetupSelectKind::Search {
+                task_list: *task_list_layout,
+                placeholder: placeholder.clone(),
+            }
+        }
+        SetupSelectRequest::Multi { .. } => SetupSelectKind::Multi,
+        SetupSelectRequest::SearchableMulti {
+            stacked_layout,
+            placeholder,
+            ..
+        } => SetupSelectKind::SearchableMulti {
+            stacked: *stacked_layout,
+            placeholder: placeholder.clone(),
+        },
+    };
+    setup_panel::render_select_question(
+        &SetupSelectPanelState::Options { kind, base: panel },
+        theme,
+        width,
+    )
 }
+
+/// The marker [`crate::setup_flow::SetupEditableField::hint`] carries where the editable value
+/// goes (eve passes a `formatHint(value)` function instead).
+pub const EDITABLE_VALUE_MARKER: char = '\0';
 
 fn render_editable_select(
     pending: &PendingEditableSelect,
@@ -1149,41 +1228,43 @@ fn render_editable_select(
     theme: &Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        theme.cyan(format!("{} ", theme.glyph.question)),
-        theme.bold(pending.message.clone()),
-    ])];
-    let visible = setup_panel::filter_options(&pending.options, "");
-    for (index, option) in visible.iter().enumerate() {
-        let focused = index == select.cursor;
-        if focused && let Some(editor) = editing {
-            let visible_line = crate::line_editor::visible_line(
-                editor,
-                width.saturating_sub(4),
-                theme.glyph.ellipsis,
-            );
-            let mut spans = vec![
-                theme.cyan(format!("{} ", theme.glyph.selected_pointer)),
-                theme.plain_span("  "),
-            ];
-            spans.extend(crate::terminal_text::render_input_with_block_cursor(
-                &crate::terminal_text::BlockCursorInput {
-                    before: &visible_line.before,
-                    under: &visible_line.under,
-                    after: &visible_line.after,
-                    visible: true,
-                    text_style: theme.colors.reset,
-                    cursor_style: theme.colors.inverse,
+    let template = pending.editable.hint.clone();
+    let format_hint: setup_panel::RenameHintFormatter =
+        std::sync::Arc::new(move |value: Vec<ratatui::text::Span<'static>>| {
+            let (before, after) = template
+                .split_once(EDITABLE_VALUE_MARKER)
+                .unwrap_or((template.as_str(), ""));
+            let mut spans = vec![ratatui::text::Span::raw(before.to_string())];
+            spans.extend(value);
+            if !after.is_empty() {
+                spans.push(ratatui::text::Span::raw(after.to_string()));
+            }
+            spans
+        });
+    let panel = SetupSelectPanelBase {
+        options: pending.options.clone(),
+        select: select.clone(),
+        ..SetupSelectPanelBase::default()
+    };
+    setup_panel::render_select_question(
+        &SetupSelectPanelState::Options {
+            kind: SetupSelectKind::InlineEdit {
+                layout: setup_panel::InlineEditLayout::TaskList,
+                edit: setup_panel::SetupInlineEditRow {
+                    option_value: pending.editable.value.clone(),
+                    caret_visible: true,
+                    editor: setup_panel::InlineEditor::Rename {
+                        editor: editing.cloned().unwrap_or_else(line_editor::empty_line),
+                        default_value: pending.editable.default_value.clone(),
+                        format_hint,
+                    },
                 },
-            ));
-            lines.push(Line::from(spans));
-            lines.push(theme.dim(format!("  {}", pending.editable.hint)).into());
-        } else {
-            let state = setup_panel::resolve_option_row_state(option, focused, false);
-            lines.push(setup_panel::render_option_row(option, state, theme));
-        }
-    }
-    lines
+            },
+            base: panel,
+        },
+        theme,
+        width,
+    )
 }
 
 fn render_provider_picker(
@@ -1193,95 +1274,140 @@ fn render_provider_picker(
     theme: &Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let rows = provider_options(request);
-    let mut lines = vec![Line::from(vec![
-        theme.cyan(format!("{} ", theme.glyph.question)),
-        theme.bold(request.message.clone()),
-    ])];
-    let visible = setup_panel::filter_options(&rows, "");
-    for (index, option) in visible.iter().enumerate() {
-        let focused = index == select.cursor && matches!(stage, ProviderPickerStage::Select);
-        let state = setup_panel::resolve_option_row_state(option, focused, false);
-        lines.push(setup_panel::render_option_row(option, state, theme));
-    }
-    match stage {
-        ProviderPickerStage::Select => {}
-        ProviderPickerStage::Key { editor, error, .. } => {
-            let panel_state = setup_panel::SetupTextPanelState {
-                message: "API key".to_string(),
+    let options = provider_options(request);
+    // eve's `cursorBadge`: `↵ change` on the currently-active provider, a bare `↵` elsewhere;
+    // the key row's own phases carry their badge on the input line instead.
+    let cursor_badge = match stage {
+        ProviderPickerStage::Select => selection_value_at_cursor(&options, select.cursor)
+            .and_then(|value| options.iter().find(|option| option.value == value))
+            .map(|row| setup_panel::enter_badge(theme, row.checked.then_some("change"))),
+        _ => None,
+    };
+    let (option_value, phase) = match stage {
+        ProviderPickerStage::Select => (String::new(), setup_panel::KeyEditPhase::Inactive),
+        ProviderPickerStage::Key {
+            provider_id,
+            editor,
+            error,
+        } => (
+            provider_id.clone(),
+            match error {
+                Some(message) => setup_panel::KeyEditPhase::Invalid {
+                    editor: editor.clone(),
+                    message: message.clone(),
+                },
+                None => setup_panel::KeyEditPhase::Editing {
+                    editor: editor.clone(),
+                },
+            },
+        ),
+        ProviderPickerStage::Validating {
+            provider_id,
+            editor,
+            ..
+        } => (
+            provider_id.clone(),
+            setup_panel::KeyEditPhase::Validating {
                 editor: editor.clone(),
-                placeholder: None,
-                mask: true,
-                error: error.clone(),
-                caret_visible: true,
-            };
-            lines.extend(setup_panel::render_text_panel(&panel_state, width, theme));
-            let hint = if error.is_some() {
-                format!("{} API key is not valid", theme.glyph.error)
-            } else {
-                "\u{21b5} validate".to_string()
-            };
-            let cancel = if editor.text().is_empty() {
-                "esc to cancel"
-            } else {
-                "esc to clear"
-            };
-            lines.push(theme.dim(format!("  {hint} \u{b7} {cancel}")).into());
-        }
-        // eve's `keyHint` for `validating`: the masked key without a caret, a yellow
-        // `▪ validating` badge, and only the cancel hint in the footer.
-        ProviderPickerStage::Validating { editor, .. } => {
-            let panel_state = setup_panel::SetupTextPanelState {
-                message: "API key".to_string(),
-                editor: editor.clone(),
-                placeholder: None,
-                mask: true,
-                error: None,
-                caret_visible: false,
-            };
-            lines.extend(setup_panel::render_text_panel(&panel_state, width, theme));
-            lines.push(Line::from(vec![
-                theme.plain_span("  "),
-                theme.yellow(theme.glyph.validating.to_string()),
-                theme.dim(" validating".to_string()),
-            ]));
-            lines.push(theme.dim("  esc to clear").into());
-        }
-    }
-    lines
+            },
+        ),
+    };
+    let panel = SetupSelectPanelBase {
+        options,
+        select: select.clone(),
+        cursor_badge,
+        ..SetupSelectPanelBase::default()
+    };
+    setup_panel::render_select_question(
+        &SetupSelectPanelState::Options {
+            kind: SetupSelectKind::InlineEdit {
+                layout: setup_panel::InlineEditLayout::Stacked,
+                edit: setup_panel::SetupInlineEditRow {
+                    option_value,
+                    caret_visible: true,
+                    editor: setup_panel::InlineEditor::Key { phase },
+                },
+            },
+            base: panel,
+        },
+        theme,
+        width,
+    )
 }
 
+/// eve's `modelPickerTitle`.
+fn model_picker_title(phase: ModelPickerPhase) -> &'static str {
+    match phase {
+        ModelPickerPhase::Model => "Select model",
+        ModelPickerPhase::Speed => "Select speed",
+        ModelPickerPhase::Reasoning => "Select reasoning",
+    }
+}
+
+/// eve's `renderModelPicker`.
 fn render_model_picker(
     request: &ModelSettingsRequest,
     phase: ModelPickerPhase,
+    pages: &[ModelPickerPhase],
     select: &SelectionState,
     draft: &ModelDraft,
     theme: &Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let title = match phase {
-        ModelPickerPhase::Model => "Select model",
-        ModelPickerPhase::Speed => "Select speed",
-        ModelPickerPhase::Reasoning => "Select reasoning",
-    };
     let options = model_picker_options(request, phase, draft);
-    let mut lines = vec![Line::from(vec![
-        theme.cyan(format!("{} ", theme.glyph.question)),
-        theme.bold(title.to_string()),
-    ])];
-    let visible = setup_panel::filter_options(&options, &select.filter);
-    for (index, option) in visible.iter().enumerate() {
-        let focused = index == select.cursor;
-        let state = setup_panel::resolve_option_row_state(option, focused, false);
-        lines.push(setup_panel::render_option_row(option, state, theme));
-    }
-    if matches!(phase, ModelPickerPhase::Model) {
-        lines.push(theme.dim(format!("  {}", select.filter)).into());
-    }
-    lines
-        .into_iter()
-        .map(|line| crate::terminal_text::clip_visible(&line, width))
-        .collect()
+    let position = pages.iter().position(|page| *page == phase).unwrap_or(0);
+    let last = position + 1 >= pages.len();
+    let context = match phase {
+        ModelPickerPhase::Model => match &request.model_kind {
+            ModelKind::Fixed { reason } => Some(reason.clone()),
+            ModelKind::Pick => None,
+        },
+        _ => {
+            let model = draft.model.as_ref().map(|model| {
+                model_options(request)
+                    .into_iter()
+                    .find(|option| &option.value == model)
+                    .map_or_else(|| model.clone(), |option| option.label)
+            });
+            let mut parts: Vec<String> = model.into_iter().collect();
+            if phase == ModelPickerPhase::Reasoning
+                && pages[..position].contains(&ModelPickerPhase::Speed)
+            {
+                parts.push(if draft.fast { "Fast" } else { "Standard" }.to_string());
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+    };
+    let panel = SetupSelectPanelBase {
+        description: context,
+        options,
+        select: select.clone(),
+        footer_hints: Some(vec![
+            "↑/↓ move".to_string(),
+            if last { "Enter apply" } else { "Enter next" }.to_string(),
+            if position > 0 {
+                "Esc/← back"
+            } else {
+                "Esc cancel"
+            }
+            .to_string(),
+        ]),
+        ..SetupSelectPanelBase::default()
+    };
+    let kind = if phase == ModelPickerPhase::Model && matches!(request.model_kind, ModelKind::Pick)
+    {
+        SetupSelectKind::Search {
+            task_list: false,
+            placeholder: None,
+        }
+    } else {
+        SetupSelectKind::Single
+    };
+    setup_panel::render_select_question(
+        &SetupSelectPanelState::Options { kind, base: panel },
+        theme,
+        width,
+    )
 }
 
 #[cfg(test)]
@@ -1360,8 +1486,10 @@ mod tests {
             .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Pick a channel"));
-        assert!(text.contains("Web Chat"));
+        // eve's `#beginSetupQuestion`: the message titles the flow panel, not the question rows.
+        assert_eq!(pending.question_title(), "Pick a channel");
+        assert!(!text.contains("Pick a channel"));
+        assert!(text.contains("› Web Chat"));
     }
 
     #[test]
@@ -1425,10 +1553,12 @@ mod tests {
     #[test]
     fn right_arrow_navigates_forward_through_a_planner_multi_select() {
         let request = planner_select_request(crate::setup_flow::PlannerNavigation {
-            step: 1,
-            total: 3,
-            can_go_back: false,
-            can_go_forward: true,
+            active_step: 0,
+            first_navigable_step: None,
+            steps: ["Channels", "Integrations", "Review"]
+                .into_iter()
+                .map(crate::setup_flow::PlannerStep::new)
+                .collect(),
         });
         let pending = PendingSetup::Select {
             select: select_initial_state(&request, &to_selection_options(&options())),
@@ -1446,10 +1576,12 @@ mod tests {
     #[test]
     fn left_arrow_is_inert_when_the_journey_cannot_go_back() {
         let request = planner_select_request(crate::setup_flow::PlannerNavigation {
-            step: 1,
-            total: 3,
-            can_go_back: false,
-            can_go_forward: true,
+            active_step: 0,
+            first_navigable_step: None,
+            steps: ["Channels", "Integrations", "Review"]
+                .into_iter()
+                .map(crate::setup_flow::PlannerStep::new)
+                .collect(),
         });
         let pending = PendingSetup::Select {
             select: select_initial_state(&request, &to_selection_options(&options())),

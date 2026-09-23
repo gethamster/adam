@@ -84,6 +84,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let extensions = input.extensions.clone();
     let stream = writable.clone();
     let is_first_turn = input.is_first_turn;
+    let session_id = input.session_id.clone();
 
     let handle_event: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
         let adapter = adapter.clone();
@@ -92,6 +93,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let hook_registry = hook_registry.clone();
         let extensions = extensions.clone();
         let stream = stream.clone();
+        let session_id = session_id.clone();
         Box::pin(async move {
             // eve's `activityCohort.updateActivityBlockers(ctx, event)`, before any forwarding.
             crate::activity_cohort::update_activity_blockers(&mut ctx.lock(), &event);
@@ -165,6 +167,25 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     }
                     other => adam_harness::HarnessError::message(other.to_string()),
                 })?;
+            // Best-effort activity presentation (`void observeSessionActivity(...)`): projected
+            // from the context as it stands now, submitted without holding up the turn.
+            if let Some(submitter) = crate::tasks::child::notify::task_activity_submitter()
+                && let Some((sink, events)) =
+                    crate::session_activity_projection::prepare_session_activity(
+                        &ctx,
+                        &stamped,
+                        &session_id,
+                    )
+            {
+                tokio::spawn(async move {
+                    crate::tasks::child::notify::submit_activity(
+                        Some(&sink),
+                        events,
+                        Some(submitter.as_ref()),
+                    )
+                    .await;
+                });
+            }
             if suppressed {
                 return Ok(());
             }

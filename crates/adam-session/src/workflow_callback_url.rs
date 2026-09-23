@@ -27,7 +27,7 @@ pub fn resolve_workflow_callback_base_url_from(
 ) -> String {
     let configured = public_url.map(str::trim).filter(|value| !value.is_empty());
     let resolved = configured.unwrap_or(metadata_url);
-    let base = resolved.strip_suffix('/').unwrap_or(resolved).to_string();
+    let base = resolved.trim_end_matches('/').to_string();
     match normalize_public_route_prefix(public_route_prefix) {
         None => base,
         Some(prefix) => format!("{base}{prefix}"),
@@ -37,11 +37,29 @@ pub fn resolve_workflow_callback_base_url_from(
 /// Builds a framework-owned callback URL from a resolved base URL.
 ///
 /// `callback_path` is appended to the full base URL rather than resolved against it: the base may
-/// carry a public route prefix path, which URL resolution would drop for absolute paths. A named
-/// mount's prefix (`/eve/<name>`) stands in for the `/eve` segment of an eve protocol route, and
-/// the callback's query string is kept.
+/// carry a public route prefix path, which URL resolution would drop for absolute paths.
+/// A named workspace mount (`/eve/<name>`) takes the compact form (`/eve/<name>/v1/...`,
+/// `joinEveRoutePath`), since that is the only path the workspace gateway routes to the member.
 pub fn create_workflow_callback_url(base_url: &str, callback_path: &str) -> String {
-    adam_harness::authorization::create_workflow_callback_url(base_url, callback_path)
+    let callback = url::Url::parse("http://eve.local")
+        .and_then(|base| base.join(callback_path))
+        .ok();
+    let Ok(mut url) = url::Url::parse(base_url) else {
+        let base = base_url.trim_end_matches('/');
+        let path = callback_path.trim_start_matches('/');
+        return format!("{base}/{path}");
+    };
+    let (path, query) = match &callback {
+        Some(callback) => (
+            callback.path().to_string(),
+            callback.query().map(str::to_string),
+        ),
+        None => (callback_path.to_string(), None),
+    };
+    let joined = adam_protocol::routes::join_eve_route_path(url.path(), &path);
+    url.set_path(&joined);
+    url.set_query(query.as_deref());
+    url.to_string()
 }
 
 /// The parent-derived callback URL a remote task child answers input through
@@ -99,6 +117,24 @@ mod tests {
         assert_eq!(
             create_workflow_callback_url("http://localhost:3000/agents/one", "eve/v1/activity/t"),
             "http://localhost:3000/agents/one/eve/v1/activity/t"
+        );
+    }
+
+    #[test]
+    fn a_named_workspace_mount_uses_the_compact_route() {
+        assert_eq!(
+            create_workflow_callback_url(
+                "http://localhost:3000/eve/support",
+                "/eve/v1/callback/abc"
+            ),
+            "http://localhost:3000/eve/support/v1/callback/abc"
+        );
+        assert_eq!(
+            create_workflow_callback_url(
+                "https://agents.example.com/eve/support/",
+                "/eve/v1/task-input/t?x=1"
+            ),
+            "https://agents.example.com/eve/support/v1/task-input/t?x=1"
         );
     }
 

@@ -56,7 +56,9 @@ use adam_runtime::workspace::materialize_workspace_directory;
 use adam_sandbox::ensure::{EnsureSandboxAccessInput, OnTemplateMissingFn, ensure_sandbox_access};
 use adam_sandbox::prewarm::{PrewarmTarget, prewarm_sandboxes};
 use adam_sandbox::state::SandboxState;
-use adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock;
+use adam_sandbox::template_prewarm_lock::{
+    SandboxTemplatePrewarmLockInput, TokioPrewarmLockClock, wait_for_sandbox_template_prewarm_lock,
+};
 use bytes::Bytes;
 
 /// The framework sandbox provider (`sandboxProvider`).
@@ -207,6 +209,8 @@ fn build_ensure_input(
         ("sessionId".to_string(), session_id.to_string()),
     ]);
 
+    let before_templated_create =
+        build_before_templated_create(backend.name(), keys.template_key.as_deref(), &app_root);
     let on_template_missing = build_on_template_missing(
         backend.clone(),
         &definition,
@@ -229,6 +233,7 @@ fn build_ensure_input(
         on_session: definition.on_session.clone(),
         session: session_info,
         on_template_missing,
+        before_templated_create,
         run_on_session_step: None,
     }))
 }
@@ -260,6 +265,35 @@ fn resolve_sandbox_backend(
          before a session runs, or select one explicitly in the agent's sandbox.rs"
             .into()
     })
+}
+
+/// Waits out another process's in-flight prewarm of this node's template before opening a session
+/// from it (`waitForSandboxTemplatePrewarmLock`).
+fn build_before_templated_create(
+    backend_name: &str,
+    template_key: Option<&str>,
+    app_root: &str,
+) -> Option<OnTemplateMissingFn> {
+    let template_key = template_key?.to_string();
+    let backend_name = backend_name.to_string();
+    let app_root = app_root.to_string();
+    Some(Arc::new(move || {
+        let template_key = template_key.clone();
+        let backend_name = backend_name.clone();
+        let app_root = app_root.clone();
+        Box::pin(async move {
+            wait_for_sandbox_template_prewarm_lock(
+                SandboxTemplatePrewarmLockInput {
+                    app_root: &app_root,
+                    backend_name: &backend_name,
+                    template_key: &template_key,
+                    log: None,
+                },
+                &TokioPrewarmLockClock,
+            )
+            .await
+        })
+    }))
 }
 
 /// Builds the retry hook `ensure_sandbox_access` calls when the backend reports the requested
@@ -628,6 +662,7 @@ mod tests {
             on_session: None,
             session: sandbox_session_info(),
             on_template_missing: None,
+            before_templated_create: None,
             run_on_session_step: None,
         });
         access_step_1.get().await.expect("step 1 opens the sandbox");
@@ -667,6 +702,7 @@ mod tests {
             on_session: None,
             session: sandbox_session_info(),
             on_template_missing: None,
+            before_templated_create: None,
             run_on_session_step: None,
         });
         access_step_2

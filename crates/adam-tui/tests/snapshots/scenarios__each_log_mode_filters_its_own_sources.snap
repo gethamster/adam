@@ -1,11 +1,10 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 210
 expression: screen.transcript_snapshot()
 ---
 === logs=all ===
 
-│ sandbox · SANDBOX_MARK: template "root" ready
+│ sandbox · SANDBOX_MARK: sandbox template "root" ready
 
 ○ stderr
 │ STDERR_MARK: something went sideways
@@ -23,7 +22,7 @@ expression: screen.transcript_snapshot()
 
 === logs=sandbox ===
 
-│ sandbox · SANDBOX_MARK: template "root" ready
+│ sandbox · SANDBOX_MARK: sandbox template "root" ready
 
 ❯ Send a message…
 

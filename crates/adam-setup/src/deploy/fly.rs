@@ -15,7 +15,8 @@ use crate::SetupResult;
 use crate::ask::{Question, SelectOption};
 use crate::deploy::driver::{
     DEFAULT_AGENT_PORT, DeployDriver, DeployOutcome, DeployPreflight, DeployRequest, PreparedFiles,
-    capture_tool, render_template, run_tool, tool_available, write_once,
+    authored_service_graph_error, capture_tool, render_template, run_tool, tool_available,
+    write_once,
 };
 use crate::deploy::{DeployConfig, DeployTargetKind};
 use crate::deploy_failure::CaptureResult;
@@ -156,6 +157,15 @@ impl DeployDriver for FlyDriver {
 
     async fn prepare(&self, request: &DeployRequest<'_>) -> SetupResult<PreparedFiles> {
         let mut files = PreparedFiles::default();
+        // A workspace deploy runs every agent in one machine process (`serve --workspace`); a
+        // fly.toml that already splits the app into its own `[processes]` is an authored graph.
+        if !request.workspace_agents().is_empty()
+            && let Ok(existing) =
+                tokio::fs::read_to_string(request.project_root.join("fly.toml")).await
+            && declares_processes(&existing)
+        {
+            return Err(authored_service_graph_error("fly.toml"));
+        }
         // Fly builds from the Dockerfile, so the docker target's artifact is a
         // prerequisite rather than a duplicate.
         files
@@ -275,6 +285,14 @@ impl From<&FlyDriver> for DeployTargetKind {
 }
 
 /// A convenience for callers that only need the rendered manifest.
+/// Whether a `fly.toml` declares its own `[processes]` table.
+pub fn declares_processes(fly_toml: &str) -> bool {
+    toml::from_str::<toml::Value>(fly_toml)
+        .ok()
+        .and_then(|value| value.get("processes").cloned())
+        .is_some()
+}
+
 pub fn render_fly_toml_for(name: &str, app: &str, region: &str, port: u16) -> SetupResult<String> {
     render_template(
         "fly.toml",
@@ -341,6 +359,41 @@ mod tests {
         );
         assert_eq!(FlyDriver::hostname_from_status("{}"), None);
         assert_eq!(FlyDriver::hostname_from_status("not json"), None);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_deploy_refuses_authored_processes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("agents/support/agent")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("fly.toml"),
+            "app = \"x\"\n[processes]\n  web = \"agent serve\"\n",
+        )
+        .expect("write");
+        let link = link();
+        let signal = Signal::none();
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let error = FlyDriver.prepare(&request).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("defines its service graph in fly.toml"),
+            "{error}"
+        );
+        std::fs::remove_file(dir.path().join("fly.toml")).expect("remove");
+        FlyDriver.prepare(&request).await.expect("prepare");
+        let dockerfile =
+            std::fs::read_to_string(dir.path().join("Dockerfile")).expect("dockerfile");
+        assert!(dockerfile.contains("\"--workspace\""), "{dockerfile}");
+        assert!(!declares_processes(
+            &std::fs::read_to_string(dir.path().join("fly.toml")).expect("fly.toml")
+        ));
     }
 
     #[tokio::test]

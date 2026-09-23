@@ -3,23 +3,10 @@
 use adam_context::keys::RuntimeModelReference;
 use adam_protocol::{JsonObject, JsonValue, SessionAuthContext};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
-/// `invocationOwnerKey`: a stable digest of the principal identity, never the raw principal.
-pub fn invocation_owner_key(auth: Option<&SessionAuthContext>) -> String {
-    let identity: Vec<String> = match auth {
-        None => vec!["anonymous".into()],
-        Some(auth) => vec![
-            auth.authenticator.clone(),
-            auth.issuer.clone().unwrap_or_default(),
-            auth.principal_type.clone(),
-            auth.principal_id.clone(),
-            auth.subject.clone().unwrap_or_default(),
-        ],
-    };
-    let serialized = serde_json::to_string(&identity).expect("serializes");
-    hex::encode(Sha256::digest(serialized.as_bytes()))
-}
+/// `invocationOwnerKey` (`internal/invocation/metadata.ts`): a stable digest of the principal
+/// identity, never the raw principal. The invocation module owns it; provider safety reuses it.
+pub use adam_channel::invocation::invocation_owner_key;
 
 /// Recursively merges plain objects: nested objects merge, everything else from `overrides`
 /// replaces the base value (`mergeObjects`).
