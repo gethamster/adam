@@ -1188,7 +1188,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/runtime-schedule-registration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-schedule-resolution.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-subagent-registry.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `eve/test/runtime-tool-registry.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
+| `eve/test/runtime-tool-registry.test.ts` | 7 | `adam-runtime/tests/runtime_tool_registry.rs` | 7 | ported | this branch: all 7 cases ported by name; prepared descriptors compared through their JSON form |
 | `eve/test/scenarios/add-to-chat.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/agent-info-route.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/app-runtime-dependencies.scenario.test.ts` | 9 | — | 0 | missing | no adam module cites this source |
