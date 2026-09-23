@@ -1,14 +1,12 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 642
 expression: screen.transcript_snapshot()
 ---
 === subagent dispatched ===
 
   ※ subagent(researcher)
 
-⠋ Thinking
-
+· Thinking
 
 === child step and tool running ===
 
@@ -20,24 +18,18 @@ expression: screen.transcript_snapshot()
   │       "path": "CHANGELOG.md"
   └     }
 
-⠋ Thinking
-
+· Thinking
 
 === subagent complete ===
 
   ※ subagent(researcher)
-  │  … (1 more)
-  │ Checking the changelog first.
-  └ Twelve entries since the last release.
+  └ Done. Made 1 tool call
 
-⠋ Thinking
-
+· Thinking
 
 === final ===
 
   ※ subagent(researcher)
-  │  … (1 more)
-  │ Checking the changelog first.
-  └ Twelve entries since the last release.
+  └ Done. Made 1 tool call
 
-⠋ Thinking
+· Thinking

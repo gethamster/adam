@@ -180,9 +180,11 @@ pub struct RemoteAgentInput {
 pub const DYNAMIC_REMOTE_AGENT_CREDENTIALS_STEP_PREFIX: &str = "eve:dynamic-remote-agent//";
 
 /// Content-addressed credentials step id for one authored call site
-/// (`transformDynamicRemoteAgentCredentials`): eve hashes `<moduleId>//<call source>`; adam hashes
-/// the call site's `file:line:column`, which is equally stable across rebuilds, never collides
-/// across modules, and changes when the call moves.
+/// (`transformDynamicRemoteAgentCredentials`). eve hashes `<moduleId>//<call source>`; so does
+/// `adam::dynamic!(subagent { .. })` for every inline `define_remote_agent(Input { .. })` call it
+/// hoists (with the module path as the module id), which also registers the credentials at link
+/// time so the id resolves after a restart. A call the macro cannot see falls back to hashing
+/// [`define_remote_agent`]'s `file:line:column`, equally stable across rebuilds.
 pub fn dynamic_remote_agent_credentials_step_id(call_site: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(call_site.as_bytes());

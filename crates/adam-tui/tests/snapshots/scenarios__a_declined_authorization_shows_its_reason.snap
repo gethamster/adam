@@ -8,8 +8,7 @@ expression: screen.transcript_snapshot()
   Authorization declined
   Reason: The user declined the request.
 
-⠋ Thinking
-
+· Thinking
 
 === final ===
 
@@ -17,4 +16,4 @@ expression: screen.transcript_snapshot()
   Authorization declined
   Reason: The user declined the request.
 
-⠋ Thinking
+· Thinking

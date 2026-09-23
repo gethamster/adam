@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 726
 expression: screen.transcript_snapshot()
 ---
 === child-owned call rendered once ===
@@ -18,8 +17,7 @@ expression: screen.transcript_snapshot()
   │       "summary": "Windy"
   │     }
 
-⠋ Thinking
-
+· Ready
 
 === final ===
 
@@ -36,4 +34,4 @@ expression: screen.transcript_snapshot()
   │       "summary": "Windy"
   │     }
 
-⠋ Thinking
+· Ready
