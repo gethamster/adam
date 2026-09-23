@@ -8,7 +8,7 @@ expression: screen.transcript_snapshot()
 
 │ go north
 
-⠋ Thinking
+• Thinking (0s)
 
 ❯
 
@@ -20,3 +20,4 @@ expression: screen.transcript_snapshot()
 │ go north
 
 ▲ Heading north.
+☰eve  v0.1.0

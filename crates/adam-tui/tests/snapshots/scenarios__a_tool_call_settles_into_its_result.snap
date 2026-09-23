@@ -12,8 +12,7 @@ expression: screen.transcript_snapshot()
        "command": "ls"
      }
 
-⠋ Running
-
+· Ready
 
 === tool settled ===
 
@@ -31,8 +30,7 @@ expression: screen.transcript_snapshot()
        "stdout": "weather-codes.md\n"
      }
 
-⠋ Thinking
-
+· Ready
 
 === final ===
 
@@ -50,4 +48,4 @@ expression: screen.transcript_snapshot()
        "stdout": "weather-codes.md\n"
      }
 
-⠋ Thinking
+· Ready

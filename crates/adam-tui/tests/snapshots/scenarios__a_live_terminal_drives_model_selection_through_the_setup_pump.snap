@@ -20,10 +20,11 @@ expression: screen.transcript_snapshot()
 │ /model
    ⎿  Model settings are already up to date.
 
-❯
+❯ Send a message…
 
 
 === final ===
 
 │ /model
    ⎿  Model settings are already up to date.
+☰eve  v0.1.0
