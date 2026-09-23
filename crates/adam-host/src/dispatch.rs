@@ -328,13 +328,21 @@ async fn dispatch_http(
         Err(error) => {
             // eve's `logError(log, "channel handler threw", …)`: the details stay in the log,
             // the client only gets an opaque error id to correlate with it.
-            let error_id = adam_protocol::ulid::create_ulid();
-            tracing::error!(
-                %error,
-                error_id,
-                channel = %entry.name,
-                route_key = %format!("{} {}", entry.method.as_str(), entry.url_path),
-                "channel handler threw"
+            // `logError` also marks the active request span failed, under its error-content
+            // policy (request spans never record exception content).
+            let error_id = adam_tracing::logging::log_error(
+                &adam_tracing::logging::create_logger("channel.dispatch"),
+                "channel handler threw",
+                adam_tracing::logging::Throwable::from_error(&*error),
+                Some(vec![
+                    (
+                        "routeKey".into(),
+                        format!("{} {}", entry.method.as_str(), entry.url_path)
+                            .as_str()
+                            .into(),
+                    ),
+                    ("channel".into(), entry.name.as_str().into()),
+                ]),
             );
             json_error_with_id(
                 StatusCode::INTERNAL_SERVER_ERROR,
