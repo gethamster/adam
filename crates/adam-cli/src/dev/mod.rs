@@ -223,11 +223,20 @@ pub async fn run(
     let mut sandbox_run = sandbox_cleanup::DevSandboxRun::mint(&app_root);
     let mut worker_env = model_auth.worker_env();
     worker_env.push(sandbox_run.worker_env());
-    worker_env.extend(options.worker_env.clone());
+    let caller_env = options.worker_env.clone();
+    let connection_root = app_root.clone();
 
     let started = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
         let mut launch = WorkerLaunch::serve_dev();
-        launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
+        // eve's workers inherit `EVE_MODEL_CONNECTION` / `EVE_MODEL_KEY_SOURCE` from the dev
+        // host's environment, which its loader re-applies from the saved `/login` connection on
+        // every reload; re-read it per spawn so a restarted worker sees the current connection.
+        launch.extra_env_fn = Box::new(move |_addr| {
+            let mut env = worker_env.clone();
+            env.extend(model_auth::model_connection_worker_env(&connection_root));
+            env.extend(caller_env.iter().cloned());
+            env
+        });
         launch
     })
     .await;

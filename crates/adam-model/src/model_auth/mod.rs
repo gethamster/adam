@@ -11,11 +11,14 @@
 //! - [`chatgpt`]: the ChatGPT subscription token broker (Codex app-server first, adam-owned
 //!   credentials only when the `codex` binary is missing) and its sign-in state.
 //! - [`transport`]: how provider clients apply a brokered credential at call time.
+//! - [`available_models`]: the model catalogs `/login` and the model picker list.
+//! - [`vercel_team`]: the Vercel team slug the dev status line shows for a Vercel connection.
 //!
 //! Credentials never reach logs: every credential-carrying type redacts its `Debug` form and every
 //! error message is fixed text that never interpolates a provider response or a token.
 
 pub mod api_key;
+pub mod available_models;
 pub mod broker_client;
 pub mod broker_server;
 pub mod chatgpt;
@@ -29,6 +32,7 @@ pub mod store;
 pub mod transport;
 pub mod vercel;
 pub mod vercel_cli;
+pub mod vercel_team;
 
 pub use env::ModelAuthEnv;
 pub use protocol::*;

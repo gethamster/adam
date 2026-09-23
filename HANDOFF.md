@@ -234,11 +234,25 @@ no network at all),, the MCP channel's SSE response mode and stateless `DELETE`,
 `--skip-install` `requires` check, managed channel credential rotation (#104), workspace WebSocket proxying and the
 callback-routing scenario (#100), and terminal-event instrumentation and step-mode hooks (#102).
 
-1. **Model-auth leftovers (#54, #98).** Not ported: `vercel-team.ts` display metadata and `available-models.ts`.
-   adam's `/login` still collapses eve's five connections into three rungs (Claude has no eve connection).
-   `adam dev` workers get `EVE_MODEL_CONNECTION` only through the supervisor broker, not their spawn env.
-   `EvaluationModel::Default` is still the session's model rather than `typesafe-ai/jev`. The gateway
-   evaluation request sends only the headers eve's test asserts.
+1. **Model-auth leftovers (#54, #98, claude/model-auth-3).** `available-models.ts` and `vercel-team.ts` are ported
+   (`adam-model/src/model_auth/{available_models,vercel_team}.rs`). `/model` lists a helper connection's own
+   models, and the TUI's `/login` runs `run_model_login`'s picker: ChatGPT, Claude, AI Gateway key, OpenAI key and
+   Anthropic key. `adam dev` passes `EVE_MODEL_CONNECTION` in each worker's spawn env. `EvaluationModel::Default`
+   is `typesafe-ai/jev` through the gateway whenever a gateway connection exists, and the evaluation request
+   sends `@ai-sdk/gateway` 4.x's headers. What remains:
+   - eve's `vercel` connection (Vercel OAuth device login and team choice, `loginVercelModel`) is **adapted**:
+     adam's `/login` never offers it or `vercel-cli` / `ai-gateway-project`. The runtime still honours them when
+     `EVE_MODEL_CONNECTION` is set by hand. `remember_model_team_slug` has no caller, since nothing signs in to
+     Vercel.
+   - `applyConnection`'s authored-model rewrite is not ported ("Choose an available model", which rewrites
+     `agent.rs` to a model the new connection can reach). After switching to an OpenAI or Anthropic key, the user
+     changes the model with `/model`.
+   - `adam-tui`'s `VercelStatusTracker` has a production team-slug resolver (`AccountModelTeamSlug`), but nothing
+     constructs the tracker yet.
+   - With no gateway connection, `EvaluationModel::Default` still falls back to the session's model (LLM-as-judge).
+     eve would fail there. Explicit `EvaluationModel::Id`s outside `adam dev` still resolve as language models.
+   - The gateway's per-request `ai-o11y-request-id` (from Vercel's request context) and the SDK's
+     `ai-sdk/gateway/<version>` user-agent suffix are not sent.
 2. **Local-dev capability (#105).** `with_local_dev_request_scope` and `install_local_dev_capability_environment`
    exist but nothing calls them: neither the HTTP ingress nor `adam dev` uses them, and no HTTP
    `DevRuntimeArtifactsControl` is installed, so `get_local_dev_capability` never returns a value at runtime.
