@@ -66,12 +66,18 @@ fn classify_one(relative: &Path) -> RebuildOutcome {
 
 /// Classifies a batch of paths (already relative to, or under, `app_root`) into the single
 /// outcome the coordinator should act on: the strictest outcome present wins
-/// (`Structural > Runtime > Unchanged`).
+/// (`Structural > Runtime > Unchanged`). A path outside `app_root` (a workspace member's shared
+/// `src/`, `Cargo.toml` or env files, see [`super::watcher::resolve_watch_set`]) is classified
+/// relative to the package root that builds the agent.
 pub fn classify_batch(app_root: &Path, paths: &[PathBuf]) -> RebuildOutcome {
+    let package_root = crate::project::package_root(app_root);
     paths
         .iter()
         .map(|path| {
-            let relative = path.strip_prefix(app_root).unwrap_or(path);
+            let relative = path
+                .strip_prefix(app_root)
+                .or_else(|_| path.strip_prefix(&package_root))
+                .unwrap_or(path);
             classify_one(relative)
         })
         .max_by_key(|outcome| match outcome {
@@ -152,6 +158,28 @@ mod tests {
         assert_eq!(
             classify_batch(root, &[p("/app/notes.txt")]),
             RebuildOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_workspace_members_shared_package_paths_classify_against_the_package_root() {
+        let dir = tempfile::tempdir().unwrap();
+        // An ancestor named like an ignored directory must not hide the change.
+        let workspace = dir.path().join("target/ws");
+        std::fs::create_dir_all(workspace.join("agents/a/agent")).unwrap();
+        std::fs::write(workspace.join("Cargo.toml"), "").unwrap();
+        let member = workspace.join("agents/a");
+        assert_eq!(
+            classify_batch(&member, &[workspace.join("src/shared.rs")]),
+            RebuildOutcome::Structural
+        );
+        assert_eq!(
+            classify_batch(&member, &[workspace.join("Cargo.toml")]),
+            RebuildOutcome::Structural
+        );
+        assert_eq!(
+            classify_batch(&member, &[workspace.join(".env")]),
+            RebuildOutcome::Runtime
         );
     }
 

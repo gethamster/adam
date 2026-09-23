@@ -30,7 +30,9 @@ use std::path::PathBuf;
 use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
 
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
-use crate::project::{cargo_build_package, package_name, resolve_project};
+use crate::project::{
+    cargo_build_package, cargo_workspace_root, package_name, package_root, resolve_project,
+};
 
 /// `adam dev [url]` options (`DevelopmentCliOptions`): the render-mode flags are threaded through
 /// to [`TuiBridge`] via [`resolve_tui_display_options`], mirroring eve's
@@ -157,7 +159,13 @@ pub async fn run(
         })
         .await?;
 
-    let (mut batches, _watch_handle) = watcher::watch(&app_root)?;
+    let package_root = package_root(&app_root);
+    let watch_set = watcher::resolve_watch_set(
+        &app_root,
+        &package_root,
+        cargo_workspace_root(&package_root).as_deref(),
+    );
+    let (mut batches, _watch_handle) = watcher::watch(watch_set)?;
     let server_url = format!("http://{}", supervisor.public_addr());
 
     // `--no-ui` skips the TUI bridge entirely (a plain banner + signal wait) rather than
