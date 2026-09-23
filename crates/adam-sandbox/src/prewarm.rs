@@ -102,6 +102,9 @@ async fn prewarm_one(
         let prefix_label = label.clone();
         let prefix_backend = backend_name.clone();
         input.log = Some(Arc::new(move |message: &str| {
+            if !should_log_sandbox_prewarm_progress(message) {
+                return;
+            }
             outer(&format!(
                 "adam: sandbox template \"{prefix_label}\" ({prefix_backend}): {message}"
             ));
@@ -126,6 +129,12 @@ async fn prewarm_one(
         ));
     }
     result
+}
+
+/// Backend progress worth surfacing in the build log (`shouldLogSandboxPrewarmProgress`): cache
+/// probes ("checking …") and reuse notices ("reusing …") are noise on a warm build.
+pub fn should_log_sandbox_prewarm_progress(message: &str) -> bool {
+    !message.starts_with("checking ") && !message.starts_with("reusing ")
 }
 
 fn format_template_count(count: usize) -> String {

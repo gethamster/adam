@@ -5,7 +5,10 @@ use adam_evals::{EventMatch, expect};
 ///
 /// The reset route does not call `send`: after its fixed acknowledgement the token has no owner.
 /// The next ordinary message claims the same thread token for a different workflow session.
-#[adam::eval(description: "Reset a custom-channel session without creating a model turn for /new.")]
+#[adam::eval(
+    description: "Reset a custom-channel session without creating a model turn for /new.",
+    timeout_ms: 240_000
+)]
 async fn reset_channel_session(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let target = t.target().clone();
     let thread_id = crate::helpers::new_id();

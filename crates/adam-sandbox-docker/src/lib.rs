@@ -1,9 +1,10 @@
-//! `adam-sandbox-docker`: the Docker sandbox backend (`sandbox/backends/docker.ts`,
+//! `adam-sandbox-docker`: the Docker sandbox backend (`execution/sandbox/bindings/docker*.ts`,
 //! `public/sandbox/{docker,docker-sandbox}.ts`).
 //!
-//! Container lifecycle, command execution, byte-safe file transfer and network policy mapping
-//! for the `adam-sandbox-base` image (`sandbox/Dockerfile` at the repo root) over a Docker
-//! daemon, via `bollard`.
+//! Container lifecycle, command execution, byte-safe file transfer, template pruning and network
+//! policy for the `adam-sandbox-base` image (`sandbox/Dockerfile` at the repo root, or any image
+//! passed through [`docker`]'s options) over a Docker daemon, via `bollard`. Domain allow-lists
+//! are enforced through `adam-sandbox-egress` (see [`egress`]).
 
 // Concrete I/O backend crate: talks to a real Docker daemon over its API, on a real clock, per
 // the plan's carve-out for backend crates (see crates/adam-harness/src/lib.rs for the
@@ -11,11 +12,30 @@
 // adapter lives.
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::Arc;
+
+use adam_definitions::sandbox::SandboxBackend;
+
 pub mod backend;
 pub mod daemon;
+pub mod egress;
 pub mod exec;
 pub mod network;
+pub mod options;
 pub mod registration;
+pub mod templates;
 
 pub use backend::{BASE_IMAGE, DockerBackend};
-pub use daemon::is_docker_daemon_available;
+pub use daemon::{DockerDaemonUnavailableError, is_docker_daemon_available};
+pub use options::{
+    DEFAULT_DOCKER_SANDBOX_IMAGE, DockerSandboxCreateOptions, DockerSandboxPullPolicy,
+    ResolvedDockerSandboxOptions,
+};
+pub use templates::{PruneDockerSandboxTemplatesInput, prune_docker_sandbox_templates};
+
+/// The Docker sandbox backend with `options` (eve's `docker(opts)`), for an authored
+/// `sandbox.rs`'s `backend`. A daemon connection failure surfaces from the first
+/// `create`/`prewarm` call rather than here.
+pub fn docker(options: DockerSandboxCreateOptions) -> Arc<dyn SandboxBackend> {
+    registration::build_docker_backend_with(options)
+}

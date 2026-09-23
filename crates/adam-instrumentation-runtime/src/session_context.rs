@@ -212,3 +212,148 @@ mod tests {
         assert!(read.trace_seed.is_none());
     }
 }
+
+/// 1:1 ports of eve's `instrumentation/session-context.test.ts`.
+///
+/// Not ported here: "resolves legacy sessions consistently in development" stubs `EVE_DEV`,
+/// and the environment is read from the process environment (`dev_environment`), which a
+/// parallel test cannot set without racing this crate's other tests.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use adam_protocol::session::SessionAuthContext;
+    use serde_json::{Value, json};
+
+    fn auth(value: Value) -> Option<SessionAuthContext> {
+        Some(serde_json::from_value(value).unwrap())
+    }
+
+    fn initiator() -> Option<SessionAuthContext> {
+        auth(json!({
+            "attributes": { "email": "private@example.com" },
+            "authenticator": "oidc",
+            "principalId": "initiator-secret",
+            "principalType": "user",
+        }))
+    }
+
+    fn current() -> Option<SessionAuthContext> {
+        auth(json!({
+            "attributes": {},
+            "authenticator": "api-key",
+            "principalId": "service-secret",
+            "principalType": "service",
+        }))
+    }
+
+    fn set_conversation(context: &mut ContextContainer, audience: &str) {
+        context.set(
+            &CHANNEL_INSTRUMENTATION_KEY,
+            ChannelInstrumentationProjection {
+                channel_type: None,
+                kind: "channel:test".into(),
+                metadata: JsonObject::new(),
+            },
+        );
+        context.set(
+            &CONVERSATION_CONTEXT_KEY,
+            serde_json::from_value(json!({
+                "audience": audience,
+                "channel": { "kind": "channel:test", "name": "test" },
+                "environment": "production",
+                "mode": "conversation",
+                "principalType": "user",
+            }))
+            .unwrap(),
+        );
+    }
+
+    fn principal(
+        summary: &Option<adam_instrumentation::lifecycle::InstrumentationPrincipalSummary>,
+    ) -> Value {
+        serde_json::to_value(summary).unwrap()
+    }
+
+    #[test]
+    fn keeps_the_initiator_stable_while_the_current_principal_changes() {
+        let mut context = ContextContainer::new();
+        context.set(&AUTH_KEY, current());
+        set_conversation(&mut context, "public");
+        context.set(&INITIATOR_AUTH_KEY, initiator());
+
+        let first = read_instrumentation_session_context(&context);
+        context.set(&AUTH_KEY, initiator());
+        let continuation = read_instrumentation_session_context(&context);
+
+        assert_eq!(
+            principal(&first.principals.current_principal),
+            json!({ "id": "service-secret", "type": "service" })
+        );
+        assert_eq!(
+            continuation.principals.current_principal,
+            first.principals.initiator_principal
+        );
+        assert_eq!(
+            continuation.principals.initiator_principal,
+            first.principals.initiator_principal
+        );
+    }
+
+    #[test]
+    fn uses_the_actual_principal_id_across_a_public_delegated_trace_tree() {
+        let mut parent = ContextContainer::new();
+        parent.set(&AUTH_KEY, initiator());
+        set_conversation(&mut parent, "public");
+        parent.set(&INITIATOR_AUTH_KEY, initiator());
+
+        let mut child = ContextContainer::new();
+        child.set(&AUTH_KEY, initiator());
+        set_conversation(&mut child, "public");
+        child.set(&INITIATOR_AUTH_KEY, initiator());
+        child.set(
+            &PARENT_SESSION_KEY,
+            serde_json::from_value(json!({
+                "callId": "call-1",
+                "rootSessionId": "root-session",
+                "sessionId": "parent-session",
+                "turn": { "id": "turn-1", "sequence": 0 },
+            }))
+            .unwrap(),
+        );
+
+        let parent_summary = read_instrumentation_session_context(&parent)
+            .principals
+            .current_principal;
+        let child_summary = read_instrumentation_session_context(&child)
+            .principals
+            .current_principal;
+        assert_eq!(child_summary, parent_summary);
+        assert_eq!(
+            principal(&child_summary),
+            json!({ "id": "initiator-secret", "type": "user" })
+        );
+        assert!(
+            !principal(&child_summary)
+                .to_string()
+                .contains("private@example.com")
+        );
+    }
+
+    #[test]
+    fn keeps_private_principal_metadata_type_only() {
+        let mut context = ContextContainer::new();
+        context.set(&AUTH_KEY, current());
+        set_conversation(&mut context, "private");
+        context.set(&INITIATOR_AUTH_KEY, initiator());
+
+        let principals = read_instrumentation_session_context(&context).principals;
+        assert_eq!(
+            principal(&principals.current_principal),
+            json!({ "type": "service" })
+        );
+        assert_eq!(
+            principal(&principals.initiator_principal),
+            json!({ "type": "user" })
+        );
+    }
+}

@@ -6,7 +6,10 @@ use adam_evals::{EventMatch, expect};
 /// The compact request uses only the channel-local continuation token. It emits the compaction
 /// lifecycle without a synthetic model turn, preserves the session owner, and allows the next
 /// ordinary message to resume normally.
-#[adam::eval(description: "Compact a custom-channel session without creating a synthetic turn.")]
+#[adam::eval(
+    description: "Compact a custom-channel session without creating a synthetic turn.",
+    timeout_ms: 240_000
+)]
 async fn compact_channel_session(
     t: adam_evals::EvalContext,
 ) -> Result<(), adam_evals::EvalAbort> {

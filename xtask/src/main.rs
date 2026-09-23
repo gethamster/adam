@@ -471,6 +471,13 @@ fn world_process_env(
         }
         None => {
             let db = scratch_dir.join(format!("{fixture}-{}.db", world.name));
+            // Every run starts from a fresh store: leftovers from an earlier (possibly
+            // interrupted) run would otherwise leak sessions/tasks into this one.
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = db.clone().into_os_string();
+                path.push(suffix);
+                std::fs::remove_file(path).ok();
+            }
             vec![("ADAM_DB".to_string(), db.to_string_lossy().into_owned())]
         }
     }
@@ -578,6 +585,14 @@ fn e2e(extra: &[String]) -> Result<()> {
 
     let matrix = matrix::Matrix::load(&meta.workspace_root.clone().into_std_path_buf())?;
     let (requested_worlds, requested_models, rest) = parse_matrix_flags(extra);
+    // `--keep-going` mirrors eve's e2e workflows (`strategy.fail-fast: false` in
+    // `.github/workflows/e2e-*.yml`): every fixture still runs after one fails, and the command
+    // fails at the end listing each failure.
+    let keep_going = rest.iter().any(|arg| arg == "--keep-going");
+    let rest: Vec<String> = rest
+        .into_iter()
+        .filter(|arg| arg != "--keep-going")
+        .collect();
     let worlds = resolve_worlds(&matrix, &requested_worlds)?;
     let models = if requested_models.is_empty() {
         vec![matrix.default_model().to_string()]
@@ -589,6 +604,17 @@ fn e2e(extra: &[String]) -> Result<()> {
     let scratch_dir = std::env::temp_dir().join("adam-xtask-e2e");
     std::fs::create_dir_all(&scratch_dir).ok();
 
+    let mut failures: Vec<String> = Vec::new();
+    let mut fail = |message: String| -> Result<()> {
+        if keep_going {
+            eprintln!("xtask e2e: {message}");
+            failures.push(message);
+            Ok(())
+        } else {
+            bail!("{message}")
+        }
+    };
+
     for fixture in &fixtures {
         println!("xtask e2e: cargo test -p {}", fixture.agent_package);
         let status = std::process::Command::new(&cargo)
@@ -599,7 +625,7 @@ fn e2e(extra: &[String]) -> Result<()> {
             .status()
             .with_context(|| format!("running the {} e2e tests", fixture.agent_package))?;
         if !status.success() {
-            bail!("e2e fixture `{}` failed", fixture.agent_package);
+            fail(format!("e2e fixture `{}` failed", fixture.agent_package))?;
         }
 
         let Some(evals_package) = &fixture.evals_package else {
@@ -626,13 +652,20 @@ fn e2e(extra: &[String]) -> Result<()> {
                     if !stderr.trim().is_empty() {
                         eprintln!("{stderr}");
                     }
-                    bail!(
+                    fail(format!(
                         "e2e evals `{evals_package}` failed (world={}, model={model})",
                         world.name
-                    );
+                    ))?;
                 }
             }
         }
+    }
+    if !failures.is_empty() {
+        bail!(
+            "xtask e2e: {} failure(s):\n  {}",
+            failures.len(),
+            failures.join("\n  ")
+        );
     }
     println!("xtask e2e: ok");
     Ok(())
@@ -664,22 +697,36 @@ fn resolve_worlds<'a>(
         .collect()
 }
 
+/// Extracts the `--json` summary out of one evals process's stdout. The summary is printed
+/// pretty (eve's `evals/cli/eval.ts` does `logger.log(JSON.stringify(summary, null, 2))`, which
+/// adam's runner mirrors), so it spans many lines: parse one JSON value starting at the first
+/// line that opens an object, ignoring anything printed before it. `None` when there is no such
+/// line or it does not parse (a crash before the summary was printed).
+fn extract_json_summary(stdout: &str) -> Option<serde_json::Value> {
+    let mut offset = 0;
+    for line in stdout.split_inclusive('\n') {
+        if line.trim_start().starts_with('{') {
+            let mut stream = serde_json::Deserializer::from_str(&stdout[offset..])
+                .into_iter::<serde_json::Value>();
+            return match stream.next() {
+                Some(Ok(value)) if value.is_object() => Some(value),
+                _ => None,
+            };
+        }
+        offset += line.len();
+    }
+    None
+}
+
 /// Prints the `passed/failed/scored/skipped` line out of one evals `--json` summary, tolerating
 /// non-JSON output (a crash before the summary was printed).
 fn print_json_summary(stdout: &str) {
-    let Some(line) = stdout
-        .lines()
-        .find(|line| line.trim_start().starts_with('{'))
-    else {
-        print!("{stdout}");
-        return;
-    };
-    match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(value) => println!(
+    match extract_json_summary(stdout) {
+        Some(value) => println!(
             "  passed={} failed={} scored={} skipped={}",
             value["passed"], value["failed"], value["scored"], value["skipped"]
         ),
-        Err(_) => print!("{stdout}"),
+        None => print!("{stdout}"),
     }
 }
 
@@ -738,10 +785,7 @@ fn conformance(extra: &[String]) -> Result<()> {
                     &fixture.dir,
                     &rest,
                 )?;
-                let line = stdout
-                    .lines()
-                    .find(|line| line.trim_start().starts_with('{'));
-                let Some(line) = line else {
+                let Some(summary) = extract_json_summary(&stdout) else {
                     if !stderr.trim().is_empty() {
                         eprintln!(
                             "-- {evals_package} ({}, model={model}) stderr:\n{stderr}",
@@ -757,8 +801,6 @@ fn conformance(extra: &[String]) -> Result<()> {
                     any_failed = true;
                     continue;
                 };
-                let summary: serde_json::Value = serde_json::from_str(line)
-                    .with_context(|| format!("parsing {evals_package}'s --json summary"))?;
                 let results = summary["results"].as_array().cloned().unwrap_or_default();
                 for result in results {
                     let id = result["id"].as_str().unwrap_or("?").to_string();
@@ -1148,5 +1190,32 @@ fn check_deps() -> Result<()> {
             eprintln!("error: {e}");
         }
         bail!("{} dependency rule violation(s)", errors.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_json_summary;
+
+    #[test]
+    fn extracts_pretty_printed_summary_after_preamble() {
+        let stdout =
+            "building...\n{\n  \"passed\": 1,\n  \"results\": [\n    {\"id\": \"a\"}\n  ]\n}\n";
+        let summary = extract_json_summary(stdout).expect("summary");
+        assert_eq!(summary["passed"], 1);
+        assert_eq!(summary["results"][0]["id"], "a");
+    }
+
+    #[test]
+    fn extracts_single_line_summary() {
+        let summary = extract_json_summary("{\"failed\":0}\n").expect("summary");
+        assert_eq!(summary["failed"], 0);
+    }
+
+    #[test]
+    fn missing_or_truncated_summary_is_none() {
+        assert!(extract_json_summary("").is_none());
+        assert!(extract_json_summary("panicked at foo\n").is_none());
+        assert!(extract_json_summary("{\n  \"passed\": 1,\n").is_none());
     }
 }

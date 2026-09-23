@@ -30,7 +30,7 @@ use crate::durable_session_store::read_durable_session;
 use crate::effective_agent_config::resolve_effective_agent_runtime;
 use crate::effective_output_schema::resolve_effective_output_schema;
 use crate::error::{SessionError, SessionResult};
-use crate::eve_workflow_attributes::derive_session_title;
+use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 use crate::history_view::ExecutionHistoryView;
 use crate::model_call_batching::run_model_call_batch;
 use crate::node_step::{
@@ -55,7 +55,17 @@ pub struct TurnStepDependencies {
     pub model_calls_per_step: u32,
     pub extensions: Arc<dyn SessionEventSinkExtensions>,
     pub session_writable: adam_workflow::RunWritable,
+    /// Replaces [`run_session_step`] inside the durable `turnStep` boundary. `None` in
+    /// production; tests of the turn loop (`turn.test.ts` mocks `turnStep`) script it here.
+    pub step_runner: Option<TurnStepRunner>,
 }
+
+/// A scripted stand-in for [`run_session_step`]; see [`TurnStepDependencies::step_runner`].
+pub type TurnStepRunner = Arc<
+    dyn Fn(TurnStepInput) -> futures::future::BoxFuture<'static, SessionResult<DurableStepResult>>
+        + Send
+        + Sync,
+>;
 
 impl TurnStepDependencies {
     pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
@@ -63,6 +73,7 @@ impl TurnStepDependencies {
             model_calls_per_step: 1,
             extensions: Arc::new(NoSessionEventSinkExtensions),
             session_writable,
+            step_runner: None,
         }
     }
 }
@@ -135,10 +146,14 @@ pub async fn run_session_step(
                 .iter()
                 .find_map(|payload| payload.message.clone())
         });
-        let title = raw_delivery
+        // eve: `deriveSessionTitle(rawDelivery?.title ?? message)`.
+        let title = match raw_delivery
             .as_ref()
-            .and_then(|delivery| delivery.title.clone())
-            .or_else(|| message.as_ref().and_then(derive_session_title));
+            .and_then(|delivery| delivery.title.as_deref())
+        {
+            Some(title) => derive_session_title_from_text(title),
+            None => message.as_ref().and_then(derive_session_title),
+        };
         if let Some(title) = title {
             container.set(&SESSION_TITLE_KEY, title);
         }

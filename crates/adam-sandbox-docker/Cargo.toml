@@ -1,6 +1,6 @@
 [package]
 name = "adam-sandbox-docker"
-description = "Sandbox backend over a Docker daemon (bollard): container lifecycle for the adam-sandbox-base image, exec with stdout/stderr/exit code and timeouts, byte-safe file transfer, snapshot/prewarm via `docker commit`, network policy mapped to Docker network modes, stop/delete/shutdown."
+description = "Sandbox backend over a Docker daemon (bollard): container lifecycle for the adam-sandbox-base image, exec with stdout/stderr/exit code and timeouts, byte-safe file transfer, snapshot/prewarm via `docker commit` with template pruning, docker(opts) image/env/pull-policy/network options, a pid-recording exec wrapper with in-container tree kill, allow-all/deny-all networks plus domain allow-lists enforced through adam-sandbox-egress, stop/delete/shutdown."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,9 @@ adam-protocol.workspace = true
 adam-definitions.workspace = true
 adam-context.workspace = true
 adam-sandbox.workspace = true
+adam-sandbox-egress.workspace = true
+sha2.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true
@@ -26,3 +29,4 @@ parking_lot.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+tempfile = "3"

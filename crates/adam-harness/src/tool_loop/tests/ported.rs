@@ -9,6 +9,13 @@ use adam_model::{
     FinishReason, LanguageModel, ModelError, ModelStream, ModelStreamPart, ModelUsage,
 };
 
+mod approval_resume;
+mod compaction_accounting;
+mod dynamic_model;
+mod provider_search;
+mod recovery;
+mod steering;
+
 type Script =
     dyn Fn(&ModelRequest, usize) -> Result<Vec<ModelStreamPart>, ModelError> + Send + Sync;
 
@@ -2637,10 +2644,12 @@ fn record_background_task(session: HarnessSession, task_id: &str) -> HarnessSess
         call_id: task_id.into(),
         tool_name: task_id.into(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id,
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: format!("token-{task_id}"),
             run_id: format!("run-{task_id}"),
         },

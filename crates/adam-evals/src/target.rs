@@ -192,11 +192,23 @@ fn capabilities_from_info(info: &AgentInfoResult) -> TargetCapabilities {
     }
 }
 
-/// eve compares against the npm package name with its scope stripped; adam agents are cargo
-/// packages, whose names carry no scope, so the comparison is the plain equality plus the
-/// `crate-name`/`crate_name` spelling both forms an author may write.
+/// eve compares against the expected name and against it with an npm package scope stripped
+/// (`@acme/agent` matches a runtime reporting `agent`); adam also accepts the
+/// `crate-name`/`crate_name` spelling both forms a cargo package author may write.
 fn matches_expected_agent_name(expected: &str, actual: &str) -> bool {
-    actual == expected || actual.replace('-', "_") == expected.replace('-', "_")
+    let unscoped = strip_npm_package_scope(expected);
+    actual == expected
+        || actual == unscoped
+        || actual.replace('-', "_") == expected.replace('-', "_")
+        || actual.replace('-', "_") == unscoped.replace('-', "_")
+}
+
+/// `stripNpmPackageScope`: `@scope/name` → `name`; any other name is returned unchanged.
+fn strip_npm_package_scope(name: &str) -> &str {
+    match name.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
+        Some((_, unscoped)) if !unscoped.is_empty() => unscoped,
+        _ => name,
+    }
 }
 
 async fn wait_for_target_health(client: &Client, url: &str) -> Result<(), String> {

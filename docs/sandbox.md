@@ -182,7 +182,31 @@ The backend decides where the sandbox runs. Per the project's plan (decision 10)
 
 With `backend` omitted, `adam_sandbox::default_backend` resolves in priority order: **docker (100) → microvm (90) → shell (10)** among whichever concrete backend crates are actually linked into the binary and report themselves available; `process` is excluded from that normal chain entirely and is used only when forced (`ADAM_SANDBOX=process`) or as a last resort under `adam dev` when nothing else is available. `ADAM_SANDBOX=<name>` forces a specific registered backend regardless of availability ranking, and fails loudly if that backend's crate isn't linked in.
 
-On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides. On Docker, containers run against the `adam-sandbox-base` image over the Docker daemon. Consult each backend crate's own configuration for image, environment, and pull-policy options (`adam-sandbox-docker`, `adam-sandbox-shell`, `adam-sandbox-process`) — they are real, substantial crates, not stubs, but their authored-facing option types are still settling; read the crate source directly rather than relying on secondhand field names here.
+On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides.
+
+On Docker, containers run over the Docker daemon from the `adam-sandbox-base` image (build it with `docker build -t adam-sandbox-base:latest sandbox/`) unless you pick another one. Select the Docker backend with options from `agent/sandbox.rs` through `adam_sandbox_docker::docker(...)`, the counterpart of eve's `docker(opts)`:
+
+```rust
+backend: Some(adam::SandboxBackendSource::Value(adam_sandbox_docker::docker(
+    adam_sandbox_docker::DockerSandboxCreateOptions {
+        image: Some("ghcr.io/acme/agent-tools:1.4".to_string()),
+        env: Some([("TZ".to_string(), "UTC".to_string())].into()),
+        pull_policy: Some(adam_sandbox_docker::DockerSandboxPullPolicy::IfNotPresent),
+        network_policy: Some(adam::SandboxNetworkPolicy::DENY_ALL),
+    },
+))),
+```
+
+| Option           | Default                  | Does                                                                                              |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `image`          | `adam-sandbox-base:latest` | base image for templates and sessions; it must provide `bash` (framework setup creates `/workspace`) |
+| `env`            | none                     | environment baked into every container the backend creates                                         |
+| `pull_policy`    | `IfNotPresent`           | `IfNotPresent` pulls a missing image, `Always` pulls before every template build, `Never` fails when it is missing. The local `adam-sandbox-base` image is never pulled |
+| `network_policy` | allow-all                | the policy new containers start with; a domain allow-list is enforced as described in [Network policy](#network-policy) |
+
+The options are hashed into the template image name, so changing any of them builds a fresh template. Commands run under a small wrapper that records the process id, so `kill()` and an aborted run stop the whole process tree inside the container, not just the local `docker exec` client. Template images are tracked with per-app usage markers under `.adam/cache/sandbox/docker/templates/`; `DockerBackend::prune_templates` (or `adam_sandbox_docker::prune_docker_sandbox_templates`) removes templates outside the five most recently used and not used in the last 15 minutes, keeping any that a container still uses.
+
+adam prewarms every node's sandbox template when the server boots, in the background. A session that reaches a node before its template is ready builds that template on first use; the two paths share a cross-process lock, so a template is never built twice.
 
 ## Lifecycle
 
@@ -234,11 +258,23 @@ adam::SandboxNetworkPolicy::Allow {
 
 Default egress is allow-all. For non-public, sensitive, regulated, or production workloads, configure deny-all or an explicit allow-list before running untrusted tools or handling sensitive data.
 
-**Where adam's network policy currently differs from eve's.** eve's domain-level allow-lists and per-domain credential brokering (a `transform` that injects a header at the firewall so a secret never enters the sandbox process) work on the Vercel and microsandbox backends, while eve's Docker backend only distinguishes allow-all from deny-all, and just-bash rejects `set_network_policy` outright. adam's plan (decision 10) closes that gap by giving *every* local backend a shared TLS-terminating egress proxy crate, `adam-sandbox-egress` — it implements the CA/certificate-resolver machinery and a policy evaluator for exactly this per-domain allow/deny-and-transform shape, so the eventual behavior is domain-level policy and credential brokering everywhere, not just on hosted backends. As of this snapshot, `adam-sandbox-egress` exists as a real, substantial crate but is **not yet wired into** `adam-sandbox-docker` or `adam-sandbox-shell` — re-check `crates/adam-sandbox-docker/src` and `crates/adam-sandbox-shell/src` for `adam_sandbox_egress` usage before relying on domain-level enforcement; until that wiring lands, treat Docker and shell as allow-all/deny-all only, same as eve's Docker backend today.
+**Where adam's network policy differs from eve's.** eve enforces domain-level allow-lists and per-domain credential brokering (a `transform` that injects a header at the firewall, so a secret never enters the sandbox process) only on the Vercel and microsandbox backends. eve's Docker backend rejects a domain-level policy, and just-bash rejects `set_network_policy` outright. adam's plan (decision 10) gives the local backends a shared TLS-terminating egress proxy, `adam-sandbox-egress`, instead.
+
+On **Docker** that proxy is wired in. When a session's policy is an allow-list, adam moves the container onto its own internal Docker network, which has no route out. The only other container on that network is a small relay, and the relay only forwards to a per-session egress proxy running in the adam process. The proxy checks every request against the policy:
+
+- Listed hosts are reachable over HTTP and HTTPS. HTTPS is re-encrypted with a per-backend CA, which adam installs at `/etc/adam-egress/ca.pem`.
+- Every other host gets `403`.
+- A process that ignores the injected `HTTP_PROXY`/`HTTPS_PROXY` variables has no route anywhere.
+
+The relay authenticates to the proxy with a per-session random token, so other containers on the host cannot use a session's proxy. Switching back to allow-all or deny-all removes the relay and the network. A stopped session is parked on the deny network. It gets its proxy back when it reopens: the active allow-list is saved in the session's reconnect state.
+
+Match a host by its exact name, or use the `"*"` key as a catch-all rule. An empty allow-list denies everything.
+
+The **shell** backend is not wired to the proxy yet. It behaves like eve's just-bash backend there.
 
 ## Credential brokering
 
-Once `adam-sandbox-egress` is wired into the local backends, the plan is to keep eve's shape: a network policy's per-domain `transform` injects credentials at the firewall, so a header can authenticate egress to a host while the secret stays out of the sandbox process entirely — `DomainRule { transform: Some(vec![HeaderTransform { headers }]) }` per domain, exactly the type shape shown in [Network policy](#network-policy) above with a `transform` populated. Until the wiring lands, do not depend on this for production secret hygiene on the Docker or shell backends.
+A network policy's per-domain `transform` injects credentials at the proxy, so a header can authenticate egress to a host while the secret stays out of the sandbox process entirely. Configure it per domain as `DomainRule { transform: Some(vec![HeaderTransform { headers }]) }`, the type shape shown in [Network policy](#network-policy) above with a `transform` populated. This works on the Docker backend today. The header is added only to requests that pass through the proxy, so it applies only to allow-listed hosts. Do not rely on it for the shell backend.
 
 ## What to read next
 

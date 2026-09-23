@@ -39,6 +39,7 @@ pub mod resolve_tool;
 pub mod runtime_context_keys;
 pub mod runtime_session;
 pub mod sandbox_keys;
+pub mod sandbox_prewarm;
 pub mod sandbox_registry;
 pub mod schedules;
 pub mod skills;

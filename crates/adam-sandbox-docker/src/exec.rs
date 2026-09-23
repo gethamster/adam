@@ -1,5 +1,6 @@
-//! Command execution over `docker exec`: streaming stdout/stderr, timeouts, and the one-shot
-//! helpers the file-transfer surface builds on.
+//! Command execution over `docker exec` (`execution/sandbox/bindings/docker-session.ts`'s
+//! `spawn`): the pid-recording wrapper, in-container tree kill, streaming stdout/stderr,
+//! timeouts, and the one-shot helpers the file-transfer surface builds on.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,15 +16,114 @@ use parking_lot::Mutex as SyncMutex;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
-/// Runs `argv` in `container_id` via `docker exec`, streaming stdout/stderr as they arrive and
-/// honoring `options.timeout_ms`.
+/// Prefix of the per-spawn pid file the exec wrapper records its own pid into.
+pub const DOCKER_SPAWN_PID_FILE_PREFIX: &str = "/tmp/.eve-sbx-spawn-";
+
+/// The `$0` the in-container tree kill runs under, so it is recognizable in `ps` output.
+pub const DOCKER_KILL_TREE_NAME: &str = "eve-kill-tree";
+
+/// Recursive in-container process-tree kill, written against `/proc` directly so it only depends
+/// on bash (already a hard requirement) and not on `pgrep`/`ps` being present in the image.
+/// Receives the pid file path as `$1`, kills children depth-first, then the recorded wrapper pid.
+/// Double-forked daemons that reparented to PID 1 are out of reach by design — they no longer
+/// belong to the spawn's tree.
+pub const DOCKER_KILL_TREE_SCRIPT: &str = r#"pid_file="$1"
+target="$(cat "$pid_file" 2>/dev/null)" || exit 0
+[ -n "$target" ] || exit 0
+kill_tree() {
+  local parent="$1" dir child ppid line
+  for dir in /proc/[0-9]*; do
+    child="${dir#/proc/}"
+    ppid=""
+    while IFS= read -r line; do
+      case "$line" in
+        PPid:*) ppid="${line#PPid:}"; ppid="${ppid//[^0-9]/}"; break ;;
+      esac
+    done < "$dir/status" 2>/dev/null
+    [ "$ppid" = "$parent" ] && kill_tree "$child"
+  done
+  kill -9 "$parent" 2>/dev/null
+}
+kill_tree "$target"
+rm -f "$pid_file"
+exit 0"#;
+
+/// A fresh per-spawn pid file path, unique across processes (pid), within one (counter) and
+/// across restarts (clock).
+pub fn new_spawn_pid_file_path() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{DOCKER_SPAWN_PID_FILE_PREFIX}{nanos:x}-{:x}-{:x}.pid",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The `bash -c` script every spawn runs under. `docker exec` cannot deliver signals to the
+/// exec'd process, so dropping the local client alone would leak the command inside the
+/// long-lived container. The wrapper records its own pid (the parent of the whole spawn tree)
+/// into `pid_file`, which `kill()` and abort feed to [`DOCKER_KILL_TREE_SCRIPT`]; on natural exit
+/// it removes the file and preserves the inner command's exit code. A shell command
+/// ([`SandboxSpawnOptions::shell_command`]) runs under a login shell (`bash -lc`); a raw argv
+/// runs as-is.
+pub fn spawn_wrapper_script(pid_file: &str, options: &SandboxSpawnOptions) -> String {
+    let inner = match options.shell_command() {
+        Some(command) => format!("bash -lc {}", shell_quote(command)),
+        None => std::iter::once(options.cmd.as_str())
+            .chain(options.args.iter().map(String::as_str))
+            .map(shell_quote)
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let quoted = shell_quote(pid_file);
+    format!("echo \"$$\" > {quoted}; {inner}; status=$?; rm -f {quoted}; exit $status")
+}
+
+/// POSIX single-quote escaping.
+pub fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// The argv of the in-container tree kill for the spawn recorded in `pid_file`.
+pub fn kill_tree_argv(pid_file: &str) -> Vec<String> {
+    vec![
+        "bash".to_string(),
+        "-c".to_string(),
+        DOCKER_KILL_TREE_SCRIPT.to_string(),
+        DOCKER_KILL_TREE_NAME.to_string(),
+        pid_file.to_string(),
+    ]
+}
+
+/// Best-effort in-container tree kill of the spawn recorded in `pid_file`. The container may
+/// already be stopped or the process already gone; the script itself exits 0 in those cases.
+pub async fn kill_spawn_tree(docker: &Docker, container_id: &str, pid_file: &str) {
+    if let Err(error) = exec_collect(docker, container_id, kill_tree_argv(pid_file), None).await {
+        tracing::debug!(%error, "docker sandbox tree kill failed");
+    }
+}
+
+/// Runs `options` in `container_id` via `docker exec` under the pid-recording wrapper
+/// ([`spawn_wrapper_script`]), streaming stdout/stderr as they arrive, honoring
+/// `options.timeout_ms`, and tree-killing the spawn when `options.abort` fires. `default_cwd`
+/// applies when `options.cwd` is unset.
 pub async fn spawn_exec(
     docker: Arc<Docker>,
     container_id: String,
     options: SandboxSpawnOptions,
+    default_cwd: &str,
 ) -> Result<Box<dyn SandboxProcess>, BoxError> {
-    let mut cmd = vec![options.cmd.clone()];
-    cmd.extend(options.args.iter().cloned());
+    let pid_file = new_spawn_pid_file_path();
+    let cmd = vec![
+        "bash".to_string(),
+        "-c".to_string(),
+        spawn_wrapper_script(&pid_file, &options),
+    ];
     let env: Vec<String> = options
         .env
         .iter()
@@ -36,7 +136,12 @@ pub async fn spawn_exec(
             CreateExecOptions {
                 cmd: Some(cmd),
                 env: Some(env),
-                working_dir: options.cwd.clone(),
+                working_dir: Some(
+                    options
+                        .cwd
+                        .clone()
+                        .unwrap_or_else(|| default_cwd.to_string()),
+                ),
                 attach_stdin: Some(true),
                 attach_stdout: Some(true),
                 attach_stderr: Some(true),
@@ -46,52 +151,96 @@ pub async fn spawn_exec(
         .await?;
 
     let started = docker.start_exec(&exec.id, None).await?;
-    let StartExecResults::Attached { input, output } = started else {
+    let StartExecResults::Attached { mut input, output } = started else {
         return Err("docker exec attach failed: exec started detached".into());
+    };
+    let stdin = match &options.stdin {
+        Some(bytes) => {
+            use tokio::io::AsyncWriteExt;
+            input.write_all(bytes).await?;
+            input.shutdown().await.ok();
+            None
+        }
+        None => Some(input),
     };
 
     let (stdout_tx, stdout_rx) = mpsc::unbounded_channel::<Result<Bytes, BoxError>>();
     let (stderr_tx, stderr_rx) = mpsc::unbounded_channel::<Result<Bytes, BoxError>>();
-    tokio::spawn(async move {
+    let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
+    let reader = tokio::spawn(async move {
         let mut output = output;
         while let Some(chunk) = output.next().await {
             match chunk {
-                Ok(LogOutput::StdOut { message }) => {
+                Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => {
                     let _ = stdout_tx.send(Ok(message));
                 }
                 Ok(LogOutput::StdErr { message }) => {
                     let _ = stderr_tx.send(Ok(message));
                 }
-                Ok(LogOutput::Console { message }) => {
-                    let _ = stdout_tx.send(Ok(message));
-                }
                 Ok(LogOutput::StdIn { .. }) => {}
                 Err(error) => {
-                    let error: BoxError = error.to_string().into();
-                    let _ = stdout_tx.send(Err(format!("{error}").into()));
+                    let _ = stdout_tx.send(Err(error.to_string().into()));
                     break;
                 }
             }
         }
+        let _ = done_tx.send(true);
     });
+
+    if let Some(abort) = options.abort.clone() {
+        let docker = docker.clone();
+        let container_id = container_id.clone();
+        let pid_file = pid_file.clone();
+        tokio::spawn(async move {
+            let finished = async move {
+                // A dropped sender also means the reader is gone.
+                while done_rx.changed().await.is_ok() {
+                    let done = *done_rx.borrow_and_update();
+                    if done {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = abort.cancelled() => {
+                    kill_spawn_tree(&docker, &container_id, &pid_file).await;
+                }
+                _ = finished => {}
+            }
+        });
+    }
 
     Ok(Box::new(DockerProcess {
         docker,
+        container_id,
+        pid_file,
         exec_id: exec.id,
-        stdin: AsyncMutex::new(Some(input)),
+        stdin: AsyncMutex::new(stdin),
         stdout: SyncMutex::new(Some(UnboundedReceiverStream::new(stdout_rx).boxed())),
         stderr: SyncMutex::new(Some(UnboundedReceiverStream::new(stderr_rx).boxed())),
+        reader: SyncMutex::new(Some(reader)),
         timeout_ms: options.timeout_ms,
     }))
 }
 
+type ExecInput = std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>;
+
 struct DockerProcess {
     docker: Arc<Docker>,
+    container_id: String,
+    pid_file: String,
     exec_id: String,
-    stdin: AsyncMutex<Option<std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>>>,
+    stdin: AsyncMutex<Option<ExecInput>>,
     stdout: SyncMutex<Option<BoxStream<'static, Result<Bytes, BoxError>>>>,
     stderr: SyncMutex<Option<BoxStream<'static, Result<Bytes, BoxError>>>>,
+    reader: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
     timeout_ms: Option<u64>,
+}
+
+impl DockerProcess {
+    async fn kill_tree(&self) {
+        kill_spawn_tree(&self.docker, &self.container_id, &self.pid_file).await;
+    }
 }
 
 impl SandboxProcess for DockerProcess {
@@ -125,7 +274,10 @@ impl SandboxProcess for DockerProcess {
 
     fn close_stdin(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            self.stdin.lock().await.take();
+            if let Some(mut input) = self.stdin.lock().await.take() {
+                use tokio::io::AsyncWriteExt;
+                input.shutdown().await.ok();
+            }
             Ok(())
         })
     }
@@ -142,21 +294,29 @@ impl SandboxProcess for DockerProcess {
                 }
             };
             match self.timeout_ms {
-                Some(ms) => tokio::time::timeout(Duration::from_millis(ms), poll)
-                    .await
-                    .map_err(|_| -> BoxError {
-                        format!("command timed out after {ms}ms").into()
-                    })?,
+                Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), poll).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        self.kill_tree().await;
+                        Err(format!("command timed out after {ms}ms").into())
+                    }
+                },
                 None => poll.await,
             }
         })
     }
 
     fn kill(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        // The Docker Engine API has no "kill one exec" primitive; closing stdin is the closest
-        // cooperative signal available without killing the whole container. Callers that need a
-        // hard kill should stop the container itself.
-        self.close_stdin()
+        Box::pin(async move {
+            // Tree-kill inside the container first, then drop the local exec client, so the
+            // leaked-process window stays closed.
+            self.kill_tree().await;
+            self.stdin.lock().await.take();
+            if let Some(reader) = self.reader.lock().take() {
+                reader.abort();
+            }
+            Ok(())
+        })
     }
 }
 
@@ -170,11 +330,24 @@ pub async fn exec_collect(
     argv: Vec<String>,
     stdin: Option<Bytes>,
 ) -> Result<(i32, Bytes, Bytes), BoxError> {
+    exec_collect_as(docker, container_id, argv, stdin, None).await
+}
+
+/// [`exec_collect`] as a specific container user (`docker exec --user`), e.g. `root` for the
+/// framework's base setup.
+pub async fn exec_collect_as(
+    docker: &Docker,
+    container_id: &str,
+    argv: Vec<String>,
+    stdin: Option<Bytes>,
+    user: Option<&str>,
+) -> Result<(i32, Bytes, Bytes), BoxError> {
     let exec = docker
         .create_exec(
             container_id,
             CreateExecOptions {
                 cmd: Some(argv),
+                user: user.map(str::to_string),
                 attach_stdin: Some(stdin.is_some()),
                 attach_stdout: Some(true),
                 attach_stderr: Some(true),
@@ -221,5 +394,66 @@ pub async fn exec_collect(
             ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "spawns commands through a pid-recording bash -lc wrapper with cwd and env" (the argv
+    /// half; the live half runs in `backend.rs` against the daemon).
+    #[test]
+    fn wraps_a_shell_command_in_a_pid_recording_login_shell() {
+        let pid_file = new_spawn_pid_file_path();
+        assert!(pid_file.starts_with(DOCKER_SPAWN_PID_FILE_PREFIX));
+        assert!(pid_file.ends_with(".pid"));
+        let wrapper = spawn_wrapper_script(
+            &pid_file,
+            &SandboxSpawnOptions::shell(r#"echo "$DEPLOY_ENV""#),
+        );
+        assert!(
+            wrapper.starts_with(&format!("echo \"$$\" > '{pid_file}'; ")),
+            "{wrapper}"
+        );
+        assert!(
+            wrapper.contains(r#"bash -lc 'echo "$DEPLOY_ENV"'"#),
+            "{wrapper}"
+        );
+        assert!(
+            wrapper.ends_with(&format!("status=$?; rm -f '{pid_file}'; exit $status")),
+            "{wrapper}"
+        );
+    }
+
+    #[test]
+    fn wraps_a_raw_argv_without_a_login_shell() {
+        let wrapper = spawn_wrapper_script(
+            "/tmp/p.pid",
+            &SandboxSpawnOptions {
+                cmd: "printf".to_string(),
+                args: vec!["%s".to_string(), "it's".to_string()],
+                ..Default::default()
+            },
+        );
+        assert!(wrapper.contains(r#"'printf' '%s' 'it'\''s'"#), "{wrapper}");
+        assert!(!wrapper.contains("bash -lc"), "{wrapper}");
+    }
+
+    #[test]
+    fn two_spawns_never_share_a_pid_file() {
+        assert_ne!(new_spawn_pid_file_path(), new_spawn_pid_file_path());
+    }
+
+    #[test]
+    fn the_tree_kill_receives_the_pid_file_as_its_last_argument() {
+        let argv = kill_tree_argv("/tmp/.eve-sbx-spawn-x.pid");
+        assert_eq!(argv.first().map(String::as_str), Some("bash"));
+        assert!(argv.contains(&DOCKER_KILL_TREE_NAME.to_string()));
+        assert!(argv[argv.len() - 3].contains("kill_tree"));
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("/tmp/.eve-sbx-spawn-x.pid")
+        );
     }
 }

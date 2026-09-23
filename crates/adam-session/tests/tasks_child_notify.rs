@@ -226,6 +226,7 @@ mod project_task_activity_tests {
         let observer = ActivityObserverConfig {
             sink: sink(),
             work_identity: Some(adam_protocol::activity::ActivityWorkIdentityV1 {
+                extra: Default::default(),
                 call_id: None,
                 id: "work:task".into(),
                 kind: ActivityWorkKind::Task,
@@ -258,6 +259,7 @@ mod project_task_activity_tests {
     #[test]
     fn projects_task_work_when_execution_starts() {
         let work_identity = adam_protocol::activity::ActivityWorkIdentityV1 {
+            extra: Default::default(),
             call_id: None,
             id: "work:task".into(),
             kind: ActivityWorkKind::Task,
@@ -468,6 +470,7 @@ mod emit_task_activity_step_tests {
                 version: ActivityVersion1,
             },
             work_identity: Some(ActivityWorkIdentityV1 {
+                extra: Default::default(),
                 call_id: Some("task-1".into()),
                 id: "work:task".into(),
                 kind: ActivityWorkKind::Task,

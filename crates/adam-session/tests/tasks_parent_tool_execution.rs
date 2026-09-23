@@ -112,10 +112,12 @@ fn original_task_entry() -> BackgroundWorkflowToolRun {
         call_id: "original-task".to_string(),
         tool_name: "research".to_string(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: "turn-1".to_string(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: "original-task-inbox".to_string(),
             run_id: "original-task-run".to_string(),
         },
