@@ -487,10 +487,24 @@ async fn dispatch_to_provider(
     let state =
         instrumentation_state_slot(&state_namespace, event.idempotency_key(), owner.clone());
     let ctx = InstrumentationHandlerContext { state };
-    let run = handler(visible_event, ctx);
+    // A panicking handler is eve's throwing handler: it is logged and isolated, never unwound
+    // into the caller or the providers dispatched alongside it.
+    let run =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(visible_event, ctx)));
+    let run = match run {
+        Ok(run) => run,
+        Err(_) => {
+            tracing::warn!(boundary = kind.as_str(), provider = %provider_name, "instrumentation provider failed");
+            return;
+        }
+    };
+    let run = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run));
     let settled = tokio::time::timeout(Duration::from_millis(handler_timeout_ms), run).await;
     match settled {
-        Ok(()) => {}
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            tracing::warn!(boundary = kind.as_str(), provider = %provider_name, "instrumentation provider failed");
+        }
         Err(_elapsed) => {
             if started_boundary {
                 abandon_instrumentation_state(&state_namespace, event.idempotency_key(), owner);
