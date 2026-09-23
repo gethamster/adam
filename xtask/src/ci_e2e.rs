@@ -26,6 +26,9 @@ const KNOWN_FAILURES: &str = ".github/e2e-known-failures.txt";
 /// The pseudo eval id that marks a fixture's own `cargo test -p <agent>` as known-failing.
 const CARGO_TEST: &str = "cargo-test";
 
+/// The pseudo eval id that marks a fixture's evals process as known to print no JSON report.
+const EVALS_REPORT: &str = "evals-report";
+
 /// `(fixture dir, eval id)` pairs parsed from [`KNOWN_FAILURES`]: one `<fixture-dir> <eval-id>`
 /// per line, `#` starts a comment.
 fn load_known_failures(root: &Path) -> Result<BTreeSet<(String, String)>> {
@@ -177,6 +180,8 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("::endgroup::");
         match parse_report(&stdout) {
             Some(results) => {
+                // The report itself arrived: a listed `evals-report` entry reports XPASS.
+                classify(&fixture.dir, EVALS_REPORT, false);
                 for (id, verdict) in &results {
                     // `scored` = every gate held, only a soft threshold was missed.
                     let failed = !matches!(verdict.as_str(), "passed" | "scored" | "skipped");
@@ -187,7 +192,7 @@ pub fn run(args: &[String]) -> Result<()> {
             None => {
                 eprintln!("{stderr}");
                 eprintln!("xtask ci e2e: {evals_package} exited with {status} and no report");
-                classify(&fixture.dir, "evals-report", true);
+                classify(&fixture.dir, EVALS_REPORT, true);
             }
         }
     }
