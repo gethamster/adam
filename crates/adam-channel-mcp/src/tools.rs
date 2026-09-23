@@ -13,75 +13,14 @@ use adam_protocol::input::InputResponse;
 use adam_protocol::{JsonObject as AdamJsonObject, SessionAuthContext};
 
 use crate::invocation::{self, AgentInvocation};
+use crate::streamable_http_server::{McpServerTool, McpToolContext, define_mcp_tool};
 
-/// Stable, client-actionable reason a tool call was rejected before it could return a result
-/// (`McpToolOperationErrorCode`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpToolOperationErrorCode {
-    InvalidInput,
-    NotFound,
-    Conflict,
-    Internal,
-}
-
-impl McpToolOperationErrorCode {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidInput => "invalid_input",
-            Self::NotFound => "not_found",
-            Self::Conflict => "conflict",
-            Self::Internal => "internal",
-        }
-    }
-    /// Only `conflict` is retryable: the caller re-reads state and tries again.
-    fn retryable(self) -> bool {
-        matches!(self, Self::Conflict)
-    }
-}
-
-/// Thrown by tool handlers to produce a structured `isError` result (`McpToolOperationError`).
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct McpToolOperationError {
-    pub code: McpToolOperationErrorCode,
-    pub message: String,
-}
-
-impl McpToolOperationError {
-    pub fn new(code: McpToolOperationErrorCode, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
+pub use crate::streamable_http_server::{McpToolOperationError, McpToolOperationErrorCode};
 
 // Unknown, expired, and foreign-principal invocations all read as not found so the response
 // never confirms that another caller's invocation exists.
 const INVOCATION_NOT_FOUND: &str =
     "Invocation not found. It may have expired or belong to another caller.";
-
-fn tool_error(
-    code: McpToolOperationErrorCode,
-    message: &str,
-    error_id: Option<&str>,
-) -> CallToolResult {
-    let text = match error_id {
-        Some(id) => format!("{message} (errorId: {id})"),
-        None => message.to_string(),
-    };
-    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    result.is_error = Some(true);
-    result.structured_content = Some(json!({
-        "error": {
-            "code": code.as_str(),
-            "errorId": error_id,
-            "message": message,
-            "retryable": code.retryable(),
-        }
-    }));
-    result
-}
 
 fn invocation_result(invocation: AgentInvocation) -> CallToolResult {
     let structured = serde_json::to_value(&invocation).unwrap_or(JsonValue::Null);
@@ -484,16 +423,6 @@ fn validate_id(arguments: &JsonObject<String, JsonValue>, key: &str) -> Result<(
     Ok(())
 }
 
-/// The SDK's result for arguments that fail the input schema: an `isError` text result without
-/// structured content.
-fn input_validation_error(name: &str, message: &str) -> CallToolResult {
-    let mut result = CallToolResult::success(vec![ContentBlock::text(format!(
-        "Input validation error: Invalid arguments for tool {name}: {message}"
-    ))]);
-    result.is_error = Some(true);
-    result
-}
-
 /// Bounds a caller-supplied output schema before it reaches durable work
 /// (`validateOutputSchemaComplexity`).
 fn validate_output_schema_complexity(schema: &JsonObject<String, JsonValue>) -> Result<(), String> {
@@ -534,45 +463,47 @@ fn validate_output_schema_complexity(schema: &JsonObject<String, JsonValue>) -> 
     visit(&JsonValue::Object(schema.clone()), 0, &mut 0)
 }
 
-/// Dispatches one `tools/call` (`callTool`, folding `McpToolOperationError` and unexpected
-/// failures into a structured `isError` result rather than a JSON-RPC error).
-pub async fn call_tool(
-    name: &str,
-    arguments: &JsonObject<String, JsonValue>,
+/// The four invocation tools as generic server tools (`createInvocationTools`): each keeps its
+/// advertised definition from [`invocation_tools`], checks arguments with the hand-written
+/// validator (UTF-8 byte bounds JSON Schema cannot express), and runs its durable operation
+/// through [`crate::invocation`] against the route `args`.
+pub fn invocation_server_tools(
     args: &RouteHandlerArgs,
-    auth: &SessionAuthContext,
-) -> CallToolResult {
-    if let Err(message) = validate_tool_arguments(name, arguments) {
-        return input_validation_error(name, &message);
-    }
-    let outcome = match name {
-        "agent_start" => call_agent_start(arguments, args, auth).await,
-        "agent_get" => call_agent_get(arguments, args).await,
-        "agent_update" => call_agent_update(arguments, args).await,
-        "agent_cancel" => call_agent_cancel(arguments, args).await,
-        other => {
-            return tool_error(
-                McpToolOperationErrorCode::NotFound,
-                &format!("Unknown tool {other:?}."),
-                None,
-            );
-        }
-    };
-    match outcome {
-        Ok(invocation) => invocation_result(invocation),
-        Err(error) => match error.downcast::<McpToolOperationError>() {
-            Ok(operation_error) => tool_error(operation_error.code, &operation_error.message, None),
-            Err(error) => {
-                let error_id = uuid::Uuid::new_v4().to_string();
-                tracing::error!(error_id, error = %error, "MCP tool call failed");
-                tool_error(
-                    McpToolOperationErrorCode::Internal,
-                    "The server could not complete this tool call.",
-                    Some(&error_id),
-                )
-            }
-        },
-    }
+    agent_description: Option<&str>,
+    public_access: bool,
+) -> Vec<McpServerTool> {
+    invocation_tools(agent_description, public_access)
+        .into_iter()
+        .map(|definition| {
+            let name = definition.name.to_string();
+            let validator_name = name.clone();
+            let args = args.clone();
+            define_mcp_tool(definition, move |arguments, context: McpToolContext| {
+                let name = name.clone();
+                let args = args.clone();
+                async move {
+                    let invocation = match name.as_str() {
+                        "agent_start" => {
+                            let auth = context.auth.ok_or_else(|| {
+                                Box::new(McpToolOperationError::new(
+                                    McpToolOperationErrorCode::Internal,
+                                    "MCP requires an authenticated principal.",
+                                )) as crate::BoxError
+                            })?;
+                            call_agent_start(&arguments, &args, &auth).await?
+                        }
+                        "agent_get" => call_agent_get(&arguments, &args).await?,
+                        "agent_update" => call_agent_update(&arguments, &args).await?,
+                        _ => call_agent_cancel(&arguments, &args).await?,
+                    };
+                    Ok(invocation_result(invocation))
+                }
+            })
+            .with_input_validator(Arc::new(move |arguments| {
+                validate_tool_arguments(&validator_name, arguments)
+            }))
+        })
+        .collect()
 }
 
 async fn call_agent_start(
@@ -745,21 +676,50 @@ mod tests {
         assert_eq!(required_invocation_id(&with_value).unwrap(), "inv-1");
     }
 
+    /// Calls one tool through the generic server, as `tools/call` would.
+    async fn call_tool(name: &str, arguments: JsonValue) -> CallToolResult {
+        use crate::streamable_http_server::{
+            McpStreamableHttpServerOptions, create_mcp_streamable_http_server,
+        };
+        use adam_channel::http::{ChannelRequest, Outcome};
+        let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+            name: "test".into(),
+            version: "0".into(),
+            instructions: None,
+            tools: invocation_server_tools(&test_route_args(), None, false),
+            authenticate: Arc::new(|_request| {
+                Box::pin(async { Outcome::Value(Some(test_auth())) })
+            }),
+        })
+        .unwrap();
+        let request = ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://agent.example/mcp").unwrap(),
+        )
+        .with_header("accept", "application/json, text/event-stream")
+        .with_header("content-type", "application/json")
+        .with_json_body(&json!({
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": { "arguments": arguments, "name": name },
+        }));
+        let body: JsonValue = server.handle(request).await.body_json().unwrap();
+        serde_json::from_value(body["result"].clone()).unwrap()
+    }
+
     #[tokio::test]
-    async fn unknown_tool_name_returns_a_structured_not_found_error() {
-        let args = test_route_args();
-        let auth = test_auth();
-        let result = call_tool("agent_teleport", &JsonObject::new(), &args, &auth).await;
+    async fn unknown_tool_name_returns_an_is_error_result() {
+        let result = call_tool("agent_teleport", json!({})).await;
         assert_eq!(result.is_error, Some(true));
-        let structured = result.structured_content.unwrap();
-        assert_eq!(structured["error"]["code"], "not_found");
+        assert!(result.structured_content.is_none());
+        let text = serde_json::to_value(&result.content).unwrap()[0]["text"].clone();
+        assert_eq!(text, "MCP error -32602: Tool agent_teleport not found");
     }
 
     #[tokio::test]
     async fn agent_start_without_a_message_fails_input_validation() {
-        let args = test_route_args();
-        let auth = test_auth();
-        let result = call_tool("agent_start", &JsonObject::new(), &args, &auth).await;
+        let result = call_tool("agent_start", json!({})).await;
         assert_eq!(result.is_error, Some(true));
         assert!(result.structured_content.is_none());
         let text = serde_json::to_value(&result.content).unwrap()[0]["text"].clone();
@@ -799,7 +759,6 @@ mod tests {
     }
 
     fn test_route_args() -> RouteHandlerArgs {
-        use std::sync::Arc;
         adam_channel::routes::RouteHandlerArgs {
             from: Arc::new(|_address| Err("not wired for this test".into())),
             resolve_session: Arc::new(|_address| Box::pin(async { Ok(None) })),

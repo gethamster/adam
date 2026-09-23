@@ -100,10 +100,10 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
         &parent_turn_id,
     );
     let credential_resolver = CredentialResolverRef {
-        resolver_id: Some(match input.dynamic_remote_agent {
-            None => node_id.to_string(),
-            Some(dynamic) => dynamic.credentials_step_id.clone().unwrap_or_default(),
-        }),
+        resolver_id: match input.dynamic_remote_agent {
+            None => Some(node_id.to_string()),
+            Some(dynamic) => dynamic.credentials_step_id.clone(),
+        },
     };
 
     match start_remote_agent_session(

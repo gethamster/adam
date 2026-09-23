@@ -1,6 +1,6 @@
 [package]
 name = "adam-channel-mcp"
-description = "Publishes the agent as a stateless MCP Streamable-HTTP server (public/channels/mcp.ts, internal/mcp/*): 4 durable-invocation tools (agent_start/get/update/cancel), the /.well-known/oauth-protected-resource route (RFC 9728), and WWW-Authenticate resource-metadata challenge augmentation."
+description = "Publishes the agent as a stateless MCP Streamable-HTTP server (public/channels/mcp.ts, internal/mcp/*): a generic streamable-HTTP server over arbitrary tools, 4 durable-invocation tools (agent_start/get/update/cancel), the /.well-known/oauth-protected-resource route (RFC 9728), and WWW-Authenticate resource-metadata challenge augmentation."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,7 @@ rmcp = { version = "3", default-features = false, features = ["server", "schemar
 http = "1"
 regex.workspace = true
 url = "2"
+jsonschema = { version = "0.57.0", default-features = false }
 
 [dev-dependencies]
 pretty_assertions.workspace = true

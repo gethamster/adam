@@ -32,8 +32,11 @@ pub struct SubagentTierConfig {
     /// [`SessionRuntimeConfig`] uses (`None` = default, `Some(None)` = no deadline).
     pub session_timeout_ms: Option<Option<i64>>,
     pub model_calls_per_step: u32,
-    /// Public origin a remote child posts its callback to. Absent on a deployment with no public
-    /// URL, which makes remote dispatch fail closed.
+    /// Public origin a remote child posts its callback to. When absent, dispatch falls back to
+    /// the deployment origin the host installed at boot (eve's
+    /// `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)`, see
+    /// [`SubagentTierConfig::resolved_callback_base_url`]); with neither, remote dispatch fails
+    /// closed.
     pub callback_base_url: Option<String>,
     pub http: Arc<dyn RemoteHttp>,
 }
@@ -65,6 +68,13 @@ impl SubagentTierConfig {
     pub fn with_callback_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.callback_base_url = Some(base_url.into());
         self
+    }
+    /// The callback base URL a remote child posts back to: the configured public origin, else
+    /// the served deployment's own origin (`resolveWorkflowCallbackBaseUrl`).
+    pub fn resolved_callback_base_url(&self) -> Option<String> {
+        self.callback_base_url
+            .clone()
+            .or_else(adam_session::workflow_callback_url::callback_base_url)
     }
     pub fn with_http(mut self, http: Arc<dyn RemoteHttp>) -> Self {
         self.http = http;
