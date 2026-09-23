@@ -1,7 +1,8 @@
 //! `tasks/delivery-context.ts`.
 
 use adam_protocol::{
-    DeliverHookPayload, JsonObject, JsonValue, StepInput, TaskViewState, UserMessageKind,
+    DeliverHookPayload, JsonObject, JsonValue, StepInput, TaskDeliveryPolicy, TaskViewState,
+    UserMessageKind,
 };
 
 use crate::cohorts::get_task_cohort_id;
@@ -14,7 +15,11 @@ pub const TASK_DELIVERY_CONTEXT_LABEL: &str = "[Task state]";
 
 pub const TASK_DELIVERY_INITIATING_INSTRUCTION: &str = "Background task reporting: launch acknowledgement\nThe latest [Task state] message is runtime-authored and lists background tasks accepted so far from the current turn. They continue independently after this turn.\n\nContinue carrying out the user's request, including starting any remaining background work. When no further tool calls are needed in this turn, send one brief user-facing acknowledgement that the background work has started. Do not wait for results or report results that are not available yet. End the turn after the acknowledgement.";
 
-pub const TASK_DELIVERY_SETTLED_INSTRUCTION: &str = "Background task reporting\nThis turn was triggered by background task activity. The accompanying [Task state] message is runtime-authored and lists overlapping background tasks in the same cohort, potentially started across different user turns, all settled, with every available terminal output. Do not reply with <eve-empty-delivery/>. Send one user-facing response that combines their useful results.";
+pub const TASK_DELIVERY_SETTLED_INSTRUCTION: &str = "Background task reporting\nFor this background-task update, the accompanying [Task state] message is runtime-authored and lists the settled tasks in this cohort and their available terminal outputs. Report their useful results together in one user-facing response without repeating results already reported. Do not reply with <eve-empty-delivery/>.";
+
+/// The `auto` task-delivery policy's guidance for every background-task wake
+/// (`TASK_DELIVERY_AUTO_INSTRUCTION`): report what is useful now, otherwise stay silent.
+pub const TASK_DELIVERY_AUTO_INSTRUCTION: &str = "Background task reporting\nFor this background-task update, the accompanying [Task state] message is runtime-authored and lists the whole cohort, including pending tasks and every available terminal output. A received result has not necessarily been reported to the user. Report new results only when they are useful independently of unfinished work. When that work settles, combine its results with any previously withheld results. If there is nothing new and useful to report, reply with exactly <eve-empty-delivery/>. Do not repeat results already reported or send an acknowledgement just to say you are waiting.";
 
 /// The framework message kind stamped on task-produced step input.
 pub const BACKGROUND_TASK_FRAMEWORK_MESSAGE_KIND: &str = "execution.background_task";
@@ -65,10 +70,14 @@ pub struct TaskDeliveryContext {
     pub root_turn_id: String,
 }
 
-/// Groups overlapping tasks without changing the delivered task's activity root.
+/// Projects the report group without changing the delivered task's activity root.
+///
+/// Under the `auto` policy a pending cohort also carries the outputs its members have already
+/// produced, so the model can report them now or combine them later.
 pub fn resolve_task_delivery_context(
     state: Option<&JsonObject>,
     task_delivery_id: &str,
+    task_delivery_policy: TaskDeliveryPolicy,
 ) -> TaskResult<Option<TaskDeliveryContext>> {
     let entries = get_background_workflow_tool_runs(state)?;
     let Some(delivered) = entries
@@ -81,7 +90,8 @@ pub fn resolve_task_delivery_context(
         .iter()
         .filter(|entry| get_task_cohort_id(&entry.task) == get_task_cohort_id(&delivered.task))
         .collect();
-    let (context, phase) = project_task_cohort(&cohort)?;
+    let (context, phase) =
+        project_task_cohort(&cohort, task_delivery_policy == TaskDeliveryPolicy::Auto)?;
     Ok(Some(TaskDeliveryContext {
         context,
         phase,
@@ -107,11 +117,14 @@ pub fn resolve_initiating_task_context(
     if !cohort.iter().any(|entry| entry.task.outcome.is_none()) {
         return Ok(None);
     }
-    let (context, _) = project_task_cohort(&cohort)?;
+    let (context, _) = project_task_cohort(&cohort, false)?;
     Ok(Some(InitiatingTaskContext { context }))
 }
 
-fn project_task_cohort(cohort: &[&BackgroundWorkflowToolRun]) -> TaskResult<(String, CohortPhase)> {
+fn project_task_cohort(
+    cohort: &[&BackgroundWorkflowToolRun],
+    include_partial_outputs: bool,
+) -> TaskResult<(String, CohortPhase)> {
     let settled = cohort.iter().all(|entry| entry.task.outcome.is_some());
     let mut tasks = Vec::with_capacity(cohort.len());
     for entry in cohort {
@@ -121,7 +134,9 @@ fn project_task_cohort(cohort: &[&BackgroundWorkflowToolRun]) -> TaskResult<(Str
             "name".into(),
             JsonValue::String(entry.task.metadata.name.clone()),
         );
-        if settled && let Some(view) = &view {
+        if (settled || include_partial_outputs)
+            && let Some(view) = &view
+        {
             let output = match &view.state {
                 TaskViewState::Completed { last_output } => {
                     Some(serde_json::to_value(last_output).expect("serializes"))

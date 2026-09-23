@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use adam_protocol::TaskDeliveryPolicy;
 use adam_protocol::{
     CancelTurnResult, ClearSessionResult, CompactSessionResult, InputResponse, JsonObject,
     ResetSessionResult, RunMode, SessionAuthContext, SessionCallback, TurnPolicy, UserContent,
@@ -26,6 +27,9 @@ pub struct ChannelSendOptions {
     pub output_schema: Option<JsonObject>,
     pub title: Option<String>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it. New sessions default to `auto`,
+    /// schedules to `cohort`.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     /// Initial state, required when the channel declares state.
     pub state: Option<JsonObject>,
 }
@@ -57,6 +61,7 @@ impl From<ChannelSendOptions> for ChannelAddressDeliveryOptions {
             mode: options.mode,
             title: options.title,
             turn_policy: options.turn_policy,
+            task_delivery_policy: options.task_delivery_policy,
             state: options.state,
         }
     }

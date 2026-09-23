@@ -822,6 +822,8 @@ pub struct SlackEventSendOptions {
     pub target: SlackReceiveTarget,
     /// Overrides the workflow run title without changing the message sent to the model.
     pub title: Option<String>,
+    /// Updates the session policy; omission preserves it.
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
 }
 
 /// Options for answering pending input requests from a generic Slack event handler.
@@ -884,6 +886,7 @@ impl SlackInboundEventContext {
                 message: message.into(),
                 target: options.target,
                 title: options.title,
+                task_delivery_policy: options.task_delivery_policy,
             },
             ReceiveOnSlackDeps {
                 credentials: self.credentials.clone(),
@@ -1141,6 +1144,8 @@ pub struct ReceiveOnSlackInput {
     pub target: SlackReceiveTarget,
     /// Workflow run title.
     pub title: Option<String>,
+    /// Updates the session policy; omission preserves it.
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
 }
 
 /// Dependencies for [`receive_on_slack`].
@@ -1247,6 +1252,7 @@ pub async fn receive_on_slack(
             auth: input.auth,
             state: Some(state),
             title: input.title,
+            task_delivery_policy: input.task_delivery_policy,
             ..Default::default()
         },
     )
@@ -1477,6 +1483,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 let target: SlackReceiveTarget = input.target_as()?;
                 receive_on_slack(
                     ReceiveOnSlackInput {
+                        task_delivery_policy: None,
                         auth: input.auth,
                         message: input.message,
                         target,

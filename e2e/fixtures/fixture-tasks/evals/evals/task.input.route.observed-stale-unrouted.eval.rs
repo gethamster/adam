@@ -15,7 +15,7 @@ use crate::task_shared::{approve, require_background_task_id, send_and_follow_qu
 async fn task_input_route_observed_stale_unrouted(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-INPUT-BATCH-ORDERING").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-INPUT-BATCH-ORDERING").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

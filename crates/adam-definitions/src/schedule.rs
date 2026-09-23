@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use adam_protocol::{RunMode, SessionAuthContext, TurnPolicy, UserContent};
+use adam_protocol::{RunMode, SessionAuthContext, TaskDeliveryPolicy, TurnPolicy, UserContent};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::ChannelExport;
@@ -18,6 +18,9 @@ pub struct ProactiveSendOptions {
     pub output_schema: Option<serde_json::Map<String, serde_json::Value>>,
     pub title: Option<String>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it. Schedule-created sessions default to
+    /// `cohort`.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     /// Initial channel state, required when the target channel declares state.
     pub state: Option<serde_json::Value>,
 }

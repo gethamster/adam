@@ -322,8 +322,8 @@ fn to_user_content_array(value: &UserContent) -> Vec<UserContentPart> {
     }
 }
 
-/// Coalesces deliver payloads into a single item, keeping the most recent auth value
-/// (`coalesceDeliveries`).
+/// Coalesces deliver payloads into a single item, keeping the most recent auth value and the
+/// last explicit task-delivery policy (`coalesceDeliveries`).
 pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<DeliverHookPayload> {
     let Some(first) = items.first() else {
         return Err(HarnessError::message(
@@ -331,12 +331,14 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
         ));
     };
     let mut auth = first.auth.clone();
+    let mut task_delivery_policy = first.task_delivery_policy;
     let mut caller = first.caller.clone();
     let mut payloads = first.payloads.clone();
     let mut delivery_metadata: Vec<ChannelDeliveryMetadataEntry> =
         first.delivery_metadata.clone().unwrap_or_default();
     for item in &items[1..] {
         let payload_offset = payloads.len() as u64;
+        task_delivery_policy = item.task_delivery_policy.or(task_delivery_policy);
         if item.auth.is_some() {
             auth = item.auth.clone();
         }
@@ -357,6 +359,7 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
         }));
     }
     Ok(DeliverHookPayload {
+        task_delivery_policy,
         auth,
         caller,
         delivery_metadata: if delivery_metadata.is_empty() {
@@ -372,6 +375,28 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// eve `harness/messages.test.ts`: "keeps the last explicit task policy when batching
+    /// authored sends".
+    #[test]
+    fn keeps_the_last_explicit_task_policy_when_batching_authored_sends() {
+        use adam_protocol::TaskDeliveryPolicy;
+        let delivery = |message: &str, policy: Option<TaskDeliveryPolicy>| DeliverHookPayload {
+            payloads: vec![adam_protocol::DeliverPayload {
+                message: Some(UserContent::text(message)),
+                ..Default::default()
+            }],
+            task_delivery_policy: policy,
+            ..Default::default()
+        };
+        let result = coalesce_deliveries(&[
+            delivery("First", Some(TaskDeliveryPolicy::Cohort)),
+            delivery("Second", Some(TaskDeliveryPolicy::Auto)),
+            delivery("Third", None),
+        ])
+        .unwrap();
+        assert_eq!(result.task_delivery_policy, Some(TaskDeliveryPolicy::Auto));
+    }
     use adam_protocol::{
         ChannelDeliveryMetadata, DeliverPayload, FileData, TurnCaller, TurnReplyTo,
     };

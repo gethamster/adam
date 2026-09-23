@@ -370,3 +370,23 @@ fn throws_clearly_when_no_namespaced_placeholder_token_exists() {
 
     assert!(session.continuation().is_none());
 }
+
+/// "passes an explicit task policy through a fixed-session send".
+#[tokio::test]
+async fn passes_an_explicit_task_policy_through_a_fixed_session_send() {
+    let runtime = runtime();
+    create_session("sess_1", runtime.clone(), SessionHandleMetadata::default())
+        .send(
+            "Report when ready",
+            SessionSendOptions {
+                task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Auto),
+                ..SessionSendOptions::with_auth(None)
+            },
+        )
+        .await
+        .unwrap();
+    let commands = session_commands(&runtime);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].0, "sess_1");
+    assert_eq!(commands[0].1["taskDeliveryPolicy"], "auto");
+}

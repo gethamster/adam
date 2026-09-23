@@ -125,6 +125,8 @@ pub struct ChatSdkSendOptions {
     pub thread: SerializedThread,
     pub title: Option<String>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it.
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
 }
 
 /// Configuration for [`chat_channel`].
@@ -190,6 +192,7 @@ impl ChatSdkChannelBridge {
             .send(
                 input.into(),
                 ChannelSendOptions {
+                    task_delivery_policy: options.task_delivery_policy,
                     auth: options.auth,
                     callback: options.callback,
                     context: options.context,

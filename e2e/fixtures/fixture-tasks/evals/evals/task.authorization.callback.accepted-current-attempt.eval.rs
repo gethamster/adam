@@ -18,7 +18,7 @@ const AUTHORIZATION_NAME: &str = "c7-task-authorization";
     description: "A background child surfaces interactive authorization, resumes through its webhook, and completes without masquerading as ordinary input."
 )]
 async fn task_authorization_callback_accepted_current_attempt(t: EvalContext) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-C7-AUTHORIZATION").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-C7-AUTHORIZATION").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

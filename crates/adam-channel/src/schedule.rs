@@ -117,6 +117,7 @@ impl ProactiveTarget for CollectingTarget {
                     CrossChannelSendOptions {
                         auth: options.auth,
                         turn_policy: options.turn_policy,
+                        task_delivery_policy: options.task_delivery_policy,
                     },
                 )
                 .await?;

@@ -17,7 +17,7 @@ async fn task_agent_continue_accepted_terminal_available(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
     t.log("starting first task");
-    let setup = t.send_text("TASK-CONTINUATION-HITL-SETUP").await?;
+    let setup = crate::task_shared::send_cohort(&t, "TASK-CONTINUATION-HITL-SETUP").await?;
     setup
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

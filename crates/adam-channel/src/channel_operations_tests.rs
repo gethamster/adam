@@ -13,6 +13,7 @@ use crate::testing::RecordingRuntime;
 
 fn operations(runtime: Arc<RecordingRuntime>) -> ChannelReceiveContext {
     create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: ChannelAdapter::bare("slack"),
         channel_name: "slack".to_string(),
         metadata: None,

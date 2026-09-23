@@ -1,7 +1,7 @@
 //! `harness/workflow-tool-run-registry.test.ts`, ported 1:1 against the shared registry in
 //! `adam-tasks` (eve keeps it under `harness/`).
 
-use adam_protocol::{JsonObject, TaskView};
+use adam_protocol::{JsonObject, TaskDeliveryPolicy, TaskView};
 use adam_tasks::{
     WorkflowToolRun, find_blocking_workflow_tool_run, get_session_task_cohorts,
     get_workflow_tool_runs, read_workflow_task_view, record_workflow_task_view,
@@ -116,9 +116,13 @@ fn clears_only_one_turn_while_retaining_another_turn_live_tasks_and_completed_pa
             other => panic!("expected a blocking run, got {other:?}"),
         }
     );
-    let pending = resolve_task_delivery_context(state.as_ref(), "task-a:ready:completed")
-        .unwrap()
-        .unwrap();
+    let pending = resolve_task_delivery_context(
+        state.as_ref(),
+        "task-a:ready:completed",
+        TaskDeliveryPolicy::Cohort,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         serde_json::to_value(pending.phase).unwrap(),
         json!("pending")
@@ -137,9 +141,13 @@ fn clears_only_one_turn_while_retaining_another_turn_live_tasks_and_completed_pa
     let restored: JsonObject =
         serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
     let before_report = serde_json::to_string(&restored).unwrap();
-    let report = resolve_task_delivery_context(Some(&restored), "task-b:ready:failed")
-        .unwrap()
-        .unwrap();
+    let report = resolve_task_delivery_context(
+        Some(&restored),
+        "task-b:ready:failed",
+        TaskDeliveryPolicy::Cohort,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         serde_json::to_value(report.phase).unwrap(),
         json!("settled")

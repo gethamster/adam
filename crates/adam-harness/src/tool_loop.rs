@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use adam_context::keys::{
     AUTH_KEY, HISTORY_STATE_KEY, PARENT_SESSION_KEY, RuntimeModelReference, SCHEDULE_ID_KEY,
-    SESSION_CALLBACK_KEY, STATIC_MODEL_REFERENCE_KEY, TURN_TASK_DELIVERY_KEY,
+    SESSION_CALLBACK_KEY, STATIC_MODEL_REFERENCE_KEY, TASK_DELIVERY_POLICY_KEY,
+    TURN_TASK_DELIVERY_KEY,
 };
 use adam_context::{
     ContextReaderExt, PENDING_SKILL_ANNOUNCEMENT_KEY, SharedContext,
@@ -1375,22 +1376,25 @@ impl<'a> StepExecution<'a> {
         let approved_tools = get_approved_tools(&session, Some(&approval_key_resolver));
 
         let is_first_turn = emission_state.sequence == 0;
-        let (has_schedule_provenance, is_child, task_delivery_phase) = match &store {
-            Some(store) => {
-                let guard = store.lock();
-                (
-                    is_first_turn && guard.has(&SCHEDULE_ID_KEY),
-                    guard.has(&PARENT_SESSION_KEY),
-                    guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
-                )
-            }
-            None => (false, false, None),
-        };
+        let (has_schedule_provenance, is_child, task_delivery_phase, task_delivery_policy) =
+            match &store {
+                Some(store) => {
+                    let guard = store.lock();
+                    (
+                        is_first_turn && guard.has(&SCHEDULE_ID_KEY),
+                        guard.has(&PARENT_SESSION_KEY),
+                        guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
+                        guard.get(&TASK_DELIVERY_POLICY_KEY).copied(),
+                    )
+                }
+                None => (false, false, None, None),
+            };
         let delivery_policy = resolve_delivery_policy(ResolveDeliveryPolicyInput {
             has_output_schema: session.output_schema.is_some(),
             is_child,
             is_first_turn,
             has_schedule_provenance,
+            task_delivery_policy,
             task_delivery_phase,
         });
 

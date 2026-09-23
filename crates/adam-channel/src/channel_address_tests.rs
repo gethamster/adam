@@ -12,6 +12,7 @@ use crate::testing::RecordingRuntime;
 
 fn input(runtime: Arc<RecordingRuntime>, turn_policy: Option<TurnPolicy>) -> ChannelAddressInput {
     ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: ChannelAdapter::bare("slack"),
         channel_name: "slack".to_string(),
         metadata: None,
@@ -24,6 +25,7 @@ fn input(runtime: Arc<RecordingRuntime>, turn_policy: Option<TurnPolicy>) -> Cha
 fn rejects_channel_addresses_in_the_framework_reserved_session_namespace() {
     let Err(error) = create_channel_address(
         &ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: ChannelAdapter::bare("http"),
             channel_name: "eve".to_string(),
             metadata: None,
@@ -199,4 +201,53 @@ async fn resolves_explicitly_to_a_fixed_session_handle() {
         runtime.session_commands.lock().clone(),
         vec![("sess_2".to_string(), json!({ "kind": "clear" }))]
     );
+}
+
+/// "carries each send's task policy through creation and continuation". eve reuses one runtime
+/// whose first continuation dispatch finds no owner; adam's recording runtime is either unowned
+/// or owned, so the creating and continuing sends use one of each.
+#[tokio::test]
+async fn carries_each_sends_task_policy_through_creation_and_continuation() {
+    use adam_protocol::TaskDeliveryPolicy;
+    let unowned = Arc::new(RecordingRuntime::unowned());
+    create_channel_address(&input(unowned.clone(), None), "alice")
+        .unwrap()
+        .send(
+            "Prepare reports",
+            ChannelAddressDeliveryOptions {
+                task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let created = unowned.created.lock().clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(
+        created[0].task_delivery_policy,
+        Some(TaskDeliveryPolicy::Cohort)
+    );
+    assert_eq!(
+        created[0]
+            .continuation_conflict_command
+            .as_ref()
+            .unwrap()
+            .task_delivery_policy,
+        Some(TaskDeliveryPolicy::Cohort)
+    );
+
+    let owned = Arc::new(RecordingRuntime::default());
+    create_channel_address(&input(owned.clone(), None), "alice")
+        .unwrap()
+        .send(
+            "Share useful results as they arrive",
+            ChannelAddressDeliveryOptions {
+                task_delivery_policy: Some(TaskDeliveryPolicy::Auto),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let commands = owned.commands.lock().clone();
+    assert_eq!(commands.last().unwrap().1["taskDeliveryPolicy"], "auto");
 }

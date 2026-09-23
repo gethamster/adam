@@ -220,6 +220,7 @@ pub fn receive_context(
     runtime: Arc<RecordingRuntime>,
 ) -> ChannelReceiveContext {
     create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: channel.adapter.clone(),
         channel_name: channel_name.to_string(),
         metadata: None,

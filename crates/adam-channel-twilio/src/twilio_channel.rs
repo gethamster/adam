@@ -1001,6 +1001,7 @@ mod tests {
     fn test_args(runtime: Arc<FakeRuntime>, collector: &WaitUntilCollector) -> RouteHandlerArgs {
         let adapter = ChannelAdapter::bare("twilio");
         let receive_ctx = create_channel_operations(ChannelAddressInput {
+            task_delivery_policy: None,
             adapter,
             channel_name: "twilio".to_string(),
             metadata: None,
@@ -1580,6 +1581,7 @@ mod tests {
         let runtime = Arc::new(FakeRuntime::default());
         let adapter = channel.adapter.clone();
         let receive_ctx = create_channel_operations(ChannelAddressInput {
+            task_delivery_policy: None,
             adapter,
             channel_name: "twilio".to_string(),
             metadata: None,

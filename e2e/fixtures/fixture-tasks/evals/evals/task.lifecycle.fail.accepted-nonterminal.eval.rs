@@ -18,7 +18,7 @@ const CALL_ID: &str = "task-a2-failing-busy-worker";
 async fn task_lifecycle_fail_accepted_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-A2-CHILD-FAILURE").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-A2-CHILD-FAILURE").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

@@ -12,9 +12,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// eve: `normalizes send into the current delivery shape` (the send's task policy rides
+    /// through).
     #[test]
     fn normalizes_send_into_a_delivery() {
         let decoded = decode_session_inbox_payload(&json!({
+            "taskDeliveryPolicy": "cohort",
             "kind": "send",
             "payload": { "message": "hi" },
             "delivery": {
@@ -31,6 +34,25 @@ mod tests {
         assert_eq!(
             delivery.delivery_metadata.as_ref().unwrap()[0].payload_index,
             0
+        );
+        assert_eq!(
+            delivery.task_delivery_policy,
+            Some(adam_protocol::TaskDeliveryPolicy::Cohort)
+        );
+    }
+
+    /// eve's decoder rejects any task policy other than `auto` or `cohort`.
+    #[test]
+    fn rejects_an_unknown_task_delivery_policy() {
+        let error = decode_session_inbox_payload(&json!({
+            "kind": "deliver",
+            "payloads": [],
+            "taskDeliveryPolicy": "individual",
+        }))
+        .unwrap_err();
+        assert_eq!(
+            error.0,
+            "Task delivery policy must be \"auto\" or \"cohort\"."
         );
     }
 

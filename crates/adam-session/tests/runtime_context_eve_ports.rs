@@ -242,6 +242,93 @@ async fn inherits_schedule_provenance_independently_from_run_auth() {
     assert_eq!(ctx.require(&SCHEDULE_ID_KEY).unwrap(), "dynamic-tasks");
 }
 
+/// "resolves an ordinary send policy %s" (`undefined`, `auto`, `cohort`).
+#[tokio::test]
+async fn resolves_an_ordinary_send_policy() {
+    use adam_protocol::TaskDeliveryPolicy;
+    for policy in [
+        None,
+        Some(TaskDeliveryPolicy::Auto),
+        Some(TaskDeliveryPolicy::Cohort),
+    ] {
+        let input = RunInput {
+            task_delivery_policy: policy,
+            ..run("http", Some("Report"), RunMode::Conversation)
+        };
+        let ctx = build_run_context(bundle().await, &input).unwrap();
+        assert_eq!(
+            ctx.get(&adam_context::keys::TASK_DELIVERY_POLICY_KEY)
+                .copied(),
+            Some(policy.unwrap_or(TaskDeliveryPolicy::Auto)),
+            "{policy:?}"
+        );
+    }
+}
+
+/// eve `channel/schedule.test.ts`: "uses the schedule default unless send supplies %s"
+/// (`undefined`, `auto`, `cohort`), at the run-context half: a session created inside a schedule
+/// dispatch resolves an omitted policy to `cohort`. The dispatcher forwards the send's policy
+/// (`ProactiveSendOptions::task_delivery_policy`) onto the created run unchanged.
+#[tokio::test]
+async fn uses_the_schedule_default_unless_send_supplies_a_policy() {
+    use adam_protocol::TaskDeliveryPolicy;
+    for policy in [
+        None,
+        Some(TaskDeliveryPolicy::Auto),
+        Some(TaskDeliveryPolicy::Cohort),
+    ] {
+        let bundle = bundle().await;
+        let mut scope = ContextContainer::new();
+        scope.set(&SCHEDULE_ID_KEY, "daily-report".to_string());
+        let input = RunInput {
+            task_delivery_policy: policy,
+            ..run("channel:slack", Some("Report"), RunMode::Conversation)
+        };
+        let ctx = with_context(&share(scope), || build_run_context(bundle, &input)).unwrap();
+        assert_eq!(
+            ctx.get(&adam_context::keys::TASK_DELIVERY_POLICY_KEY)
+                .copied(),
+            Some(policy.unwrap_or(TaskDeliveryPolicy::Cohort)),
+            "{policy:?}"
+        );
+    }
+}
+
+/// "inherits schedule provenance but not its delivery policy in child sessions"
+#[tokio::test]
+async fn inherits_schedule_provenance_but_not_its_delivery_policy_in_child_sessions() {
+    use adam_protocol::TaskDeliveryPolicy;
+    let bundle = bundle().await;
+    let mut scope = ContextContainer::new();
+    scope.set(&SCHEDULE_ID_KEY, "automatic-reports".to_string());
+    scope.set(
+        &adam_context::keys::TASK_DELIVERY_POLICY_KEY,
+        TaskDeliveryPolicy::Auto,
+    );
+    let input = RunInput {
+        auth: Some(test_auth()),
+        parent: Some(
+            serde_json::from_value(json!({
+                "callId": "call-1",
+                "rootSessionId": "root-session",
+                "sessionId": "parent-session",
+                "turn": { "id": "turn-1", "sequence": 0 },
+            }))
+            .unwrap(),
+        ),
+        ..run("subagent", Some("Prepare report A"), RunMode::Task)
+    };
+
+    let ctx = with_context(&share(scope), || build_run_context(bundle, &input)).unwrap();
+
+    assert_eq!(ctx.require(&SCHEDULE_ID_KEY).unwrap(), "automatic-reports");
+    assert_eq!(
+        ctx.get(&adam_context::keys::TASK_DELIVERY_POLICY_KEY)
+            .copied(),
+        Some(TaskDeliveryPolicy::Cohort)
+    );
+}
+
 /// "stores a title only for top-level sessions"
 #[tokio::test]
 async fn stores_a_title_only_for_top_level_sessions() {

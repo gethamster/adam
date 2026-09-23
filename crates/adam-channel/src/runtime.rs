@@ -44,6 +44,9 @@ pub struct ExternalInvocation {
 /// routes) and delegated child runs (started by the subagent tool wrapper).
 #[derive(Clone, Debug)]
 pub struct RunInput {
+    /// Background task wake timing for this session; absent resolves to `cohort` for schedule
+    /// and child sessions and `auto` otherwise.
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
     pub adapter: ChannelAdapter,
     /// Framework task that owns this run, when the run is a task executor.
     pub task_id: Option<String>,
@@ -99,6 +102,7 @@ impl RunInput {
         mode: RunMode,
     ) -> Self {
         Self {
+            task_delivery_policy: None,
             adapter,
             task_id: None,
             channel_name: None,
