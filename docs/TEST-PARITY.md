@@ -1214,12 +1214,12 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/dynamic-tool-source-edit.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/eval-command-environment.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/eve-init.scenario.test.ts` | 11 | `adam-cli/tests/init_scenario.rs` | 7 | partial | this branch: 7 cases ported with a recording `CARGO`. Adapted: "installs and runs a standalone pnpm scaffold under an inherited release-age policy", "retries without auto-approval when pnpm rejects the option", "adds Web Chat through npm without writing pnpm configuration" (pnpm/npm specifics), "warns and continues when a coding agent passes the compatibility yes flag" (adam's `init --yes` is a real option) |
-| `eve/test/scenarios/file-memory-provider.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/file-memory-provider.scenario.test.ts` | 1 | — | 0 | adapted | hand-checked: imports the file-memory provider and the Vercel Blob backend from eve's published npm exports in a fresh Node process; adam has no Vercel Blob backend or npm package surface |
 | `eve/test/scenarios/framework-next-build.scenario.test.ts` | 3 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/framework-nuxt-build.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/framework-sveltekit-build.scenario.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/scenarios/hooks-end-to-end.scenario.test.ts` | 3 | `adam-runtime/tests/hooks_end_to_end_scenario.rs` | 3 | ported | this branch: all 3 cases ported by name through disk-compiled artifacts (`tests/common/disk_app.rs`) |
-| `eve/test/scenarios/hostless-agent-workspace.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/hostless-agent-workspace.scenario.test.ts` | 1 | — | 0 | adapted | hand-checked: assembles an `agents/` workspace into peer Vercel services with `pnpm exec eve build` and `vercel.json`; adam's workspace is one cargo binary (`serve --workspace`) |
 | `eve/test/scenarios/load-agent-info-data.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/mounted-extension-authored-source.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/mounted-extension-directory-override.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
@@ -1241,7 +1241,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/steering.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/turn-cancellation.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/vercel-build-prewarm.scenario.test.ts` | 7 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `eve/test/scenarios/verify-oidc.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/verify-oidc.scenario.test.ts` | 1 | — | 0 | adapted | hand-checked: upgrades a current-project Vercel OIDC token to a runtime principal; adam has no Vercel OIDC strategy |
 | `eve/test/vercel/next-eve-proxy.vercel.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/vercel/session-reset.vercel.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `eve/test/vercel/vercel-sandbox-bundling.vercel.test.ts` | 1 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
