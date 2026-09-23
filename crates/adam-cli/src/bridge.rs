@@ -25,16 +25,23 @@ pub struct SetupPrompt {
     pub default: Option<String>,
 }
 
-/// Answers supplied up front (`--answer key=value`, repeatable), consulted before any default.
+/// Answers supplied up front (`--answer key=<JSON value>`, repeatable; eve `parseSetupAnswer`),
+/// consulted before any default. A later answer for the same key wins.
 #[derive(Clone, Debug, Default)]
-pub struct SetupAnswers(pub Vec<(String, String)>);
+pub struct SetupAnswers(pub Vec<(String, serde_json::Value)>);
 
 impl SetupAnswers {
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+    pub fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The answers as the map `adam_setup::with_answers` consumes.
+    pub fn to_map(&self) -> adam_setup::setup_answers::SetupAnswerMap {
+        adam_setup::setup_answers::collect_setup_answers(self.0.iter().cloned())
     }
 }
 
@@ -52,6 +59,8 @@ pub struct IntegrationSetupOptions {
 pub enum DeployTargetKind {
     Docker,
     Systemd,
+    Fly,
+    Ssh,
 }
 
 impl DeployTargetKind {
@@ -59,6 +68,8 @@ impl DeployTargetKind {
         match value {
             "docker" => Some(Self::Docker),
             "systemd" => Some(Self::Systemd),
+            "fly" => Some(Self::Fly),
+            "ssh" => Some(Self::Ssh),
             _ => None,
         }
     }
@@ -66,6 +77,8 @@ impl DeployTargetKind {
         match self {
             Self::Docker => "docker",
             Self::Systemd => "systemd",
+            Self::Fly => "fly",
+            Self::Ssh => "ssh",
         }
     }
 }
@@ -74,7 +87,12 @@ impl DeployTargetKind {
 #[derive(Clone, Debug, Default)]
 pub struct LinkOptions {
     pub target: Option<DeployTargetKind>,
+    /// `--project <name>`: the deployment to bind (eve's Vercel project name or ID).
+    pub project: Option<String>,
     pub non_interactive: bool,
+    /// `--answer key=<JSON value>` for the target's link questions (adam extension; eve's
+    /// Vercel link has no per-target questions).
+    pub answers: SetupAnswers,
 }
 
 /// `adam deploy` options (`registerProjectCommands`'s `deploy`).
@@ -236,7 +254,7 @@ impl SetupBridge for PlainTerminalSetupBridge {
                 &format!("scaffolded {} at {}", entry.name, file.display())
             )
         );
-        if options.non_interactive && options.answers.0.is_empty() && !options.yes {
+        if options.non_interactive && options.answers.is_empty() && !options.yes {
             eprintln!(
                 "note: --non-interactive with no --answer entries used every field's default."
             );
@@ -265,6 +283,9 @@ impl SetupBridge for PlainTerminalSetupBridge {
             .as_table_mut()
             .ok_or_else(|| anyhow::anyhow!("adam.toml's [deploy] is not a table"))?;
         deploy_table.insert("target", toml_edit::value(target.as_str()));
+        if let Some(project) = &options.project {
+            deploy_table.insert("name", toml_edit::value(project.as_str()));
+        }
         write_adam_toml(app_root, &document)?;
         println!(
             "{}",
@@ -302,6 +323,13 @@ impl SetupBridge for PlainTerminalSetupBridge {
         match target {
             DeployTargetKind::Docker => crate::deploy::deploy_docker(&self.theme, app_root),
             DeployTargetKind::Systemd => crate::deploy::deploy_systemd(&self.theme, app_root),
+            DeployTargetKind::Fly | DeployTargetKind::Ssh => {
+                eprintln!(
+                    "The plain-terminal bridge deploys the docker and systemd targets only; `{}` deploys through adam-setup's bridge (the default).",
+                    target.as_str()
+                );
+                Ok(1)
+            }
         }
     }
 }
@@ -398,8 +426,22 @@ impl AdamSetupBridge {
         match target {
             DeployTargetKind::Docker => adam_setup::DeployTargetKind::Docker,
             DeployTargetKind::Systemd => adam_setup::DeployTargetKind::Systemd,
+            DeployTargetKind::Fly => adam_setup::DeployTargetKind::Fly,
+            DeployTargetKind::Ssh => adam_setup::DeployTargetKind::Ssh,
         }
     }
+}
+
+/// Reports a failed non-interactive setup the way eve's headless commands do: a `blocked`
+/// NDJSON event on stderr and exit 2 for the signals a driver can act on (a missing or invalid
+/// answer, a missing prerequisite), otherwise the plain message and exit 1.
+pub fn report_setup_failure(error: &adam_setup::SetupError, non_interactive: bool) -> i32 {
+    if non_interactive && let Some(event) = adam_setup::setup_answers::blocked_event_for(error) {
+        eprintln!("{}", event.to_line());
+        return adam_setup::setup_answers::BLOCKED_EXIT_CODE;
+    }
+    eprintln!("{error}");
+    1
 }
 
 impl SetupBridge for AdamSetupBridge {
@@ -410,10 +452,25 @@ impl SetupBridge for AdamSetupBridge {
         options: &IntegrationSetupOptions,
     ) -> anyhow::Result<i32> {
         let services = Self::services(options.non_interactive);
+        // eve: `--yes` is the "assume" answer policy, `--force` alone overwrites files, and
+        // `--answer` values sit on top of both (`withAnswers(answers)(withPolicy(...)(base))`).
         let request = adam_setup::api::IntegrationRequest::new(kind, app_root)
-            .force(options.force || options.yes);
+            .force(options.force)
+            .non_interactive(options.non_interactive)
+            .assume(options.yes)
+            .with_answers(options.answers.to_map());
         let outcome = block_on(adam_setup::api::integration_add(request, &services))?;
         match outcome {
+            Ok(adam_setup::integrations::IntegrationSetupResult::Done(_))
+                if options.non_interactive =>
+            {
+                println!(
+                    "{}",
+                    adam_setup::setup_answers::HeadlessIntegrationSetupEvent::completed(kind)
+                        .to_line()
+                );
+                Ok(0)
+            }
             Ok(adam_setup::integrations::IntegrationSetupResult::Done(completion)) => {
                 println!(
                     "{}",
@@ -433,33 +490,68 @@ impl SetupBridge for AdamSetupBridge {
                 Ok(0)
             }
             Ok(adam_setup::integrations::IntegrationSetupResult::Cancelled) => {
-                eprintln!("Cancelled.");
+                if options.non_interactive {
+                    eprintln!(
+                        "{}",
+                        adam_setup::setup_answers::HeadlessIntegrationSetupEvent::cancelled(kind)
+                            .to_line()
+                    );
+                } else {
+                    eprintln!("Cancelled.");
+                }
                 Ok(1)
             }
-            Err(error) => {
-                eprintln!("{error}");
-                Ok(1)
-            }
+            Err(error) => Ok(report_setup_failure(&error, options.non_interactive)),
         }
     }
 
     fn link(&self, app_root: &Path, options: &LinkOptions) -> anyhow::Result<i32> {
+        if options.non_interactive {
+            // eve `runNonInteractiveLink`: bind the named deployment without a prompt.
+            let mut request =
+                adam_setup::flows::link::NonInteractiveLinkOptions::new(app_root.to_path_buf());
+            request.target = options.target.map(Self::to_setup_target);
+            request.project = options.project.clone();
+            request.answers = options.answers.to_map();
+            return match block_on(adam_setup::flows::link::run_non_interactive_link(request))? {
+                Ok(link) => {
+                    println!(
+                        "{}",
+                        render_tagged_line(
+                            &self.theme,
+                            "link",
+                            Tone::Success,
+                            &format!(
+                                "linked {} target \"{}\" in adam.toml",
+                                link.target.label(),
+                                link.name
+                            )
+                        )
+                    );
+                    println!("Project linked.");
+                    Ok(0)
+                }
+                Err(error) => Ok(report_setup_failure(&error, true)),
+            };
+        }
         let services = Self::services(options.non_interactive);
-        let mut request = adam_setup::api::LinkRequest::new(app_root);
+        // eve `runLinkCommand`: intro, the shared flow in create-or-link mode, then an outro
+        // naming the outcome. Cancelling keeps the current link and is a clean exit.
+        services
+            .prompter
+            .intro("Link your adam agent to a deploy target", None);
+        let mut request = adam_setup::api::LinkRequest::new(app_root).create_or_link();
         if let Some(target) = options.target {
             request = request.with_target(Self::to_setup_target(target));
         }
         match block_on(adam_setup::api::link(request, &services))? {
             Ok(adam_setup::api::LinkFlowResult::Done { .. }) => {
-                println!(
-                    "{}",
-                    render_tagged_line(&self.theme, "link", Tone::Success, "linked deploy target")
-                );
+                services.prompter.outro("Project linked.");
                 Ok(0)
             }
             Ok(adam_setup::api::LinkFlowResult::Cancelled) => {
-                eprintln!("Cancelled.");
-                Ok(1)
+                services.prompter.outro("Cancelled.");
+                Ok(0)
             }
             Err(error) => {
                 eprintln!("{error}");

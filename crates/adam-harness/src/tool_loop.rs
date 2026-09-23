@@ -1771,7 +1771,7 @@ impl<'a> StepExecution<'a> {
         next_messages.extend(compacted_ordinary);
         messages = validate_harness_model_messages(next_messages)?;
         if let Some(on_compaction) = &config.on_compaction {
-            messages.extend(on_compaction());
+            messages.extend(on_compaction()?);
         }
         if let Some(emit) = input.emit {
             if let Some(ctx) = current_context() {

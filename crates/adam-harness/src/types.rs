@@ -370,7 +370,9 @@ pub type ResolveModelFn = Arc<
         + Send
         + Sync,
 >;
-pub type OnCompactionFn = Arc<dyn Fn() -> Vec<ModelMessage> + Send + Sync>;
+/// Messages appended after a compaction (`onCompaction`). A failure propagates out of the step
+/// as-is, never as a model failure (eve lets the callback's throw reject the step).
+pub type OnCompactionFn = Arc<dyn Fn() -> HarnessResult<Vec<ModelMessage>> + Send + Sync>;
 /// Builds the model-visible delegation tools for the active dynamic subagent selections
 /// (`buildDynamicSubagentTools`); supplied by the session layer.
 pub type DynamicSubagentToolsFn =

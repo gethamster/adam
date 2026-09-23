@@ -943,6 +943,10 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
 }
 
 #[cfg(test)]
+#[path = "dynamic_tool_approval_resume_tests.rs"]
+mod approval_resume_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::lifecycles::test_support::*;
