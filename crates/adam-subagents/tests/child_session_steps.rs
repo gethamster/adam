@@ -422,11 +422,7 @@ async fn a_replayed_session_body_does_not_re_execute_its_child_calls() {
         .await
         .expect("drive the second turn");
 
-    runtime
-        .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
-        .await
-        .expect("reset");
-    engine.drive(&session_id).await.expect("drive the reset");
+    reset_while_driving(&engine, &runtime, &session_id).await;
 
     let types = event_types(&runtime, &session_id).await;
     assert_eq!(
@@ -462,10 +458,11 @@ async fn a_session_ends_while_the_compiled_bundle_is_still_loading() {
         .drive(&session_id)
         .await
         .expect("drive the first turn");
-    runtime
-        .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
-        .await
-        .expect("reset");
+    // A reset answers only once the retiring session released its inbox (eve's
+    // `waitForHookRelease`), so the dispatch stays pending until the drive below finalizes the
+    // session.
+    let reset = spawn_reset(&runtime, &session_id);
+    wait_for_reset_delivery(&engine, &session_id).await;
 
     // The cache goes cold and one caller starts reloading it; the load stays in flight until
     // `release` fires.
@@ -512,9 +509,71 @@ async fn a_session_ends_while_the_compiled_bundle_is_still_loading() {
         .expect("the reset settles once the load does")
         .expect("driver");
 
+    tokio::time::timeout(Duration::from_secs(10), reset)
+        .await
+        .expect("the reset answers once the session released its inbox")
+        .expect("join")
+        .expect("reset");
+
     let run = engine.get_run(&session_id).get().await.expect("run");
     assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
     let types = event_types(&runtime, &session_id).await;
     assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
     assert_eq!(calls("terminate_child_sessions", &session_id), 1);
+}
+
+/// Dispatches a reset without awaiting it: the dispatch answers only after the session drives
+/// to its release (`dispatchWorkflowCommand` + `waitForHookRelease` in eve).
+fn spawn_reset(
+    runtime: &Arc<SessionRuntime>,
+    session_id: &str,
+) -> tokio::task::JoinHandle<Result<adam_protocol::SessionCommandResult, adam_channel::BoxError>> {
+    let runtime = runtime.clone();
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        runtime
+            .dispatch_session(&session_id, SessionCommand::Reset(Default::default()))
+            .await
+    })
+}
+
+/// Waits until the reset reached the session's inbox (its run has a pending hook event to
+/// deliver), so the next drive replays into finalization.
+async fn wait_for_reset_delivery(engine: &Arc<Engine>, session_id: &str) {
+    let before = engine
+        .store()
+        .list_events(session_id, 0, 100_000)
+        .await
+        .map(|events| events.len())
+        .unwrap_or_default();
+    for _ in 0..500 {
+        let now = engine
+            .store()
+            .list_events(session_id, 0, 100_000)
+            .await
+            .map(|events| events.len())
+            .unwrap_or_default();
+        if now > before {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the reset never reached the session inbox");
+}
+
+/// Resets the session and drives it until the reset answers.
+async fn reset_while_driving(
+    engine: &Arc<Engine>,
+    runtime: &Arc<SessionRuntime>,
+    session_id: &str,
+) {
+    let reset = spawn_reset(runtime, session_id);
+    for _ in 0..500 {
+        if reset.is_finished() {
+            break;
+        }
+        engine.drive(session_id).await.expect("drive the reset");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    reset.await.expect("join").expect("reset");
 }

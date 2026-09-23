@@ -442,6 +442,26 @@ pub trait RemoteTaskInputDelivery: Send + Sync {
     ) -> BoxFuture<'a, Result<bool, String>>;
 }
 
+static REMOTE_TASK_INPUT_DELIVERY: std::sync::RwLock<
+    Option<std::sync::Arc<dyn RemoteTaskInputDelivery>>,
+> = std::sync::RwLock::new(None);
+
+/// Installs the transport a task run uses to answer a remote child through its capability URL
+/// (the subagent tier installs its HTTP client).
+pub fn install_remote_task_input_delivery(delivery: std::sync::Arc<dyn RemoteTaskInputDelivery>) {
+    *REMOTE_TASK_INPUT_DELIVERY
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Some(delivery);
+}
+
+/// The installed remote task-input transport, if any.
+pub fn remote_task_input_delivery() -> Option<std::sync::Arc<dyn RemoteTaskInputDelivery>> {
+    REMOTE_TASK_INPUT_DELIVERY
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// What [`deliver_task_input_responses_step`] resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliverTaskInputOutcome {
