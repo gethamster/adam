@@ -11,7 +11,7 @@
 //! has no watcher to pause and publishes nothing: the capability stays absent.
 //!
 //! A mounted `adam::extension!` self-modification package reads the same capability through
-//! `adam_self_modification::extension::local_dev_capability()`; [`RuntimeDevCapability`] adapts
+//! `adam_self_modification::extension::local_dev_capability()`; `RuntimeDevCapability` adapts
 //! it, suspending the watcher over HTTP while `registry_add` edits the authored tree.
 
 use std::path::PathBuf;
