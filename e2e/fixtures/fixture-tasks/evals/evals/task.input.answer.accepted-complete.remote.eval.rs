@@ -19,13 +19,9 @@ const REMOTE_PRINCIPAL_MARKER: &str = "C8-REMOTE-PRINCIPAL:user:remote-http-chil
 #[adam::eval(
     description: "A remote child delivers HITL and completion through /eve/v1/callback/* and resumes with its HTTP principal intact."
 )]
-#[allow(unreachable_code)]
 async fn task_input_answer_accepted_complete_remote(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "The `remote-loopback` dynamic subagent is omitted at session start (\"Dynamic subagent \"remote-loopback\" must return define_agent(...), define_remote_agent(...), or null. Dynamic remote auth and headers must be compiled by adam\"), so the root model's remote-loopback call never dispatches and the turn completes without a background task receipt. Needs dynamic remote-agent resolution with runtime auth/headers in adam-runtime.",
-    ));
     let started = t.send_text("TASK-C8-REMOTE-HITL").await?;
     started
         .expect_ok()

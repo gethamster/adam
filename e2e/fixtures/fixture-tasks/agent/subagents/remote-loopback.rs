@@ -2,10 +2,9 @@
 // a dynamic subagent (resolved on `session.started`, eve's `defineDynamic`) that always resolves
 // to the same remote agent, pointed back at this very deployment.
 //
-// No existing adam fixture returns `DynamicSubagentResult::Remote(...)` yet (every other
-// `adam::dynamic!(subagent { .. })` fixture resolves `Local`), so this is this repo's first use
-// of that variant; the type itself (`crates/adam-definitions/src/subagent.rs`) has carried it
-// since before this port.
+// The `headers` resolver never enters durable state: `define_remote_agent` stamps this call
+// site's credentials step id on the definition, and the runtime re-reads the live resolver from
+// its credential registry (`adam_runtime::dynamic_remote_credentials`) at dispatch time.
 #![allow(clippy::disallowed_methods)] // deployment configuration is read from the environment by design
 
 const REMOTE_CHILD_AUTHORIZATION: &str = "Bearer e2e-task-remote-loopback";
@@ -37,6 +36,9 @@ adam::dynamic!(subagent {
                         .ok()
                         .filter(|value| !value.is_empty())
                         .map(|value| format!("https://{value}"))
+                        // `ADAM_LOCAL_BASE_URL` is adam's `WORKFLOW_LOCAL_BASE_URL`: the host
+                        // (or eval spawner) publishes the bound loopback origin there.
+                        .or_else(|| std::env::var("ADAM_LOCAL_BASE_URL").ok().filter(|value| !value.is_empty()))
                         .or_else(|| std::env::var("WORKFLOW_LOCAL_BASE_URL").ok())
                         .unwrap_or_else(|| "http://127.0.0.1:3000".to_string());
                     Ok(base)

@@ -540,6 +540,29 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
+    fn fire_task_event_callback<'a>(
+        &'a self,
+        callback: &'a adam_protocol::SessionCallback,
+        child_continuation_token: &'a str,
+        child_session_id: &'a str,
+        event: &'a adam_protocol::StreamEventBody,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            let Some(event) = crate::callback_step::task_callback_event(event) else {
+                return Ok(());
+            };
+            crate::callback_step::fire_task_event_callback(
+                self.http(),
+                callback,
+                child_continuation_token,
+                child_session_id,
+                &event,
+            )
+            .await
+            .map_err(SessionError::message)
+        })
+    }
+
     fn notify_delegated_parent<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
@@ -1071,12 +1094,14 @@ impl SubagentChildRuntime {
         // Owned rather than `&self`: the `start` closure's future must satisfy `for<'s>` (any
         // caller-chosen `'s`, including `'static`), which a borrow scoped to this call cannot.
         let config_for_start = self.config.clone();
+        let callback_base_url = self.config.resolved_callback_base_url();
+        let callback_base_url_for_start = callback_base_url.clone();
 
         let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
             activity_work_identity,
             bundle: &bundle,
             ctx: &container,
-            callback_base_url: self.config.callback_base_url.as_deref(),
+            callback_base_url: callback_base_url.as_deref(),
             entry,
             owner_id,
             reply_to,
@@ -1162,7 +1187,7 @@ impl SubagentChildRuntime {
                                 action: target.action(),
                                 auth: auth.as_ref(),
                                 registry: bundle_for_start.subagent_registry(),
-                                callback_base_url: config_for_start.callback_base_url.as_deref(),
+                                callback_base_url: callback_base_url_for_start.as_deref(),
                                 current_session: current_session.clone(),
                                 dynamic_remote_agent: dynamic_remote_agent.as_ref(),
                                 dynamic_credentials: None,

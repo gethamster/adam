@@ -426,6 +426,7 @@ mod tests {
             tool: None,
             url: RemoteAgentUrl::Static("https://remote.example".into()),
             workspace_name: None,
+            credentials_step_id: None,
         })
     }
 

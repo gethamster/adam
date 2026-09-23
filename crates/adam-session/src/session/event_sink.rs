@@ -85,22 +85,38 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let extensions = extensions.clone();
         let stream = stream.clone();
         Box::pin(async move {
-            let to_emit = call_adapter_event_handler(&adapter, &event, &adapter_ctx).await;
-            let state = adapter_ctx.state_snapshot();
-            let delivery_ids = {
-                let mut guard = ctx.lock();
-                set_channel_context(&mut guard, adapter.with_state(state));
-                adam_context::ContextReaderExt::get(
-                    &*guard,
+            // A task child's HITL/authorization transitions go to the parent's session callback
+            // instead of this session's own stream (`forwardTaskEventToSessionCallback`).
+            let forwarded =
+                crate::task_event_callback::forward_task_event_to_session_callback(&ctx, &event)
+                    .await
+                    .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
+            let stamped = if forwarded {
+                let delivery_ids = adam_context::ContextReaderExt::get(
+                    &*ctx.lock(),
                     &adam_context::keys::TURN_DELIVERY_IDS_KEY,
                 )
-                .cloned()
+                .cloned();
+                stamp_message_stream_event(event, delivery_ids.as_deref())
+            } else {
+                let to_emit = call_adapter_event_handler(&adapter, &event, &adapter_ctx).await;
+                let state = adapter_ctx.state_snapshot();
+                let delivery_ids = {
+                    let mut guard = ctx.lock();
+                    set_channel_context(&mut guard, adapter.with_state(state));
+                    adam_context::ContextReaderExt::get(
+                        &*guard,
+                        &adam_context::keys::TURN_DELIVERY_IDS_KEY,
+                    )
+                    .cloned()
+                };
+                let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
+                stream
+                    .write(encode_message_stream_event(&stamped))
+                    .await
+                    .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
+                stamped
             };
-            let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
-            stream
-                .write(encode_message_stream_event(&stamped))
-                .await
-                .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
             // Lifecycle dispatch failures propagate exactly like eve's event sink (no catch
             // around `dispatchDynamicModelEvent` and friends): a `session.started` model
             // resolver that fails must surface as the turn's `MODEL_SELECTION_FAILED` with its

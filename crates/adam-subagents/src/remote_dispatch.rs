@@ -589,7 +589,11 @@ pub fn resolve_remote_agent_for_action(
             return Err(missing_remote_agent(remote_agent_name));
         };
         let source = definition.source().clone();
-        let credentials = credentials.cloned().unwrap_or_default();
+        let credentials = match credentials {
+            Some(credentials) => credentials.clone(),
+            None => resolve_dynamic_remote_agent_credentials(config.credentials_step_id.as_deref())
+                .map_err(RemoteDispatchError::message)?,
+        };
         return Ok(ResolvedRuntimeRemoteAgentNode {
             name: remote_agent_name.to_string(),
             node_id: node_id.to_string(),
@@ -616,21 +620,8 @@ fn missing_remote_agent(remote_agent_name: &str) -> RemoteDispatchError {
     ))
 }
 
-/// Live credentials a dynamic remote subagent's `credentials_step_id` resolved to.
-#[derive(Clone, Default)]
-pub struct DynamicRemoteAgentCredentials {
-    pub auth: Option<adam_definitions::subagent::OutboundAuthFn>,
-    pub headers: Option<HeadersValue>,
-}
-
-impl std::fmt::Debug for DynamicRemoteAgentCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DynamicRemoteAgentCredentials")
-            .field("auth", &self.auth.is_some())
-            .field("headers", &self.headers.is_some())
-            .finish()
-    }
-}
+pub use adam_runtime::dynamic_remote_credentials::DynamicRemoteAgentCredentials;
+use adam_runtime::dynamic_remote_credentials::resolve_dynamic_remote_agent_credentials;
 
 /// Resolves authored outbound headers for a server-authored remote child event
 /// (`resolveRemoteAgentStreamHeaders`).
@@ -671,7 +662,11 @@ pub async fn resolve_remote_agent_stream_headers(
         )
         .await;
     }
-    let credentials = dynamic_credentials.cloned().unwrap_or_default();
+    let credentials = match dynamic_credentials {
+        Some(credentials) => credentials.clone(),
+        None => resolve_dynamic_remote_agent_credentials(Some(resolver_id))
+            .map_err(RemoteDispatchError::message)?,
+    };
     resolve_remote_agent_request_headers(credentials.headers.as_ref(), credentials.auth.as_ref())
         .await
 }

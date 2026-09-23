@@ -144,6 +144,12 @@ pub struct RemoteAgentDefinition {
     pub url: RemoteAgentUrl,
     /// Set when produced by [`define_workspace_agent`].
     pub workspace_name: Option<String>,
+    /// Stable id of the authored `define_remote_agent(...)` call site whose `auth`/`headers`
+    /// these are (eve's hoisted `__eveResolveRemoteAgentCredentials.stepId`). A dynamic remote
+    /// selection persists only this id, never the credential values or closures; the runtime
+    /// re-reads the live functions from its credential registry at dispatch time. `None` when the
+    /// definition carries no `auth`/`headers` or was built without [`define_remote_agent`].
+    pub credentials_step_id: Option<String>,
 }
 
 impl std::fmt::Debug for RemoteAgentDefinition {
@@ -170,9 +176,42 @@ pub struct RemoteAgentInput {
     pub url: Option<RemoteAgentUrl>,
 }
 
+/// Prefix of a dynamic remote agent's credentials step id (`eve:dynamic-remote-agent//...`).
+pub const DYNAMIC_REMOTE_AGENT_CREDENTIALS_STEP_PREFIX: &str = "eve:dynamic-remote-agent//";
+
+/// Content-addressed credentials step id for one authored call site
+/// (`transformDynamicRemoteAgentCredentials`): eve hashes `<moduleId>//<call source>`; adam hashes
+/// the call site's `file:line:column`, which is equally stable across rebuilds, never collides
+/// across modules, and changes when the call moves.
+pub fn dynamic_remote_agent_credentials_step_id(call_site: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(call_site.as_bytes());
+    let hash: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{DYNAMIC_REMOTE_AGENT_CREDENTIALS_STEP_PREFIX}__eve_dynamic_remote_credentials_{hash}")
+}
+
 /// Defines a remote agent; `path` defaults to the framework create-session route.
+///
+/// When `auth` or `headers` is present, the caller's source location becomes the definition's
+/// [`credentials_step_id`](RemoteAgentDefinition::credentials_step_id), so a dynamic resolver
+/// that returns this definition can keep its credentials out of durable workflow state.
+#[track_caller]
 pub fn define_remote_agent(input: RemoteAgentInput) -> RemoteAgentDefinition {
+    let credentials_step_id = (input.auth.is_some() || input.headers.is_some()).then(|| {
+        let location = std::panic::Location::caller();
+        dynamic_remote_agent_credentials_step_id(&format!(
+            "{}:{}:{}",
+            location.file(),
+            location.line(),
+            location.column()
+        ))
+    });
     RemoteAgentDefinition {
+        credentials_step_id,
         auth: input.auth,
         description: input.description,
         forward_principal: input.forward_principal,
@@ -242,6 +281,7 @@ fn default_workspace_transport(name: &str) -> WorkspaceAgentTransport {
 }
 
 /// Defines one workspace peer as a remote subagent.
+#[track_caller]
 pub fn define_workspace_agent(definition: WorkspaceAgentDefinition) -> RemoteAgentDefinition {
     let transport = definition
         .transport
