@@ -4,6 +4,7 @@
 use serde_json::json;
 
 mod commands;
+mod idle;
 mod registry;
 mod session;
 mod startup;
