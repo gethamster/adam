@@ -63,6 +63,9 @@ struct Inner {
     connection: Mutex<RemoteConnectionState>,
     deployment: Mutex<Option<crate::remote_connection_types::ResolvedDeploymentIdentity>>,
     restore_active_credentials: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// eve's `operationAbort`: the in-flight operation's own cancellation, aborted when a newer
+    /// operation begins (or the controller is disposed).
+    operation_abort: Mutex<Option<CancelSignal>>,
     operation_generation: AtomicU64,
     disposed: AtomicBool,
     options: RemoteConnectionControllerOptions,
@@ -88,6 +91,9 @@ impl Inner {
 
     fn begin_operation(&self, parent_signal: Option<CancelSignal>) -> (u64, CancelSignal) {
         let signal = link_signals(parent_signal);
+        if let Some(previous) = self.operation_abort.lock().unwrap().replace(signal.clone()) {
+            previous.cancel();
+        }
         let generation = self.operation_generation.fetch_add(1, Ordering::SeqCst) + 1;
         (generation, signal)
     }
@@ -160,6 +166,7 @@ pub fn create_remote_connection_controller(
         connection: Mutex::new(RemoteConnectionState::Checking),
         deployment: Mutex::new(None),
         restore_active_credentials: Mutex::new(None),
+        operation_abort: Mutex::new(None),
         operation_generation: AtomicU64::new(0),
         disposed: AtomicBool::new(false),
         options,
@@ -349,6 +356,9 @@ impl RemoteConnectionController for DevelopmentRemoteConnectionController {
     }
 
     fn report_failure(&self, error: RemoteProbeError) -> RemoteConnectionState {
+        if let Some(operation) = self.inner.operation_abort.lock().unwrap().as_ref() {
+            operation.cancel();
+        }
         self.inner
             .operation_generation
             .fetch_add(1, Ordering::SeqCst);
@@ -360,6 +370,9 @@ impl RemoteConnectionController for DevelopmentRemoteConnectionController {
 
     fn dispose(&self) {
         self.inner.disposed.store(true, Ordering::SeqCst);
+        if let Some(operation) = self.inner.operation_abort.lock().unwrap().take() {
+            operation.cancel();
+        }
         self.inner
             .operation_generation
             .fetch_add(1, Ordering::SeqCst);
@@ -386,6 +399,10 @@ fn completed_mutations_of(
         } => completed_mutations.clone(),
     }
 }
+
+/// 1:1 ports of eve's `cli/dev/tui/remote-connection.test.ts`.
+#[cfg(test)]
+mod eve_tests;
 
 #[cfg(test)]
 mod tests {

@@ -6,8 +6,8 @@ pub mod completion;
 pub mod protocol;
 
 pub use client::{
-    ChildProcessTransport, RegistrySetupTransport, parse_child_message, run_registry_setup_child,
-    spawn_registry_setup_child,
+    ChildProcessTransport, RegistrySetupExit, RegistrySetupTransport, parse_child_message,
+    registry_setup_child_env, run_registry_setup_child, spawn_registry_setup_child,
 };
 pub use completion::merge_registry_setup_completions;
 pub use protocol::{

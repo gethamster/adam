@@ -46,14 +46,16 @@ use adam_model::model_auth::chatgpt::{
     installed_default_codex_token_broker,
 };
 use adam_oauth::vault::{TokenVault, VaultKey};
+use adam_setup::cli::{ChannelSetupAwaitChoice, ChannelSetupChoice, ChannelSetupChoiceOptions};
 use adam_setup::flows::chatgpt_auth::ChatGptBrokerAuth;
 use adam_setup::flows::login::{LoginFlowInput, LoginFlowResult, run_login_flow};
 use adam_setup::model_auth_store::vault_chatgpt_session_storage;
 use adam_setup::prompter::{
-    AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, MultiSelectOptions, NoteTone,
-    NoticeTone, PasswordOptions, PlannerNavigation as PrompterPlannerNavigation, PromptOption,
-    Prompter, PrompterLog, ReplaceContent, SelectCommon, SelectNotice, SingleSelectOptions,
-    TextOptions,
+    AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, HintLayout,
+    MultiSelectOptions, NoteTone, NoticeTone, PasswordOptions, PlannerDirection,
+    PlannerNavigation as PrompterPlannerNavigation, PlannerNavigationRequest, PromptOption,
+    Prompter, PrompterLog, RailSpinner, ReplaceContent, SelectCommon, SelectNotice,
+    SetupSpinnerIntent, SingleSelectOptions, TextOptions,
 };
 use adam_setup::{SetupError, SetupResult, Signal, SystemClock};
 use adam_tui::registry_result_message::{
@@ -65,10 +67,13 @@ use adam_tui::setup_commands::{
     RegistryFlowResult, SetupFlowError, SetupFuture, TuiSetupFlows,
 };
 use adam_tui::setup_flow::{
-    FlowFuture, LineTone, PlannerNavigation as FlowPlannerNavigation, SearchActionOption,
-    SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice, SetupEditableField,
-    SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator, SetupFlowRenderer,
-    SetupSelectRequest, SetupSelectRequestBase, SetupSelectResult, SingleSelectLayout,
+    ChannelSetupAction as FlowChannelSetupAction,
+    ChannelSetupChoiceOptions as FlowChannelSetupChoiceOptions, FlowFuture, LineTone,
+    NavigationDirection as FlowNavigationDirection, PlannerNavigation as FlowPlannerNavigation,
+    SearchActionOption, SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice,
+    SetupEditableField, SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator,
+    SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest, SetupSelectRequestBase,
+    SetupSelectResult, SingleSelectLayout,
 };
 use adam_tui::setup_issues::{
     BootDetectionContext, SetupIssue, default_boot_detections, detect_setup_issues,
@@ -217,15 +222,67 @@ impl PrompterLog for TuiPrompterLog {
         self.line(text, LineTone::Error);
     }
     fn command_output(&self, text: &str) {
+        // Subprocess output is a transient preview behind the spinner, not a narrative line.
         let text = text.to_string();
         self.channel
             .effect(move |renderer| renderer.render_output(&text));
+    }
+
+    /// eve's `section`: the title, then each entry indented two spaces, all as info lines.
+    fn section(&self, title: &str, lines: &[String]) {
+        self.line(title, LineTone::Info);
+        for entry in lines {
+            self.line(&format!("  {entry}"), LineTone::Info);
+        }
+    }
+
+    /// eve's `spinner`: the footer's ephemeral status, cleared exactly once on stop.
+    fn spinner(&self, message: &str, intent: SetupSpinnerIntent) -> Box<dyn RailSpinner> {
+        let status = match intent {
+            SetupSpinnerIntent::Progress => SetupFlowStatus::Working(message.to_string()),
+            SetupSpinnerIntent::ExternalAction { emphasis } => SetupFlowStatus::ExternalAction {
+                text: message.to_string(),
+                emphasis,
+            },
+        };
+        self.channel
+            .effect(move |renderer| renderer.set_status(Some(status)));
+        Box::new(TuiStatusSpinner {
+            channel: self.channel.clone(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+}
+
+/// [`TuiPrompterLog::spinner`]'s handle: stopping (or dropping) it clears the status once.
+struct TuiStatusSpinner {
+    channel: PrompterChannel,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl RailSpinner for TuiStatusSpinner {
+    fn stop(&self) {
+        if self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.channel.effect(|renderer| renderer.set_status(None));
+    }
+}
+
+impl Drop for TuiStatusSpinner {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
 impl TuiPrompter {
     /// A prompter plus the receiver [`serve_prompter`] answers it from.
     fn channel() -> (Arc<dyn Prompter>, mpsc::UnboundedReceiver<PrompterCall>) {
+        let (prompter, receiver) = Self::concrete();
+        (prompter, receiver)
+    }
+
+    fn concrete() -> (Arc<Self>, mpsc::UnboundedReceiver<PrompterCall>) {
         let (calls, receiver) = mpsc::unbounded_channel();
         let channel = PrompterChannel { calls };
         let prompter = Arc::new(Self {
@@ -235,6 +292,47 @@ impl TuiPrompter {
             channel,
         });
         (prompter, receiver)
+    }
+
+    /// eve's `awaitChoice`: a concurrent choice on the interaction surface (never the log). The
+    /// status becomes the live flow indicator's text, the context and actions a separate menu;
+    /// `close` dismisses the menu so the caller's own wait can win the race.
+    #[allow(dead_code)] // The channel-setup flows are not yet driven through the TUI bridge.
+    fn await_choice(&self) -> ChannelSetupAwaitChoice {
+        let channel = self.channel.clone();
+        Box::new(move |options: ChannelSetupChoiceOptions| {
+            let (choice_tx, choice) = oneshot::channel();
+            let (close_tx, close_rx) = oneshot::channel::<()>();
+            let call = renderer_call(move |renderer| {
+                Box::pin(async move {
+                    renderer.set_status(Some(SetupFlowStatus::Working(options.status)));
+                    let read = renderer.read_choice(FlowChannelSetupChoiceOptions {
+                        context: options.context,
+                        actions: options
+                            .actions
+                            .into_iter()
+                            .map(|action| FlowChannelSetupAction {
+                                value: action.value,
+                                label: action.label,
+                            })
+                            .collect(),
+                    });
+                    let answer = tokio::select! {
+                        answer = read => answer,
+                        _ = close_rx => None,
+                    };
+                    let _ = choice_tx.send(answer);
+                })
+            });
+            // Nobody serving the prompter any more: the dropped sender reads as a dismissal.
+            let _ = channel.calls.send(PrompterCall::Request(call));
+            ChannelSetupChoice {
+                choice,
+                close: Box::new(move || {
+                    let _ = close_tx.send(());
+                }),
+            }
+        })
     }
 }
 
@@ -314,12 +412,20 @@ fn base_from_common(common: &SelectCommon) -> SetupSelectRequestBase {
     }
 }
 
-fn single_select_request(opts: &SingleSelectOptions) -> SetupSelectRequest {
+/// eve's `setupSelectRequest` for a single select. The public `inline` hint layout is the
+/// panel's `task-list` presentation; a searchable question cannot stack its hints.
+fn single_select_request(opts: &SingleSelectOptions) -> SetupResult<SetupSelectRequest> {
     let base = base_from_common(&opts.common);
-    if opts.common.search {
+    let hint_layout = opts.common.hint_layout;
+    if opts.common.search && hint_layout == Some(HintLayout::Stacked) {
+        return Err(SetupError::message(
+            "Searchable setup questions do not support a stacked hint layout.",
+        ));
+    }
+    Ok(if opts.common.search {
         SetupSelectRequest::Search {
             base,
-            task_list_layout: false,
+            task_list_layout: hint_layout == Some(HintLayout::Inline),
             initial_value: opts.initial_value.clone(),
             placeholder: opts.common.placeholder.clone(),
             search_action: opts
@@ -338,18 +444,30 @@ fn single_select_request(opts: &SingleSelectOptions) -> SetupSelectRequest {
     } else {
         SetupSelectRequest::Single {
             base,
-            layout: SingleSelectLayout::Single,
+            layout: match hint_layout {
+                Some(HintLayout::Inline) => SingleSelectLayout::TaskList,
+                Some(HintLayout::Stacked) => SingleSelectLayout::Stacked,
+                None => SingleSelectLayout::Single,
+            },
             initial_value: opts.initial_value.clone(),
         }
-    }
+    })
 }
 
-fn multi_select_request(opts: &MultiSelectOptions) -> SetupSelectRequest {
+/// eve's `setupSelectRequest` for a multi-select: a searchable checklist may stack its hints,
+/// but no multi-select supports the inline (task-list) layout.
+fn multi_select_request(opts: &MultiSelectOptions) -> SetupResult<SetupSelectRequest> {
     let base = base_from_common(&opts.common);
-    if opts.common.search {
+    let hint_layout = opts.common.hint_layout;
+    Ok(if opts.common.search {
+        if hint_layout == Some(HintLayout::Inline) {
+            return Err(SetupError::message(
+                "Multi-select setup questions do not support inline hint layout.",
+            ));
+        }
         SetupSelectRequest::SearchableMulti {
             base,
-            stacked_layout: false,
+            stacked_layout: hint_layout == Some(HintLayout::Stacked),
             initial_values: opts.initial_values.clone(),
             placeholder: opts.common.placeholder.clone(),
             required: opts.common.required,
@@ -360,7 +478,18 @@ fn multi_select_request(opts: &MultiSelectOptions) -> SetupSelectRequest {
             initial_values: opts.initial_values.clone(),
             required: opts.common.required,
         }
-    }
+    })
+}
+
+/// eve's `PlannerNavigationError` for a select the user navigated away from.
+fn planner_navigation(direction: FlowNavigationDirection, values: Vec<String>) -> SetupError {
+    SetupError::PlannerNavigation(PlannerNavigationRequest {
+        direction: match direction {
+            FlowNavigationDirection::Back => PlannerDirection::Back,
+            FlowNavigationDirection::Forward => PlannerDirection::Forward,
+        },
+        values,
+    })
 }
 
 #[async_trait::async_trait]
@@ -391,28 +520,46 @@ impl Prompter for TuiPrompter {
     }
 
     async fn select(&self, opts: SingleSelectOptions) -> SetupResult<String> {
-        let request = single_select_request(&opts);
+        let request = single_select_request(&opts)?;
         match self
             .channel
             .request(move |renderer| renderer.read_select(request))
             .await
         {
-            Some(SetupSelectResult::Chosen(mut values)) if !values.is_empty() => {
-                Ok(values.remove(0))
+            Some(SetupSelectResult::Chosen(values)) => {
+                let key = values
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| SetupError::message("Single-select returned no option."))?;
+                // eve's `searchActionQuery`: the virtual search row comes back as an encoded
+                // query, which the question's own search action turns into its typed value.
+                match (
+                    adam_tui::setup_selection_input::search_action_query(&key),
+                    opts.search_action.as_ref(),
+                ) {
+                    (Some(query), Some(action)) => Ok((action.value)(query)),
+                    _ => Ok(key),
+                }
             }
-            _ => Err(SetupError::Cancelled),
+            Some(SetupSelectResult::Navigate { direction, values }) => {
+                Err(planner_navigation(direction, values))
+            }
+            Some(SetupSelectResult::Cancelled) | None => Err(SetupError::Cancelled),
         }
     }
 
     async fn select_many(&self, opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
-        let request = multi_select_request(&opts);
+        let request = multi_select_request(&opts)?;
         match self
             .channel
             .request(move |renderer| renderer.read_select(request))
             .await
         {
             Some(SetupSelectResult::Chosen(values)) => Ok(values),
-            _ => Err(SetupError::Cancelled),
+            Some(SetupSelectResult::Navigate { direction, values }) => {
+                Err(planner_navigation(direction, values))
+            }
+            Some(SetupSelectResult::Cancelled) | None => Err(SetupError::Cancelled),
         }
     }
 
@@ -461,41 +608,28 @@ impl Prompter for TuiPrompter {
             .ok_or(SetupError::Cancelled)
     }
 
+    /// eve's `note`: the title (when non-empty) and the message as two toned lines.
     fn note(&self, message: &str, title: Option<&str>, tone: NoteTone) {
-        let text = match title {
-            Some(title) => format!("{title}: {message}"),
-            None => message.to_string(),
-        };
         let line_tone = match tone {
             NoteTone::Warning => LineTone::Warning,
             NoteTone::Success => LineTone::Success,
         };
-        self.channel
-            .effect(move |renderer| renderer.render_line(&text, line_tone));
-    }
-
-    fn intro(&self, title: &str, subtitle: Option<&str>) {
-        let facts = subtitle
-            .map(|subtitle| {
-                vec![FlowSelectMetadata {
-                    label: String::new(),
-                    value: subtitle.to_string(),
-                }]
-            })
-            .unwrap_or_default();
-        let content = SetupFlowContent {
-            headline: title.to_string(),
-            facts,
-        };
-        self.channel
-            .effect(move |renderer| renderer.replace_content(Some(content)));
-    }
-
-    fn outro(&self, message: &str) {
+        if let Some(title) = title.filter(|title| !title.is_empty()) {
+            let title = title.to_string();
+            self.channel
+                .effect(move |renderer| renderer.render_line(&title, line_tone));
+        }
         let message = message.to_string();
         self.channel
-            .effect(move |renderer| renderer.render_line(&message, LineTone::Success));
+            .effect(move |renderer| renderer.render_line(&message, line_tone));
     }
+
+    /// A no-op, as in eve: the command's elbow-connected outcome line is the opening of a TUI
+    /// flow.
+    fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+
+    /// A no-op, as in eve: the command's outcome line closes a TUI flow.
+    fn outro(&self, _message: &str) {}
 
     fn replace_content(&self, content: Option<ReplaceContent>) {
         let content = content.map(|content| SetupFlowContent {
@@ -511,6 +645,10 @@ impl Prompter for TuiPrompter {
         });
         self.channel
             .effect(move |renderer| renderer.replace_content(content));
+    }
+
+    fn replaces_content(&self) -> bool {
+        true
     }
 
     fn log(&self) -> &dyn PrompterLog {
@@ -1164,14 +1302,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setup_issues_flags_a_missing_environment_file() {
+    async fn setup_issues_defer_model_diagnosis_without_runtime_info() {
+        // eve's boot detections classify only `/info` evidence; the bridge has none, so it
+        // reports nothing (eve: "defers model diagnosis while runtime info is unavailable").
         let dir = tempfile::tempdir().expect("tempdir");
         let bridge = AdamSetupTuiBridge::new(dir.path());
-        let issues = SetupBridge::setup_issues(&bridge).await;
-        assert!(
-            issues
-                .iter()
-                .any(|issue| issue == &SetupIssue::attention("Environment file", "/login"))
-        );
+        let issues: Vec<SetupIssue> = SetupBridge::setup_issues(&bridge).await;
+        assert!(issues.is_empty());
     }
 }
+
+/// 1:1 ports of eve's `cli/dev/tui/tui-prompter.test.ts`, driving the adapter against a
+/// recording renderer through [`serve_prompter`].
+#[cfg(test)]
+mod eve_tui_prompter_tests;
