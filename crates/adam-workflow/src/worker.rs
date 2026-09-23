@@ -45,6 +45,8 @@ impl Worker {
                     break;
                 }
                 let capacity = config.worker_concurrency.saturating_sub(tasks.len());
+                // A full worker asks idle resident bodies to park so their slots free up.
+                engine.set_capacity_pressure(capacity == 0);
                 if capacity > 0 {
                     let now = engine.clock().now();
                     let deployment = if config.claim_any_deployment {

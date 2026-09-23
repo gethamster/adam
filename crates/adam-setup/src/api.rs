@@ -342,6 +342,13 @@ pub struct IntegrationRequest {
     pub project_root: Option<PathBuf>,
     /// Overwrite files the integration already scaffolded.
     pub force: bool,
+    /// `--non-interactive`: questions resolve headlessly, and a required one
+    /// with no answer raises [`SetupError::InteractionRequired`].
+    pub non_interactive: bool,
+    /// `--yes`: take detected/recommended values (eve `withPolicy("assume")`).
+    pub assume: bool,
+    /// `--answer key=<JSON>` values (eve `withAnswers`).
+    pub answers: crate::setup_answers::SetupAnswerMap,
 }
 
 impl IntegrationRequest {
@@ -351,6 +358,9 @@ impl IntegrationRequest {
             app_root: app_root.into(),
             project_root: None,
             force: false,
+            non_interactive: false,
+            assume: false,
+            answers: crate::setup_answers::SetupAnswerMap::new(),
         }
     }
 
@@ -361,10 +371,50 @@ impl IntegrationRequest {
     }
 
     #[must_use]
+    pub fn non_interactive(mut self, non_interactive: bool) -> Self {
+        self.non_interactive = non_interactive;
+        self
+    }
+
+    #[must_use]
+    pub fn assume(mut self, assume: bool) -> Self {
+        self.assume = assume;
+        self
+    }
+
+    #[must_use]
+    pub fn with_answers(mut self, answers: crate::setup_answers::SetupAnswerMap) -> Self {
+        self.answers = answers;
+        self
+    }
+
+    #[must_use]
     pub fn with_project_root(mut self, project_root: impl Into<PathBuf>) -> Self {
         self.project_root = Some(project_root.into());
         self
     }
+}
+
+/// The asker stack eve's `runIntegrationSetupCommand` composes:
+/// `withAnswers(answers)(yes ? withPolicy("assume")(base) : base)` over a
+/// headless or interactive base.
+pub fn setup_command_asker(
+    non_interactive: bool,
+    assume: bool,
+    answers: crate::setup_answers::SetupAnswerMap,
+    services: &SetupServices,
+) -> crate::ask::SharedAsker {
+    let base = if non_interactive {
+        crate::ask::headless_asker()
+    } else {
+        crate::ask::interactive_asker(Arc::clone(&services.prompter))
+    };
+    let policy = if assume {
+        crate::ask::with_policy(base, crate::ask::AnswerPolicy::Assume)
+    } else {
+        base
+    };
+    crate::ask::with_answers(policy, answers, Arc::clone(&services.env))
 }
 
 /// Runs `adam integration add <kind>`.
@@ -374,6 +424,12 @@ pub async fn integration_add(
 ) -> SetupResult<IntegrationSetupResult> {
     let mut options =
         RunIntegrationSetupOptions::new(request.app_root, Arc::clone(&services.prompter));
+    options.asker = Some(setup_command_asker(
+        request.non_interactive,
+        request.assume,
+        request.answers,
+        services,
+    ));
     options.project_root = request.project_root;
     options.force = request.force;
     options.signal = services.signal.clone();
@@ -543,5 +599,82 @@ mod tests {
         assert!(target_root.join("agent/agent.rs").exists());
         assert!(target_root.join("Cargo.toml").exists());
         assert!(crate::scaffold::is_adam_project(&target_root).await);
+    }
+
+    // eve `runIntegrationSetupCommand`'s asker stack:
+    // `withAnswers(answers)(yes ? withPolicy("assume")(base) : base)`.
+
+    fn mode_question() -> Question {
+        Question::select(
+            "mode",
+            "Mode?",
+            vec![
+                SelectOption::id_valued("portable", "Portable"),
+                SelectOption::id_valued("native", "Native"),
+            ],
+        )
+        .recommended(serde_json::json!("native"))
+        .required(true)
+    }
+
+    fn headless_services() -> SetupServices {
+        SetupServices::headless().with_env(Arc::new(crate::env::MapEnv::new()))
+    }
+
+    #[tokio::test]
+    async fn a_headless_command_asker_takes_answers_and_blocks_without_them() {
+        let services = headless_services();
+        let answers: crate::setup_answers::SetupAnswerMap =
+            [("mode".to_string(), serde_json::json!("portable"))]
+                .into_iter()
+                .collect();
+        let asker = setup_command_asker(true, false, answers, &services);
+        assert_eq!(
+            asker.ask(&mode_question()).await.expect("answered"),
+            serde_json::json!("portable")
+        );
+
+        let asker = setup_command_asker(true, false, Default::default(), &services);
+        let error = asker.ask(&mode_question()).await.expect_err("required");
+        assert!(matches!(error, SetupError::InteractionRequired(_)));
+        assert!(crate::setup_answers::blocked_event_for(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn yes_takes_the_recommended_value_and_an_answer_still_wins() {
+        let services = headless_services();
+        let asker = setup_command_asker(true, true, Default::default(), &services);
+        assert_eq!(
+            asker.ask(&mode_question()).await.expect("assumed"),
+            serde_json::json!("native")
+        );
+        let answers: crate::setup_answers::SetupAnswerMap =
+            [("mode".to_string(), serde_json::json!("bogus"))]
+                .into_iter()
+                .collect();
+        let asker = setup_command_asker(true, true, answers, &services);
+        let error = asker.ask(&mode_question()).await.expect_err("invalid");
+        assert_eq!(
+            error.to_string(),
+            "Invalid answer for \"mode\": bogus. Expected one of: portable, native."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_web_setup_scaffolds_the_web_chat_client() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"my-agent\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let request = IntegrationRequest::new("web", dir.path())
+            .non_interactive(true)
+            .assume(true);
+        let result = integration_add(request, &headless_services())
+            .await
+            .expect("sets up");
+        assert!(matches!(result, IntegrationSetupResult::Done(_)));
+        assert!(dir.path().join("web/Cargo.toml").exists());
     }
 }

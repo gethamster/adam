@@ -20,11 +20,7 @@ const FAN_IN_CALLS: [(&str, &str); 2] = [
 /// Primary transition: `task.join.evaluate.observed-all-terminal` (dimensions:
 /// `{ transport: "local", parentPhase: "active" }`).
 #[adam::eval(description: "A join observes both exact tasks completed before answering COMPLETE.")]
-#[allow(unreachable_code)]
 async fn task_join_evaluate_observed_all_terminal(t: EvalContext) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
-    ));
     let started = t.send_text("TASK-FAN-IN").await?;
     started
         .expect_ok()

@@ -27,3 +27,4 @@ url = "2"
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+adam-channel = { workspace = true, features = ["testing"] }

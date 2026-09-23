@@ -43,7 +43,19 @@ pub struct InitOptions {
     /// `--yes`: skip every interactive prompt (`adam init`'s directory-conflict prompt is the
     /// only one today) and refuse instead, matching eve's non-interactive/`--yes` behavior.
     pub non_interactive: bool,
+    /// `--channel-web` (eve `--channel-web-nextjs`): also scaffold the Web Chat client.
+    pub with_web_chat: bool,
+    /// `--agents <names>`: scaffold an `agents/` workspace with these agents, or add them to the
+    /// workspace `root` already is ([`crate::init_agent_workspace`]).
+    pub agents: Option<Vec<String>>,
+    /// `--answer key=<JSON value>` for init's own questions ([`INIT_ANSWER_KEYS`]); requires
+    /// `non_interactive`. An adam extension: eve's `init` has no `--answer`, so its
+    /// non-empty-directory prompt can only be answered from a terminal.
+    pub answers: Vec<(String, serde_json::Value)>,
 }
+
+/// The question keys `adam init` asks, and so the only keys `--answer` accepts.
+pub const INIT_ANSWER_KEYS: &[&str] = &["init-target", "init-target-name"];
 
 /// Directory entries eve ignores when deciding whether a directory is "non-empty"
 /// (`ENVIRONMENT_ONLY_ENTRIES`, `cli/commands/init-target.ts`).
@@ -212,8 +224,9 @@ fn confirm_init_in_non_empty_directory(
             adam_setup::SelectOption::id_valued("current-directory", "Use the current directory")
                 .hint("Overwrite files at generated paths"),
         ],
-    );
-    let choice = block_on(asker.ask(&choice_question)).map_err(|error| anyhow!("{error}"))?;
+    )
+    .required(true);
+    let choice = block_on(asker.ask(&choice_question)).map_err(anyhow::Error::from)?;
     if choice.as_str() == Some("current-directory") {
         return Ok(None);
     }
@@ -223,7 +236,8 @@ fn confirm_init_in_non_empty_directory(
     if let adam_setup::QuestionKind::Text { validate, .. } = &mut name_question.kind {
         *validate = Some(Arc::new(adam_setup::project_name::validate_project_name));
     }
-    let name = block_on(asker.ask(&name_question)).map_err(|error| anyhow!("{error}"))?;
+    name_question.required = true;
+    let name = block_on(asker.ask(&name_question)).map_err(anyhow::Error::from)?;
     let name = name.as_str().unwrap_or("my-agent");
     let name =
         adam_setup::project_name::parse_project_name(name).map_err(|error| anyhow!("{error}"))?;
@@ -273,8 +287,112 @@ fn sanitize_package_name(raw: &str) -> String {
     }
 }
 
+/// Runs `adam init`. A non-interactive run whose `--answer` values leave a required question
+/// unanswered, or fail its validation, reports eve's headless `blocked` NDJSON event on stderr
+/// and exits 2, exactly like `adam integration setup --non-interactive`.
 pub fn run(options: InitOptions) -> anyhow::Result<i32> {
+    let non_interactive = options.non_interactive;
+    if !options.answers.is_empty() && !non_interactive {
+        eprintln!("--answer requires --non-interactive.");
+        return Ok(1);
+    }
+    let answers = adam_setup::setup_answers::collect_setup_answers(options.answers.iter().cloned());
+    if let Err(error) = adam_setup::setup_answers::reject_unknown_answer_keys(
+        &answers,
+        INIT_ANSWER_KEYS,
+        "adam init",
+    ) {
+        eprintln!("{error}");
+        return Ok(1);
+    }
+    match run_init(options, answers) {
+        Err(error) if non_interactive => match error
+            .downcast_ref::<adam_setup::SetupError>()
+            .and_then(adam_setup::setup_answers::blocked_event_for)
+        {
+            Some(event) => {
+                eprintln!("{}", event.to_line());
+                Ok(adam_setup::setup_answers::BLOCKED_EXIT_CODE)
+            }
+            None => Err(error),
+        },
+        other => other,
+    }
+}
+
+fn run_init(
+    options: InitOptions,
+    answers: adam_setup::setup_answers::SetupAnswerMap,
+) -> anyhow::Result<i32> {
     let theme = Theme::detect();
+    let reasoning = match options.reasoning.as_deref() {
+        None => None,
+        Some(value) => Some(Reasoning::parse(value).ok_or_else(|| {
+            anyhow!(
+                "invalid --reasoning {value:?}; expected provider-default|none|minimal|low|medium|high|xhigh"
+            )
+        })?),
+    };
+    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
+    // eve `addAgentsToWorkspace`: inside an `agents/` workspace, `adam init <name>` (or
+    // `--agents`) adds agents instead of scaffolding a project.
+    let workspace_model = options
+        .model
+        .clone()
+        .unwrap_or_else(|| DEFAULT_AGENT_MODEL_ID.to_string());
+    let workspace_options = crate::init_agent_workspace::WorkspaceAgentOptions {
+        model: &workspace_model,
+        reasoning: reasoning_str.as_deref(),
+        with_web_chat: options.with_web_chat,
+    };
+    let ask_name = || -> anyhow::Result<String> {
+        use adam_setup::Prompter as _;
+        block_on(
+            adam_setup::PlainPrompter::stdio().text(adam_setup::prompter::TextOptions {
+                message: "Name the new agent".to_string(),
+                ..Default::default()
+            }),
+        )
+        .map_err(|error| anyhow!(error.to_string()))
+    };
+    let can_ask_name = !options.non_interactive && has_interactive_terminal();
+    if let crate::init_agent_workspace::WorkspaceAddition::Added(names) =
+        crate::init_agent_workspace::add_agents_to_workspace(
+            Path::new(&options.root),
+            options.target.as_deref(),
+            options.agents.as_deref(),
+            &workspace_options,
+            options.model.as_deref(),
+            can_ask_name.then_some(&ask_name as &dyn Fn() -> anyhow::Result<String>),
+            &validate_model_slug,
+        )?
+    {
+        let noun = if names.len() == 1 { "agent" } else { "agents" };
+        let listed = names
+            .iter()
+            .map(|name| theme.bold(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "{}",
+            render_tagged_line(
+                &theme,
+                "init",
+                Tone::Success,
+                &format!("added {noun} {listed}")
+            )
+        );
+        println!("$ adam dev --agent <name>");
+        return Ok(0);
+    }
+    if let Some(agents) = &options.agents {
+        // eve `convertScaffoldToAgentWorkspace`'s refusals, checked before anything is written.
+        crate::init_agent_workspace::validate_agent_names(agents)
+            .map_err(|message| anyhow!(message))?;
+        if options.with_web_chat {
+            return Err(anyhow!("--channel-web cannot be combined with --agents."));
+        }
+    }
     let mut target = match &options.target {
         Some(target) => Path::new(&options.root).join(target),
         None => PathBuf::from(&options.root),
@@ -288,10 +406,25 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
-            let interactive = !options.non_interactive && has_interactive_terminal();
-            let asker = adam_setup::interactive_asker(Arc::new(adam_setup::PlainPrompter::stdio()));
+            // `--answer` values answer the prompt without a terminal (headless base, so a
+            // missing required answer blocks instead of guessing); otherwise eve's own gate.
+            let (can_ask, asker) = if answers.is_empty() {
+                (
+                    !options.non_interactive && has_interactive_terminal(),
+                    adam_setup::interactive_asker(Arc::new(adam_setup::PlainPrompter::stdio())),
+                )
+            } else {
+                (
+                    true,
+                    adam_setup::with_answers(
+                        adam_setup::headless_asker(),
+                        answers.clone(),
+                        adam_setup::env::system_env(),
+                    ),
+                )
+            };
             if let Some(name) =
-                confirm_init_in_non_empty_directory(&entries, interactive, asker.as_ref())?
+                confirm_init_in_non_empty_directory(&entries, can_ask, asker.as_ref())?
             {
                 target = target.join(name);
                 create_in_place = false;
@@ -306,24 +439,22 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
         eprintln!("{rejection}");
         return Ok(1);
     }
-    let reasoning = match options.reasoning.as_deref() {
-        None => None,
-        Some(value) => Some(Reasoning::parse(value).ok_or_else(|| {
-            anyhow!(
-                "invalid --reasoning {value:?}; expected provider-default|none|minimal|low|medium|high|xhigh"
-            )
-        })?),
-    };
     // The non-empty-directory prompt may have moved `target` into a subdirectory; classify
     // whichever directory the scaffold will actually use.
     reject_existing_adam_project(&target)?;
     let existing_project = target.join("Cargo.toml").exists();
 
+    if existing_project && options.with_web_chat {
+        // eve `addToExistingProject`: `--channel-web-nextjs` is refused for an existing project.
+        return Err(anyhow!(
+            "`--channel-web` is not supported when adding an agent to an existing project. Run `adam integration setup web` from the project afterwards instead."
+        ));
+    }
+
     if existing_project {
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
         // install with a `preserve` failure policy, no git init, then the same handoff (minus
         // `--onboard`).
-        let reasoning_str = reasoning.map(|value| value.as_str().to_string());
         let added = block_on(adam_setup::scaffold::add_agent_to_project(
             adam_setup::scaffold::AddAgentToProjectOptions {
                 project_root: &target,
@@ -403,7 +534,6 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
         adam_setup::InitFailurePolicy::Remove
     };
     let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
-    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
 
     let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
         adam_setup::scaffold::ScaffoldBaseProjectOptions {
@@ -418,14 +548,29 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
-            with_web_chat: false,
+            with_web_chat: options.with_web_chat,
         },
     ));
+    // eve: `convertScaffoldToAgentWorkspace` runs on the staged scaffold, inside the same
+    // failure policy as the scaffold itself.
+    let scaffold_result =
+        scaffold_result
+            .map_err(|error| error.to_string())
+            .and_then(|project_path| match &options.agents {
+                Some(agents) => crate::init_agent_workspace::convert_scaffold_to_agent_workspace(
+                    &project_path,
+                    agents,
+                    &workspace_options,
+                )
+                .map(|()| project_path)
+                .map_err(|error| error.to_string()),
+                None => Ok(project_path),
+            });
     let target = match scaffold_result {
         Ok(project_path) => project_path,
         Err(error) => {
             return Err(scaffold_or_install_failure(
-                &error.to_string(),
+                &error,
                 &scaffold_destination,
                 failure_policy,
                 &preserved_entries,
@@ -576,7 +721,11 @@ fn hand_off(options: &InitOptions, target: &Path, fresh_scaffold: bool) -> anyho
     if agent_launched {
         println!(
             "{}",
-            adam_setup::init_agent_ready_summary(options.model.as_deref(), target, false)
+            adam_setup::init_agent_ready_summary(
+                options.model.as_deref(),
+                target,
+                options.agents.is_some()
+            )
         );
         println!(
             "{}",

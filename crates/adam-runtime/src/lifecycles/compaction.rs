@@ -21,7 +21,7 @@ pub fn preserve_framework_state_on_compaction() -> Vec<ModelMessage> {
 
 /// The [`adam_harness::types::OnCompactionFn`] the tool loop installs.
 pub fn create_on_compaction_fn() -> adam_harness::types::OnCompactionFn {
-    Arc::new(preserve_framework_state_on_compaction)
+    Arc::new(|| Ok(preserve_framework_state_on_compaction()))
 }
 
 #[cfg(test)]

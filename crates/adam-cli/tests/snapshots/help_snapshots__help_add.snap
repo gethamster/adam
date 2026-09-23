@@ -10,14 +10,15 @@ Arguments:
   [ITEM]  
 
 Options:
-      --cwd <CWD>        Project directory (defaults to the current directory)
-  -o, --overwrite        Overwrite existing files
-      --skip-install     Run the item's setup flow without installing it
-      --skip-setup       Skip the item's setup flow
-      --non-interactive  Run without interactive prompts
-      --answer <ANSWER>  Answer a setup question (key=value); requires --non-interactive; repeatable
-  -y, --yes              Run setup and accept its recommended defaults
-  -h, --help             Print help
+      --cwd <CWD>           Project directory (defaults to the current directory)
+  -o, --overwrite           Overwrite existing files
+      --skip-install        Run the item's setup flow without installing it
+      --skip-setup          Skip the item's setup flow
+      --non-interactive     Run without interactive prompts
+      --answer <key=value>  Answer a setup question with JSON; requires --non-interactive; repeat
+                            for multiple answers
+  -y, --yes                 Run setup and accept its recommended defaults
+  -h, --help                Print help
 
 Search the registry:
   $ adam registry search <query>

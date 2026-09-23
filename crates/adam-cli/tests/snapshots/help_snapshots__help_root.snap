@@ -11,7 +11,7 @@ Commands:
   dev          Start the adam development server, or connect to an existing URL
   build        Build the current adam application
   deploy       Deploy the agent to the linked target (links first if needed)
-  link         Link this directory to a deploy target (docker or systemd)
+  link         Link this directory to a deploy target (docker, systemd, fly or ssh)
   eval         Run evals against an adam agent
   acp          Serve an adam agent through stable ACP v1 over stdio
   logs         Inspect local `adam dev` diagnostic logs (.adam/logs)

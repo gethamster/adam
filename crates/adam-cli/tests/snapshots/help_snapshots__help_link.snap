@@ -2,12 +2,14 @@
 source: crates/adam-cli/tests/help_snapshots.rs
 expression: "help_for(& [\"link\"])"
 ---
-Link this directory to a deploy target (docker or systemd)
+Link this directory to a deploy target (docker, systemd, fly or ssh)
 
 Usage: adam link [OPTIONS]
 
 Options:
-      --cwd <CWD>        Project directory (defaults to the current directory)
-      --target <TARGET>  Deploy target: docker or systemd
-      --non-interactive  Run without interactive prompts
-  -h, --help             Print help
+      --cwd <CWD>           Project directory (defaults to the current directory)
+      --non-interactive     Run without interactive prompts
+      --project <name>      Deployment name to bind (eve: Vercel project name or ID)
+      --target <TARGET>     Deploy target: docker, systemd, fly or ssh
+      --answer <key=value>  Answer a link question with JSON; requires --non-interactive; repeatable
+  -h, --help                Print help

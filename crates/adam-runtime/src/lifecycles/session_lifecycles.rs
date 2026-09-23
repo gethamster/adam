@@ -176,23 +176,39 @@ impl SessionLifecycles {
     ) -> Result<Vec<ModelMessage>, BoxError> {
         let channel_kind = active_channel_kind(ctx);
         let abort = self.abort.clone().unwrap_or_default();
-        let lifecycle_messages = with_owned_context(ctx, |mut container| async {
-            let outcome =
-                dispatch_memory_lifecycle_stream_event(DispatchMemoryLifecycleEventInput {
-                    abort,
-                    app_root: self.app_root(),
-                    ctx: &mut container,
-                    event,
-                    memories: &self.memories,
-                    messages,
-                    node_id: self.node_id(),
-                    channel_kind: channel_kind.clone(),
-                    instrumentation: self.memory_instrumentation.as_deref(),
-                })
-                .await;
-            (container, outcome)
-        })
-        .await?;
+        // `with_owned_context` moves the shared container out for the dispatch, so any task on
+        // another worker thread that reads the context in that window (a background tool call
+        // resolving its executor while `action.*` events stream) sees an empty container. Only
+        // take it when a memory dispatcher can actually run: eve's dispatcher returns the
+        // messages untouched for every other event or when no memory is authored.
+        let memory_event = matches!(
+            event,
+            StreamEventBody::TurnStarted(_)
+                | StreamEventBody::CompactionRequested(_)
+                | StreamEventBody::CompactionCompleted(_)
+                | StreamEventBody::TurnCompleted(_)
+        );
+        let lifecycle_messages = if self.memories.is_empty() || !memory_event {
+            messages.map(<[ModelMessage]>::to_vec).unwrap_or_default()
+        } else {
+            with_owned_context(ctx, |mut container| async {
+                let outcome =
+                    dispatch_memory_lifecycle_stream_event(DispatchMemoryLifecycleEventInput {
+                        abort,
+                        app_root: self.app_root(),
+                        ctx: &mut container,
+                        event,
+                        memories: &self.memories,
+                        messages,
+                        node_id: self.node_id(),
+                        channel_kind: channel_kind.clone(),
+                        instrumentation: self.memory_instrumentation.as_deref(),
+                    })
+                    .await;
+                (container, outcome)
+            })
+            .await?
+        };
 
         if !matches!(event, StreamEventBody::StepStarted(_)) {
             dispatch_dynamic_model_event(DispatchDynamicModelEventInput {

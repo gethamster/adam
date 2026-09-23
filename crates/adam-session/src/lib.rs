@@ -26,6 +26,7 @@
 pub mod activity_collector;
 pub mod agent_handle_errors;
 pub mod authorization_callback_match;
+pub mod cancel_indexed_session_tasks_step;
 pub mod cancelled_model_call_batch;
 pub mod cancelled_turn_message;
 pub mod channel_context;

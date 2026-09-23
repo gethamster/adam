@@ -88,6 +88,10 @@ pub struct Engine {
     clock: SharedClock,
     config: EngineConfig,
     worker_id: String,
+    /// Set by the worker while every execution slot is taken. An idle resident body (only
+    /// hooks/timers pending) parks at once instead of holding its slot for `park_after`, so a
+    /// newly due run is never starved by runs that are merely waiting.
+    capacity_pressure: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -108,7 +112,19 @@ impl Engine {
             clock,
             config,
             worker_id: create_worker_id(),
+            capacity_pressure: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Whether the worker currently has no free execution slot.
+    pub fn capacity_pressure(&self) -> bool {
+        self.capacity_pressure
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn set_capacity_pressure(&self, saturated: bool) {
+        self.capacity_pressure
+            .store(saturated, std::sync::atomic::Ordering::Release);
     }
 
     pub fn store(&self) -> &SharedStore {

@@ -10,10 +10,11 @@
 //! plus the `{logicalPath, owner, sourceId, sourceKind, binding?, exportName?}` source projection
 //! (`toModuleSource`/`toOwnedSource`) every entry carries in eve.
 //!
-//! `agent.model.endpoint` is resolved as eve's `resolveModelEndpointStatus` does, from
-//! `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` presence. Two inputs are not available yet: the
-//! development model-auth broker (eve consults it first for gateway routing in `eve dev`) and the
-//! Codex token broker behind the `chatgpt` endpoint, so `codex` routing reports `external`.
+//! `agent.model.endpoint` is resolved as eve's `resolveModelEndpointStatus` does: under `adam dev`
+//! gateway routing consults the development model-auth broker (then the selected connection), and
+//! otherwise `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` presence; `codex` routing reports the
+//! ChatGPT sign-in state from the dev broker or this process's Codex token broker
+//! (`adam_model::model_auth`).
 //!
 //! A *dynamic* subagent's `configResolver` binding is looked up against that dynamic subagent's
 //! own resource tree (`node.resources().bindings`), matching eve's lookup against the subagent
@@ -28,6 +29,17 @@ use adam_compiler::source_graph::{
 };
 use adam_definitions::agent::ModelRouting;
 use adam_definitions::tool::{CompiledToolHandling, DispatchAction};
+use adam_model::model_auth::broker_client::{
+    development_model_broker_available, read_development_model_credential,
+};
+use adam_model::model_auth::chatgpt::{ChatGptAuthState, default_codex_token_broker};
+use adam_model::model_auth::gateway_credential::{
+    ModelAuthContext, resolve_gateway_model_credential,
+};
+use adam_model::model_auth::{
+    CredentialKind, DevelopmentModelProvider, GatewayCredentialEvidence, ModelAuthEnv,
+    resolve_gateway_credential,
+};
 use adam_protocol::{JsonObject, JsonValue};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -417,7 +429,7 @@ fn is_chatgpt_model_routing(routing: &ModelRouting) -> bool {
 
 /// `hasEnvValue`.
 fn has_env_value(value: Option<String>) -> bool {
-    value.is_some_and(|value| !value.trim().is_empty())
+    adam_model::model_auth::has_env_value(value.as_deref())
 }
 
 /// eve's `resolveGatewayCredentialPresence` (`internal/nitro/routes/info.ts`), outside the dev
@@ -427,8 +439,6 @@ pub fn resolve_gateway_credential_presence(
     routing: &ModelRouting,
     env: impl Fn(&str) -> Option<String>,
 ) -> GatewayCredentialPresence {
-    // TODO(adam-model): eve's development path reads the dev model-auth broker first
-    // (`readDevelopmentModelCredential("gateway")`), which adam does not have yet.
     let api_key = has_env_value(env("AI_GATEWAY_API_KEY"));
     if matches!(routing, ModelRouting::External { .. }) || api_key {
         return GatewayCredentialPresence {
@@ -439,6 +449,93 @@ pub fn resolve_gateway_credential_presence(
     GatewayCredentialPresence {
         oidc: has_env_value(env("VERCEL_OIDC_TOKEN")),
         ..GatewayCredentialPresence::default()
+    }
+}
+
+/// `resolveGatewayCredentialPresence` in full: under `adam dev`, gateway routing reads the
+/// development model-auth broker, then the selected connection
+/// (`resolveGatewayModelCredential`); a lookup failure reports nothing connected rather than
+/// breaking inspection. Everywhere else it is [`resolve_gateway_credential_presence`].
+pub async fn resolve_gateway_credential_presence_with(
+    routing: &ModelRouting,
+    ctx: &ModelAuthContext,
+) -> GatewayCredentialPresence {
+    if matches!(routing, ModelRouting::Gateway { .. }) && ctx.env.is_dev() {
+        let credential = match read_development_model_credential(
+            &ctx.env,
+            DevelopmentModelProvider::Gateway,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(Some(credential)) => Ok(credential),
+            Ok(None) => resolve_gateway_model_credential(ctx, None).await,
+            Err(error) => Err(error),
+        };
+        return match credential {
+            Ok(credential) => GatewayCredentialPresence {
+                api_key: credential.kind == CredentialKind::ApiKey,
+                oidc: credential.kind == CredentialKind::Oidc,
+                account: credential.kind == CredentialKind::Oauth,
+                team: credential.team_name,
+            },
+            Err(_) => GatewayCredentialPresence::default(),
+        };
+    }
+    resolve_gateway_credential_presence(routing, |name| ctx.env.get(name))
+}
+
+/// `resolveChatGptAuthState` (`internal/nitro/routes/info.ts`): outside `adam dev` this process's
+/// Codex token broker re-probes at this readiness boundary; under `adam dev` the host's broker
+/// answers (any failure reads as signed out).
+pub async fn resolve_chatgpt_auth_state(env: &ModelAuthEnv) -> ChatGptAuthState {
+    if !development_model_broker_available(env) {
+        return default_codex_token_broker().refresh_state().await;
+    }
+    match read_development_model_credential(env, DevelopmentModelProvider::ChatGpt, None, None)
+        .await
+    {
+        Ok(Some(credential)) => ChatGptAuthState::Ready {
+            account_label: credential.account_label,
+        },
+        _ => ChatGptAuthState::SignedOut,
+    }
+}
+
+/// `toChatGptEndpoint`: the sign-in state projected into the endpoint; only a `ready` state
+/// reports its account label.
+pub fn chatgpt_endpoint(state: &ChatGptAuthState) -> ChatGptEndpoint {
+    ChatGptEndpoint {
+        state: state.kind().to_string(),
+        account_label: match state {
+            ChatGptAuthState::Ready { account_label } => account_label.clone(),
+            _ => None,
+        },
+    }
+}
+
+/// eve's `createAgentInfoPayload` runtime inputs for `manifest`'s static model.
+pub async fn resolve_agent_info_runtime_input(
+    manifest: &CompiledAgentManifest,
+    ctx: &ModelAuthContext,
+) -> AgentInfoRuntimeInput {
+    let routing = match (&manifest.config.dynamic_model, &manifest.config.model) {
+        (None, Some(model)) => Some(&model.routing),
+        _ => None,
+    };
+    let Some(routing) = routing else {
+        return AgentInfoRuntimeInput::default();
+    };
+    AgentInfoRuntimeInput {
+        gateway_credentials: resolve_gateway_credential_presence_with(routing, ctx).await,
+        chatgpt_auth: if is_chatgpt_model_routing(routing) {
+            Some(chatgpt_endpoint(
+                &resolve_chatgpt_auth_state(&ctx.env).await,
+            ))
+        } else {
+            None
+        },
     }
 }
 
@@ -469,41 +566,31 @@ pub fn resolve_model_endpoint_status(
                 }
                 return endpoint;
             }
-            // `resolveGatewayCredential`: an API key outranks OIDC.
-            let credential = if credentials.api_key {
-                "api-key"
-            } else if credentials.oidc {
-                "oidc"
-            } else {
-                return json!({ "kind": "gateway", "connected": false });
-            };
-            json!({ "kind": "gateway", "connected": true, "credential": credential })
+            match resolve_gateway_credential(&GatewayCredentialEvidence {
+                api_key_in_env: credentials.api_key,
+                oidc_available: credentials.oidc,
+                ..GatewayCredentialEvidence::default()
+            }) {
+                Some(resolution) => json!({
+                    "kind": "gateway",
+                    "connected": true,
+                    "credential": resolution.credential(),
+                }),
+                None => json!({ "kind": "gateway", "connected": false }),
+            }
         }
     }
 }
 
-/// Builds the `/eve/v1/info` JSON body for the root agent, resolving the model endpoint's
-/// gateway credential presence from the process environment (eve's `createAgentInfoPayload`).
-pub fn build_agent_info_response(
+/// Builds the `/eve/v1/info` JSON body for the root agent, resolving the model endpoint from the
+/// process environment, the dev model-auth broker and the Codex token broker (eve's
+/// `createAgentInfoPayload`).
+pub async fn build_agent_info_response(
     manifest: &CompiledAgentManifest,
     mode: HostMode,
 ) -> serde_json::Value {
-    let gateway_credentials = match (&manifest.config.dynamic_model, &manifest.config.model) {
-        (None, Some(model)) => {
-            resolve_gateway_credential_presence(&model.routing, |name| std::env::var(name).ok())
-        }
-        _ => GatewayCredentialPresence::default(),
-    };
-    // TODO(adam-model): eve resolves `chatgptAuth` from the Codex token broker for `codex`
-    // routing; adam has no broker yet, so that endpoint falls back to `external`.
-    build_agent_info_response_with(
-        manifest,
-        mode,
-        &AgentInfoRuntimeInput {
-            gateway_credentials,
-            chatgpt_auth: None,
-        },
-    )
+    let input = resolve_agent_info_runtime_input(manifest, &ModelAuthContext::process()).await;
+    build_agent_info_response_with(manifest, mode, &input)
 }
 
 /// `buildAgentInfoResponse` with explicit runtime inputs.
@@ -729,6 +816,18 @@ pub fn build_agent_info_response_with(
 /// Ports of eve's `internal/resolve-model-endpoint-status.test.ts` (`resolveModelEndpointStatus`).
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use adam_model::model_auth::ModelAuthResult;
+    use adam_model::model_auth::chatgpt::app_server::CodexAppServer;
+    use adam_model::model_auth::chatgpt::credential_store::{
+        SecretChatGptSessionStorage, SessionChatGptCredentialStore,
+    };
+    use adam_model::model_auth::chatgpt::{
+        ChatGptToken, CodexTokenBroker, install_default_codex_token_broker,
+    };
+    use adam_model::model_auth::store::{MemoryModelSecretStore, ModelSecrets};
+
     use super::*;
 
     fn presence(api_key: bool, oidc: bool) -> GatewayCredentialPresence {
@@ -827,6 +926,110 @@ mod tests {
         assert_eq!(
             resolve_gateway_credential_presence(&external, env_of(&[("VERCEL_OIDC_TOKEN", "t")])),
             presence(false, false)
+        );
+    }
+
+    fn ctx(env: &[(&str, &str)]) -> (Arc<MemoryModelSecretStore>, ModelAuthContext) {
+        let store = Arc::new(MemoryModelSecretStore::new());
+        let ctx = ModelAuthContext::new(
+            ModelAuthEnv::from_map(env.iter().copied()),
+            Arc::new(ModelSecrets::new(store.clone())),
+        );
+        (store, ctx)
+    }
+
+    #[tokio::test]
+    async fn development_presence_reads_the_selected_connection() {
+        let (store, dev) = ctx(&[("EVE_DEV", "1"), ("EVE_MODEL_CONNECTION", "ai-gateway-key")]);
+        store.insert("ai-gateway-key", "saved-key");
+        assert_eq!(
+            resolve_gateway_credential_presence_with(&gateway(), &dev).await,
+            presence(true, false)
+        );
+
+        let (_, missing) = ctx(&[("EVE_DEV", "1")]);
+        assert_eq!(
+            resolve_gateway_credential_presence_with(&gateway(), &missing).await,
+            presence(false, false)
+        );
+
+        let (_, deployed) = ctx(&[("VERCEL_OIDC_TOKEN", "t")]);
+        assert_eq!(
+            resolve_gateway_credential_presence_with(&gateway(), &deployed).await,
+            presence(false, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn development_presence_reports_a_vercel_account_and_its_team() {
+        let (_, dev) = ctx(&[("EVE_DEV", "1"), ("EVE_MODEL_CONNECTION", "vercel")]);
+        dev.secrets
+            .write_vercel_session(
+                &adam_model::model_auth::store::VercelSession {
+                    access_token: "account-token".into(),
+                    refresh_token: "refresh".into(),
+                    expires_at: adam_model::model_auth::vercel::now_ms() + 3_600_000,
+                    team_id: "team_a".into(),
+                    team_name: "Alice".into(),
+                },
+                adam_model::model_auth::vercel::VERCEL_MODEL_CLIENT_ID,
+            )
+            .await
+            .unwrap();
+        let presence = resolve_gateway_credential_presence_with(&gateway(), &dev).await;
+        assert!(presence.account);
+        assert_eq!(presence.team.as_deref(), Some("Alice"));
+        assert_eq!(
+            resolve_model_endpoint_status(&gateway(), &presence, None),
+            json!({ "kind": "gateway", "connected": true, "credential": "oauth", "team": "Alice" })
+        );
+    }
+
+    struct ReadyAppServer;
+
+    impl CodexAppServer for ReadyAppServer {
+        fn resolve_token(
+            &self,
+            _force_refresh: bool,
+            _now_ms: u64,
+        ) -> adam_definitions::BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
+            Box::pin(async {
+                Ok(ChatGptToken {
+                    account_label: Some("alice@example.com".into()),
+                    ..ChatGptToken::new("codex-token")
+                })
+            })
+        }
+    }
+
+    /// "preflights ChatGPT auth for Codex-backed models"
+    #[tokio::test]
+    async fn preflights_chatgpt_auth_for_codex_backed_models() {
+        install_default_codex_token_broker(CodexTokenBroker::new(
+            Arc::new(ReadyAppServer),
+            Arc::new(SessionChatGptCredentialStore::new(Arc::new(
+                SecretChatGptSessionStorage::new(Arc::new(ModelSecrets::new(Arc::new(
+                    MemoryModelSecretStore::new(),
+                )))),
+            ))),
+            Arc::new(|| 1_800_000_000_000),
+        ));
+        let state = resolve_chatgpt_auth_state(&ModelAuthEnv::from_map::<&str, &str>([])).await;
+        let endpoint = chatgpt_endpoint(&state);
+        assert_eq!(endpoint.state, "ready");
+        let routing = ModelRouting::External {
+            provider: "codex".into(),
+        };
+        assert_eq!(
+            resolve_model_endpoint_status(&routing, &presence(false, false), Some(&endpoint)),
+            json!({ "kind": "chatgpt", "state": "ready", "accountLabel": "alice@example.com" })
+        );
+        assert_eq!(
+            chatgpt_endpoint(&ChatGptAuthState::SignedOut),
+            ChatGptEndpoint {
+                state: "signed-out".into(),
+                account_label: None
+            }
         );
     }
 }

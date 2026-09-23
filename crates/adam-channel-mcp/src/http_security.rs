@@ -156,6 +156,49 @@ mod tests {
         assert_eq!(response.status, StatusCode::FORBIDDEN);
     }
 
+    /// eve "allows plain HTTP only on loopback".
+    #[test]
+    fn allows_plain_http_only_on_loopback() {
+        for (url, host, allowed) in [
+            ("http://localhost:2117/mcp", "localhost:2117", true),
+            ("http://127.0.0.7:2117/mcp", "127.0.0.7:2117", true),
+            (
+                "http://127.attacker.example:2117/mcp",
+                "127.attacker.example:2117",
+                false,
+            ),
+            ("http://agent.example/mcp", "agent.example", false),
+        ] {
+            let result = validate_mcp_http_request(&request(url, &[("host", host)]));
+            assert_eq!(result.is_none(), allowed, "{url}");
+        }
+    }
+
+    /// eve `internal/mcp/http-security.test.ts`.
+    #[test]
+    fn allows_cross_origin_oauth_metadata_discovery_while_retaining_base_guards() {
+        let url = "https://agent.example/.well-known/oauth-protected-resource";
+        let allowed = request(
+            url,
+            &[
+                ("host", "agent.example"),
+                ("origin", "https://client.example"),
+            ],
+        );
+        assert!(validate_mcp_metadata_request(&allowed).is_none());
+        let wrong_host = request(
+            url,
+            &[
+                ("host", "attacker.example"),
+                ("origin", "https://client.example"),
+            ],
+        );
+        assert_eq!(
+            validate_mcp_metadata_request(&wrong_host).unwrap().status,
+            StatusCode::FORBIDDEN
+        );
+    }
+
     #[test]
     fn metadata_request_skips_the_origin_check() {
         let request = request(

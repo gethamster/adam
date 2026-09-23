@@ -618,6 +618,7 @@ dependencies = [
  "adam-discover",
  "adam-evals",
  "adam-extension",
+ "adam-model",
  "adam-oauth",
  "adam-protocol",
  "adam-registry",
@@ -889,6 +890,7 @@ dependencies = [
  "adam-compiler",
  "adam-definitions",
  "adam-discover",
+ "adam-model",
  "adam-protocol",
  "adam-runtime",
  "adam-workflow",
@@ -1009,6 +1011,9 @@ dependencies = [
  "futures",
  "futures-core",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "indexmap 2.14.2",
  "parking_lot",
  "pretty_assertions",
@@ -1020,6 +1025,8 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tracing",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
