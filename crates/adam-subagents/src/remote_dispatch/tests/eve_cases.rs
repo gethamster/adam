@@ -158,7 +158,10 @@ async fn preserves_configured_headers_unless_context_replaces_them() {
 #[tokio::test]
 async fn posts_the_formatted_subagent_message_and_callback_metadata() {
     let http = accepted_202();
-    let remote = eve_research_remote(&[("Traceparent", "00-authored"), ("x-static", "yes")], false);
+    let remote = eve_research_remote(
+        &[("Traceparent", "00-authored"), ("x-static", "yes")],
+        false,
+    );
     let lineage = SessionParent {
         call_id: "call-remote".into(),
         root_session_id: "root-session".into(),
@@ -342,9 +345,7 @@ async fn rejects_baggage_overflow_before_dispatch() {
         let assertion = "eve.audience=private;ceiling=i0o0";
         let baggage = format!(
             "vendor={}",
-            "a".repeat(
-                8192 - "vendor=,".len() - assertion.len() + usize::from(!with_conversation)
-            )
+            "a".repeat(8192 - "vendor=,".len() - assertion.len() + usize::from(!with_conversation))
         );
         let remote = eve_research_remote(&[("baggage", &baggage)], true);
         let parent = SubagentParentContext {
