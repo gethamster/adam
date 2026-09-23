@@ -294,10 +294,37 @@ mod tests {
     }
 
     #[test]
+    fn the_dockerfile_reads_the_github_token_as_a_build_secret_only() {
+        let rendered = render_dockerfile("agent", "agent", 8080).expect("render");
+        assert!(rendered.starts_with("# syntax=docker/dockerfile:1"));
+        assert!(rendered.contains("ENV CARGO_NET_GIT_FETCH_WITH_CLI=true"));
+        assert!(rendered.contains("--mount=type=secret,id=github_token,required=false"));
+        // The token only ever lives in the fetching RUN's environment: never in an ENV/ARG
+        // instruction (persisted in the image config) or a `git config` write (a layer file).
+        for line in rendered.lines() {
+            let line = line.trim_start();
+            if line.starts_with("ENV ") || line.starts_with("ARG ") {
+                assert!(!line.contains("github_token"), "{line}");
+            }
+            assert!(!line.contains("git config"), "{line}");
+        }
+    }
+
+    #[test]
     fn renders_a_compose_service_that_publishes_the_port() {
         let rendered = render_compose("agent", "agent:latest", 8080).expect("render");
         assert!(rendered.contains("image: agent:latest"));
         assert!(rendered.contains("\"8080:8080\""));
+    }
+
+    #[test]
+    fn the_compose_build_forwards_the_github_token_secret() {
+        let rendered = render_compose("agent", "agent:latest", 8080).expect("render");
+        assert!(
+            rendered.contains("secrets:\n        - github_token"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("environment: GITHUB_TOKEN"), "{rendered}");
     }
 
     #[tokio::test]

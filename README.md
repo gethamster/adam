@@ -21,6 +21,99 @@ sandboxing, evals, and tracing — as a single self-hosted binary instead of a N
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design (global decisions, crate-by-crate eve source mapping) and
 [`docs/PARITY.md`](docs/PARITY.md) for a feature-by-feature parity checklist against eve, including open gaps.
 
+## Install
+
+adam is distributed from its GitHub repository, [`gethamster/adam`](https://github.com/gethamster/adam), which is
+private: you need read access to it, both to download the CLI and for `cargo` to fetch the adam crates a generated
+project depends on.
+
+### 1. Download the CLI
+
+Each `vX.Y.Z` tag publishes a GitHub Release with an `adam` binary for `aarch64-apple-darwin`,
+`x86_64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, plus SHA-256 sums. With the
+[GitHub CLI](https://cli.github.com/) (which handles the private-repo auth):
+
+```bash
+VERSION=v0.1.0                       # the release you want
+TARGET=aarch64-apple-darwin          # or x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+gh release download "$VERSION" --repo gethamster/adam --pattern "adam-$VERSION-$TARGET.tar.gz*"
+shasum -a 256 -c "adam-$VERSION-$TARGET.tar.gz.sha256"
+tar -xzf "adam-$VERSION-$TARGET.tar.gz"
+install -m 0755 "adam-$VERSION-$TARGET/adam" ~/.local/bin/adam   # any directory on your PATH
+adam --version
+```
+
+Or build it from a checkout: `cargo install --locked --path crates/adam-cli`.
+
+### 2. Let cargo read the private repository
+
+`adam init` writes git dependencies pinned to the CLI's own release tag:
+
+```toml
+[dependencies]
+adam = { git = "https://github.com/gethamster/adam", tag = "v0.1.0" }
+
+[build-dependencies]
+adam-build = { git = "https://github.com/gethamster/adam", tag = "v0.1.0" }
+```
+
+`cargo` must be able to clone that repository. The simplest setup uses your existing git credentials: tell cargo
+to fetch through the `git` CLI and make sure `git clone https://github.com/gethamster/adam` works (for example
+after `gh auth setup-git`):
+
+```toml
+# ~/.cargo/config.toml
+[net]
+git-fetch-with-cli = true
+```
+
+(or `export CARGO_NET_GIT_FETCH_WITH_CLI=true`). In CI, use a token with read access to the repository — a
+fine-grained personal access token with *Contents: read* on `gethamster/adam`, or a GitHub App token — and rewrite
+GitHub URLs to carry it for the build step only, without writing it to disk:
+
+```bash
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0="url.https://x-access-token:${GITHUB_TOKEN}@github.com/.insteadOf"
+export GIT_CONFIG_VALUE_0="https://github.com/"
+cargo build --release --locked
+```
+
+On GitHub Actions the workflow's own `GITHUB_TOKEN` only reads the repository it runs in, so a project that lives
+in another repository needs one of the tokens above, stored as an Actions secret.
+
+### 3. Create a project
+
+```bash
+adam init my-agent
+```
+
+The official registry that `adam add` and the `/add` panel install from is built into the CLI, so browsing and
+installing registry items works offline and always matches the CLI version. `ADAM_DEV_OFFICIAL_REGISTRY_URL`
+points it at a hosted registry (an `https://` URL) or a local registry directory (a path) instead.
+
+To develop against a local adam checkout instead of a release, set `ADAM_LOCAL_PATH` (or pass `--adam-path`):
+`adam init` and `adam extension init` then write `{ path = "<checkout>/crates/..." }` dependencies.
+
+```bash
+ADAM_LOCAL_PATH=~/code/adam adam init my-agent
+```
+
+### Docker builds
+
+The `Dockerfile` that `adam deploy` generates fetches the adam crates inside the build, reading a GitHub token
+from a [BuildKit secret](https://docs.docker.com/build/building/secrets/) named `github_token`. The secret is
+mounted only into the `cargo build` step and never lands in an image layer, the build cache, or a git config file:
+
+```bash
+GITHUB_TOKEN=... docker build --secret id=github_token,env=GITHUB_TOKEN -t my-agent .
+GITHUB_TOKEN=... docker compose build        # compose.yaml forwards the same secret
+flyctl deploy --build-secret github_token="$GITHUB_TOKEN"
+```
+
+In CI, pass the same secret from the CI secret store, for example with `docker/build-push-action`:
+`secrets: github_token=${{ secrets.ADAM_REPO_TOKEN }}`.
+
 ## Quick start
 
 ```bash
@@ -122,6 +215,19 @@ One crate per eve component (`crates/*`); descriptions below are each crate's ow
 - `adam-extension` — producer-side extension packaging (`adam extension init|build`).
 - `adam-acp` / `adam-acp-buzz` — Agent Client Protocol v1 stdio bridge, and the Buzz-specific ACP proxy.
 - `adam` — the facade crate: authoring types, macros, framework tools, model helpers, and the binary entry point every adam agent crate depends on.
+
+## Releasing
+
+Releases are cut by pushing a `vX.Y.Z` tag; `.github/workflows/release.yml` then builds the `adam` CLI for the four
+supported targets and publishes a GitHub Release with the tarballs and SHA-256 sums. The tag is also what generated
+projects depend on (`tag = "v<CLI version>"`), so every workspace crate version must equal the tag:
+
+1. Set `[workspace.package] version = "X.Y.Z"` in the root `Cargo.toml` and merge it to `main`.
+2. Check the versions against the tag: `cargo run -p xtask -- check-release-version --tag vX.Y.Z` (the workflow's
+   first job runs the same check and stops the release on a mismatch).
+3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+A tag with a pre-release suffix (`v0.2.0-rc.1`) publishes a pre-release.
 
 ## Gates
 
