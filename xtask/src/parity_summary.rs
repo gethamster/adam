@@ -6,7 +6,8 @@
 //! `| eve test | cases | adam location | matched | status | notes |`. An area's summary row counts
 //! its files, the files per `status` (`ported`, `partial`, `missing`, `adapted`), and sums `cases`
 //! and `matched`. `--check` fails (without writing) when the committed table differs from the
-//! regenerated one; the `lint` CI job runs it.
+//! regenerated one; the `lint` CI job runs it. Both modes also fail when a `## Cheapest next ports`
+//! row names an eve test the per-file map no longer lists as `missing`.
 
 use std::path::Path;
 
@@ -62,6 +63,7 @@ pub fn run(workspace_root: &Path, args: &[String]) -> Result<()> {
     };
     let path = workspace_root.join(DOC);
     let doc = std::fs::read_to_string(&path).with_context(|| format!("reading {DOC}"))?;
+    check_cheapest_next_ports(&doc)?;
     let updated = regenerate(&doc)?;
     if updated == doc {
         println!("{DOC}: summary is up to date");
@@ -126,6 +128,40 @@ fn tally(doc: &str) -> Result<Vec<(String, Counts)>> {
     Ok(areas)
 }
 
+/// Every row of the `## Cheapest next ports` table must still be `missing` in the per-file map.
+fn check_cheapest_next_ports(doc: &str) -> Result<()> {
+    let Some((_, after)) = doc.split_once("\n## Cheapest next ports\n") else {
+        return Ok(());
+    };
+    let section = after.split("\n## ").next().unwrap_or_default();
+    let map = doc
+        .split_once("\n## Per-file map\n")
+        .context("no `## Per-file map` section")?
+        .1;
+    let mut stale = Vec::new();
+    for line in section.lines().filter(|line| line.starts_with("| `")) {
+        let test = line.split('|').nth(1).unwrap_or_default().trim();
+        let status = map
+            .lines()
+            .find(|row| row.split('|').nth(1).map(str::trim) == Some(test))
+            .and_then(|row| row.split('|').nth(5))
+            .map(str::trim);
+        if status != Some("missing") {
+            stale.push(format!(
+                "{test} ({})",
+                status.unwrap_or("not in the per-file map")
+            ));
+        }
+    }
+    if !stale.is_empty() {
+        bail!(
+            "{DOC}: `Cheapest next ports` lists tests that are no longer missing; remove them: {}",
+            stale.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// The summary table (header through the **all** row) for `doc`'s per-file map.
 fn summary_table(doc: &str) -> Result<String> {
     let areas = tally(doc)?;
@@ -186,5 +222,18 @@ mod tests {
         assert!(regenerate(&bad).is_err());
         let over = DOC_FIXTURE.replace("| 2 | `c/z.rs` | 1 |", "| 2 | `c/z.rs` | 3 |");
         assert!(regenerate(&over).is_err());
+    }
+
+    #[test]
+    fn cheapest_next_ports_must_still_be_missing() {
+        let with = |test: &str| {
+            DOC_FIXTURE.replace(
+                "\n## Per-file map",
+                &format!("\n## Cheapest next ports\n\n| {test} | 3 | `m` |\n\n## Per-file map"),
+            )
+        };
+        assert!(check_cheapest_next_ports(&with("`a/y.test.ts`")).is_ok());
+        assert!(check_cheapest_next_ports(&with("`a/x.test.ts`")).is_err());
+        assert!(check_cheapest_next_ports(&with("`a/nope.test.ts`")).is_err());
     }
 }

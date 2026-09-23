@@ -2,8 +2,10 @@
 
 Every `*.test.ts` in the eve checkout (`packages/eve/src`, `packages/eve/test`, `packages/eve-buzz-acp-adapter/src`,
 `packages/eve-catalog/src`; 1056 files, 9523 non-skipped `it`/`test` cases) mapped to the adam test that ports it.
-Companion to [PARITY.md](PARITY.md), which tracks features; this file tracks tests. Generated on 2026-09-22 against
-`origin/main` plus the ports in this branch.
+Companion to [PARITY.md](PARITY.md), which tracks features; this file tracks tests. First generated on 2026-09-22;
+rows have since been updated by each porting PR (a `this branch:` note means the PR that last edited
+the row ported those cases; `git log -L` on the row finds it), and
+the Summary was re-derived from the rows against `main` at `a2ddfbf` (PR #92).
 
 ## How each row was derived
 
@@ -35,8 +37,21 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
    cases that are unrepresentable in Rust (e.g. a non-function handler, a zod response schema for a fetch adam never
    makes) note `this branch:` with the reason. Spot checks elsewhere suggest many more `partial`/`missing` rows are
    consolidation false negatives of this kind, so treat the counts as a lower bound.
+6. **audit (2026-09-22, against `a2ddfbf`).** Ten rows drawn at random were re-derived from the eve and adam test
+   files (`eve/test/normalize-sandbox`, `internal/model-auth/transport`, `client/session-correlation-reconnect`,
+   `runtime/resolve-dynamic-connection`, `eve-buzz-acp-adapter/src/publication-state`, `runtime/sandbox/registry`,
+   `cli/dev/tui/traces/trace-content`, `setup/flows/chatgpt-auth`, `subagents/adapter`,
+   `self-modification/git-workspace`); all ten case counts, match counts and statuses held. A full-table
+   consistency pass re-labelled four `partial` rows whose matched share was already ≥ 90% (`cli/dev/tui/setup-commands`,
+   `cli/dev/tui/terminal-renderer`, `harness/input-requests`, `internal/model-auth/development-broker.integration`)
+   and pruned three `Cheapest next ports` entries that had since been ported. `hand-checked:` rows marked `ported`
+   below 90% (consolidated tests such as `protocol/cancel-turn`, `shared/continuation-token`) were read and hold.
 
 ## Summary
+
+Generated from the per-file map by `cargo xtask parity-summary`; the `lint` CI job fails when it is stale
+(`cargo xtask parity-summary --check`), so edit the per-file rows and re-run the command rather than editing
+this table.
 
 | Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -46,7 +61,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
 | eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
-| eve/cli | 101 | 29 | 32 | 38 | 2 | 1339 | 822 |
+| eve/cli | 101 | 31 | 30 | 38 | 2 | 1339 | 822 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
@@ -55,9 +70,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 48 | 46 | 40 | 10 | 1086 | 542 |
-| eve/harness | 56 | 52 | 1 | 3 | 0 | 871 | 832 |
+| eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
 | eve/instrumentation | 22 | 12 | 2 | 6 | 2 | 191 | 136 |
-| eve/internal | 142 | 16 | 17 | 47 | 62 | 1107 | 361 |
+| eve/internal | 142 | 17 | 16 | 47 | 62 | 1107 | 361 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
 | eve/public | 105 | 73 | 11 | 8 | 13 | 1282 | 1061 |
@@ -75,7 +90,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 17 | 2 | 4 | 3 | 250 | 184 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 437 | 243 | 257 | 119 | 9523 | 5924 |
+| **all** | 1056 | 441 | 239 | 257 | 119 | 9523 | 5924 |
 
 
 ## Cheapest next ports
@@ -86,12 +101,9 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|
 | `eve-channel/audience.test.ts` | 1 | `adam-channel-eve/src/audience.rs` |
 | `execution/effective-agent-config.test.ts` | 1 | `adam-session/src/effective_agent_config.rs` |
-| `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
-| `runtime/resolve-dynamic-subagent.test.ts` | 1 | `adam-runtime/src/resolve_dynamic.rs` |
 | `cli/telemetry/command.test.ts` | 2 | `adam-cli/src/telemetry.rs` |
 | `execution/tools/workflow/start.test.ts` | 2 | `adam-session/src/tools/workflow/start.rs` |
 | `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` |
-| `tools/provided/sleep.test.ts` | 2 | `adam-tools/src/tools/sleep.rs` |
 | `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
 | `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
@@ -222,7 +234,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `cli/dev/tui/remote-auth.test.ts` | 10 | `adam-tui/src/remote_auth.rs`, `adam-tui/src/remote_auth_result.rs` | 9 | ported |  |
 | `cli/dev/tui/remote-connection.test.ts` | 15 | `adam-tui/src/remote_connection_probe.rs` | 1 | partial | missing: "classifies $name"; "stays ready after an unusable info payload when health confirms Eve"; "is unavailable after an unusable info payload when health cannot confirm Eve"; "stays ready when the info route is missing but health confirms a live deployment"; "is unavailable when the info route is missing and health does not confirm a deployment"; +9 more |
 | `cli/dev/tui/runner.test.ts` | 108 | `adam-tui/src/runner/eve_tests.rs`, `adam-tui/tests/runner_eve.rs`, `adam-tui/src/remote_auth.rs`, `adam-tui/src/remote_connection_probe.rs` | 23 | partial | this branch: +19 (parsePromptCommand ×6, registryHandoffAddress, and 13 run-loop command cases through `Runner` with a recording renderer and turn source; fixed idle `/cancel` `/compact` `/clear` outcomes, failed `/reset` notice, `/loglevel` outcomes). missing: the cases that need eve's fake `EveClient`/`ClientSession` (idle follow, HMR continuity, agent-header refresh/retry, failure rendering, replay guards, remote authentication, Vercel status probing, boot setup detection, subagent stream sections): "opens every distinct registry handoff in result order"; "submits a parallel approval response before opening queued setup"; "suspends the idle prompt before opening a subagent registry handoff"; "opens the prompt after two seconds when startup inspection stalls"; "reports the paint boundary before rendering the startup header"; +80 more |
-| `cli/dev/tui/setup-commands.test.ts` | 31 | `adam-tui/src/setup_commands/eve_tests.rs`, `adam-tui/src/setup_commands.rs` | 30 | partial | structured flows through `TuiSetupFlows` (eve's `flows` seam) plus the `/model` override; eve's `runTuiSetupCommand` interrupt loop and `executeSetupCommand` catch arm ported. missing: "suspends the runtime during registry installation" (adam's `with_exclusive_terminal` is typed to the command result, not a generic task). The `adam-cli` bridge still reports coarse `SetupOutcome`s when no structured flow is injected |
+| `cli/dev/tui/setup-commands.test.ts` | 31 | `adam-tui/src/setup_commands/eve_tests.rs`, `adam-tui/src/setup_commands.rs` | 30 | ported | structured flows through `TuiSetupFlows` (eve's `flows` seam) plus the `/model` override; eve's `runTuiSetupCommand` interrupt loop and `executeSetupCommand` catch arm ported. missing: "suspends the runtime during registry installation" (adam's `with_exclusive_terminal` is typed to the command result, not a generic task). The `adam-cli` bridge still reports coarse `SetupOutcome`s when no structured flow is injected |
 | `cli/dev/tui/setup-issues.integration.test.ts` | 4 | `adam-tui/tests/scenarios.rs` | 0 | partial | no case maps by name; cited adam files hold 51 tests of their own. missing: "stays quiet when a compiled gateway model has a credential present"; "defers model diagnosis when runtime info is unavailable"; "diagnoses a linked project with disconnected model access"; "opens only login during onboarding when inspection is unavailable" |
 | `cli/dev/tui/setup-issues.test.ts` | 16 | `adam-tui/src/setup_issues.rs` | 0 | partial | no case maps by name; cited adam files hold 5 tests of their own. missing: "defers model diagnosis while runtime info is unavailable"; "diagnoses a disconnected gateway"; "treats a newly loaded gateway credential as configured while runtime info catches up"; "uses compiled gateway routing before a stale endpoint kind"; "does not infer AI Gateway routing from a local credential alone"; +11 more |
 | `cli/dev/tui/setup-panel.test.ts` | 36 | `adam-tui/src/setup_panel/eve_tests.rs`, `adam-tui/src/setup_panel.rs`, `adam-tui/src/option_row.rs` | 36 | ported | eve's `setup-panel.ts` and `setup/cli/option-row.ts` ported as styled spans; ANSI assertions pinned through a picocolors-order span serializer. Adapted: "appends a reset when clipping cuts a row before its color close" (spans cannot leave a color open; asserts the clipped row keeps its styling and fits) |
@@ -234,7 +246,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `cli/dev/tui/subagent-section.test.ts` | 1 | `adam-tui/src/blocks.rs` | 1 | ported |  |
 | `cli/dev/tui/target.test.ts` | 3 | `adam-tui/src/target.rs` | 0 | partial | no case maps by name; cited adam files hold 4 tests of their own. missing: "humanizes the app folder name for a local server"; "uses the remote host when connecting to a URL"; "prefers an explicit --name over both" |
 | `cli/dev/tui/terminal-background.test.ts` | 3 | `adam-tui/src/terminal_background.rs` | 1 | partial | missing: "parses the common 16-bit-per-channel reply"; "rejects anything that is not an OSC 11 rgb reply" |
-| `cli/dev/tui/terminal-renderer.test.ts` | 204 | `adam-tui/src/terminal_renderer/eve_tests.rs`, `adam-tui/src/terminal_renderer/eve_tests/{turns,questions,commands,status,setup,startup,logs}.rs`, `adam-tui/src/terminal_renderer/live_input.rs` +6 | 189 | partial | this branch: +52 (setup panel, setup flow session, setup select typing, flow output preview, startup draft, captured output/diagnostics, status-line suppression). missing: dev rebuild status rows and delayed rebuild errors (10, need `parseDevRebuildLogLine`); per-source stream-section coalescing (2); Ctrl+L transient hint, session stats, tool-failure/stream-error diagnostic appends (4); provider-picker ChatGPT/validation/abort cases and text validation (5, adam's provider picker and `read_text` take no validator); inherited stdio (2); status elapsed time; search-action loading; remote auth panel; heading anchor; fake-timer tickers (4); bracketed-paste recovery (2); steering/queue recovery (4); arrow split across reads; forced-exit teardown |
+| `cli/dev/tui/terminal-renderer.test.ts` | 204 | `adam-tui/src/terminal_renderer/eve_tests.rs`, `adam-tui/src/terminal_renderer/eve_tests/{turns,questions,commands,status,setup,startup,logs}.rs`, `adam-tui/src/terminal_renderer/live_input.rs` +6 | 189 | ported | this branch: +52 (setup panel, setup flow session, setup select typing, flow output preview, startup draft, captured output/diagnostics, status-line suppression). missing: dev rebuild status rows and delayed rebuild errors (10, need `parseDevRebuildLogLine`); per-source stream-section coalescing (2); Ctrl+L transient hint, session stats, tool-failure/stream-error diagnostic appends (4); provider-picker ChatGPT/validation/abort cases and text validation (5, adam's provider picker and `read_text` take no validator); inherited stdio (2); status elapsed time; search-action loading; remote auth panel; heading anchor; fake-timer tickers (4); bracketed-paste recovery (2); steering/queue recovery (4); arrow split across reads; forced-exit teardown |
 | `cli/dev/tui/todo-panel.test.ts` | 11 | `adam-tui/src/todo_panel.rs` | 11 | ported |  |
 | `cli/dev/tui/tool-block-groups.test.ts` | 24 | `adam-tui/src/tool_block_groups.rs` | 24 | ported |  |
 | `cli/dev/tui/tool-format.test.ts` | 12 | `adam-tui/src/tool_format.rs` | 12 | ported |  |
@@ -574,7 +586,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `harness/input-extraction.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `harness/input-extraction.test.ts` | 11 | `adam-harness/src/input_extraction.rs` | 11 | ported |  |
 | `harness/input-request-class.test.ts` | 6 | `adam-harness/src/input_request_class.rs` | 6 | ported |  |
-| `harness/input-requests.test.ts` | 36 | `adam-harness/src/input_requests.rs` | 35 | partial | this branch: the three `createRuntimeToolCallActionFromToolCall` cases ported in `adam-harness/src/tool_call_action.rs`; "omits undefined properties" is unrepresentable; missing: "approval survives the authorization park so an auth+approval tool is not approved twice" |
+| `harness/input-requests.test.ts` | 36 | `adam-harness/src/input_requests.rs` | 35 | ported | this branch: the three `createRuntimeToolCallActionFromToolCall` cases ported in `adam-harness/src/tool_call_action.rs`; "omits undefined properties" is unrepresentable; missing: "approval survives the authorization park so an auth+approval tool is not approved twice" |
 | `harness/messages.test.ts` | 32 | `adam-harness/src/input_extraction.rs`, `adam-harness/src/messages.rs` | 31 | ported |  |
 | `harness/model-call-error.test.ts` | 38 | `adam-harness/src/model_call_error.rs` | 35 | ported |  |
 | `harness/ordered-stream-emitter.test.ts` | 8 | `adam-harness/src/ordered_stream_emitter.rs` | 8 | ported |  |
@@ -685,7 +697,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/mcp/streamable-http-server.test.ts` | 16 | `adam-channel-mcp/src/streamable_http_server.rs`, `adam-channel-mcp/src/streamable_http_server_tests.rs` | 16 | ported | this branch: generic `define_mcp_tool` / `create_mcp_streamable_http_server` layer; the four-tool agent server is built on it. The echo tool's zod schema is the equivalent JSON Schema (validated with `jsonschema`) |
 | `internal/model-auth/available-models.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/model-auth/development-broker-session.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `internal/model-auth/development-broker.integration.test.ts` | 10 | `adam-model/tests/model_auth_development_broker.rs`, `adam-model/src/model_auth/broker_server.rs` | 9 | partial | this branch. missing: "evaluates through the Gateway connection selected by /login" (adam has no Gateway evaluation-model endpoint client) |
+| `internal/model-auth/development-broker.integration.test.ts` | 10 | `adam-model/tests/model_auth_development_broker.rs`, `adam-model/src/model_auth/broker_server.rs` | 9 | ported | this branch. missing: "evaluates through the Gateway connection selected by /login" (adam has no Gateway evaluation-model endpoint client) |
 | `internal/model-auth/providers.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/model-auth/store.test.ts` | 4 | `adam-model/src/model_auth/store.rs` | 4 | ported | |
 | `internal/model-auth/transport.test.ts` | 6 | `adam-model/src/model_auth/api_key.rs`, `adam-model/tests/model_auth_development_broker.rs` | 6 | ported | hand-checked: "injects %s credentials only into request headers" is `uses_host_owned_keys_only_in_provider_headers` |
