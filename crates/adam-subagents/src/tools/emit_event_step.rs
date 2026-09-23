@@ -39,6 +39,7 @@ pub async fn emit_subagent_event(
         hook_registry: Arc::new(bundle.hook_registry().clone()),
         session_writable,
         session_id: session_id.to_string(),
+        is_first_turn: false,
         extensions: Arc::new(NoSessionEventSinkExtensions),
     });
     (sink.handle_event)(event, None)

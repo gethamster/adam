@@ -10,9 +10,22 @@
 //! their resolved values ever enter workflow state.
 //!
 //! The registry is process-wide (like eve's global step registry) and keyed per authored call
-//! site, so it stays bounded no matter how many sessions resolve the same agent. A durable
-//! selection read by a process in which the resolver has not run yet fails closed with eve's
-//! "is not registered" error.
+//! site, so it stays bounded no matter how many sessions resolve the same agent.
+//!
+//! ## Restarts: link-time registration
+//!
+//! eve's transform also registers each hoisted factory when its module loads, so a restarted
+//! process can dispatch, cancel or continue a durable selection before the resolver runs again.
+//! adam does the same at link time: `adam::dynamic!(subagent { .. })` hoists the `auth`/`headers`
+//! fields of every inline `define_remote_agent(Input { .. })` call into a module-level factory
+//! and submits a [`DynamicRemoteCredentialsRegistration`] through `inventory`, keyed by a
+//! content-addressed id (`sha256(<module path>//<call source>)`, eve's
+//! `<moduleId>//<call source>`) that the rewritten call also stamps on the returned definition.
+//! A lookup that misses the runtime map falls back to those linked registrations (the "module
+//! load"), so the id resolves in a fresh process. Only a `define_remote_agent` call the macro
+//! cannot see (built outside the resolver body, or from a non-literal input) still depends on
+//! the resolver having run in this process, and fails closed with eve's "is not registered"
+//! error otherwise.
 //!
 //! [`define_remote_agent`]: adam_definitions::subagent::define_remote_agent
 
@@ -35,6 +48,27 @@ impl std::fmt::Debug for DynamicRemoteAgentCredentials {
             .field("headers", &self.headers.is_some())
             .finish()
     }
+}
+
+/// One linked (compile-time hoisted) credentials factory, submitted by the `adam::dynamic!`
+/// expansion (eve: the transform's `__eveStepRegistry.set(stepId, factory)` at module load).
+pub struct DynamicRemoteCredentialsRegistration {
+    /// The content-addressed credentials step id.
+    pub step_id: fn() -> String,
+    /// Builds the live `auth`/`headers` (eve: the hoisted `__eve_dynamic_remote_credentials_*`).
+    pub factory: fn() -> DynamicRemoteAgentCredentials,
+}
+
+inventory::collect!(DynamicRemoteCredentialsRegistration);
+
+/// Finds the linked factory registered under `step_id` and caches its credentials.
+fn linked_credentials(step_id: &str) -> Option<DynamicRemoteAgentCredentials> {
+    let registration = inventory::iter::<DynamicRemoteCredentialsRegistration>
+        .into_iter()
+        .find(|registration| (registration.step_id)() == step_id)?;
+    let credentials = (registration.factory)();
+    register_dynamic_remote_agent_credentials(step_id, credentials.clone());
+    Some(credentials)
 }
 
 static REGISTRY: LazyLock<RwLock<HashMap<String, DynamicRemoteAgentCredentials>>> =
@@ -78,14 +112,25 @@ pub fn resolve_dynamic_remote_agent_credentials(
     let Some(step_id) = step_id else {
         return Ok(DynamicRemoteAgentCredentials::default());
     };
-    REGISTRY
+    let registered = REGISTRY
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(step_id)
-        .cloned()
+        .cloned();
+    registered
+        .or_else(|| linked_credentials(step_id))
         .ok_or_else(|| {
             format!("Dynamic remote subagent credentials function \"{step_id}\" is not registered.")
         })
+}
+
+/// Empties the runtime map, as a process restart does. Linked registrations stay resolvable.
+#[doc(hidden)]
+pub fn clear_dynamic_remote_agent_credentials() {
+    REGISTRY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 #[cfg(test)]

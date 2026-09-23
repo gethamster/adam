@@ -29,6 +29,7 @@ futures.workspace = true
 bytes.workspace = true
 tokio.workspace = true
 sha2.workspace = true
+inventory.workspace = true
 hex.workspace = true
 hmac = "0.12"
 base64 = "0.22"

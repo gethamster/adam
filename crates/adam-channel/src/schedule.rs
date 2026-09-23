@@ -160,6 +160,14 @@ impl ScheduleHandlerArgs for DispatcherArgs {
     }
 
     fn wait_until(&self, task: BoxFuture<'static, ()>) {
+        // A JS promise starts inside the schedule's context scope and keeps its
+        // AsyncLocalStorage store; a Rust future is lazy and is awaited after `trigger` returns,
+        // so it carries the dispatch scope (the schedule id that marks the created session's
+        // schedule provenance) explicitly.
+        let task = match adam_context::container::current_context() {
+            Some(scope) => Box::pin(adam_context::container::scoped(scope, task)),
+            None => task,
+        };
         self.wait_until_tasks.lock().push(task);
     }
 
