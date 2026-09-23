@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use adam_channel::http::ChannelRequest;
-use adam_channel_auth::AuthFn;
-use adam_channel_eve::channel::eve_channel;
-use adam_channel_eve::types::EveChannelInput;
+use adam::channels::auth::AuthFn;
+use adam::channels::eve::channel::eve_channel;
+use adam::channels::eve::types::EveChannelInput;
 use adam_protocol::session::{AuthAttributeValue, SessionAuthContext};
 
 fn header(request: &ChannelRequest, name: &str) -> Option<String> {
