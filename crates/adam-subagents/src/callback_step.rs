@@ -155,6 +155,24 @@ pub async fn fire_session_callback(
     post_session_callback_request(http, &callback.url, &body, "Session").await
 }
 
+/// Projects a stream event onto the task callback event it forwards, if it is one
+/// (`input.requested` carries its `data`; authorization transitions carry the whole event).
+pub fn task_callback_event(event: &adam_protocol::StreamEventBody) -> Option<TaskCallbackEvent> {
+    use adam_protocol::StreamEventBody;
+    match event {
+        StreamEventBody::InputRequested(data) => Some(TaskCallbackEvent::InputRequested(
+            serde_json::to_value(data).ok()?,
+        )),
+        StreamEventBody::AuthorizationRequired(data) => Some(TaskCallbackEvent::Authorization(
+            SubagentAuthorizationEvent::AuthorizationRequired(data.clone()),
+        )),
+        StreamEventBody::AuthorizationCompleted(data) => Some(TaskCallbackEvent::Authorization(
+            SubagentAuthorizationEvent::AuthorizationCompleted(data.clone()),
+        )),
+        _ => None,
+    }
+}
+
 /// Sends task-owned remote HITL and authorization events to the parent callback capability.
 pub async fn fire_task_event_callback(
     http: &dyn RemoteHttp,

@@ -7,7 +7,7 @@
 use super::*;
 use crate::compaction_prompt::COMPACTION_SYSTEM_PROMPT;
 
-fn is_summary(request: &ModelRequest) -> bool {
+pub(super) fn is_summary(request: &ModelRequest) -> bool {
     serde_json::to_string(&request.system)
         .unwrap()
         .contains(&COMPACTION_SYSTEM_PROMPT[..40])
@@ -30,7 +30,7 @@ fn compaction_model(answer: &'static str, fail_summary: bool) -> StdArc<Scripted
     })
 }
 
-fn summary_requests(model: &ScriptedModel) -> Vec<ModelRequest> {
+pub(super) fn summary_requests(model: &ScriptedModel) -> Vec<ModelRequest> {
     model
         .requests
         .lock()
@@ -50,7 +50,7 @@ fn turn_requests(model: &ScriptedModel) -> Vec<ModelRequest> {
         .collect()
 }
 
-fn user(content: &str) -> ModelMessage {
+pub(super) fn user(content: &str) -> ModelMessage {
     serde_json::from_value(json!({ "content": content, "kind": "user", "role": "user" })).unwrap()
 }
 

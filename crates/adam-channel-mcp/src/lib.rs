@@ -16,10 +16,10 @@ pub mod channel;
 pub mod http_security;
 pub mod invocation;
 pub mod protected_resource;
-pub mod server;
+pub mod streamable_http_server;
 pub mod tools;
 
 pub use channel::*;
-pub use server::*;
+pub use streamable_http_server::*;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

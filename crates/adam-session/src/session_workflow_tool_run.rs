@@ -341,6 +341,9 @@ pub async fn route_task_envelope(
         .map(|view| view.task_id.clone())
         .collect();
 
+    // Views this delivery newly recorded; a notification about any other view is stale.
+    let mut recorded_views: std::collections::BTreeMap<String, adam_protocol::TaskView> =
+        std::collections::BTreeMap::new();
     for payload in &delivery.payloads {
         let Some(task) = &payload.task else { continue };
         // Task-owned HITL: record the proxy routes, then display the question on this session's
@@ -420,28 +423,58 @@ pub async fn route_task_envelope(
         }
         let views: Vec<adam_protocol::TaskView> = task.views.iter().flatten().cloned().collect();
         if !views.is_empty() {
-            crate::tasks::parent::hitl_proxy_steps::record_terminal_task_views(
+            for view in crate::tasks::parent::hitl_proxy_steps::record_terminal_task_views(
                 cursor, children, &views,
             )
-            .await?;
+            .await?
+            {
+                recorded_views.insert(view.task_id.clone(), view);
+            }
         }
     }
 
-    let payloads: Vec<DeliverPayload> = delivery
-        .payloads
-        .into_iter()
-        .map(|payload| DeliverPayload {
+    // The ordinary remainder (`routeDeliverToChildren`): a task notification's message is
+    // re-rendered from the views this delivery actually recorded, and dropped when none was, so
+    // a duplicate or late outcome never reaches the model; delivery metadata follows its payload.
+    let mut payloads: Vec<DeliverPayload> = Vec::new();
+    let mut delivery_metadata: Vec<adam_protocol::ChannelDeliveryMetadataEntry> = Vec::new();
+    for (source_payload_index, source) in delivery.payloads.iter().enumerate() {
+        let mut payload = DeliverPayload {
             task: None,
-            ..payload
-        })
-        .filter(|payload| {
-            payload.message.is_some()
-                || payload.input_responses.is_some()
-                || payload.context.is_some()
-                || payload.output_schema.is_some()
-        })
-        .collect();
+            ..source.clone()
+        };
+        if payload.message.is_some()
+            && let Some(views) = source.task.as_ref().and_then(|task| task.views.as_ref())
+        {
+            let notifications: Vec<String> = views
+                .iter()
+                .filter_map(|view| recorded_views.get(&view.task_id))
+                .map(format_task_notification)
+                .collect();
+            // eve drops the message when nothing was newly recorded. adam's own settled-task
+            // self-delivery (`task_settled_delivery`) records its view before it is enqueued, so
+            // an unrecorded view keeps the message it was sent with; the queue's `:ready`
+            // deduplication already keeps a repeated outcome from reaching the model.
+            if !notifications.is_empty() {
+                payload.message = Some(UserContent::text(notifications.join("\n\n")));
+            }
+        }
+        if payload == DeliverPayload::default() {
+            continue;
+        }
+        let payload_index = payloads.len() as u64;
+        payloads.push(payload);
+        for metadata in delivery.delivery_metadata.iter().flatten() {
+            if metadata.payload_index == source_payload_index as u64 {
+                delivery_metadata.push(adam_protocol::ChannelDeliveryMetadataEntry {
+                    payload_index,
+                    ..metadata.clone()
+                });
+            }
+        }
+    }
     Ok(DeliverHookPayload {
+        delivery_metadata: (!delivery_metadata.is_empty()).then_some(delivery_metadata),
         payloads,
         ..delivery
     })

@@ -96,6 +96,7 @@ fn recovery_harness(
 struct RecordingInstrumentation {
     attempts: PlMutex<Vec<PrepareAttemptInput>>,
     contexts: PlMutex<Vec<RuntimeContextInput>>,
+    captures_model_input: bool,
 }
 
 impl HarnessInstrumentation for RecordingInstrumentation {
@@ -106,7 +107,13 @@ impl HarnessInstrumentation for RecordingInstrumentation {
         self.attempts.lock().push(input);
         None
     }
-    fn resolve_runtime_context(&self, input: &RuntimeContextInput) -> JsonObject {
+    fn captures_model_input(&self) -> bool {
+        self.captures_model_input
+    }
+    fn resolve_runtime_context(
+        &self,
+        input: &RuntimeContextInput,
+    ) -> Result<JsonObject, adam_definitions::BoxError> {
         self.contexts.lock().push(input.clone());
         let attempt = if input
             .instructions
@@ -117,7 +124,7 @@ impl HarnessInstrumentation for RecordingInstrumentation {
         } else {
             "original"
         };
-        object(json!({ "test.attempt": attempt }))
+        Ok(object(json!({ "test.attempt": attempt })))
     }
 }
 
@@ -242,6 +249,14 @@ async fn retries_with_the_offending_tool_dropped_and_a_one_shot_system_note() {
 
     assert_eq!(model.calls(), 2);
     assert_eq!(instrumentation.contexts.lock().len(), 2);
+    assert!(
+        instrumentation
+            .contexts
+            .lock()
+            .iter()
+            .all(|context| context.model_input.is_none()),
+        "the model input is not snapshotted unless a resolver can read it"
+    );
     let attempts = instrumentation.attempts.lock();
     assert_eq!(
         attempts.iter().map(|a| a.attempt_index).collect::<Vec<_>>(),
@@ -464,5 +479,67 @@ async fn surfaces_the_empty_response_failure_when_the_rejecting_stream_s_reissue
             .as_str()
             .unwrap()
             .contains("did not return a response")
+    );
+}
+
+#[tokio::test]
+async fn resolvers_receive_the_final_model_input_when_the_trace_captures_content() {
+    let model = ScriptedModel::new(|_, index| match index {
+        0 => Err(unsupported_tool_error()),
+        _ => Ok(reply("ok", FinishReason::Stop)),
+    });
+    let collector = EventCollector::new();
+    let instrumentation = StdArc::new(RecordingInstrumentation {
+        captures_model_input: true,
+        ..Default::default()
+    });
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("42")), web_search_tool()]),
+        &model,
+        &collector,
+    );
+    config.instrumentation = Some(instrumentation.clone());
+
+    ToolLoopHarness::new(config)
+        .run_step(opus_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+
+    let contexts = instrumentation.contexts.lock();
+    assert_eq!(contexts.len(), 2);
+    let requests = model.requests.lock();
+    for (context, request) in contexts.iter().zip(requests.iter()) {
+        let input = context.model_input.as_ref().expect("model input captured");
+        let messages = input["messages"].as_array().expect("messages");
+        assert_eq!(
+            serde_json::to_value(&request.messages).unwrap(),
+            input["messages"]
+        );
+        assert_eq!(messages.len(), context.message_count);
+        assert_eq!(messages.last().unwrap()["role"], json!("user"));
+        assert!(
+            serde_json::to_string(messages).unwrap().contains("Hi"),
+            "{messages:?}"
+        );
+        let instructions = input["instructions"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                input["instructions"]["content"]
+                    .as_str()
+                    .expect("instruction text")
+                    .to_owned()
+            });
+        assert_eq!(Some(instructions.as_str()), context.instructions.as_deref());
+    }
+    // The retry's one-shot system note is part of the input the resolver saw.
+    assert!(
+        contexts[1]
+            .model_input
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("not available")
     );
 }

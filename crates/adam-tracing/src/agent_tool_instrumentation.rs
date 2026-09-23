@@ -14,7 +14,7 @@ use opentelemetry::{Context, KeyValue};
 
 use crate::agent_otel_attributes::{AgentTraceIdentityValue, agent_trace_identity_attributes};
 use crate::agent_otel_content::content_attribute;
-use crate::agent_span_error::{PolicyProjectedError, record_agent_span_error};
+
 use crate::agent_span_id_generator::AgentSpanIdGenerator;
 use crate::agent_span_naming::agent_span_naming_attributes;
 use crate::channel_audience_context::with_channel_audience;
@@ -376,22 +376,7 @@ fn record_output_error(
     span: &mut opentelemetry_sdk::trace::Span,
     error: Option<&serde_json::Value>,
 ) {
-    match error {
-        Some(error) => record_agent_span_error(
-            span,
-            PolicyProjectedError::WithContent {
-                name: "Error",
-                message: &error.to_string(),
-                stack: None,
-            },
-        ),
-        None => record_agent_span_error(
-            span,
-            PolicyProjectedError::TypeOnly {
-                error_type: "_OTHER",
-            },
-        ),
-    }
+    crate::agent_span_error::record_serialized_span_error(span, error, None);
 }
 
 #[cfg(test)]

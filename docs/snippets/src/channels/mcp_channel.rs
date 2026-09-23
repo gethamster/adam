@@ -4,6 +4,7 @@ use adam_channel::compiled_channel::Channel;
 use adam_channel_auth::{
     OAuthResourceOptions, VerifyOidcConfig, local_dev, none, oauth_resource, oidc,
 };
+use adam_channel_mcp::BoxError;
 use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
 
 fn base_input(auth: adam_channel_auth::AuthList) -> McpChannelInput {
@@ -19,12 +20,12 @@ fn base_input(auth: adam_channel_auth::AuthList) -> McpChannelInput {
 /// `agent/channels/mcp.rs`: development-only auth. Accepts a synthetic local principal under
 /// `adam dev` / `serve --dev` and rejects all requests otherwise (`local_dev()` checks the
 /// running environment, not the request hostname).
-pub fn mcp_channel_dev_only() -> Channel {
+pub fn mcp_channel_dev_only() -> Result<Channel, BoxError> {
     mcp_channel(base_input(vec![local_dev()]))
 }
 
 /// `agent/channels/mcp.rs` with the route overridden from the default `/eve/v1/mcp`.
-pub fn mcp_channel_with_custom_route() -> Channel {
+pub fn mcp_channel_with_custom_route() -> Result<Channel, BoxError> {
     let mut input = base_input(vec![local_dev()]);
     input.route = Some("/mcp".to_string());
     mcp_channel(input)
@@ -33,7 +34,7 @@ pub fn mcp_channel_with_custom_route() -> Channel {
 /// `agent/channels/mcp.rs` configured as an OAuth protected resource (RFC 9728), so an MCP
 /// client can open an interactive sign-in flow. `oauth_resource` decorates an inbound `AuthFn`
 /// with protected-resource metadata; it does not issue tokens or run an authorization server.
-pub fn mcp_channel_with_interactive_oauth() -> Result<Channel, adam_channel_mcp::BoxError> {
+pub fn mcp_channel_with_interactive_oauth() -> Result<Channel, BoxError> {
     let issuer = "https://auth.example.com".to_string();
     let resource = "https://agent.example.com/eve/v1/mcp".to_string();
 
@@ -56,12 +57,12 @@ pub fn mcp_channel_with_interactive_oauth() -> Result<Channel, adam_channel_mcp:
         },
     )?;
 
-    Ok(mcp_channel(base_input(vec![auth])))
+    mcp_channel(base_input(vec![auth]))
 }
 
 /// `agent/channels/mcp.rs` deliberately public. Every caller shares the anonymous principal, so
 /// invocation IDs become bearer capabilities until workflow retention expires.
-pub fn mcp_channel_public() -> Channel {
+pub fn mcp_channel_public() -> Result<Channel, BoxError> {
     mcp_channel(base_input(vec![none()]))
 }
 
@@ -71,9 +72,9 @@ mod tests {
 
     #[test]
     fn channels_build() {
-        let _ = mcp_channel_dev_only();
-        let _ = mcp_channel_with_custom_route();
-        let _ = mcp_channel_public();
+        assert!(mcp_channel_dev_only().is_ok());
+        assert!(mcp_channel_with_custom_route().is_ok());
+        assert!(mcp_channel_public().is_ok());
         assert!(mcp_channel_with_interactive_oauth().is_ok());
     }
 }

@@ -164,6 +164,21 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Posts one task child's blocking transition (`input.requested`, `authorization.required`,
+    /// `authorization.completed`) to its parent's session callback
+    /// (`subagents/callback-step.ts` `fireTaskEventCallbackStep`). Only called for a session
+    /// whose callback carries a `taskId`; see
+    /// [`crate::task_event_callback::forward_task_event_to_session_callback`].
+    fn fire_task_event_callback<'a>(
+        &'a self,
+        _callback: &'a adam_protocol::SessionCallback,
+        _child_continuation_token: &'a str,
+        _child_session_id: &'a str,
+        _event: &'a adam_protocol::StreamEventBody,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Settles the delegating parent of a locally delegated task-mode child
     /// (`subagents/parent-notification.ts` `notifyDelegatedParentStep`).
     fn notify_delegated_parent<'a>(
