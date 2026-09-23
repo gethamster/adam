@@ -3,6 +3,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
+use syn::visit_mut::VisitMut;
 use syn::{Expr, Ident, Token};
 
 use crate::agent::json_object_tokens;
@@ -226,9 +227,13 @@ pub fn expand_dynamic(input: TokenStream) -> syn::Result<TokenStream> {
         }
     };
     let mut entries = Vec::new();
+    let mut hoister = RemoteCredentialsHoister::default();
     for entry in &events.entries {
         let key = &entry.key;
-        let handler = entry.value.expr()?;
+        let mut handler = entry.value.expr()?.clone();
+        if kind_name == "subagent" {
+            hoister.visit_expr_mut(&mut handler);
+        }
         let variant = match key.as_str() {
             "session.started" => quote!(SessionStarted),
             "turn.started" => quote!(TurnStarted),
@@ -259,17 +264,105 @@ pub fn expand_dynamic(input: TokenStream) -> syn::Result<TokenStream> {
     };
     Ok(match (kind_name.as_str(), wrap) {
         ("model", _) => quote!(::adam::AgentModel::Dynamic(::std::sync::Arc::new(#definition))),
-        ("subagent", _) => default_fn(quote! {
-            ::adam::Export::Subagent(::adam::SubagentExport::Dynamic {
-                definition: ::std::sync::Arc::new(#definition),
-                build: ::std::option::Option::None,
-            })
-        }),
+        ("subagent", _) => {
+            let hoisted = hoister.items;
+            let default = default_fn(quote! {
+                ::adam::Export::Subagent(::adam::SubagentExport::Dynamic {
+                    definition: ::std::sync::Arc::new(#definition),
+                    build: ::std::option::Option::None,
+                })
+            });
+            quote! {
+                #(#hoisted)*
+                #default
+            }
+        }
         (_, Some(variant)) => {
             default_fn(quote!(::adam::Export::#variant(::std::sync::Arc::new(#definition))))
         }
         (_, None) => unreachable!(),
     })
+}
+
+/// eve's `transformDynamicRemoteAgentCredentials`: every `define_remote_agent(Input { .. })` call
+/// inside a dynamic subagent resolver whose struct literal names `auth` and/or `headers` has those
+/// field expressions hoisted into a module-level credentials factory, registered at link time
+/// (`inventory`, eve's module-load `__eveStepRegistry.set(..)`) under a content-addressed step id
+/// (`sha256(<module path>//<call source>)`, eve's `<moduleId>//<call source>`). The call itself is
+/// rewrapped so the returned definition carries that same id. A process that restarts can then
+/// re-read the credentials for a durable selection without running the resolver again.
+///
+/// Like eve's hoist, the credential expressions move to module scope, so they may not reference
+/// the resolver's locals (the hoisted factory would not compile).
+#[derive(Default)]
+struct RemoteCredentialsHoister {
+    items: Vec<TokenStream>,
+}
+
+impl syn::visit_mut::VisitMut for RemoteCredentialsHoister {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        syn::visit_mut::visit_expr_mut(self, expr);
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let Expr::Path(callee) = call.func.as_ref() else {
+            return;
+        };
+        if callee
+            .path
+            .segments
+            .last()
+            .is_none_or(|segment| segment.ident != "define_remote_agent")
+            || call.args.len() != 1
+        {
+            return;
+        }
+        let Some(Expr::Struct(input)) = call.args.first() else {
+            return;
+        };
+        let field = |name: &str| {
+            input.fields.iter().find_map(|field| match &field.member {
+                syn::Member::Named(ident) if ident == name => Some(field.expr.clone()),
+                _ => None,
+            })
+        };
+        let (auth, headers) = (field("auth"), field("headers"));
+        if auth.is_none() && headers.is_none() {
+            return;
+        }
+        let none = quote!(::std::option::Option::None);
+        let auth = auth.map_or_else(|| none.clone(), |expr| quote!(#expr));
+        let headers = headers.map_or_else(|| none.clone(), |expr| quote!(#expr));
+        let index = self.items.len();
+        let factory = quote::format_ident!("__adam_dynamic_remote_credentials_{index}");
+        let step_id = quote::format_ident!("__adam_dynamic_remote_credentials_{index}_step_id");
+        let call_source = quote!(#call).to_string();
+        self.items.push(quote! {
+            #[doc(hidden)]
+            fn #step_id() -> ::std::string::String {
+                ::adam::__private::dynamic_remote_agent_credentials_step_id(
+                    ::std::concat!(::std::module_path!(), "//", #call_source),
+                )
+            }
+            #[doc(hidden)]
+            fn #factory() -> ::adam::__private::DynamicRemoteAgentCredentials {
+                ::adam::__private::DynamicRemoteAgentCredentials {
+                    auth: #auth,
+                    headers: #headers,
+                }
+            }
+            ::adam::__private::inventory::submit! {
+                ::adam::__private::DynamicRemoteCredentialsRegistration {
+                    step_id: #step_id,
+                    factory: #factory,
+                }
+            }
+        });
+        let original = call.clone();
+        *expr = syn::parse_quote! {
+            ::adam::__private::with_dynamic_remote_credentials_step_id(#original, #step_id())
+        };
+    }
 }
 
 struct MountInput {

@@ -45,12 +45,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 futures.workspace = true
 tokio.workspace = true
 sha2.workspace = true
+inventory.workspace = true
 hex.workspace = true
 futures-core = "0.3"
 regex = "1"
 http.workspace = true
 
 [dev-dependencies]
+# `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.
+adam-harness.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"
 # `tests/concurrent_session_boot.rs` drives the real host router (`adam-host`) over the real
