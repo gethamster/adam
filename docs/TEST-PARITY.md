@@ -1233,7 +1233,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/public-api-portability.scenario.test.ts` | 0 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/recursive-session-result.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/remote-agent-principal-forwarding.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `eve/test/scenarios/runtime-loaders.scenario.test.ts` | 9 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/runtime-loaders.scenario.test.ts` | 9 | `adam-runtime/tests/runtime_loaders_scenario.rs` | 8 | ported | this branch: 8 cases ported by name against a memory project compiled to a temp app root and read back as a disk source; "rejects invalid compiled module maps" ported as a map the linked modules cannot satisfy (adam never imports a generated map). Adapted: "loads tool imports from tsconfig aliases for @/ and @/lib/*" (bundler path aliases) |
 | `eve/test/scenarios/runtime-model-resolution.scenario.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/runtime-sandbox-keys.scenario.test.ts` | 12 | `adam-runtime/src/sandbox_keys_scenario_tests.rs` | 12 | ported | this branch: 1:1 with an injected environment seam |
 | `eve/test/scenarios/sandbox-workspace-folders.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
