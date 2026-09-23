@@ -209,18 +209,66 @@ async fn proxy_upgrade(mut req: Request<Incoming>, upstream: SocketAddr) -> Resp
         return bad_gateway("failed writing the upgrade request upstream");
     }
 
+    // The worker's own handshake answer is the client's: its status and headers (for a
+    // WebSocket, `Sec-WebSocket-Accept`) must reach the client once, as the response head, not
+    // behind a `101` the proxy made up.
+    let Some((head, leftover)) = read_response_head(&mut upstream_stream).await else {
+        return bad_gateway("upstream closed before answering the upgrade");
+    };
+    let Some(mut response) = parse_response_head(&head) else {
+        return bad_gateway("upstream sent an invalid upgrade response");
+    };
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return response;
+    }
+
     tokio::spawn(async move {
         let Ok(mut client_upgraded) = hyper::upgrade::on(&mut req).await else {
             return;
         };
         let mut client_io = TokioIo::new(&mut client_upgraded);
+        if !leftover.is_empty() && client_io.write_all(&leftover).await.is_err() {
+            return;
+        }
         let _ = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_stream).await;
     });
 
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .body(empty_body())
-        .unwrap_or_else(|_| Response::new(empty_body()))
+    *response.body_mut() = empty_body();
+    response
+}
+
+/// Reads an HTTP/1.1 response head off `stream`, returning it and any bytes read past it.
+async fn read_response_head(stream: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let leftover = buffer.split_off(end + 4);
+            return Some((buffer, leftover));
+        }
+        if buffer.len() > 64 * 1024 {
+            return None;
+        }
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+/// The status and headers of a raw response head, as a body-less response.
+fn parse_response_head(head: &[u8]) -> Option<Response<ProxyBody>> {
+    let text = std::str::from_utf8(head).ok()?;
+    let mut lines = text.split("\r\n");
+    let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+    let mut builder = Response::builder().status(status);
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (name, value) = line.split_once(':')?;
+        builder = builder.header(name.trim(), value.trim());
+    }
+    builder.body(empty_body()).ok()
 }
 
 fn encode_request_head(req: &Request<Incoming>, upstream: SocketAddr) -> std::io::Result<Vec<u8>> {

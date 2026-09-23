@@ -12,6 +12,7 @@
 //!   worker across a swap.
 //! - `GET /stream` -> a chunked response that never ends on its own.
 //! - `GET /crash` -> `200 crashing`, then the process exits with status 7.
+//! - `GET /socket` (an upgrade) -> `101`, then echoes each line as `hidden:<generation>:<line>`.
 //!
 //! On `SIGTERM` it stops accepting new connections but lets in-flight ones finish (an
 //! `active` counter gates the actual `exit`), mirroring the graceful drain
@@ -140,6 +141,23 @@ async fn serve_one(stream: TcpStream) -> std::io::Result<()> {
                 write_half.write_all(b"6\r\nchunk\n\r\n").await?;
                 write_half.flush().await?;
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        "/socket" => {
+            // A stand-in WebSocket route: completes an upgrade handshake, then echoes each line
+            // tagged with the generation that holds the connection.
+            write_half
+                .write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: fake-accept\r\n\r\n",
+                )
+                .await?;
+            write_half.flush().await?;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await? > 0 {
+                let reply = format!("hidden:{generation}:{}\n", line.trim_end());
+                write_half.write_all(reply.as_bytes()).await?;
+                write_half.flush().await?;
+                line.clear();
             }
         }
         "/crash" => {
