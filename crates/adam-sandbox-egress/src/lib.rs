@@ -34,7 +34,23 @@ pub mod proxy;
 
 pub use ca::CertificateAuthority;
 pub use policy::PolicyDecision;
-pub use proxy::{EgressLogEntry, EgressProxy, LogFn};
+pub use proxy::{
+    CONNECTION_TOKEN_PREAMBLE, EgressLogEntry, EgressProxy, EgressProxyOptions, LogFn,
+};
+
+/// A fresh 32-byte random token, hex-encoded, from the installed `rustls` provider's secure
+/// random source (for [`EgressProxyOptions::connection_token`]).
+pub fn random_token() -> Result<String, adam_definitions::BoxError> {
+    ensure_crypto_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .ok_or("no rustls crypto provider is installed")?;
+    let mut bytes = [0u8; 32];
+    provider
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| "the secure random source failed")?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 /// Installs a process-wide default `rustls` `CryptoProvider` (`ring`) if one is not already
 /// installed. Idempotent and safe to call from every entry point that needs one (`EgressProxy`

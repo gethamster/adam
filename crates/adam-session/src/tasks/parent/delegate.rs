@@ -70,10 +70,12 @@ pub fn prepare_background_task(input: PrepareBackgroundTaskInput<'_>) -> Backgro
         call_id: input.call_id.to_string(),
         tool_name: input.metadata.name.clone(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: input.parent_turn_id.to_string(),
             step_index: input.parent_step_index.unwrap_or(0),
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token,
             run_id: String::new(),
         },

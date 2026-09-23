@@ -38,9 +38,26 @@ pub fn is_linux_daemon_os(os: &str) -> bool {
     os.trim() == "linux"
 }
 
-/// Rejects a reachable daemon that runs non-Linux (Windows) containers, with an actionable error.
+/// The daemon did not answer (`DockerDaemonUnavailableError`).
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+#[error(
+    "Cannot connect to the Docker daemon ({detail}). The docker sandbox backend needs a running \
+     Docker daemon: start Docker Desktop or the docker service (or point DOCKER_HOST at a \
+     reachable daemon), or select another sandbox backend."
+)]
+pub struct DockerDaemonUnavailableError {
+    pub detail: String,
+}
+
+/// Rejects an unreachable daemon ([`DockerDaemonUnavailableError`]) and a reachable one that
+/// runs non-Linux (Windows) containers, with actionable errors.
 pub async fn ensure_linux_daemon(docker: &Docker) -> Result<(), BoxError> {
-    let os = docker.version().await?.os.unwrap_or_default();
+    let version = docker.version().await.map_err(|error| {
+        Box::new(DockerDaemonUnavailableError {
+            detail: error.to_string(),
+        }) as BoxError
+    })?;
+    let os = version.os.unwrap_or_default();
     if is_linux_daemon_os(&os) {
         return Ok(());
     }

@@ -1107,10 +1107,12 @@ mod tests {
                     call_id: "call-1".into(),
                     tool_name: "deploy".into(),
                     origin: WorkflowToolRunOrigin {
+                        extra: Default::default(),
                         turn_id: "turn_0".into(),
                         step_index: 0,
                     },
                     address: WorkflowToolRunAddress {
+                        extra: Default::default(),
                         run_id: "run-1".into(),
                         hook_token: "eve:workflow-tool-run:op-1".into(),
                     },
