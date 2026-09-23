@@ -1076,6 +1076,7 @@ pub(crate) mod test_support {
                 };
                 let work = ActivityWorkStateV1 {
                     identity: ActivityWorkIdentityV1 {
+                        extra: Default::default(),
                         call_id: call_id.map(str::to_string),
                         id: (*id).to_string(),
                         kind: *kind,

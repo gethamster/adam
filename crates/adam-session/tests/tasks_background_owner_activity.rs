@@ -53,6 +53,7 @@ const SINK_URL: &str = "https://parent.example/eve/v1/activity/abcdefghijklmnopq
 
 fn work() -> ActivityWorkIdentityV1 {
     ActivityWorkIdentityV1 {
+        extra: Default::default(),
         call_id: Some("call-1".into()),
         id: "work:task-1".into(),
         kind: ActivityWorkKind::Task,
