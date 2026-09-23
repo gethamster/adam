@@ -13,17 +13,7 @@ use crate::task_shared::{approve, require_background_task_id, require_task_view,
 #[adam::eval(
     description: "One same-batch continuation is admitted; later steering preserves its task and pending approval."
 )]
-#[allow(unreachable_code)]
 async fn task_agent_steer_accepted_busy(t: adam_evals::EvalContext) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the \
-         dispatched `child-task-exclusivity` worker's task never transitions to `completed`, so \
-         the `Background task <id> (...) is completed.` notification `agent.rs`'s \
-         `inspect_terminal_task` polls for is never delivered and the eval times out waiting on \
-         it. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported — needs a \
-         fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout \
-         rather than a missing unit test.",
-    ));
     let setup = t.send_text("CHILD-TASK-EXCLUSIVITY-SETUP").await?;
     setup
         .expect_ok()

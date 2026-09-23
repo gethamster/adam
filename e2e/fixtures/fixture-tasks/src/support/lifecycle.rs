@@ -41,10 +41,10 @@ pub const AUTH_SNAPSHOT_MARKER: &str = "auth-snapshot";
 
 /// `LifecycleMarker` (`agent/lib/lifecycle-control.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum LifecycleMarker {
     A,
     B,
+    #[serde(rename = "parent")]
     Parent,
     #[serde(rename = "auth-snapshot")]
     AuthSnapshot,

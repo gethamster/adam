@@ -1,0 +1,242 @@
+//! The development model-auth broker `adam dev` hosts (eve's dev control handler serving
+//! `handleDevelopmentModelCredentialRequest`, `internal/nitro/host/start-development-server.ts`).
+//!
+//! The supervisor owns every model credential: the OS keychain entries `/login` writes, the
+//! ChatGPT sign-in in the encrypted vault (through the Codex token broker, which prefers the
+//! `codex` app-server), and the app's development env files re-read on every request. Each worker
+//! generation gets `EVE_DEV=1`, the control-plane origin and a per-session transport secret, and
+//! reads the current credential over loopback per model request — so `/login` or a team switch
+//! takes effect without restarting a worker. Tokens never reach the supervisor's logs.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use adam_model::model_auth::broker_server::{
+    BrokerRequest, DevelopmentCredentialSources, HostCredentialSources,
+    handle_development_model_credential_request,
+};
+use adam_model::model_auth::chatgpt::app_server::CodexAppServerClient;
+use adam_model::model_auth::chatgpt::credential_store::{
+    ChatGptSessionStorage, SecretChatGptSessionStorage, SessionChatGptCredentialStore,
+};
+use adam_model::model_auth::chatgpt::token::system_now;
+use adam_model::model_auth::chatgpt::{CodexTokenBroker, install_default_codex_token_broker};
+use adam_model::model_auth::gateway_credential::ModelAuthContext;
+use adam_model::model_auth::store::{install_model_secret_store, model_secrets};
+use adam_model::model_auth::{
+    DEVELOPMENT_CONTROL_URL_ENV, DEVELOPMENT_WORKFLOW_SECRET_ENV, EVE_DEV_ENV_FLAG, ModelAuthEnv,
+};
+use adam_setup::credentials::{CredentialKeyring, OsKeyring};
+use adam_setup::model_auth_store::{
+    KeyringModelSecretStore, VaultChatGptSessionStorage, vercel_cli_keyring_reader,
+};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+
+/// A running control plane serving the model-credential route.
+pub struct DevModelAuthBroker {
+    addr: SocketAddr,
+    secret: String,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for DevModelAuthBroker {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
+}
+
+impl DevModelAuthBroker {
+    /// The control-plane origin workers read credentials from.
+    pub fn control_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The environment every worker generation needs to reach this broker.
+    pub fn worker_env(&self) -> Vec<(String, String)> {
+        vec![
+            (EVE_DEV_ENV_FLAG.to_string(), "1".to_string()),
+            (DEVELOPMENT_CONTROL_URL_ENV.to_string(), self.control_url()),
+            (
+                DEVELOPMENT_WORKFLOW_SECRET_ENV.to_string(),
+                self.secret.clone(),
+            ),
+        ]
+    }
+
+    /// Installs this process's model-auth stores for `app_root` and starts the broker on an
+    /// ephemeral loopback port.
+    pub async fn start(app_root: &Path) -> anyhow::Result<Self> {
+        let keyring: Arc<dyn CredentialKeyring> = Arc::new(OsKeyring);
+        install_model_secret_store(Arc::new(KeyringModelSecretStore::new(
+            keyring.clone(),
+            app_root,
+        )));
+        let secrets = model_secrets();
+        let storage: Arc<dyn ChatGptSessionStorage> =
+            match crate::setup_tui_bridge::open_credential_vault(app_root).await {
+                Ok(vault) => Arc::new(VaultChatGptSessionStorage::new(Arc::new(vault))),
+                Err(_) => Arc::new(SecretChatGptSessionStorage::new(secrets.clone())),
+            };
+        let chatgpt = CodexTokenBroker::new(
+            Arc::new(CodexAppServerClient::default()),
+            Arc::new(SessionChatGptCredentialStore::new(storage)),
+            system_now(),
+        );
+        install_default_codex_token_broker(chatgpt.clone());
+        let mut base = ModelAuthContext::new(ModelAuthEnv::process(), secrets);
+        base.cli_keyring = Some(vercel_cli_keyring_reader(keyring));
+        let sources: Arc<dyn DevelopmentCredentialSources> = Arc::new(HostCredentialSources {
+            app_root: PathBuf::from(app_root),
+            base,
+            chatgpt,
+        });
+        Self::serve(sources, adam_oauth::pkce::random_token(32)).await
+    }
+
+    /// Serves `sources` behind `secret` on an ephemeral loopback port.
+    pub async fn serve(
+        sources: Arc<dyn DevelopmentCredentialSources>,
+        secret: String,
+    ) -> anyhow::Result<Self> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let route_secret = secret.clone();
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let sources = sources.clone();
+                let secret = route_secret.clone();
+                tokio::spawn(async move {
+                    let service =
+                        service_fn(move |request| handle(request, sources.clone(), secret.clone()));
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        Ok(Self {
+            addr,
+            secret,
+            accept_task,
+        })
+    }
+}
+
+async fn handle(
+    request: hyper::Request<hyper::body::Incoming>,
+    sources: Arc<dyn DevelopmentCredentialSources>,
+    secret: String,
+) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().map(str::to_string);
+    let headers = request.headers().clone();
+    let header = move |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let broker_request = BrokerRequest {
+        method: request.method().as_str(),
+        path: &path,
+        query: query.as_deref(),
+        header: &header,
+    };
+    let (status, body) =
+        match handle_development_model_credential_request(&broker_request, &secret, &sources).await
+        {
+            Some(response) => (response.status, response.body.to_string()),
+            None => (404, r#"{"error":"Not found"}"#.to_string()),
+        };
+    Ok(hyper::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .header("cache-control", "no-store")
+        .body(Full::new(Bytes::from(body)))
+        .unwrap_or_else(|_| hyper::Response::new(Full::new(Bytes::new()))))
+}
+
+#[cfg(test)]
+mod tests {
+    use adam_definitions::BoxFuture;
+    use adam_model::model_auth::broker_client::read_development_model_credential;
+    use adam_model::model_auth::chatgpt::{ChatGptToken, TokenReason};
+    use adam_model::model_auth::store::{MemoryModelSecretStore, ModelKeyProvider, ModelSecrets};
+    use adam_model::model_auth::{
+        CredentialKind, DevelopmentModelCredential, DevelopmentModelProvider, ModelAuthResult,
+    };
+
+    use super::*;
+
+    struct Fixed;
+
+    impl DevelopmentCredentialSources for Fixed {
+        fn load_environment(&self) -> ModelAuthContext {
+            ModelAuthContext::new(
+                ModelAuthEnv::from_map::<&str, &str>([]),
+                Arc::new(ModelSecrets::new(Arc::new(MemoryModelSecretStore::new()))),
+            )
+        }
+        fn gateway<'a>(
+            &'a self,
+            _ctx: &'a ModelAuthContext,
+            _rejected: Option<&'a str>,
+        ) -> BoxFuture<'a, ModelAuthResult<DevelopmentModelCredential>> {
+            Box::pin(async {
+                Ok(DevelopmentModelCredential::new(
+                    CredentialKind::ApiKey,
+                    "gateway-key",
+                ))
+            })
+        }
+        fn api_key<'a>(
+            &'a self,
+            _ctx: &'a ModelAuthContext,
+            _provider: ModelKeyProvider,
+        ) -> BoxFuture<'a, ModelAuthResult<String>> {
+            Box::pin(async { Ok("key".to_string()) })
+        }
+        fn chatgpt(&self, _reason: TokenReason) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
+            Box::pin(async { Ok(ChatGptToken::new("chatgpt-token")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn workers_read_credentials_through_the_supervisor_control_plane() {
+        let broker = DevModelAuthBroker::serve(Arc::new(Fixed), "secret".into())
+            .await
+            .unwrap();
+        let env = ModelAuthEnv::from_map(broker.worker_env());
+        let credential =
+            read_development_model_credential(&env, DevelopmentModelProvider::Gateway, None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(credential.token, "gateway-key");
+        assert_eq!(credential.kind, CredentialKind::ApiKey);
+
+        let wrong = ModelAuthEnv::from_map([
+            ("EVE_DEV", "1".to_string()),
+            ("EVE_DEV_CONTROL_URL", broker.control_url()),
+            ("EVE_DEV_WORKFLOW_TRANSPORT_SECRET", "wrong".to_string()),
+        ]);
+        assert!(
+            read_development_model_credential(
+                &wrong,
+                DevelopmentModelProvider::Gateway,
+                None,
+                None
+            )
+            .await
+            .is_err()
+        );
+    }
+}

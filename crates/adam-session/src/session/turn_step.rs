@@ -11,6 +11,7 @@ use adam_channel::adapter::default_deliver_result;
 use adam_context::keys::{
     AUTH_KEY, CAPABILITIES_KEY, CHANNEL_DELIVERY_KEY, INITIATOR_AUTH_KEY, MODE_KEY,
     PARENT_SESSION_KEY, SESSION_TITLE_KEY, STATIC_MODEL_REFERENCE_KEY, TURN_DELIVERY_IDS_KEY,
+    TURN_TASK_DELIVERY_KEY,
 };
 use adam_context::{ContextReaderExt, deserialize_context, scoped, serialize_context, share};
 use adam_harness::active_turn_id::active_turn_id;
@@ -20,6 +21,9 @@ use adam_harness::turn_cancellation::throw_if_turn_aborted;
 use adam_harness::types::{HarnessSession, StepInput, StepResult};
 use adam_protocol::{RunMode, UserContent};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
+use adam_tasks::{
+    CohortPhase, TaskDeliveryPhase, resolve_initiating_task_context, resolve_task_delivery_context,
+};
 
 use crate::cancelled_model_call_batch::{
     CompletedModelCallCheckpoint, create_cancelled_model_call_batch_result,
@@ -148,6 +152,11 @@ pub async fn run_session_step(
     )?;
     let durable_session = completed_auths.session;
     let completed_auths = completed_auths.matches;
+
+    // `getBackgroundTaskDelivery(delivery)`: a child task waking this session.
+    let background_task_delivery_id = delivery
+        .as_ref()
+        .and_then(|delivery| delivery.task_delivery_id.clone());
 
     let previous_auth = container.get(&AUTH_KEY).cloned();
     // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
@@ -341,10 +350,7 @@ pub async fn run_session_step(
                 *sink.adapter_ctx.state.lock() = state;
             }
         } else if let Some(raw_delivery) = &raw_delivery {
-            guard.set(
-                &adam_context::keys::TURN_TASK_DELIVERY_KEY,
-                adam_tasks::TaskDeliveryPhase::None,
-            );
+            guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
             let has_message = raw_delivery
                 .payloads
                 .iter()
@@ -389,52 +395,40 @@ pub async fn run_session_step(
         resolved = Some(next);
     }
 
-    // A task-owned delivery carries its cohort's `[Task state]` context and reporting phase
-    // (`resolveTaskDeliveryContext`); a turn that launched still-running tasks reports them as
-    // an initiating acknowledgement (`resolveInitiatingTaskContext`).
-    if let Some(next) = resolved.as_mut()
-        && let Some(task_delivery_id) = delivery
-            .as_ref()
-            .and_then(adam_tasks::delivery_context::background_task_delivery_id)
-        && let Some(task_context) = adam_tasks::delivery_context::resolve_task_delivery_context(
-            durable_session.state.as_ref(),
-            task_delivery_id,
-        )
-        .map_err(|error| SessionError::message(error.to_string()))?
+    // A task wake carries its cohort's `[Task state]` as delivery context and selects the
+    // pending/settled delivery policy (`resolveTaskDeliveryContext`).
+    if let (Some(next), Some(task_delivery_id)) = (resolved.as_mut(), &background_task_delivery_id)
+        && let Some(task_context) =
+            resolve_task_delivery_context(initial_session.state.as_ref(), task_delivery_id)
+                .map_err(|error| SessionError::message(error.to_string()))?
     {
         ctx.lock().set(
-            &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+            &TURN_TASK_DELIVERY_KEY,
             match task_context.phase {
-                adam_tasks::delivery_context::CohortPhase::Pending => {
-                    adam_tasks::TaskDeliveryPhase::Pending
-                }
-                adam_tasks::delivery_context::CohortPhase::Settled => {
-                    adam_tasks::TaskDeliveryPhase::Settled
-                }
+                CohortPhase::Pending => TaskDeliveryPhase::Pending,
+                CohortPhase::Settled => TaskDeliveryPhase::Settled,
             },
         );
         next.context
             .get_or_insert_with(Vec::new)
             .push(task_context.context);
     }
-    let task_delivery_phase = ctx
-        .lock()
-        .get(&adam_context::keys::TURN_TASK_DELIVERY_KEY)
-        .copied();
-    if matches!(
-        task_delivery_phase,
-        Some(adam_tasks::TaskDeliveryPhase::None | adam_tasks::TaskDeliveryPhase::Initiating)
-    ) && adam_tasks::delivery_context::resolve_initiating_task_context(
-        durable_session.state.as_ref(),
-        &active_turn_id(&initial_emission_state),
-    )
-    .map_err(|error| SessionError::message(error.to_string()))?
-    .is_some()
+    // Tasks this turn has launched keep the launch-acknowledgement policy
+    // (`resolveInitiatingTaskContext`).
     {
-        ctx.lock().set(
-            &adam_context::keys::TURN_TASK_DELIVERY_KEY,
-            adam_tasks::TaskDeliveryPhase::Initiating,
-        );
+        let mut guard = ctx.lock();
+        if matches!(
+            guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
+            Some(TaskDeliveryPhase::None | TaskDeliveryPhase::Initiating)
+        ) && resolve_initiating_task_context(
+            initial_session.state.as_ref(),
+            &active_turn_id(&initial_emission_state),
+        )
+        .map_err(|error| SessionError::message(error.to_string()))?
+        .is_some()
+        {
+            guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::Initiating);
+        }
     }
 
     // A delivery the adapter fully consumed while the session is parked never starts a turn.

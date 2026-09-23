@@ -19,11 +19,7 @@ const FANOUT_SIZE: usize = 3;
 #[adam::eval(
     description: "Three completed children wake their parent once with all task notifications and no duplicate or unknown task ids."
 )]
-#[allow(unreachable_code)]
 async fn task_parent_wake_emitted_ready(t: EvalContext) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
-    ));
     let started = t.send_text("TASK-PARENT-WAKE-UPDATES").await?;
     started
         .expect_ok()

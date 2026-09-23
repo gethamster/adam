@@ -985,3 +985,86 @@ async fn hands_the_override_only_the_private_delivery_surface() {
     assert_eq!(body["channel"], json!("C01"));
     assert_eq!(body["markdown_text"], json!("Sign in here"));
 }
+
+#[tokio::test]
+async fn authorizes_freeform_modal_answers_before_resuming() {
+    let server = slack_server().await;
+    let observed: Arc<Mutex<Vec<(String, SlackInputResponseSubmission)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let channel = slack_channel(SlackChannelConfig {
+        on_input_response: Some({
+            let observed = observed.clone();
+            Arc::new(move |ctx, submission| {
+                observed
+                    .lock()
+                    .push((ctx.default_auth.principal_id.clone(), submission));
+                Box::pin(async { Ok(None) })
+            })
+        }),
+        ..config(&server)
+    });
+    let metadata = json!({
+        "channelId": "C01",
+        "continuationToken": "C01:1700000000.000001",
+        "messageTs": "1700000000.000010",
+        "requestId": "call_abc123",
+        "threadTs": "1700000000.000001",
+    })
+    .to_string();
+
+    let fired = fire_post_with(
+        &channel,
+        signed_interaction_request(&json!({
+            "type": "view_submission",
+            "team": { "id": "T01" },
+            "user": { "id": "U_SUBMITTER", "username": "grace", "team_id": "T01" },
+            "view": {
+                "callback_id": crate::hitl::HITL_FREEFORM_MODAL_CALLBACK_ID,
+                "private_metadata": metadata,
+                "state": {
+                    "values": {
+                        crate::hitl::HITL_FREEFORM_MODAL_BLOCK_ID: {
+                            crate::hitl::HITL_FREEFORM_MODAL_ACTION_ID: {
+                                "value": "approved with context",
+                            },
+                        },
+                    },
+                },
+            },
+        })),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+
+    let observed = observed.lock().clone();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].0, "slack:T01:U_SUBMITTER");
+    let SlackInputResponseSubmission::ViewSubmission {
+        input_responses,
+        user,
+        ..
+    } = &observed[0].1
+    else {
+        panic!("expected a view_submission, got {:?}", observed[0].1);
+    };
+    assert_eq!(input_responses.len(), 1);
+    assert_eq!(input_responses[0].request_id, "call_abc123");
+    assert_eq!(
+        input_responses[0].text.as_deref(),
+        Some("approved with context")
+    );
+    assert_eq!(user.id, "U_SUBMITTER");
+    assert!(
+        fired
+            .runtime
+            .dispatch_calls
+            .lock()
+            .iter()
+            .all(|(_, command)| !matches!(command, SessionCommand::Send(_)))
+    );
+    assert!(
+        !request_paths(&server)
+            .await
+            .contains(&"/api/chat.update".to_string())
+    );
+}

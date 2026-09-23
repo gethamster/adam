@@ -383,6 +383,7 @@ async fn next_parked_activity(
     let owner_run_id = execution.ctx.run_id();
     loop {
         let next = next_turn_delivery(
+            &execution.ctx,
             inbox,
             cursor,
             queue,

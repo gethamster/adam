@@ -341,6 +341,18 @@ impl SqliteStore {
         Ok((tx, permit))
     }
 
+    /// The FIFO write permit for a single-statement writer that does not open a transaction:
+    /// every write queues on the same permit (see the `write_lock` field doc), or a bare statement
+    /// races the queued `BEGIN IMMEDIATE` writers for SQLite's write lock and, under load, fails
+    /// with SQLITE_BUSY after `busy_timeout` — which a lease renewal turns into a failed run.
+    async fn write_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.write_lock
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("write_lock semaphore is never closed")
+    }
+
     fn notify(&self, notice: StoreNotice) {
         let _ = self.notices.send(notice);
     }
@@ -923,6 +935,7 @@ impl WorldStore for SqliteStore {
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
+            let _write_permit = self.write_permit().await;
             sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
                 .bind(run_id)
                 .bind(name)
@@ -1119,6 +1132,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<bool>> {
         Box::pin(async move {
             let expires_at = now + chrono::Duration::milliseconds(lease_ms);
+            let _write_permit = self.write_permit().await;
             let result = sqlx::query("UPDATE runs SET lease_expires_at = ? WHERE run_id = ? AND lease_worker = ? AND lease_expires_at > ?")
                 .bind(ts(expires_at))
                 .bind(run_id)
@@ -1173,6 +1187,7 @@ impl WorldStore for SqliteStore {
         at: DateTime<Utc>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
+            let _write_permit = self.write_permit().await;
             let result = sqlx::query("UPDATE runs SET wake_at = CASE WHEN wake_at IS NULL OR ?2 < wake_at THEN ?2 ELSE wake_at END WHERE run_id = ?1")
                 .bind(run_id)
                 .bind(ts(at))

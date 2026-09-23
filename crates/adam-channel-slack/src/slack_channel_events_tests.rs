@@ -1852,6 +1852,8 @@ async fn does_not_upload_a_threadless_reply_when_slack_omits_the_anchor_timestam
 // describe("defaultSlackAuth")
 // -------------------------------------------------------------------------------------------
 
+/// eve `describe("defaultSlackAuth")`: "is exported from the public Slack entry point" (adam
+/// exports it as `adam_channel_slack::defaults::default_slack_auth`).
 #[test]
 fn derives_workspace_scoped_session_auth_from_the_slack_message_author() {
     let binding = build_slack_binding(SlackBindingInput {
@@ -2052,4 +2054,295 @@ async fn threads_the_event_data_and_session_context_through_unchanged() {
     assert_eq!(call_count.load(Ordering::SeqCst), 1);
     assert_eq!(seen_data.lock().clone(), Some(event));
     assert!(Arc::ptr_eq(&seen_ctx.lock().clone().unwrap(), &session));
+}
+
+// -------------------------------------------------------------------------------------------
+// Remaining `slackChannel() HITL interaction pipeline` cases that drive the compiled adapter
+// (`deliver` + event handlers) around the interactivity route.
+// -------------------------------------------------------------------------------------------
+
+fn hitl_channel(server: &MockServer) -> crate::slack_channel::SlackChannel {
+    slack_channel(SlackChannelConfig {
+        credentials: SlackChannelCredentials {
+            bot_token: Some(SlackBotToken::from("xoxb-test")),
+            signing_secret: Some(crate::testing::SIGNING_SECRET.to_string()),
+            webhook_verifier: None,
+        },
+        transport: test_transport(server),
+        clock: crate::testing::fixed_clock(),
+        ..Default::default()
+    })
+}
+
+/// `buildAdapterContext(withState(getAdapter(channel), THREAD_STATE), stubAccessor())`.
+fn compiled_adapter_context(
+    channel: &crate::slack_channel::SlackChannel,
+) -> (
+    adam_channel::adapter::ChannelAdapter,
+    adam_channel::adapter_context::AdapterContext,
+) {
+    let adapter = crate::testing::with_state(channel, thread_state());
+    let mut container = ContextContainer::new();
+    container.set(&adam_context::keys::SESSION_ID_KEY, "sess_1".to_string());
+    container.set(&adam_context::keys::AUTH_KEY, None);
+    container.set(
+        &CONTINUATION_TOKEN_KEY,
+        "slack:C01:1700000000.000001".to_string(),
+    );
+    container.set(
+        &SESSION_KEY,
+        ContextSession {
+            auth: SessionAuth::default(),
+            parent: None,
+            session_id: "sess_1".to_string(),
+            turn: SessionTurn {
+                id: "turn-1".to_string(),
+                sequence: 0,
+            },
+        },
+    );
+    let ctx = adam_channel::adapter_context::build_adapter_context(&adapter, share(container));
+    (adapter, ctx)
+}
+
+fn resume_sends(fired: &crate::testing::FiredPost) -> Vec<adam_protocol::SendCommand> {
+    fired
+        .runtime
+        .dispatch_calls
+        .lock()
+        .iter()
+        .filter_map(|(_, command)| match command {
+            adam_protocol::SessionCommand::Send(send) => Some(send.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hitl_button_payload(
+    action_id: &str,
+    value: &str,
+    user_id: &str,
+    blocks: JsonValue,
+) -> JsonValue {
+    json!({
+        "type": "block_actions",
+        "team": { "id": "T01" },
+        "user": { "id": user_id, "username": "ada", "name": "ada", "team_id": "T01" },
+        "channel": { "id": "C01" },
+        "message": {
+            "ts": "1700000000.000010",
+            "thread_ts": "1700000000.000001",
+            "blocks": blocks,
+        },
+        "actions": [{
+            "action_id": action_id,
+            "text": { "type": "plain_text", "text": value },
+            "value": value,
+        }],
+    })
+}
+
+#[tokio::test]
+async fn persists_the_responder_mapping_for_later_approval_candidate_feedback() {
+    let server = ok_server().await;
+    let channel = hitl_channel(&server);
+    let fired = fire_post_with(
+        &channel,
+        signed_interaction_request(&hitl_button_payload(
+            &format!("{HITL_ACTION_PREFIX}tool-approval:approval_abc123:button:0"),
+            "approve",
+            "U_APPROVER",
+            json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "Approve?" } }]),
+        )),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+    let delivery = resume_sends(&fired).remove(0).payload;
+    let (adapter, ctx) = compiled_adapter_context(&channel);
+
+    adapter
+        .behavior
+        .deliver(
+            &adam_protocol::DeliverPayload {
+                input_responses: delivery.input_responses.clone(),
+                state: delivery.state.clone(),
+                ..Default::default()
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ctx.state_snapshot().get("approvalResponderUsers"),
+        Some(&json!({ "slack:T01:U_APPROVER": "U_APPROVER" }))
+    );
+
+    for (outcome, reason) in [
+        (adam_protocol::ApprovalCandidateOutcome::Pending, None),
+        (
+            adam_protocol::ApprovalCandidateOutcome::Rejected,
+            Some("Test policy: all approval responses are rejected.".to_string()),
+        ),
+    ] {
+        let event = adam_protocol::message::StreamEventBody::ApprovalCandidate(
+            adam_protocol::ApprovalCandidateData {
+                candidate_id: "candidate-1".to_string(),
+                outcome,
+                request_id: "approval_abc123".to_string(),
+                responder_principal_id: "slack:T01:U_APPROVER".to_string(),
+                reason,
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn-1".to_string(),
+            },
+        );
+        // The runtime runs event handlers with the step's context active.
+        adam_context::scoped(ctx.ctx.clone(), adapter.behavior.on_event(&event, &ctx))
+            .await
+            .unwrap();
+    }
+
+    let ephemerals = requests_to(&server, "chat.postEphemeral").await;
+    assert_eq!(ephemerals.len(), 2, "{ephemerals:?}");
+    assert_eq!(ephemerals[0]["channel"], "C01");
+    assert_eq!(
+        ephemerals[0]["markdown_text"],
+        "Checking whether you can approve this action…"
+    );
+    assert_eq!(ephemerals[0]["user"], "U_APPROVER");
+    assert_eq!(ephemerals[1]["channel"], "C01");
+    assert_eq!(
+        ephemerals[1]["markdown_text"],
+        "Test policy: all approval responses are rejected."
+    );
+    assert_eq!(ephemerals[1]["user"], "U_APPROVER");
+    assert!(
+        !request_paths(&server)
+            .await
+            .contains(&"/api/chat.update".to_string())
+    );
+}
+
+#[tokio::test]
+async fn does_not_mark_a_hitl_card_answered_when_response_delivery_fails() {
+    let server = ok_server().await;
+    let channel = hitl_channel(&server);
+
+    // No session owns the thread, so the resume send is rejected ("target session not found").
+    let fired = fire_post_with(
+        &channel,
+        signed_interaction_request(&hitl_button_payload(
+            &format!("{HITL_ACTION_PREFIX}tool-approval:approval_abc123:button:0"),
+            "approve",
+            "U_APPROVER",
+            json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "Approve?" } }]),
+        )),
+        &[],
+    )
+    .await;
+
+    assert_eq!(resume_sends(&fired).len(), 1);
+    assert!(
+        !request_paths(&server)
+            .await
+            .contains(&"/api/chat.update".to_string())
+    );
+}
+
+#[tokio::test]
+async fn covers_the_observed_e0_batched_escalation_approval_run() {
+    let server = ok_server().await;
+    let (channel_ctx, session) = event_context(&server, thread_state());
+    let request = |call_id: &str, input: JsonValue, request_id: &str| InputRequest {
+        action: tool_call_action(call_id, input, "escalate_issue"),
+        allow_freeform: None,
+        display: Some(InputDisplay::Confirmation),
+        kind: InputRequestKind::ToolApproval,
+        options: Some(vec![option("approve", "Yes"), option("cancel", "Cancel")]),
+        prompt: "Approve tool call: escalate_issue".to_string(),
+        request_id: request_id.to_string(),
+    };
+
+    (default_input_requested_handler(None))(
+        InputRequestedData {
+            requests: vec![
+                request(
+                    "toolu_escalate_451",
+                    json!({ "issueNumber": 451, "ownerSlackUserId": "U0AT7H56S90" }),
+                    "approval_451",
+                ),
+                request(
+                    "toolu_escalate_508",
+                    json!({ "issueNumber": 508 }),
+                    "approval_508",
+                ),
+            ],
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".to_string(),
+        },
+        channel_ctx,
+        session,
+    )
+    .await
+    .unwrap();
+
+    let posts = requests_to(&server, "chat.postMessage").await;
+    assert_eq!(posts.len(), 2);
+    let details = posts[0]["blocks"].as_array().unwrap();
+    assert_eq!(details.len(), 2);
+    let detail_text = |index: usize| {
+        details[index]["child_blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(detail_text(0).contains("\"issueNumber\": 451"));
+    assert!(detail_text(0).contains("\"ownerSlackUserId\": \"U0AT7H56S90\""));
+    assert!(detail_text(1).contains("\"issueNumber\": 508"));
+
+    let controls = posts[1]["blocks"].clone();
+    assert_eq!(controls.as_array().unwrap().len(), 2);
+    assert!(!posts[1].to_string().contains("issueNumber"));
+    let first_cancel = controls[0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["value"] == "cancel")
+        .cloned()
+        .unwrap();
+    let cancel_action_id = format!("{HITL_ACTION_PREFIX}tool-approval:approval_451:button:0");
+    assert_eq!(first_cancel["action_id"], json!(cancel_action_id));
+    assert_eq!(first_cancel["text"]["text"], "Cancel");
+    assert_eq!(first_cancel["value"], "cancel");
+
+    let interaction_server = ok_server().await;
+    let channel = hitl_channel(&interaction_server);
+    let mut payload = hitl_button_payload(&cancel_action_id, "cancel", "U0AT7H56S90", controls);
+    payload["user"] =
+        json!({ "id": "U0AT7H56S90", "username": "rui", "name": "rui", "team_id": "T01" });
+    payload["actions"][0]["text"] = json!({ "type": "plain_text", "text": "Cancel" });
+    let fired = fire_post_with(
+        &channel,
+        signed_interaction_request(&payload),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+
+    let sends = resume_sends(&fired);
+    assert_eq!(sends.len(), 1);
+    assert_eq!(
+        fired.runtime.dispatch_calls.lock()[0].0,
+        "slack:C01:1700000000.000001"
+    );
+    let responses = sends[0].payload.input_responses.clone().unwrap();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].option_id.as_deref(), Some("cancel"));
+    assert_eq!(responses[0].request_id, "approval_451");
+    assert!(
+        !request_paths(&interaction_server)
+            .await
+            .contains(&"/api/chat.update".to_string())
+    );
 }

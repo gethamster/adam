@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
+use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
     file_data_url, openai_finish_reason, openai_reasoning_effort, parse_tool_input,
     tool_result_text,
@@ -30,7 +31,7 @@ pub const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub struct OpenAiChatModel {
     provider: String,
     model_id: String,
-    api_key: String,
+    auth: ModelAuth,
     base_url: String,
     headers: BTreeMap<String, String>,
     /// Provider-options namespace to read (`openai` or `gateway`).
@@ -48,11 +49,11 @@ impl std::fmt::Debug for OpenAiChatModel {
 }
 
 impl OpenAiChatModel {
-    pub fn new(model_id: impl Into<String>, api_key: impl Into<String>) -> Self {
+    pub fn new(model_id: impl Into<String>, api_key: impl Into<ModelAuth>) -> Self {
         Self {
             provider: "openai.chat".to_string(),
             model_id: model_id.into(),
-            api_key: api_key.into(),
+            auth: api_key.into(),
             base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
             headers: BTreeMap::new(),
             options_namespace: "openai".to_string(),
@@ -306,15 +307,24 @@ impl LanguageModel for OpenAiChatModel {
                 return Err(ModelError::Aborted);
             }
             let body = self.build_body(&request)?;
-            let mut builder = http::client()
-                .post(format!("{}/chat/completions", self.base_url))
-                .bearer_auth(&self.api_key)
-                .header("accept", "text/event-stream")
-                .json(&body);
-            for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                builder = builder.header(name, value);
-            }
-            let response = http::send_json(&self.provider, builder, request.abort.as_ref()).await?;
+            let response = send_authenticated(
+                &self.provider,
+                &self.auth,
+                request.abort.as_ref(),
+                |credential| {
+                    let mut builder = apply_bearer(
+                        http::client().post(format!("{}/chat/completions", self.base_url)),
+                        credential,
+                    )
+                    .header("accept", "text/event-stream")
+                    .json(&body);
+                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                        builder = builder.header(name, value);
+                    }
+                    builder
+                },
+            )
+            .await?;
             let events = sse_events(http::body_stream(&self.provider, response));
             Ok(parse_chat_stream(
                 &self.provider,

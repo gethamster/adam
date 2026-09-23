@@ -16,6 +16,12 @@ use crate::bootstrap::{BOOTSTRAP_RUNTIME_MODEL_ID, BootstrapModel};
 use crate::error::{ModelError, ModelResult};
 use crate::mock::{MOCK_DEFAULT_PROVIDER, MockModel};
 use crate::model::SharedModel;
+use crate::model_auth::ModelAuthEnv;
+use crate::model_auth::chatgpt::CodexModel;
+use crate::model_auth::store::ModelKeyProvider;
+use crate::model_auth::transport::{
+    DirectKeySource, LocalGatewaySource, ModelAuth, local_gateway_enabled,
+};
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{AnthropicModel, GatewayModel, OpenAiChatModel, OpenAiResponsesModel};
 
@@ -108,6 +114,12 @@ pub struct EnvCredentials {
     pub gateway_api_key: Option<String>,
     pub gateway_base_url: Option<String>,
     pub mock_authored_models: bool,
+    /// This process belongs to an `adam dev` session (`EVE_DEV=1`): direct provider keys may come
+    /// from the dev host's model-auth broker or a key saved by `/login`.
+    pub development: bool,
+    /// Bare gateway ids resolve their credential per request through the local connection
+    /// (`createLocalGateway`'s gate: `adam dev` with the broker or a gateway connection).
+    pub local_gateway: bool,
     /// Every other variable, for `api_key_env` lookups on custom instances.
     pub extra: BTreeMap<String, String>,
 }
@@ -123,6 +135,8 @@ impl EnvCredentials {
             gateway_base_url: read(GATEWAY_BASE_URL_ENV),
             mock_authored_models: read(MOCK_AUTHORED_MODELS_ENV).as_deref() == Some("1")
                 || read("NODE_ENV").as_deref() == Some("test"),
+            development: ModelAuthEnv::process().is_dev(),
+            local_gateway: local_gateway_enabled(&ModelAuthEnv::process()),
             extra: std::env::vars().collect(),
         }
     }
@@ -174,6 +188,23 @@ impl DefaultModelResolver {
         ))
     }
 
+    /// A direct provider's key: the environment key, or under `adam dev` a per-request
+    /// [`DirectKeySource`] (`createDirectModelFetch`: the dev host's broker, then a key saved by
+    /// `/login`).
+    fn direct_auth(&self, env: &str) -> Option<ModelAuth> {
+        if let Some(key) = self.credentials.var(env) {
+            return Some(ModelAuth::ApiKey(key));
+        }
+        let provider = match env {
+            OPENAI_API_KEY_ENV => ModelKeyProvider::OpenAi,
+            ANTHROPIC_API_KEY_ENV => ModelKeyProvider::Anthropic,
+            _ => return None,
+        };
+        self.credentials
+            .development
+            .then(|| ModelAuth::Source(Arc::new(DirectKeySource::new(provider))))
+    }
+
     /// Resolves a bare `provider/model` id.
     pub fn resolve_gateway_id(&self, id: &str) -> ModelResult<SharedModel> {
         if id == BOOTSTRAP_RUNTIME_MODEL_ID {
@@ -190,13 +221,28 @@ impl DefaultModelResolver {
                 self.gateway_base_url(),
             )));
         }
+        // `localGatewayModel`: under `adam dev` a bare id reads the current gateway connection on
+        // every request. adam keeps its direct-provider fallback for a provider whose own key is
+        // in the environment.
+        let direct_key = match provider {
+            "anthropic" => self.credentials.anthropic_api_key.as_ref(),
+            "openai" => self.credentials.openai_api_key.as_ref(),
+            _ => None,
+        };
+        if self.credentials.local_gateway && direct_key.is_none() {
+            return Ok(Arc::new(GatewayModel::new(
+                id,
+                ModelAuth::Source(Arc::new(LocalGatewaySource::default())),
+                self.gateway_base_url(),
+            )));
+        }
         match provider {
-            "anthropic" => match &self.credentials.anthropic_api_key {
-                Some(key) => Ok(Arc::new(AnthropicModel::new(model_id, key))),
+            "anthropic" => match self.direct_auth(ANTHROPIC_API_KEY_ENV) {
+                Some(auth) => Ok(Arc::new(AnthropicModel::new(model_id, auth))),
                 None => Err(self.missing_key("Anthropic", ANTHROPIC_API_KEY_ENV)),
             },
-            "openai" => match &self.credentials.openai_api_key {
-                Some(key) => Ok(Arc::new(OpenAiResponsesModel::new(model_id, key))),
+            "openai" => match self.direct_auth(OPENAI_API_KEY_ENV) {
+                Some(auth) => Ok(Arc::new(OpenAiResponsesModel::new(model_id, auth))),
                 None => Err(self.missing_key("OpenAI", OPENAI_API_KEY_ENV)),
             },
             _ => Err(ModelError::config(format!(
@@ -213,11 +259,17 @@ impl DefaultModelResolver {
                 instance.provider, instance.model_id
             ))));
         }
-        let key = |default_env: &str| -> ModelResult<String> {
-            let env = instance.api_key_env.as_deref().unwrap_or(default_env);
-            self.credentials
-                .var(env)
-                .ok_or_else(|| self.missing_key(&instance.provider, env))
+        let key = |default_env: &str| -> ModelResult<ModelAuth> {
+            match instance.api_key_env.as_deref() {
+                Some(env) => self
+                    .credentials
+                    .var(env)
+                    .map(ModelAuth::ApiKey)
+                    .ok_or_else(|| self.missing_key(&instance.provider, env)),
+                None => self
+                    .direct_auth(default_env)
+                    .ok_or_else(|| self.missing_key(&instance.provider, default_env)),
+            }
         };
         let provider = instance.provider.split('.').next().unwrap_or("");
         Ok(match provider {
@@ -253,13 +305,15 @@ impl DefaultModelResolver {
                     }
                 }
             }
-            "codex" | "chatgpt" => {
-                return Err(ModelError::config(
-                    "ChatGPT subscription models require the local `adam dev` login, which is not available in this build.",
-                ));
-            }
+            "codex" | "chatgpt" => Arc::new(CodexModel::new(&instance.model_id)?),
             "gateway" => {
-                let api_key = key(AI_GATEWAY_API_KEY_ENV)?;
+                let api_key = match key(AI_GATEWAY_API_KEY_ENV) {
+                    Ok(key) => key,
+                    Err(_) if self.credentials.local_gateway => {
+                        ModelAuth::Source(Arc::new(LocalGatewaySource::default()))
+                    }
+                    Err(error) => return Err(error),
+                };
                 let base_url = instance
                     .base_url
                     .clone()
