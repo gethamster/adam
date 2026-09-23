@@ -115,16 +115,6 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Cancels every nonterminal task indexed on this session
-    /// (`cancel-indexed-session-tasks-step.ts`).
-    fn cancel_indexed_session_tasks<'a>(
-        &'a self,
-        _serialized_context: &'a JsonObject,
-        _session_state: &'a DurableSessionState,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        Box::pin(async { Ok(SessionStateTransition::default()) })
-    }
-
     /// Resolves the caller recorded on the run context at boot
     /// (`subagents/parent-notification.ts` `resolveInitialTurnCallerStep`).
     fn resolve_initial_turn_caller<'a>(

@@ -16,11 +16,20 @@ pub struct RetryUnreachable {
     pub delay_ms: i64,
 }
 
+/// How long a freshly started run may take to register its command hook
+/// (`COMMAND_HOOK_READY_TIMEOUT_MS` in eve's `execution/workflow-runtime.ts`).
+pub const COMMAND_HOOK_READY_TIMEOUT_MS: i64 = 30_000;
+
+/// Polls every 250 ms until [`COMMAND_HOOK_READY_TIMEOUT_MS`] elapses, as eve's
+/// `waitForCommandHookOwner` does. A shorter window loses the race when many task runs start in
+/// one batch on a loaded worker (a 10-child fan-out failed with "never claimed its command
+/// inbox" after the previous 5 s budget).
 impl Default for RetryUnreachable {
     fn default() -> Self {
+        const DELAY_MS: i64 = 250;
         RetryUnreachable {
-            attempts: 20,
-            delay_ms: 250,
+            attempts: (COMMAND_HOOK_READY_TIMEOUT_MS / DELAY_MS) as u32,
+            delay_ms: DELAY_MS,
         }
     }
 }

@@ -21,7 +21,7 @@ const LIFECYCLE_SCENARIO: &str = "Alice coordinates Bob's lifecycle ordering che
 #[allow(unreachable_code)]
 async fn task_parent_wake_emitted_ready_lifecycle_order(t: adam_evals::EvalContext) -> Result<(), EvalAbort> {
     return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
+        "eve's `settled` lifecycle route awaits the task owner's workflow run and audits its journaled `notifyTaskParent` steps through `getWorld()` (`ownerNotificationCount`: 3 for B -- agent invocation, agent settlement, task completion). adam fixture channel handlers have no workflow-world access, and the in-process substitute in `src/support/lifecycle.rs` counts one settlement per tool body, so B reports notificationCount 1. Every gate before that assertion passes (22/23).",
     ));
     let key = "lifecycle-order";
     let mut driver = lifecycle_driver(&t, key);
