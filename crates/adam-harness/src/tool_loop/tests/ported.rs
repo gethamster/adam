@@ -17,6 +17,7 @@ mod compaction_context;
 mod dynamic_model;
 mod logging;
 mod manual_compaction;
+mod model_call_options;
 mod open_turn;
 mod provider_search;
 mod recovery;

@@ -284,6 +284,38 @@ mod tests {
         assert!(!normalized.outcome_ends_response);
     }
 
+    /// `harness/tool-loop.test.ts` "normalizes an unmarked provider call without assistant
+    /// text". eve's AI SDK mock returns a response message whose `web_search` call lost its
+    /// `providerExecuted` marker; adam's stream always carries the marker, so the case is ported
+    /// at the normalizer the harness runs on that response message. The provider outcome ends
+    /// the response, which is what makes eve's step continue.
+    #[test]
+    fn normalizes_an_unmarked_provider_call_without_assistant_text() {
+        let id = "parallel_search_unmarked";
+        let output = json!({ "results": [], "searchId": "search-1" });
+        let messages = vec![assistant(vec![
+            call(id, "web_search", json!({ "objective": "Search the web." })),
+            inline_result(id, "web_search", output.clone()),
+        ])];
+
+        let normalized = normalize_provider_tool_history(&messages, &ids(&[id]));
+
+        assert_eq!(
+            normalized.messages,
+            vec![
+                assistant(vec![AssistantContentPart::ToolCall {
+                    tool_call_id: id.into(),
+                    tool_name: "web_search".into(),
+                    input: json!({ "objective": "Search the web." }),
+                    provider_executed: Some(false),
+                    provider_options: None,
+                }]),
+                tool(vec![tool_result(id, "web_search", output)]),
+            ]
+        );
+        assert!(normalized.outcome_ends_response);
+    }
+
     #[test]
     fn groups_consecutive_provider_results_without_changing_their_order() {
         let messages = vec![assistant(vec![
