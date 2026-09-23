@@ -3810,10 +3810,19 @@ async fn keeps_a_background_action_open_after_its_initiating_turn_is_cancelled()
     .await;
     assert!(by_name(&runtime.spans(), "agent.action").is_empty());
 
-    // eve restores only the retained task's observability state
-    // (`preserveSerializedBackgroundTaskObservabilityState`); the whole durable context carries
-    // the same correlation here.
-    let restored = reload(&ctx).await;
+    // Only the retained task's observability state crosses into the restored context.
+    let completed = serialize_context(&ctx.lock()).expect("serialize context");
+    let retained =
+        adam_protocol::serialized_observability_state::preserve_serialized_background_task_observability_state(
+            &adam_protocol::JsonObject::new(),
+            &completed,
+            ["task-1"],
+        );
+    let restored = share(
+        deserialize_context(retained)
+            .await
+            .expect("deserialize context"),
+    );
     let accepted_at_ms = now_ms() + 1_000;
     scoped(restored, async {
         let correlation =
