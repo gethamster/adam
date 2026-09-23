@@ -44,7 +44,8 @@ use crate::connect_provisioning::webhook_trigger_url;
 use crate::deploy::DeployResolution;
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_value_expr, store_channel_credentials, stored_credentials_note,
+    credential_secret_expr, credential_value_expr, store_channel_credentials,
+    stored_credentials_note,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
@@ -335,11 +336,11 @@ pub fn render_stored_slack_channel() -> SetupResult<String> {
             "credentials",
             format!(
                 "adam::channels::slack::slack_channel::SlackChannelCredentials {{
-        bot_token: {}.map(Into::into),
+        bot_token: {},
         signing_secret: {},
         webhook_verifier: None,
     }}",
-                credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_BOT_TOKEN_ENV),
+                credential_secret_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_BOT_TOKEN_ENV),
                 credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_SIGNING_SECRET_ENV),
             ),
         )],
@@ -759,9 +760,9 @@ mod tests {
         let written =
             std::fs::read_to_string(contexts.apply.app_root.join(SLACK_CHANNEL_RELATIVE_PATH))
                 .expect("module written");
-        assert!(
-            written.contains("adam::channels::credential(\"slack\").value(\"SLACK_BOT_TOKEN\")")
-        );
+        assert!(written.contains(
+            "adam::channels::credential(\"slack\").secret(\"SLACK_BOT_TOKEN\").map(Into::into)"
+        ));
         assert!(written.contains(".into_export()"));
     }
 

@@ -61,7 +61,7 @@ this table.
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
 | eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
-| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 917 |
+| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 920 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
@@ -90,7 +90,7 @@ this table.
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 17 | 2 | 4 | 3 | 250 | 184 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 472 | 221 | 245 | 118 | 9523 | 6361 |
+| **all** | 1056 | 472 | 221 | 245 | 118 | 9523 | 6364 |
 
 
 ## Cheapest next ports
@@ -200,7 +200,7 @@ this table.
 | `cli/commands/registry-project.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/registry-project.test.ts` | 3 | `adam-registry/src/config.rs` | 0 | partial | no case maps by name; cited adam files hold 6 tests of their own. missing: "adds the shadcn import alias while preserving JSONC"; "does not duplicate an existing compatible alias"; "rejects an incompatible existing alias" |
 | `cli/commands/registry-setup-command.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
-| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 39 | partial | hand-checked: 19 add/setup cases in `registry_add/tests.rs`, 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the two not-found suggestion cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member", "rejects an item that requires a newer eve before installation". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
+| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 42 | partial | hand-checked: 22 add/setup cases in `registry_add/tests.rs` (the two not-found suggestion cases and the `requires` case ported by claude/handoff-small-gaps, with adam-only cases for no matches and `requires` before `--skip-install`), 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
 | `cli/commands/set.test.ts` | 7 | `adam-cli/src/set.rs` | 0 | missing | source ported, tests not |
 | `cli/commands/setup-answers.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/trace-detail.test.ts` | 11 | — | 0 | missing | no adam module cites this source |

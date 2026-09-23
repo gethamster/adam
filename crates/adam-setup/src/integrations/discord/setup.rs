@@ -23,7 +23,7 @@ use crate::codegen::{
 use crate::env::SystemEnv;
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_value_expr, skip_credential_validation, store_channel_credentials,
+    credential_secret_expr, skip_credential_validation, store_channel_credentials,
     stored_credentials_note, warn_validation_skipped,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
@@ -108,12 +108,7 @@ pub const DISCORD_PUBLIC_KEY_ENV: &str = "DISCORD_PUBLIC_KEY";
 /// Renders `agent/channels/discord.rs` (eve `connectTemplate`): the channel reads the bot token,
 /// application id and public key the setup stored (eve `connectDiscordCredentials(uid)`).
 pub fn render_discord_channel() -> SetupResult<String> {
-    let read = |env: &str| {
-        format!(
-            "{}.map(Into::into)",
-            credential_value_expr(DISCORD_CREDENTIAL_PROVIDER, env)
-        )
-    };
+    let read = |env: &str| credential_secret_expr(DISCORD_CREDENTIAL_PROVIDER, env);
     render_channel(&ChannelCodegen {
         slug: "discord".to_string(),
         provider_path: "adam::channels::discord".to_string(),
@@ -433,7 +428,7 @@ mod tests {
             DISCORD_PUBLIC_KEY_ENV,
         ] {
             assert!(rendered.contains(&format!(
-                "adam::channels::credential(\"discord\").value(\"{variable}\")"
+                "adam::channels::credential(\"discord\").secret(\"{variable}\").map(Into::into)"
             )));
         }
         assert!(rendered.contains("..Default::default()"));

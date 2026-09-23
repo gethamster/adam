@@ -330,8 +330,14 @@ async fn call_tool(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    let rpc: JsonValue = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| panic!("JSON-RPC body: {}", String::from_utf8_lossy(&bytes)));
+    // A 2025-era request-bearing POST is answered over SSE: read its `data:` event.
+    let text = String::from_utf8_lossy(&bytes);
+    let data = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or(&text);
+    let rpc: JsonValue =
+        serde_json::from_str(data).unwrap_or_else(|_| panic!("JSON-RPC body: {text}"));
     rpc["result"].clone()
 }
 

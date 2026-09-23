@@ -169,17 +169,19 @@ pub fn photon_phone_number_question() -> Question {
 
 /// Renders the brokered `agent/channels/photon.rs` (eve `connectTemplate`).
 ///
-/// The channel reads the project credentials the setup stored (eve
-/// `connectPhotonCredentials(uid)`) and the webhook secret, falling back to the environment.
+/// The channel resolves the project credentials the setup stored on each use (eve
+/// `connectPhotonCredentials(uid)`, which resolves at call time), and reads the webhook secret,
+/// falling back to the environment.
 pub fn render_photon_managed_channel() -> SetupResult<String> {
-    let read = |env: &str| credential_value_expr(PHOTON_CREDENTIAL_PROVIDER, env);
     render_photon_channel(
         vec![stored_credentials_note(PHOTON_CREDENTIAL_PROVIDER)],
-        [
-            format!("{}.unwrap_or_default()", read(IMESSAGE_PROJECT_ID_ENV)),
-            format!("{}.unwrap_or_default()", read(IMESSAGE_PROJECT_SECRET_ENV)),
-            read(IMESSAGE_WEBHOOK_SECRET_ENV),
-        ],
+        format!(
+            "adam::channels::credential({PHOTON_CREDENTIAL_PROVIDER:?}).photon_credentials(
+        {IMESSAGE_PROJECT_ID_ENV:?},
+        {IMESSAGE_PROJECT_SECRET_ENV:?},
+    )"
+        ),
+        credential_value_expr(PHOTON_CREDENTIAL_PROVIDER, IMESSAGE_WEBHOOK_SECRET_ENV),
     )
 }
 
@@ -187,31 +189,28 @@ pub fn render_photon_managed_channel() -> SetupResult<String> {
 pub fn render_photon_portable_channel() -> SetupResult<String> {
     render_photon_channel(
         Vec::new(),
-        [
-            format!("std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default()"),
-            format!("std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default()"),
-            format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
-        ],
+        format!(
+            "adam::channels::photon::photon_static_credentials(
+        std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default(),
+        std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default(),
+    )"
+        ),
+        format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
     )
 }
 
-fn render_photon_channel(notes: Vec<String>, values: [String; 3]) -> SetupResult<String> {
-    let [project_id, project_secret, webhook_secret] = values;
+fn render_photon_channel(
+    notes: Vec<String>,
+    credentials: String,
+    webhook_secret: String,
+) -> SetupResult<String> {
     render_channel(&ChannelCodegen {
         slug: "photon".to_string(),
         provider_path: "adam::channels::photon".to_string(),
         constructor: "photon_imessage_channel".to_string(),
         config_type: "adam::channels::photon::PhotonIMessageChannelConfig".to_string(),
         fields: vec![
-            ChannelField::new(
-                "credentials",
-                format!(
-                    "adam::channels::photon::photon_static_credentials(
-        {project_id},
-        {project_secret},
-    )"
-                ),
-            ),
+            ChannelField::new("credentials", credentials),
             ChannelField::new("on_message", "None"),
             ChannelField::new("route", "None"),
             ChannelField::new("turn_policy", "None"),
@@ -503,15 +502,16 @@ mod tests {
         let rendered = render_photon_managed_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("photon_imessage_channel"));
-        for variable in [
-            IMESSAGE_PROJECT_ID_ENV,
-            IMESSAGE_PROJECT_SECRET_ENV,
-            IMESSAGE_WEBHOOK_SECRET_ENV,
-        ] {
-            assert!(rendered.contains(&format!(
-                "adam::channels::credential(\"photon\").value(\"{variable}\")"
-            )));
-        }
+        // The project credentials resolve on each use; the webhook secret is a plain string.
+        assert!(rendered.contains(&format!(
+            "adam::channels::credential(\"photon\").photon_credentials(
+        \"{IMESSAGE_PROJECT_ID_ENV}\",
+        \"{IMESSAGE_PROJECT_SECRET_ENV}\",
+    )"
+        )));
+        assert!(rendered.contains(&format!(
+            "adam::channels::credential(\"photon\").value(\"{IMESSAGE_WEBHOOK_SECRET_ENV}\")"
+        )));
         assert!(!rendered.contains("import "));
     }
 
