@@ -247,10 +247,12 @@ version = "0.1.0"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
+ "adam-context",
  "adam-definitions",
  "adam-protocol",
  "async-stream",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "hex",
