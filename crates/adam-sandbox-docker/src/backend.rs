@@ -1828,11 +1828,16 @@ mod tests {
             .unwrap();
             String::from_utf8_lossy(&stdout).trim().to_string()
         };
-        assert_eq!(
-            count_pid_files().await,
-            "1",
-            "the running spawn records its pid"
-        );
+        // The wrapper writes its pid file right after the exec starts; poll briefly for it.
+        let mut recorded = String::new();
+        for _ in 0..100 {
+            recorded = count_pid_files().await;
+            if recorded == "1" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(recorded, "1", "the running spawn records its pid");
         running.kill().await.unwrap();
         assert_eq!(count_pid_files().await, "0");
 

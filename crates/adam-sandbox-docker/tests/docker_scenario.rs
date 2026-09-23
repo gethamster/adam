@@ -2,6 +2,10 @@
 //! real daemon. eve gates these behind `EVE_RUN_DOCKER_SANDBOX_SCENARIOS=1`; here they run
 //! whenever a daemon and the `adam-sandbox-base` image are present and skip cleanly otherwise.
 
+// Real-daemon scenarios poll container state on the real clock, like the backend crate itself
+// (see this crate's lib.rs).
+#![allow(clippy::disallowed_methods)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
