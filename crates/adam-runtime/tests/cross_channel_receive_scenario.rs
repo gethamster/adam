@@ -79,6 +79,7 @@ fn webhook_channel(target: Channel) -> Channel {
                             CrossChannelSendOptions {
                                 auth,
                                 turn_policy: None,
+                                task_delivery_policy: None,
                             },
                         )
                         .await?;
@@ -152,6 +153,7 @@ async fn dispatches_to_the_target_via_the_resolved_bundle_and_namespaces_the_con
             CrossChannelSendOptions {
                 auth: Some(incident_auth()),
                 turn_policy: None,
+                task_delivery_policy: None,
             },
         )
         .await
@@ -175,6 +177,7 @@ async fn dispatches_to_the_target_via_the_resolved_bundle_and_namespaces_the_con
         metadata: None,
         runtime: shared.clone(),
         turn_policy: None,
+        task_delivery_policy: None,
     });
     let args = RouteHandlerArgs {
         from: operations.from,
