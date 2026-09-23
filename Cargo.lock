@@ -2250,8 +2250,14 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-channel",
+ "adam-channel-auth",
+ "adam-channel-eve",
+ "adam-definitions",
+ "adam-protocol",
  "anyhow",
  "e2e-config",
+ "http",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2264,6 +2270,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-client",
  "adam-evals",
  "adam-protocol",
  "tokio",
