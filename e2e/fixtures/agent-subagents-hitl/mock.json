@@ -39,10 +39,6 @@
       "whenUserMessageIncludes": "collision-gate"
     },
     {
-      "text": "The gate was approved; the child is still working.",
-      "whenUserMessageIncludes": "collision-gate"
-    },
-    {
       "text": "MIXED-PARK-COMPLETE-7K2M",
       "whenUserMessageIncludes": "collision-gate"
     }

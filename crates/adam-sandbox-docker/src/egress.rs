@@ -1,0 +1,504 @@
+//! Domain allow-list enforcement for Docker sessions through `adam-sandbox-egress`
+//! (decision 10).
+//!
+//! eve's Docker backend rejects domain-level policies outright (`setDockerNetworkPolicy` throws
+//! and points at the Vercel/microsandbox backends, whose hosted firewalls enforce them). adam's
+//! plan gives every local backend the shared TLS-terminating egress proxy instead, so a Docker
+//! session with `{ allow: { "github.com": [...] } }` can reach exactly the listed hosts, with the
+//! per-domain header `transform`s brokered at the proxy.
+//!
+//! Enforcement is structural, not advisory: the session container is moved onto a per-session
+//! `internal: true` network (no gateway, no route out). The only other endpoint on it is a small
+//! relay container (DNS alias [`EGRESS_PROXY_ALIAS`]) that pipes TCP from port
+//! [`EGRESS_RELAY_PORT`] to this process's [`EgressProxy`], which evaluates the policy per
+//! request. `HTTP(S)_PROXY` and the proxy's CA bundle are injected into every exec so ordinary
+//! clients just work; a process that ignores or unsets them has no route anywhere.
+//!
+//! The relay prefixes every connection with the proxy's random connection token, so no other
+//! container that can reach the host (another session's allow-all sandbox, say) can borrow this
+//! session's policy or the credentials it injects. The relay only ever connects to the proxy,
+//! and binds only its address on the session network.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use adam_definitions::BoxError;
+use adam_definitions::sandbox::SandboxNetworkPolicy;
+use adam_sandbox_egress::{CertificateAuthority, EgressProxy, EgressProxyOptions};
+use bollard::Docker;
+use bollard::models::{ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig};
+use bollard::query_parameters::{CreateContainerOptions, RemoveContainerOptions};
+use bytes::Bytes;
+
+use crate::exec::exec_collect_as;
+use crate::network::{
+    ALLOW_NETWORK, DENY_NETWORK, apply_network_policy, attach_exclusively, connect,
+    container_networks, create_network_if_missing, disconnect, ensure_policy_networks,
+};
+
+/// Name prefix of the per-session internal network an allow-listed session sits on.
+pub const EGRESS_NETWORK_PREFIX: &str = "adam-sandbox-egress-";
+/// Name prefix of the per-session relay container.
+pub const EGRESS_RELAY_PREFIX: &str = "adam-sandbox-egress-relay-";
+/// The relay's DNS alias on the session network; `HTTP(S)_PROXY` point here.
+pub const EGRESS_PROXY_ALIAS: &str = "adam-egress-proxy";
+/// The port the relay listens on.
+pub const EGRESS_RELAY_PORT: u16 = 3128;
+/// Where the proxy's CA certificate is installed inside the session container.
+pub const EGRESS_CA_PATH: &str = "/etc/adam-egress/ca.pem";
+const RELAY_READY_FILE: &str = "/tmp/adam-egress-relay-ready";
+
+/// The relay: resolves its own alias (so it binds only its session-network address), then
+/// pipes every accepted connection to the proxy behind the connection-token preamble.
+const RELAY_SCRIPT: &str = r#"import socket, sys, threading, time
+alias, host, port, listen_port, token, ready = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6]
+preamble = ("ADAM-EGRESS " + token + "\n").encode()
+bind_ip = None
+for _ in range(100):
+    try:
+        bind_ip = socket.gethostbyname(alias)
+        break
+    except OSError:
+        time.sleep(0.1)
+if bind_ip is None:
+    sys.exit("egress relay: cannot resolve " + alias)
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind((bind_ip, listen_port))
+server.listen(128)
+open(ready, "w").close()
+def pump(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+def handle(client):
+    try:
+        upstream = socket.create_connection((host, port))
+        upstream.sendall(preamble)
+    except OSError:
+        client.close()
+        return
+    inbound = threading.Thread(target=pump, args=(client, upstream), daemon=True)
+    inbound.start()
+    pump(upstream, client)
+    inbound.join()
+    client.close()
+    upstream.close()
+while True:
+    conn, _ = server.accept()
+    threading.Thread(target=handle, args=(conn,), daemon=True).start()
+"#;
+
+/// Whether `policy` needs the egress proxy: a non-empty domain allow-list. (An empty allow-list
+/// denies everything and maps onto the coarse deny network.)
+pub fn is_domain_policy(policy: &SandboxNetworkPolicy) -> bool {
+    matches!(policy, SandboxNetworkPolicy::Allow { allow } if !allow.is_empty())
+}
+
+/// The environment every exec in an allow-listed session gets.
+pub fn egress_exec_env() -> BTreeMap<String, String> {
+    let mut env = adam_sandbox_egress::env::sandbox_env(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), EGRESS_RELAY_PORT),
+        std::path::Path::new(EGRESS_CA_PATH),
+    );
+    let proxy_url = format!("http://{EGRESS_PROXY_ALIAS}:{EGRESS_RELAY_PORT}");
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        env.insert(key.to_string(), proxy_url.clone());
+    }
+    env
+}
+
+struct SessionEgress {
+    proxy: EgressProxy,
+}
+
+/// Per-backend registry of live egress proxies, keyed by container id.
+pub struct DockerEgress {
+    docker: Arc<Docker>,
+    relay_image: String,
+    ca: tokio::sync::OnceCell<Arc<CertificateAuthority>>,
+    /// Serializes enable/disable so concurrent policy changes cannot double-start a relay.
+    op_lock: tokio::sync::Mutex<()>,
+    sessions: parking_lot::Mutex<HashMap<String, SessionEgress>>,
+    /// The last domain policy applied per container, kept across stop so a reopened session
+    /// re-establishes it.
+    remembered: parking_lot::Mutex<HashMap<String, SandboxNetworkPolicy>>,
+}
+
+impl DockerEgress {
+    /// `relay_image` must provide `python3` (the `adam-sandbox-base` image does).
+    pub fn new(docker: Arc<Docker>, relay_image: impl Into<String>) -> Self {
+        Self {
+            docker,
+            relay_image: relay_image.into(),
+            ca: tokio::sync::OnceCell::new(),
+            op_lock: tokio::sync::Mutex::new(()),
+            sessions: parking_lot::Mutex::new(HashMap::new()),
+            remembered: parking_lot::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether `container_id` currently routes through a live proxy.
+    pub fn is_active(&self, container_id: &str) -> bool {
+        self.sessions.lock().contains_key(container_id)
+    }
+
+    /// The domain policy last applied to `container_id`, if any.
+    pub fn remembered_policy(&self, container_id: &str) -> Option<SandboxNetworkPolicy> {
+        self.remembered.lock().get(container_id).cloned()
+    }
+
+    /// Applies any policy: a domain allow-list goes through the proxy, allow-all / deny-all
+    /// tear the proxy down and move the container onto the matching coarse network.
+    pub async fn apply(
+        &self,
+        container_id: &str,
+        policy: &SandboxNetworkPolicy,
+    ) -> Result<(), BoxError> {
+        let _guard = self.op_lock.lock().await;
+        if !is_domain_policy(policy) {
+            self.remembered.lock().remove(container_id);
+            self.teardown_locked(container_id).await;
+            return apply_network_policy(&self.docker, container_id, policy).await;
+        }
+
+        self.remembered
+            .lock()
+            .insert(container_id.to_string(), policy.clone());
+        if let Some(session) = self.sessions.lock().get(container_id) {
+            session.proxy.set_policy(policy.clone());
+            return Ok(());
+        }
+        match self.start(container_id, policy).await {
+            Ok(session) => {
+                self.sessions
+                    .lock()
+                    .insert(container_id.to_string(), session);
+                Ok(())
+            }
+            Err(error) => {
+                // Fail closed: whatever half-built state is left, the container ends up on the
+                // deny network.
+                self.remove_resources(container_id).await;
+                apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
+                    .await
+                    .ok();
+                Err(error)
+            }
+        }
+    }
+
+    /// Stops the proxy and removes the relay and session network, leaving the container on the
+    /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
+    pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
+        let _guard = self.op_lock.lock().await;
+        let attached_to_egress = self.teardown_locked(container_id).await;
+        if attached_to_egress {
+            apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Tears everything down for a container that is about to be deleted.
+    pub async fn forget(&self, container_id: &str) {
+        let _guard = self.op_lock.lock().await;
+        self.teardown_locked(container_id).await;
+        self.remembered.lock().remove(container_id);
+    }
+
+    /// Returns whether the container had (live or stale) egress resources.
+    async fn teardown_locked(&self, container_id: &str) -> bool {
+        let session = self.sessions.lock().remove(container_id);
+        let stale = container_networks(&self.docker, container_id)
+            .await
+            .map(|networks| {
+                networks
+                    .iter()
+                    .any(|network| network.starts_with(EGRESS_NETWORK_PREFIX))
+            })
+            .unwrap_or(false);
+        let had_egress = session.is_some() || stale;
+        if had_egress {
+            self.remove_resources(container_id).await;
+        }
+        if let Some(session) = session {
+            session.proxy.shutdown().await;
+        }
+        had_egress
+    }
+
+    async fn remove_resources(&self, container_id: &str) {
+        let (network, relay) = resource_names(container_id);
+        disconnect(&self.docker, &network, container_id).await.ok();
+        self.docker
+            .remove_container(
+                &relay,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .ok();
+        self.docker.remove_network(&network).await.ok();
+    }
+
+    async fn start(
+        &self,
+        container_id: &str,
+        policy: &SandboxNetworkPolicy,
+    ) -> Result<SessionEgress, BoxError> {
+        if self.docker.inspect_image(&self.relay_image).await.is_err() {
+            return Err(format!(
+                "domain-level network policies on the Docker backend route through an egress \
+                 relay that runs on the \"{}\" image, which is not present. Run `docker build -t \
+                 {} sandbox/` from the repo root.",
+                self.relay_image, self.relay_image
+            )
+            .into());
+        }
+        let ca = self
+            .ca
+            .get_or_try_init(|| async { CertificateAuthority::generate().map(Arc::new) })
+            .await?
+            .clone();
+        let token = adam_sandbox_egress::random_token()?;
+        ensure_policy_networks(&self.docker).await?;
+
+        let (bind_ip, relay_target, extra_hosts) = self.proxy_endpoint().await;
+        let proxy = EgressProxy::spawn_with_options(
+            SocketAddr::new(bind_ip, 0),
+            policy.clone(),
+            ca.clone(),
+            Some(Arc::new(|entry: &adam_sandbox_egress::EgressLogEntry| {
+                if !entry.allowed {
+                    tracing::info!(
+                        host = %entry.host,
+                        method = %entry.method,
+                        "sandbox egress denied by network policy"
+                    );
+                }
+            })),
+            None,
+            EgressProxyOptions {
+                connection_token: Some(token.clone()),
+            },
+        )
+        .await?;
+        let session = SessionEgress { proxy };
+        let proxy_port = session.proxy.local_addr().port();
+
+        let wired: Result<(), BoxError> = async {
+            self.remove_resources(container_id).await;
+            let (network, relay) = resource_names(container_id);
+            create_network_if_missing(&self.docker, &network, true).await?;
+
+            let labels = HashMap::from([
+                ("adam.sandbox".to_string(), "1".to_string()),
+                ("adam.sandbox.role".to_string(), "egress-relay".to_string()),
+                (
+                    "adam.sandbox.session-container".to_string(),
+                    container_id.to_string(),
+                ),
+            ]);
+            self.docker
+                .create_container(
+                    Some(CreateContainerOptions {
+                        name: Some(relay.clone()),
+                        platform: String::new(),
+                    }),
+                    ContainerCreateBody {
+                        image: Some(self.relay_image.clone()),
+                        entrypoint: Some(vec!["python3".to_string()]),
+                        cmd: Some(vec![
+                            "-c".to_string(),
+                            RELAY_SCRIPT.to_string(),
+                            EGRESS_PROXY_ALIAS.to_string(),
+                            relay_target.clone(),
+                            proxy_port.to_string(),
+                            EGRESS_RELAY_PORT.to_string(),
+                            token.clone(),
+                            RELAY_READY_FILE.to_string(),
+                        ]),
+                        labels: Some(labels),
+                        host_config: Some(HostConfig {
+                            network_mode: Some(network.clone()),
+                            extra_hosts: Some(extra_hosts.clone()),
+                            ..Default::default()
+                        }),
+                        networking_config: Some(NetworkingConfig {
+                            endpoints_config: Some(HashMap::from([(
+                                network.clone(),
+                                EndpointSettings {
+                                    aliases: Some(vec![EGRESS_PROXY_ALIAS.to_string()]),
+                                    ..Default::default()
+                                },
+                            )])),
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.docker.start_container(&relay, None).await?;
+            self.wait_for_relay(&relay).await?;
+            // Only now give the relay a route to the host: it has already bound its
+            // session-network address.
+            connect(&self.docker, ALLOW_NETWORK, &relay, None).await?;
+
+            attach_exclusively(&self.docker, container_id, &network).await?;
+            disconnect(&self.docker, DENY_NETWORK, container_id).await?;
+            self.install_ca(container_id, ca.ca_cert_pem()).await
+        }
+        .await;
+
+        match wired {
+            Ok(()) => Ok(session),
+            Err(error) => {
+                session.proxy.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Where the proxy listens and how the relay reaches it. On Linux the allow network's
+    /// gateway is a host address, so the proxy binds there (never on a public interface) and the
+    /// relay dials it directly. Docker Desktop's gateway lives inside its VM, so the proxy binds
+    /// loopback and the relay dials `host.docker.internal`.
+    async fn proxy_endpoint(&self) -> (IpAddr, String, Vec<String>) {
+        if let Some(gateway) = crate::network::allow_network_gateway(&self.docker).await
+            && std::net::TcpListener::bind((gateway, 0)).is_ok()
+        {
+            return (gateway, gateway.to_string(), Vec::new());
+        }
+        (
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "host.docker.internal".to_string(),
+            vec!["host.docker.internal:host-gateway".to_string()],
+        )
+    }
+
+    async fn wait_for_relay(&self, relay: &str) -> Result<(), BoxError> {
+        for _ in 0..100 {
+            let ready = exec_collect_as(
+                &self.docker,
+                relay,
+                vec![
+                    "test".to_string(),
+                    "-e".to_string(),
+                    RELAY_READY_FILE.to_string(),
+                ],
+                None,
+                None,
+            )
+            .await;
+            if matches!(ready, Ok((0, _, _))) {
+                return Ok(());
+            }
+            let running = self
+                .docker
+                .inspect_container(relay, None)
+                .await
+                .ok()
+                .and_then(|inspect| inspect.state)
+                .and_then(|state| state.running)
+                .unwrap_or(false);
+            if !running {
+                return Err(format!("the sandbox egress relay \"{relay}\" exited").into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("the sandbox egress relay \"{relay}\" did not become ready").into())
+    }
+
+    async fn install_ca(&self, container_id: &str, pem: &str) -> Result<(), BoxError> {
+        let dir = EGRESS_CA_PATH
+            .rsplit_once('/')
+            .map_or("/", |(dir, _)| dir)
+            .to_string();
+        let (exit_code, _out, stderr) = exec_collect_as(
+            &self.docker,
+            container_id,
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                format!("mkdir -p '{dir}' && cat > '{EGRESS_CA_PATH}'"),
+            ],
+            Some(Bytes::from(pem.to_string())),
+            Some("root"),
+        )
+        .await?;
+        if exit_code != 0 {
+            return Err(format!(
+                "installing the egress CA into the sandbox container failed: {}",
+                String::from_utf8_lossy(&stderr)
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// `(session network, relay container)` names for a container.
+pub fn resource_names(container_id: &str) -> (String, String) {
+    let short: String = container_id.chars().take(12).collect();
+    (
+        format!("{EGRESS_NETWORK_PREFIX}{short}"),
+        format!("{EGRESS_RELAY_PREFIX}{short}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use adam_definitions::sandbox::DomainRule;
+
+    use super::*;
+
+    #[test]
+    fn only_a_non_empty_allow_list_needs_the_proxy() {
+        assert!(!is_domain_policy(&SandboxNetworkPolicy::ALLOW_ALL));
+        assert!(!is_domain_policy(&SandboxNetworkPolicy::DENY_ALL));
+        assert!(!is_domain_policy(&SandboxNetworkPolicy::Allow {
+            allow: BTreeMap::new()
+        }));
+        assert!(is_domain_policy(&SandboxNetworkPolicy::Allow {
+            allow: BTreeMap::from([("github.com".to_string(), vec![DomainRule::default()])]),
+        }));
+    }
+
+    #[test]
+    fn exec_env_points_every_client_at_the_relay_and_the_ca() {
+        let env = egress_exec_env();
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            assert_eq!(
+                env.get(key).map(String::as_str),
+                Some("http://adam-egress-proxy:3128")
+            );
+        }
+        assert_eq!(
+            env.get("SSL_CERT_FILE").map(String::as_str),
+            Some(EGRESS_CA_PATH)
+        );
+    }
+
+    #[test]
+    fn resource_names_derive_from_the_short_container_id() {
+        let (network, relay) = resource_names("0123456789abcdef0123");
+        assert_eq!(network, "adam-sandbox-egress-0123456789ab");
+        assert_eq!(relay, "adam-sandbox-egress-relay-0123456789ab");
+    }
+}

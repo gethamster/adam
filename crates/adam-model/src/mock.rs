@@ -60,6 +60,12 @@ pub struct MockModelRequest {
     pub user_message_count: usize,
     pub tools: Vec<MockModelTool>,
     pub tool_results: Vec<MockModelToolResult>,
+    /// How many model calls this session made before this one, derived from the prompt alone
+    /// (adam's scripted catalog indexes its replies with it; eve's programmatic responders have
+    /// no equivalent): one per authored user turn after the first, plus one per batch of tool
+    /// results (each fed one follow-up call; parallel results are one batch). A cancelled turn
+    /// leaves no assistant or tool messages behind, so it adds nothing beyond its user turn.
+    pub prior_model_calls: usize,
 }
 
 /// One tool call emitted by a mock model response.
@@ -285,44 +291,58 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             text: system.content.clone(),
         })
         .collect();
-    // Context reminders (`ContextInstruction` / `ContextState`: authored instructions, skills
-    // announcements, context-state snapshots) are not authored turns: eve's scripted responders
-    // key off the human's messages, so they must not shift a scripted queue's step index. Unlike
-    // eve, these carry arbitrary authored text with no recognizable prefix
-    // `is_framework_scaffolding` could match, so they are excluded by their `UserMessageKind`
-    // instead, except the runtime-authored `[Task state]` context. Execution-kind messages
-    // (background-task notifications, continuations, retries) stay visible, matching eve's
-    // `createRequest`; only `isFrameworkScaffolding` narrows the derived `userMessages` below.
-    messages.extend(
-        request
-            .messages
-            .iter()
-            .filter(|message| {
-                // Context reminders (authored instructions, skills announcements, context-state
-                // snapshots) are not authored turns and must not shift a scripted queue. The
-                // runtime-authored `[Task state]` context rides the same kinds but is task state a
-                // responder reads (eve's fixture-tasks mock keys its reports off it), so it stays
-                // visible, as do execution-kind messages (background-task notifications,
-                // continuations, retries), exactly as eve's mock sees them.
-                let context_reminder = matches!(
-                    message.user_kind(),
-                    Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
-                ) && !extract_message_text(message)
-                    .starts_with(TASK_DELIVERY_CONTEXT_LABEL);
-                !context_reminder && !is_approval_response_only(message)
-            })
-            .map(|message| MockModelMessage {
-                role: message.role().to_string(),
-                text: extract_message_text(message),
-            }),
-    );
-    let user_messages: Vec<String> = messages
+    // The runtime-authored `[Task state]` context rides a context kind but is task state a
+    // responder reads (eve's fixture-tasks mock keys its reports off it), so it stays a user
+    // message below.
+    // `messages` is the whole prompt the provider would see, exactly as eve's `createRequest`
+    // builds it: responders inspect framework messages too (the compaction checkpoint marker, the
+    // `[Agents]` notice). Approval-response-only tool messages never reach a provider prompt.
+    let prompt: Vec<&ModelMessage> = request
+        .messages
         .iter()
-        .filter(|message| message.role == "user")
-        .map(|message| message.text.clone())
-        .filter(|text| !is_framework_scaffolding(text))
+        .filter(|message| !is_approval_response_only(message))
         .collect();
+    messages.extend(prompt.iter().map(|message| MockModelMessage {
+        role: message.role().to_string(),
+        text: extract_message_text(message),
+    }));
+    // Authored-instruction reminders (skills/agents content loaded onto the session) are not
+    // authored turns: eve's scripted responders key off the human's messages, so they must not
+    // count as user messages. Unlike eve, these carry arbitrary authored text with no
+    // recognizable prefix `is_framework_scaffolding` could match, so they are excluded by their
+    // `UserMessageKind` instead. Every other framework-authored kind (background-task
+    // notifications, continuations, retries, ...) stays a user message, matching eve's
+    // `createRequest`, where only `isFrameworkScaffolding` narrows `userMessages`.
+    let is_authored_user = |message: &ModelMessage| {
+        message.role() == "user"
+            && (!matches!(
+                message.user_kind(),
+                Some(UserMessageKind::ContextInstruction | UserMessageKind::ContextState)
+            ) || extract_message_text(message).starts_with(TASK_DELIVERY_CONTEXT_LABEL))
+            && !is_framework_scaffolding(&extract_message_text(message))
+    };
+    let user_messages: Vec<String> = prompt
+        .iter()
+        .filter(|message| is_authored_user(message))
+        .map(|message| extract_message_text(message))
+        .collect();
+    let mut prior_model_calls = user_messages.len().saturating_sub(1);
+    let mut index = 0;
+    while index < prompt.len() {
+        if prompt[index].role() != "tool" {
+            index += 1;
+            continue;
+        }
+        // Every batch fed exactly one follow-up call, even when that call's output was elided
+        // from history (an `<eve-empty-delivery/>` reply) before the next authored message.
+        prior_model_calls += 1;
+        index = prompt[index..]
+            .iter()
+            .position(|message| message.role() != "tool")
+            .map_or(prompt.len(), |offset| index + offset);
+    }
     MockModelRequest {
+        prior_model_calls,
         last_user_message: user_messages.last().cloned(),
         user_message_count: user_messages.len(),
         user_messages,
@@ -541,6 +561,31 @@ mod tests {
         assert_eq!(model.calls()[0].user_message_count, 1);
     }
 
+    /// eve's `createRequest` keeps every prompt message in `messages` (the compaction-envelope
+    /// fixture's responder looks for the framework checkpoint marker there); authored-instruction
+    /// reminders alone are left out of the user messages.
+    #[test]
+    fn framework_messages_stay_in_messages_but_reminders_are_not_user_turns() {
+        let request = ModelRequest::new(vec![
+            ModelMessage::user_text("seed"),
+            ModelMessage::framework_user(UserMessageKind::ContextInstruction, "skill reminder"),
+            ModelMessage::framework_user(
+                UserMessageKind::ContextCompaction,
+                "Summary of our conversation so far:",
+            ),
+            ModelMessage::user_text("follow-up"),
+        ]);
+        let mock = create_mock_request(&request);
+        for text in ["skill reminder", "Summary of our conversation so far:"] {
+            assert!(mock.messages.iter().any(|message| message.text == text));
+        }
+        assert_eq!(
+            mock.user_messages,
+            vec!["seed", "Summary of our conversation so far:", "follow-up"]
+        );
+        assert_eq!(mock.last_user_message.as_deref(), Some("follow-up"));
+    }
+
     #[test]
     fn omits_approval_response_only_tool_messages_like_the_provider_prompt() {
         let request = ModelRequest::new(vec![
@@ -600,5 +645,154 @@ mod tests {
         let request = ModelRequest::new(vec![ModelMessage::user_text("go")]);
         let error = model.stream(request).await.map(|_| ()).unwrap_err();
         assert!(error.to_string().contains("toolCalls"));
+    }
+}
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `evals/mock-model.test.ts`. "supports deterministic tool-call loops" needs the
+    //! AI SDK's `generateText` loop; adam's equivalent is exercised end to end by the harness
+    //! tool-loop tests (`emits_actions_requested_and_action_result_on_tool_call_step`) on top of
+    //! `emits_tool_calls_with_derived_ids` here. "rejects empty advanced responses" is
+    //! `rejects_empty_responses`.
+
+    use super::*;
+    use crate::model::collect_stream;
+    use futures::StreamExt;
+
+    async fn generate(model: &MockModel, messages: Vec<ModelMessage>) -> crate::GenerateResult {
+        collect_stream(model.stream(ModelRequest::new(messages)).await.unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn mock_message(role: &str, text: &str) -> MockModelMessage {
+        MockModelMessage {
+            role: role.into(),
+            text: text.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_a_deterministic_default_response() {
+        let result = generate(
+            &MockModel::default(),
+            vec![ModelMessage::user_text("Hello")],
+        )
+        .await;
+
+        assert_eq!(result.text(), "Mock response");
+        assert_eq!(result.response.model_id.as_deref(), Some("model"));
+        assert_eq!(result.usage.total_input_tokens(), 2);
+        assert_eq!(result.usage.output_tokens, 4);
+    }
+
+    #[tokio::test]
+    async fn accepts_a_static_response_and_streams_it() {
+        let model = MockModel::text("Always the same");
+        let deltas: Vec<String> = model
+            .stream(ModelRequest::new(vec![ModelMessage::user_text("Hello")]))
+            .await
+            .unwrap()
+            .filter_map(|part| async move {
+                match part.unwrap() {
+                    ModelStreamPart::TextDelta { delta, .. } => Some(delta),
+                    _ => None,
+                }
+            })
+            .collect()
+            .await;
+
+        assert_eq!(deltas.concat(), "Always the same");
+    }
+
+    #[tokio::test]
+    async fn gives_responders_a_normalized_prompt_and_supports_identity_and_usage_overrides() {
+        let model = MockModel::respond(|request| MockModelResponse {
+            text: Some(format!(
+                "{}:{}",
+                request.user_message_count,
+                request.last_user_message.clone().unwrap_or_default()
+            )),
+            usage: Some(MockModelUsage {
+                input_tokens: Some(10),
+                output_tokens: Some(20),
+            }),
+            ..Default::default()
+        })
+        .with_model_id("scripted")
+        .with_provider("test-provider");
+
+        let result = generate(
+            &model,
+            vec![
+                ModelMessage::user_text("First"),
+                ModelMessage::assistant_text("Previous"),
+                ModelMessage::user_text("Second"),
+            ],
+        )
+        .await;
+
+        assert_eq!(result.text(), "2:Second");
+        assert_eq!(result.response.model_id.as_deref(), Some("scripted"));
+        assert_eq!(model.provider(), "test-provider");
+        assert_eq!(result.usage.total_input_tokens(), 10);
+        assert_eq!(result.usage.output_tokens, 20);
+        let requests = model.calls();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].last_user_message.as_deref(), Some("Second"));
+        assert_eq!(
+            requests[0].messages,
+            vec![
+                mock_message("user", "First"),
+                mock_message("assistant", "Previous"),
+                mock_message("user", "Second"),
+            ]
+        );
+        assert_eq!(requests[0].user_message_count, 2);
+        assert_eq!(requests[0].user_messages, vec!["First", "Second"]);
+    }
+
+    #[tokio::test]
+    async fn keeps_framework_scaffolding_out_of_authored_user_messages() {
+        let agents = "[Agents]\n<agents>\n</agents>";
+        let notice = [
+            "[Pending approvals]",
+            "The following tool calls are awaiting approval and have not executed:",
+            "{\"requestId\":\"approval-1\",\"toolName\":\"gate\"}",
+        ]
+        .join("\n");
+        let model = MockModel::respond(|request| {
+            request
+                .last_user_message
+                .unwrap_or_else(|| "missing".into())
+        });
+
+        let result = generate(
+            &model,
+            vec![
+                ModelMessage::user_text("Run the mixed approval flow."),
+                ModelMessage::user_text(agents),
+                ModelMessage::user_text(notice.clone()),
+            ],
+        )
+        .await;
+
+        assert_eq!(result.text(), "Run the mixed approval flow.");
+        let request = &model.calls()[0];
+        assert_eq!(
+            request.last_user_message.as_deref(),
+            Some("Run the mixed approval flow.")
+        );
+        assert_eq!(
+            request.messages,
+            vec![
+                mock_message("user", "Run the mixed approval flow."),
+                mock_message("user", agents),
+                mock_message("user", &notice),
+            ]
+        );
+        assert_eq!(request.user_message_count, 1);
+        assert_eq!(request.user_messages, vec!["Run the mixed approval flow."]);
     }
 }

@@ -146,7 +146,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
                 result.usage = usage;
                 result.provider_metadata = provider_metadata;
             }
-            ModelStreamPart::Error { message } => return Err(ModelError::Other(message)),
+            ModelStreamPart::Error { message, .. } => return Err(ModelError::Other(message)),
         }
     }
     // Flush unterminated buffers so a provider that omits `*-end` parts still yields content.

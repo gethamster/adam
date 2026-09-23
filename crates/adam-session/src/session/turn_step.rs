@@ -59,7 +59,17 @@ pub struct TurnStepDependencies {
     pub model_calls_per_step: u32,
     pub extensions: Arc<dyn SessionEventSinkExtensions>,
     pub session_writable: adam_workflow::RunWritable,
+    /// Replaces [`run_session_step`] inside the durable `turnStep` boundary. `None` in
+    /// production; tests of the turn loop (`turn.test.ts` mocks `turnStep`) script it here.
+    pub step_runner: Option<TurnStepRunner>,
 }
+
+/// A scripted stand-in for [`run_session_step`]; see [`TurnStepDependencies::step_runner`].
+pub type TurnStepRunner = Arc<
+    dyn Fn(TurnStepInput) -> futures::future::BoxFuture<'static, SessionResult<DurableStepResult>>
+        + Send
+        + Sync,
+>;
 
 impl TurnStepDependencies {
     pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
@@ -67,6 +77,7 @@ impl TurnStepDependencies {
             model_calls_per_step: 1,
             extensions: Arc::new(NoSessionEventSinkExtensions),
             session_writable,
+            step_runner: None,
         }
     }
 }

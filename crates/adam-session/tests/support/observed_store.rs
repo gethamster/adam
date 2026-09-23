@@ -37,12 +37,14 @@ pub struct Observed {
 }
 
 type FaultPredicate = Box<dyn Fn(&Observed) -> bool + Send + Sync>;
+type EventRewrite = Box<dyn Fn(Event) -> Event + Send + Sync>;
 
 /// See the [module docs](self).
 pub struct ObservedStore {
     inner: Arc<dyn WorldStore>,
     log: parking_lot::Mutex<Vec<Observed>>,
     fault: parking_lot::Mutex<Option<(FaultPredicate, String)>>,
+    rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
 }
 
 impl ObservedStore {
@@ -51,6 +53,7 @@ impl ObservedStore {
             inner,
             log: parking_lot::Mutex::new(Vec::new()),
             fault: parking_lot::Mutex::new(None),
+            rewrite: parking_lot::Mutex::new(None),
         })
     }
 
@@ -62,6 +65,13 @@ impl ObservedStore {
         predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
     ) {
         *self.fault.lock() = Some((Box::new(predicate), message.into()));
+    }
+
+    /// Rewrites every event the executor reads back (never the committed log itself) — a way
+    /// to hand a run's replay an event the store would refuse to accept from a client.
+    #[allow(dead_code)]
+    pub fn rewrite_listed(&self, rewrite: impl Fn(Event) -> Event + Send + Sync + 'static) {
+        *self.rewrite.lock() = Some(Arc::new(Box::new(rewrite)));
     }
 
     pub fn disarm(&self) {
@@ -159,7 +169,14 @@ impl WorldStore for ObservedStore {
         after_slot: u64,
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<Vec<Event>>> {
-        self.inner.list_events(run_id, after_slot, limit)
+        let rewrite = self.rewrite.lock().clone();
+        Box::pin(async move {
+            let events = self.inner.list_events(run_id, after_slot, limit).await?;
+            Ok(match rewrite {
+                Some(rewrite) => events.into_iter().map(|event| rewrite(event)).collect(),
+                None => events,
+            })
+        })
     }
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
         self.inner.get_run(run_id)

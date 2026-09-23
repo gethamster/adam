@@ -213,6 +213,13 @@ fn build_gateway_attribution_headers(
             headers.insert("x-title".into(), title);
         }
     }
+    if let Some(host) = config
+        .deployment_host
+        .as_deref()
+        .filter(|host| !host.is_empty())
+    {
+        headers.insert("http-referer".into(), format!("https://{host}"));
+    }
     headers
 }
 
@@ -2063,6 +2070,29 @@ impl<'a> ModelCallState<'a> {
                 tool.spec = spec;
             }
         }
+        // Starting a local effect protects the generation from steering (eve wraps `execute`
+        // and `onInputAvailable` with `protectToolExecution`).
+        for tool in flat_tools.values_mut() {
+            if let Some(execute) = tool.execute.take() {
+                let generation = self.generation.clone();
+                tool.execute = Some(Arc::new(move |input, options| {
+                    if let Err(error) = generation.protect_tool_execution() {
+                        let message = error.to_string();
+                        return Box::pin(async move {
+                            Err(adam_definitions::tool::ToolError::message(message))
+                        });
+                    }
+                    execute(input, options)
+                }));
+            }
+            if let Some(on_input_available) = tool.on_input_available.take() {
+                let generation = self.generation.clone();
+                tool.on_input_available = Some(Arc::new(move |call_id, input| {
+                    generation.protect_tool_execution()?;
+                    on_input_available(call_id, input)
+                }));
+            }
+        }
         Ok(PreparedModelTools {
             effective_tools: flat_tools,
             background_batch,
@@ -2411,7 +2441,12 @@ impl<'a> ModelCallState<'a> {
                     let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
                         + (self.config.clock.random_unit() * 250.0).floor() as u64;
                     tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
-                    self.config.clock.sleep(delay_ms).await;
+                    // Steering (through the generation's listener) or cancellation wakes the
+                    // backoff immediately.
+                    tokio::select! {
+                        () = self.config.clock.sleep(delay_ms) => {}
+                        () = signal.cancelled() => {}
+                    }
                     attempt += 1;
                 }
             }
@@ -3360,6 +3395,8 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc as StdArc;
 
+    mod ported;
+
     fn object(value: serde_json::Value) -> JsonObject {
         match value {
             serde_json::Value::Object(map) => map.into_iter().collect(),
@@ -3507,6 +3544,7 @@ mod tests {
         let mut config = ToolLoopHarnessConfig::new(mode, tools, resolve_model(model));
         config.handle_event = Some(collector.emit_fn());
         config.clock = Arc::new(TestClock);
+        config.deployment_host = None;
         config
     }
 

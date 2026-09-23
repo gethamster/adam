@@ -332,8 +332,7 @@ async fn health_route_answers_ready() {
 }
 
 /// `GET /eve/v1/info` should carry every top-level key `build-agent-info-response.ts` produces,
-/// with the model's gateway-endpoint block left as an explicit, clearly-marked gap rather than a
-/// guess (see `agent_info.rs`'s module docs for the `adam-model`-shaped TODO).
+/// and a model object with only eve's strict keys (including a resolved `endpoint`).
 #[tokio::test]
 async fn info_route_reports_every_computable_section() {
     let state = test_state(Vec::new(), Vec::new(), HostMode::Development).await;
@@ -387,9 +386,27 @@ async fn info_route_reports_every_computable_section() {
     assert_eq!(json["agent"]["name"], "test-agent");
     assert_eq!(json["agent"]["nodeId"], "__root__");
     // The eve shape folds gateway/ChatGPT auth into `agent.model.endpoint` rather than a
-    // top-level key — assert the explicit-gap marker is present instead of a fabricated value.
-    assert!(json["agent"]["model"]["endpoint"].is_null());
-    assert_eq!(json["agent"]["model"]["endpointPending"], "adam-model");
+    // top-level key, and eve's model object is `.strict()`: only its declared keys may appear.
+    let model = json["agent"]["model"]
+        .as_object()
+        .expect("model is an object");
+    let allowed = [
+        "contextWindowTokens",
+        "endpoint",
+        "id",
+        "providerOptions",
+        "reasoning",
+        "routing",
+        "source",
+    ];
+    for (key, value) in model {
+        assert!(allowed.contains(&key.as_str()), "non-eve model key {key:?}");
+        assert!(
+            !value.is_null(),
+            "model.{key} is null (eve fields are not nullable)"
+        );
+    }
+    assert!(model["endpoint"]["kind"].is_string());
     assert!(json.get("chatgptAuth").is_none());
 }
 

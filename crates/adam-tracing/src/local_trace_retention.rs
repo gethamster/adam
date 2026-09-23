@@ -434,3 +434,106 @@ mod tests {
         filetime::set_file_mtime(path, atime).unwrap();
     }
 }
+
+/// 1:1 ports of eve's `tracing/local-trace-retention.test.ts`.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    const SEVEN_DAYS: Duration = Duration::from_millis(7 * 24 * 60 * 60 * 1_000);
+    const FIVE_HUNDRED_TWELVE_MIB: u64 = 512 * 1024 * 1024;
+
+    fn resolve(pairs: &[(&str, &str)]) -> LocalTraceRetentionSettings {
+        resolve_local_trace_retention_settings(
+            &pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        )
+    }
+
+    fn bounds(
+        settings: LocalTraceRetentionSettings,
+    ) -> (
+        bool,
+        RetentionBound<Duration>,
+        RetentionBound<u64>,
+        RetentionBound<u32>,
+    ) {
+        (
+            settings.enabled,
+            settings.max_age,
+            settings.max_total_bytes,
+            settings.retain_count,
+        )
+    }
+
+    #[test]
+    fn bounds_the_store_by_age_size_and_a_keep_newest_floor_by_default() {
+        assert_eq!(
+            bounds(resolve(&[])),
+            (
+                true,
+                RetentionBound::Value(SEVEN_DAYS),
+                RetentionBound::Value(FIVE_HUNDRED_TWELVE_MIB),
+                RetentionBound::Value(20),
+            )
+        );
+    }
+
+    #[test]
+    fn reads_each_bound_from_the_environment() {
+        assert_eq!(
+            bounds(resolve(&[
+                ("EVE_TRACES_MAX_AGE_MS", "1000"),
+                ("EVE_TRACES_MAX_TOTAL_BYTES", "2048"),
+                ("EVE_TRACES_RETAIN_COUNT", "3"),
+            ])),
+            (
+                true,
+                RetentionBound::Value(Duration::from_millis(1000)),
+                RetentionBound::Value(2048),
+                RetentionBound::Value(3),
+            )
+        );
+    }
+
+    #[test]
+    fn disables_one_bound_at_a_time_with_off() {
+        assert_eq!(
+            bounds(resolve(&[
+                ("EVE_TRACES_MAX_AGE_MS", "off"),
+                ("EVE_TRACES_MAX_TOTAL_BYTES", "OFF"),
+                ("EVE_TRACES_RETAIN_COUNT", "false"),
+            ])),
+            (
+                true,
+                RetentionBound::Off,
+                RetentionBound::Off,
+                RetentionBound::Off
+            )
+        );
+    }
+
+    #[test]
+    fn treats_eve_traces_off_as_disabling_the_whole_subsystem() {
+        for value in ["off", "OFF", " false ", "0"] {
+            assert!(!resolve(&[("EVE_TRACES", value)]).enabled, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_tracing_enabled_for_any_other_eve_traces_value() {
+        assert!(resolve(&[("EVE_TRACES", "on")]).enabled);
+    }
+
+    #[test]
+    fn falls_back_to_the_default_rather_than_throwing_on_an_unparseable_value() {
+        let settings = resolve(&[
+            ("EVE_TRACES_MAX_AGE_MS", "sometimes"),
+            ("EVE_TRACES_RETAIN_COUNT", "-4"),
+        ]);
+        assert_eq!(settings.max_age, RetentionBound::Value(SEVEN_DAYS));
+        assert_eq!(settings.retain_count, RetentionBound::Value(20));
+    }
+}

@@ -541,14 +541,28 @@ async fn drive(
     request.max_output_tokens = settings.max_output_tokens;
     request.abort = Some(settings.abort.clone());
 
-    let mut stream = match settings.model.stream(request).await {
+    // The call is abandoned as soon as its signal fires (turn cancellation or a steering
+    // correction), whether or not the provider observes `request.abort` itself: the AI SDK's
+    // `streamText` rejects on `abortSignal` the same way. Dropping the pending call drops
+    // whatever it was waiting on (an HTTP response, a scripted mock's hold-open delay).
+    let opened = tokio::select! {
+        biased;
+        () = settings.abort.cancelled() => {
+            return Err(HarnessError::from(adam_model::ModelError::Aborted));
+        }
+        opened = settings.model.stream(request) => opened,
+    };
+    let mut stream = match opened {
         Ok(stream) => stream,
         Err(error) => return Err(error.into()),
     };
 
     let mut text_blocks: IndexMap<String, String> = IndexMap::new();
     let mut reasoning_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
-    let mut ordered_ids: Vec<(String, String)> = Vec::new(); // (kind, id)
+    // (kind, id, position): `position` counts the tool parts that preceded the block, so the
+    // projected assistant message keeps the stream's text/tool interleaving (the AI SDK's
+    // `toResponseMessages` preserves content order).
+    let mut ordered_ids: Vec<(String, String, usize)> = Vec::new();
     let mut assistant_parts: Vec<AssistantContentPart> = Vec::new();
     let mut tool_calls: Vec<StepToolCall> = Vec::new();
     let mut finish: Option<(FinishReason, ModelUsage, Option<JsonObject>)> = None;
@@ -559,26 +573,32 @@ async fn drive(
 
     let flush_text = |blocks: &IndexMap<String, String>,
                       reasoning: &IndexMap<String, (String, Option<JsonObject>)>,
-                      ordered: &[(String, String)],
-                      parts: &mut Vec<AssistantContentPart>,
+                      ordered: &[(String, String, usize)],
+                      parts: &mut Vec<(usize, AssistantContentPart)>,
                       content: &mut Vec<StepContentPart>| {
-        for (kind, id) in ordered {
+        for (kind, id, position) in ordered {
             match kind.as_str() {
                 "text" => {
                     if let Some(text) = blocks.get(id) {
-                        parts.push(AssistantContentPart::Text {
-                            text: text.clone(),
-                            provider_options: None,
-                        });
+                        parts.push((
+                            *position,
+                            AssistantContentPart::Text {
+                                text: text.clone(),
+                                provider_options: None,
+                            },
+                        ));
                         content.push(StepContentPart::Text { text: text.clone() });
                     }
                 }
                 _ => {
                     if let Some((text, metadata)) = reasoning.get(id) {
-                        parts.push(AssistantContentPart::Reasoning {
-                            text: text.clone(),
-                            provider_options: metadata.clone(),
-                        });
+                        parts.push((
+                            *position,
+                            AssistantContentPart::Reasoning {
+                                text: text.clone(),
+                                provider_options: metadata.clone(),
+                            },
+                        ));
                         content.push(StepContentPart::Reasoning { text: text.clone() });
                     }
                 }
@@ -586,7 +606,22 @@ async fn drive(
         }
     };
 
-    while let Some(part) = stream.next().await {
+    loop {
+        // Like the pending call above, an open stream is abandoned as soon as its signal fires,
+        // even while the provider stalls between parts (`streamText` rejects on `abortSignal`).
+        let next = tokio::select! {
+            biased;
+            () = settings.abort.cancelled() => None,
+            part = stream.next() => Some(part),
+        };
+        let part = match next {
+            Some(Some(part)) => part,
+            Some(None) => break,
+            None => {
+                let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
+                return Err(HarnessError::from(adam_model::ModelError::Aborted));
+            }
+        };
         if settings.abort.is_cancelled() {
             let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
             return Err(HarnessError::from(adam_model::ModelError::Aborted));
@@ -605,12 +640,12 @@ async fn drive(
             | ModelStreamPart::ResponseMetadata(_)
             | ModelStreamPart::Source { .. } => {}
             ModelStreamPart::TextStart { id, .. } => {
-                ordered_ids.push(("text".into(), id.clone()));
+                ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
                 text_blocks.entry(id).or_default();
             }
             ModelStreamPart::TextDelta { id, delta } => {
                 if !text_blocks.contains_key(&id) {
-                    ordered_ids.push(("text".into(), id.clone()));
+                    ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
                 }
                 text_blocks.entry(id).or_default().push_str(&delta);
                 let _ = part_tx.send(HarnessStreamPart::TextDelta { text: delta });
@@ -620,14 +655,14 @@ async fn drive(
                 id,
                 provider_metadata,
             } => {
-                ordered_ids.push(("reasoning".into(), id.clone()));
+                ordered_ids.push(("reasoning".into(), id.clone(), assistant_parts.len()));
                 reasoning_blocks
                     .entry(id)
                     .or_insert((String::new(), provider_metadata));
             }
             ModelStreamPart::ReasoningDelta { id, delta } => {
                 if !reasoning_blocks.contains_key(&id) {
-                    ordered_ids.push(("reasoning".into(), id.clone()));
+                    ordered_ids.push(("reasoning".into(), id.clone(), assistant_parts.len()));
                 }
                 reasoning_blocks
                     .entry(id)
@@ -896,9 +931,13 @@ async fn drive(
             } => {
                 finish = Some((finish_reason, usage, provider_metadata));
             }
-            ModelStreamPart::Error { message } => {
+            ModelStreamPart::Error {
+                message,
+                error_type,
+            } => {
                 let error = HarnessError::Shape(crate::error::ErrorShape {
                     message,
+                    error_type,
                     ..Default::default()
                 });
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
@@ -931,16 +970,25 @@ async fn drive(
     let _ = part_tx.send(HarnessStreamPart::FinishStep { finish_reason });
 
     // --- Projection ------------------------------------------------------------------------
-    let mut parts: Vec<AssistantContentPart> = Vec::new();
+    let mut positioned: Vec<(usize, AssistantContentPart)> = Vec::new();
     let mut ordered_content: Vec<StepContentPart> = Vec::new();
     flush_text(
         &text_blocks,
         &reasoning_blocks,
         &ordered_ids,
-        &mut parts,
+        &mut positioned,
         &mut ordered_content,
     );
-    parts.extend(assistant_parts);
+    // Interleave text/reasoning blocks with the tool parts in stream order.
+    let mut parts: Vec<AssistantContentPart> = Vec::new();
+    let mut positioned = positioned.into_iter().peekable();
+    for (index, part) in assistant_parts.into_iter().enumerate() {
+        while let Some((_, block)) = positioned.next_if(|(position, _)| *position <= index) {
+            parts.push(block);
+        }
+        parts.push(part);
+    }
+    parts.extend(positioned.map(|(_, block)| block));
     let mut final_content = ordered_content;
     final_content.extend(content);
     let text: String = text_blocks.values().cloned().collect();
@@ -1246,6 +1294,36 @@ mod tests {
     }
 
     /// AI SDK `doParseToolCall` → `NoSuchToolError({ availableTools: Object.keys(tools) })`.
+    /// A model call that has not produced its stream yet is abandoned the moment its signal
+    /// fires (a steering correction or a cancelled turn), like the AI SDK rejecting `streamText`
+    /// on `abortSignal`, instead of waiting for a provider that ignores the signal.
+    #[tokio::test]
+    async fn a_pending_model_call_is_abandoned_when_its_signal_fires() {
+        let model = MockModel::respond_async(|_| Box::pin(futures::future::pending()));
+        let settings = settings(model, ModelToolSet::new());
+        let abort = settings.abort.clone();
+        let cancel = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            abort.cancel();
+        });
+
+        let (_parts, result) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run(settings, vec![user("go")]),
+        )
+        .await
+        .expect("the pending call is abandoned");
+        cancel.await.unwrap();
+        assert!(
+            matches!(
+                &result,
+                Err(HarnessError::Model(error))
+                    if matches!(**error, adam_model::ModelError::Aborted)
+            ),
+            "{result:?}"
+        );
+    }
+
     #[tokio::test]
     async fn an_unknown_tool_is_answered_with_the_ai_sdk_no_such_tool_error() {
         let mut tools = ModelToolSet::new();

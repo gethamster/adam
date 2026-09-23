@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use opentelemetry::trace::{Span as _, SpanKind, TraceContextExt, Tracer};
+use opentelemetry::trace::{Span as _, SpanKind, Tracer};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{SdkTracerProvider, Span, SpanData, SpanProcessor};
@@ -177,9 +177,12 @@ impl PrivateSpanFilteringProcessor {
 
 impl SpanProcessor for PrivateSpanFilteringProcessor {
     fn on_start(&self, span: &mut Span, parent_context: &opentelemetry::Context) {
+        // eve's `spanIdentity(span)`: the starting span's own trace and span ids. (Reading the
+        // trace id from `parent_context` gave a root span the invalid trace id, so its children
+        // never waited for it.)
         let identity = format!(
             "{}:{}",
-            parent_context.span().span_context().trace_id(),
+            span.span_context().trace_id(),
             span.span_context().span_id()
         );
         {
@@ -476,5 +479,177 @@ mod tests {
 
         processor.force_flush().unwrap();
         assert_eq!(recorder.order.lock().unwrap().len(), 1);
+    }
+}
+
+/// 1:1 ports of eve's `tracing/otel-registration.test.ts` over real SDK spans: the filtering
+/// processor is installed on a tracer provider and spans are started and ended through it.
+///
+/// Adapted, not ported: "maps eve's option names onto the ones @vercel/otel accepts", "omits
+/// the sampler entirely rather than passing undefined" and "passes Vercel's automatic processor
+/// through" configure `@vercel/otel`; "filters the private registration span from authored
+/// processors" and "throws when the registration never reached a processor" belong to eve's
+/// global-slot ownership proof, which this module documents as not ported; "exports only the
+/// first terminal across replayed runtime registrations" relies on a process-global
+/// deduplication set shared by several registrations, where adam registers one provider per
+/// process and deduplicates per registration (`duplicate_end_of_the_same_span_is_forwarded_once`).
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use opentelemetry::trace::{SpanContext, TraceContextExt};
+    use std::sync::Mutex as StdMutex;
+
+    /// A downstream destination that logs `end:<name>`, `flush` and `shutdown` in call order.
+    #[derive(Debug, Default)]
+    struct Downstream {
+        log: StdMutex<Vec<String>>,
+    }
+
+    impl Downstream {
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+
+        fn ended(&self) -> Vec<String> {
+            self.log()
+                .into_iter()
+                .filter(|entry| entry.starts_with("end:"))
+                .collect()
+        }
+    }
+
+    impl SpanProcessor for Downstream {
+        fn on_start(&self, _span: &mut Span, _cx: &opentelemetry::Context) {}
+        fn on_end(&self, span: SpanData) {
+            self.log.lock().unwrap().push(format!("end:{}", span.name));
+        }
+        fn force_flush(&self) -> OTelSdkResult {
+            self.log.lock().unwrap().push("flush".into());
+            Ok(())
+        }
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            self.log.lock().unwrap().push("shutdown".into());
+            Ok(())
+        }
+    }
+
+    struct Pipeline {
+        processor: Arc<PrivateSpanFilteringProcessor>,
+        tracer: opentelemetry_sdk::trace::SdkTracer,
+        _provider: SdkTracerProvider,
+    }
+
+    fn pipeline(downstream: Vec<Arc<Downstream>>) -> Pipeline {
+        let processor = Arc::new(PrivateSpanFilteringProcessor::new(
+            downstream
+                .into_iter()
+                .map(|d| d as Arc<dyn SpanProcessor>)
+                .collect(),
+        ));
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(ArcSpanProcessor(
+                Arc::clone(&processor) as Arc<dyn SpanProcessor>
+            ))
+            .build();
+        let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "eve-ports");
+        Pipeline {
+            processor,
+            tracer,
+            _provider: provider,
+        }
+    }
+
+    impl Pipeline {
+        fn start(&self, name: &'static str) -> opentelemetry_sdk::trace::Span {
+            self.tracer
+                .start_with_context(name, &opentelemetry::Context::new())
+        }
+
+        fn start_child(
+            &self,
+            name: &'static str,
+            parent: &SpanContext,
+        ) -> opentelemetry_sdk::trace::Span {
+            self.tracer.start_with_context(
+                name,
+                &opentelemetry::Context::new().with_remote_span_context(parent.clone()),
+            )
+        }
+    }
+
+    #[test]
+    fn exports_a_unique_span_to_every_concrete_destination() {
+        let first = Arc::new(Downstream::default());
+        let second = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&first), Arc::clone(&second)]);
+        pipeline.start("first").end();
+        assert_eq!(first.ended(), ["end:first"]);
+        assert_eq!(second.ended(), ["end:first"]);
+    }
+
+    #[test]
+    fn holds_a_physical_child_until_its_started_parent_completes() {
+        let downstream = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&downstream)]);
+        let mut parent = pipeline.start("parent");
+        let mut child = pipeline.start_child("child", parent.span_context());
+        child.end();
+        assert!(downstream.ended().is_empty());
+
+        parent.end();
+        assert_eq!(downstream.ended(), ["end:parent", "end:child"]);
+    }
+
+    #[test]
+    fn drains_held_children_on_flush_when_their_parent_never_ends() {
+        let downstream = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&downstream)]);
+        let parent = pipeline.start("parent");
+        let mut child = pipeline.start_child("child", parent.span_context());
+        child.end();
+        assert!(downstream.ended().is_empty());
+
+        pipeline.processor.force_flush().unwrap();
+        assert_eq!(downstream.log(), ["end:child", "flush"]);
+        drop(parent);
+    }
+
+    #[test]
+    fn drains_held_children_at_shutdown() {
+        let downstream = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&downstream)]);
+        let parent = pipeline.start("parent");
+        let mut child = pipeline.start_child("child", parent.span_context());
+        child.end();
+
+        pipeline.processor.shutdown().unwrap();
+        assert_eq!(downstream.log(), ["end:child", "shutdown"]);
+        drop(parent);
+    }
+
+    #[test]
+    fn does_not_re_forward_drained_children_when_the_parent_ends_later() {
+        let downstream = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&downstream)]);
+        let mut parent = pipeline.start("parent");
+        let mut child = pipeline.start_child("child", parent.span_context());
+        child.end();
+        pipeline.processor.force_flush().unwrap();
+
+        parent.end();
+        assert_eq!(downstream.ended(), ["end:child", "end:parent"]);
+    }
+
+    #[test]
+    fn releases_held_children_once_one_stuck_parent_exceeds_the_pending_cap() {
+        let downstream = Arc::new(Downstream::default());
+        let pipeline = pipeline(vec![Arc::clone(&downstream)]);
+        let parent = pipeline.start("parent");
+        let overflow = PENDING_CHILD_SPAN_LIMIT + 1;
+        for _ in 0..overflow {
+            pipeline.start_child("child", parent.span_context()).end();
+        }
+        assert_eq!(downstream.ended().len(), overflow);
+        drop(parent);
     }
 }

@@ -2,11 +2,10 @@
 //!
 //! The policy type itself (`SandboxNetworkPolicy`, `NetworkPolicyPreset`, `DomainRule`,
 //! `HeaderTransform`) already lives in `adam-definitions`. This module only adds the coarse
-//! classification every backend needs to decide how much of the policy it can actually honor:
-//! eve's Docker backend (and adam's) only distinguishes `"allow-all"` from `"deny-all"` — a
-//! per-domain allow-list collapses to `"allow-all"` at the firewall since Docker's bridge
-//! network has no per-domain egress control without an external proxy
-//! (`adam-sandbox-egress`, not yet built, is where that lands).
+//! classification a backend uses for the postures it can apply without a proxy. eve's Docker
+//! backend only distinguishes `"allow-all"` from `"deny-all"`; adam's Docker backend routes a
+//! non-empty domain allow-list through `adam-sandbox-egress` instead (see
+//! `adam-sandbox-docker`'s `egress` module) and only classifies the remaining policies here.
 
 use adam_definitions::sandbox::{NetworkPolicyPreset, SandboxNetworkPolicy};
 

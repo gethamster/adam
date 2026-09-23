@@ -400,3 +400,7 @@ mod tests {
         assert!(facts.failure_code.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "derive_run_facts_eve_ports.rs"]
+mod eve_ports;

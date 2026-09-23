@@ -402,6 +402,8 @@ impl SandboxBackend for MicrovmBackend {
                 }));
                 let logging = create_logging_sandbox_session(session, input.log.clone());
 
+                // Seed files are written first so `bootstrap` can build on the authored workspace.
+                seed_workspace(logging.as_ref(), &input.seed_files).await?;
                 if let Some(bootstrap) = input.bootstrap {
                     let template_session = logging.clone();
                     let use_template: UseTemplateFn = Arc::new(move |_options| {
@@ -410,7 +412,6 @@ impl SandboxBackend for MicrovmBackend {
                     });
                     bootstrap(SandboxBootstrapContext { use_template }).await?;
                 }
-                seed_workspace(logging.as_ref(), &input.seed_files).await?;
 
                 pause_and_snapshot(&client).await
             }

@@ -10,3 +10,5 @@ pub mod filter;
 pub use eval::{RunOptions, RunOutcome, run};
 pub use eval_client::{create_eval_client, resolve_eval_client_options};
 pub use filter::filter_evals_by_tags;
+#[cfg(test)]
+mod eval_eve_ports;

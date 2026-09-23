@@ -24,6 +24,11 @@ pub fn sandbox_env(proxy_addr: SocketAddr, ca_bundle_path: &Path) -> BTreeMap<St
     env.insert("http_proxy".to_string(), proxy_url.clone());
     env.insert("https_proxy".to_string(), proxy_url);
     env.insert("SSL_CERT_FILE".to_string(), ca_bundle.clone());
+    // Clients that ignore `SSL_CERT_FILE` in favor of their own variable: curl built against a
+    // non-OpenSSL TLS library, Python `requests`, and git over HTTPS.
+    env.insert("CURL_CA_BUNDLE".to_string(), ca_bundle.clone());
+    env.insert("REQUESTS_CA_BUNDLE".to_string(), ca_bundle.clone());
+    env.insert("GIT_SSL_CAINFO".to_string(), ca_bundle.clone());
     env.insert("NODE_EXTRA_CA_CERTS".to_string(), ca_bundle);
     env
 }

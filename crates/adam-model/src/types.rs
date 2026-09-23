@@ -322,9 +322,13 @@ pub enum ModelStreamPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_metadata: Option<JsonObject>,
     },
-    /// A recoverable mid-stream error reported by the provider.
+    /// A recoverable mid-stream error reported by the provider. `error_type` keeps the
+    /// provider's error discriminator (`overloaded_error`) so the harness can classify it the way
+    /// eve classifies the AI SDK's `{ type: "error", error }` stream part.
     Error {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_type: Option<String>,
     },
 }
 

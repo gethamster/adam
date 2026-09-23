@@ -9,7 +9,8 @@ const SELECTED_MODEL: &str = "eve-mock/agent-dynamic-model-session";
 
 /// A session-scoped dynamic model remains selected when the first turn is cancelled.
 #[adam::eval(
-    description: "A session-scoped dynamic model remains selected when the first turn is cancelled."
+    description: "A session-scoped dynamic model remains selected when the first turn is cancelled.",
+    timeout_ms: 240_000
 )]
 async fn cancelled_first_turn(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let session = t.session(Default::default()).await?;

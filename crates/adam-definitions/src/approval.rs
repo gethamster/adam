@@ -203,3 +203,44 @@ impl std::fmt::Debug for Approval {
         }
     }
 }
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `approval/definition.test.ts`. eve invokes the resolved policy with a stub
+    //! context; adam's `ApprovalContext` needs a live `SessionContext`, so the ports assert the
+    //! resolved policy *is* the authored one. "keeps response authorization context capability
+    //! narrow" is a type-level check that [`ApprovalResponseContext`]'s fields and the
+    //! two-method [`ApprovalResponseAuth`] trait enforce at compile time.
+
+    use super::*;
+
+    fn policy(status: ApprovalStatus) -> ApprovalPolicy {
+        Arc::new(move |_ctx| {
+            let status = status.clone();
+            Box::pin(async move { Ok(status) })
+        })
+    }
+
+    #[test]
+    fn preserves_request_time_function_shorthand() {
+        let authored = policy(ApprovalStatus::UserApproval);
+        let approval = Approval::Policy(Arc::clone(&authored));
+
+        assert!(Arc::ptr_eq(approval.request_policy(), &authored));
+        assert!(approval.response_policy().is_none());
+    }
+
+    #[test]
+    fn resolves_request_policy_from_the_object_form() {
+        let request = policy(ApprovalStatus::NotApplicable);
+        let response: ApprovalResponsePolicy =
+            Arc::new(|_ctx| Box::pin(async { Ok(ApprovalResponseDecision::Allowed) }));
+        let approval = Approval::Configured {
+            request: Arc::clone(&request),
+            response: Some(Arc::clone(&response)),
+        };
+
+        assert!(Arc::ptr_eq(approval.request_policy(), &request));
+        assert!(Arc::ptr_eq(approval.response_policy().unwrap(), &response));
+    }
+}

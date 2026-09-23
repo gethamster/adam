@@ -12,7 +12,10 @@
 /// and adam-evals has no real-provider eval path wired into this fixture. All 3 parametrized eve
 /// cases collapse to this one skip (adam's `#[adam::eval]` derives one eval id per file, unlike
 /// eve's per-case ids from an array `defineEval` export).
-#[adam::eval(description: "Background subagent steering requires a real, instruction-following model.")]
+#[adam::eval(
+    description: "Background subagent steering requires a real, instruction-following model.",
+    timeout_ms: 240_000
+)]
 async fn background_steering(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     Err(t.skip(
         "eve tags this eval `real-model`: the parent prompt is not matched by any branch of the \

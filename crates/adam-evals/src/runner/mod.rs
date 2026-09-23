@@ -8,6 +8,8 @@ pub mod execute_task;
 pub mod reporters;
 pub mod resolve_git_metadata;
 pub mod run_evals;
+#[cfg(test)]
+mod run_evals_eve_ports;
 pub mod verdict;
 
 pub use derive_run_facts::{DeriveRunFactsOptions, create_empty_derived_facts, derive_run_facts};

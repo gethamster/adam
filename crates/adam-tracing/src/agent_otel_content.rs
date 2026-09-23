@@ -412,3 +412,251 @@ mod tests {
         );
     }
 }
+
+/// 1:1 ports of eve's `tracing/agent-otel-content.test.ts`. Messages are the JSON wire shapes
+/// eve passes; eve's `Buffer`/`Uint8Array` attachment payloads are their JSON forms (a byte
+/// array). Lengths are compared in chars, as eve's `.length` counts UTF-16 code units.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    const FRAMEWORK_MESSAGE_KINDS: [&str; 7] = [
+        "context.instruction",
+        "context.state",
+        "context.compaction",
+        "memory.load",
+        "execution.background_task",
+        "execution.continuation",
+        "execution.retry",
+    ];
+
+    fn chars(text: &str) -> usize {
+        text.chars().count()
+    }
+
+    #[test]
+    fn omits_attachment_payloads() {
+        let payloads = [
+            ("Buffer", json!(vec![97u8; 64])),
+            ("Uint8Array", json!(vec![97u8; 64])),
+            ("base64", json!("a".repeat(CONTENT_ATTRIBUTE_LIMIT * 2))),
+            (
+                "data URL",
+                json!(format!(
+                    "data:image/png;base64,{}",
+                    "a".repeat(CONTENT_ATTRIBUTE_LIMIT * 2)
+                )),
+            ),
+        ];
+        for (label, data) in payloads {
+            let attribute = gen_ai_input_messages_attribute(&json!([{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Summarize file." },
+                    { "type": "file", "mediaType": "application/octet-stream", "filename": "test.bin", "data": data },
+                ],
+            }]));
+            assert_eq!(
+                attribute.as_deref(),
+                Some(
+                    r#"[{"parts":[{"content":"Summarize file.","type":"text"},{"type":"file"}],"role":"user"}]"#
+                ),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_every_user_message_kind_in_the_gen_ai_input_attribute() {
+        assert_eq!(
+            gen_ai_input_messages_attribute(&json!([
+                { "content": "A real user message.", "kind": "user", "role": "user" },
+                { "content": "A background task completed.", "kind": "execution.background_task", "role": "user" },
+            ]))
+            .as_deref(),
+            Some(
+                r#"[{"kind":"user","parts":[{"content":"A real user message.","type":"text"}],"role":"user"},{"kind":"execution.background_task","parts":[{"content":"A background task completed.","type":"text"}],"role":"user"}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn preserves_framework_kind_in_the_gen_ai_input_attribute() {
+        for kind in FRAMEWORK_MESSAGE_KINDS {
+            let attribute = gen_ai_input_messages_attribute(&json!([
+                { "content": "Framework message.", "kind": kind, "role": "user" },
+            ]))
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&attribute).unwrap(),
+                json!([{
+                    "kind": kind,
+                    "parts": [{ "content": "Framework message.", "type": "text" }],
+                    "role": "user",
+                }]),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_a_truncated_message_when_it_alone_exceeds_the_cap() {
+        let cases = [
+            (
+                "only",
+                json!([{ "content": "x".repeat(CONTENT_ATTRIBUTE_LIMIT + 1), "role": "user" }]),
+                None,
+            ),
+            (
+                "newest",
+                json!([
+                    { "content": "older message", "role": "assistant" },
+                    { "content": "x".repeat(CONTENT_ATTRIBUTE_LIMIT * 2), "kind": "context.state", "role": "user" },
+                ]),
+                Some("context.state"),
+            ),
+        ];
+        for (label, messages, kind) in cases {
+            let attribute = gen_ai_input_messages_attribute(&messages).expect(label);
+            assert!(chars(&attribute) <= CONTENT_ATTRIBUTE_LIMIT, "{label}");
+            let parsed: Vec<Value> = serde_json::from_str(&attribute).unwrap();
+            assert_eq!(parsed.len(), 1, "{label}");
+            assert_eq!(parsed[0]["role"], "user", "{label}");
+            assert_eq!(parsed[0]["parts"][0]["type"], "text", "{label}");
+            assert!(
+                parsed[0]["parts"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("… [truncated]"),
+                "{label}"
+            );
+            assert_eq!(
+                parsed[0].get("kind").and_then(Value::as_str),
+                kind,
+                "{label}"
+            );
+            assert!(!attribute.contains("older message"), "{label}");
+        }
+    }
+
+    #[test]
+    fn formats_model_input_output_and_system_instructions_for_inspectors() {
+        assert_eq!(
+            gen_ai_input_messages_attribute(&json!([
+                { "content": "hello", "kind": "user", "role": "user" },
+                {
+                    "content": [{
+                        "input": { "message": "echo" },
+                        "toolCallId": "call-1",
+                        "toolName": "delegate",
+                        "type": "tool-call",
+                    }],
+                    "role": "assistant",
+                },
+            ]))
+            .as_deref(),
+            Some(
+                r#"[{"kind":"user","parts":[{"content":"hello","type":"text"}],"role":"user"},{"parts":[{"arguments":{"message":"echo"},"id":"call-1","name":"delegate","type":"tool_call"}],"role":"assistant"}]"#
+            )
+        );
+        assert_eq!(
+            gen_ai_system_instructions_attribute(&json!("Be concise.")).as_deref(),
+            Some(r#"[{"content":"Be concise.","type":"text"}]"#)
+        );
+        assert_eq!(
+            gen_ai_output_messages_attribute(
+                &[
+                    json!({ "text": "Working.", "type": "text" }),
+                    json!({
+                        "callId": "call-1",
+                        "input": { "message": "echo" },
+                        "toolName": "delegate",
+                        "type": "tool-call",
+                    }),
+                ],
+                "tool-calls",
+            )
+            .as_deref(),
+            Some(
+                r#"[{"finish_reason":"tool_call","parts":[{"content":"Working.","type":"text"},{"arguments":{"message":"echo"},"id":"call-1","name":"delegate","type":"tool_call"}],"role":"assistant"}]"#
+            )
+        );
+    }
+
+    fn entry(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn returns_the_full_payload_when_it_fits() {
+        assert_eq!(
+            tool_results_content_attribute(&[entry(json!({
+                "input": { "query": "weather" },
+                "output": { "results": ["sunny"] },
+                "toolName": "web_search",
+            }))])
+            .as_deref(),
+            Some(
+                r#"[{"input":{"query":"weather"},"output":{"results":["sunny"]},"toolName":"web_search"}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn returns_undefined_for_no_results() {
+        assert_eq!(tool_results_content_attribute(&[]), None);
+    }
+
+    #[test]
+    fn keeps_oversized_payloads_valid_json_by_capping_entry_text() {
+        let json = tool_results_content_attribute(&[entry(json!({
+            "input": { "query": "weather" },
+            "output": { "excerpts": "x".repeat(CONTENT_ATTRIBUTE_LIMIT * 2) },
+            "toolName": "web_search",
+        }))])
+        .unwrap();
+        assert!(chars(&json) <= CONTENT_ATTRIBUTE_LIMIT);
+        let parsed: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed[0]["toolName"], "web_search");
+        assert_eq!(parsed[0]["input"], r#"{"query":"weather"}"#);
+        assert!(
+            parsed[0]["output"]
+                .as_str()
+                .unwrap()
+                .contains("… [truncated]")
+        );
+    }
+
+    #[test]
+    fn preserves_the_error_key_through_truncation() {
+        let json = tool_results_content_attribute(&[entry(json!({
+            "error": format!("quota exceeded {}", "y".repeat(CONTENT_ATTRIBUTE_LIMIT * 2)),
+            "input": { "query": "again" },
+            "toolName": "web_search",
+        }))])
+        .unwrap();
+        let parsed: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let error = parsed[0]["error"].as_str().unwrap();
+        assert!(error.contains("quota exceeded"));
+        assert!(error.contains("… [truncated]"));
+        assert!(parsed[0].get("output").is_none());
+    }
+
+    #[test]
+    fn splits_the_budget_across_many_oversized_entries() {
+        let entries: Vec<Map<String, Value>> = (0..8)
+            .map(|index| {
+                entry(json!({
+                    "input": { "index": index },
+                    "output": "z".repeat(CONTENT_ATTRIBUTE_LIMIT),
+                    "toolName": format!("tool_{index}"),
+                }))
+            })
+            .collect();
+        let json = tool_results_content_attribute(&entries).unwrap();
+        assert!(chars(&json) <= CONTENT_ATTRIBUTE_LIMIT);
+        let parsed: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.len(), 8);
+        assert_eq!(parsed[7]["toolName"], "tool_7");
+    }
+}
