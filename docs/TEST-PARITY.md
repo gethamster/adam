@@ -1184,7 +1184,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/read-file-tool.test.ts` | 18 | `adam-tools/src/tools/read_file.rs`, `adam-tools/tests/read_file_tool.rs` | 18 | ported | this branch: 18/18 inside a scoped context holding the durable read-file state |
 | `eve/test/resolve-agent.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-agent-graph.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `eve/test/runtime-prompt-compose.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
+| `eve/test/runtime-prompt-compose.test.ts` | 8 | `adam-runtime/tests/runtime_prompt_compose.rs` | 8 | ported | this branch: all 8 cases ported by name |
 | `eve/test/runtime-schedule-registration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-schedule-resolution.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `eve/test/runtime-subagent-registry.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
