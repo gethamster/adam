@@ -999,6 +999,7 @@ mod tests {
         assert_eq!(renderer.draft(), "go north");
     }
 
+    /// eve's "does not restore the message when the user's own Esc cancelled the turn"
     #[tokio::test]
     async fn does_not_restore_the_message_when_the_users_own_escape_cancelled_the_turn() {
         let screen = MockScreen::new(100, 40);
@@ -1039,6 +1040,7 @@ mod tests {
         assert_eq!(renderer.take_queued_prompt().as_deref(), Some("/help"));
     }
 
+    /// eve's "preserves a rejected Enter steering message for recovery"
     #[tokio::test]
     async fn preserves_a_rejected_steering_message_for_recovery() {
         let screen = MockScreen::new(100, 40);
@@ -1130,6 +1132,41 @@ mod tests {
             })
         );
         assert!(!renderer.input_active());
+    }
+
+    /// eve's "clears non-empty freeform question input on Ctrl+C before interrupting", 1:1: the
+    /// first Ctrl+C clears the typed answer and the question stays answerable; on an empty
+    /// answer Ctrl+C interrupts.
+    #[tokio::test]
+    async fn clears_non_empty_freeform_question_input_on_ctrl_c_before_interrupting() {
+        let screen = MockScreen::new(100, 40);
+        let renderer = renderer(screen.clone());
+        let asking = renderer.read_question_keys(question(Vec::new(), true));
+        let driver = async {
+            settle().await;
+            type_text(&renderer, "New York");
+            renderer.push_key(TerminalKey::CtrlC);
+            settle().await;
+            type_text(&renderer, "Boston");
+            renderer.push_key(TerminalKey::Enter);
+        };
+        let (answer, ()) = tokio::join!(asking, driver);
+        assert_eq!(
+            answer,
+            Some(AgentTUIInputQuestionResponse {
+                option_id: None,
+                text: Some("Boston".into()),
+            })
+        );
+
+        let interrupted = renderer.read_question_keys(question(Vec::new(), true));
+        let driver = async {
+            settle().await;
+            renderer.push_key(TerminalKey::CtrlC);
+        };
+        let (answer, ()) = tokio::join!(interrupted, driver);
+        assert_eq!(answer, None);
+        assert!(renderer.exit_requested());
     }
 
     #[tokio::test]

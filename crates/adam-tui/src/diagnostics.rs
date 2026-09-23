@@ -56,8 +56,13 @@ pub trait DevDiagnostics: Send + Sync {
     fn append(&self, entry: DevDiagnosticEntry);
     /// Counts a submitted prompt.
     fn record_prompt(&self) {}
+    /// Sums one step's token usage (a per-step delta; `finish` repeats the last one and is not
+    /// recorded).
+    fn record_step_usage(&self, _input_tokens: Option<u64>, _output_tokens: Option<u64>) {}
     /// Counts a tool call.
     fn record_tool_call(&self, _tool_name: &str) {}
+    /// Counts a subagent dispatch, once per call id.
+    fn record_subagent_dispatch(&self, _call_id: &str) {}
     /// Rewrites the environment dump with the stats accumulated so far.
     fn report_stats(&self) {}
     /// Takes ownership of eve's structured log records: each is persisted, then handed to

@@ -1308,6 +1308,11 @@ impl TerminalRenderer {
         state.interrupted = false;
         state.cancel_requested_by_user = false;
         state.current_submitted_prompt = submitted_prompt.clone();
+        if submitted_prompt.is_some()
+            && let Some(diagnostics) = &state.diagnostics
+        {
+            diagnostics.record_prompt();
+        }
         state.message_queue.begin_turn();
         let origin = state.next_submitted_prompt_origin.take();
         if let Some(prompt) = submitted_prompt {
@@ -1343,6 +1348,9 @@ impl TerminalRenderer {
         // (eve's `#settleCurrentTurnToolBlocks`), rather than wedging the settled prefix.
         state.sweep_preparing_tool_blocks();
         state.finalize_blocks(interrupted || cancelled);
+        if let Some(diagnostics) = &state.diagnostics {
+            diagnostics.report_stats();
+        }
         state.streaming = false;
         state.turn_waiting_since = None;
         state.turn = None;
@@ -3083,6 +3091,14 @@ impl RendererState {
                 });
             }
             Event::StepFinish { usage } => {
+                // Step usage reports are per-step deltas, so summing them yields true session
+                // totals; `finish` replays the last step's usage and is not summed.
+                if let Some(diagnostics) = &self.diagnostics {
+                    diagnostics.record_step_usage(
+                        usage.and_then(|usage| usage.input_tokens),
+                        usage.and_then(|usage| usage.output_tokens),
+                    );
+                }
                 self.sweep_preparing_tool_blocks();
                 if let Some(usage) = usage {
                     self.turn_clock
@@ -3181,15 +3197,20 @@ impl RendererState {
                 tool_call_id,
                 tool_name,
                 input,
-            } => self.render_native_tool_block(
-                tool_call_id,
-                tool_name,
-                Some(input.clone()),
-                None,
-                ToolStatus::Running,
-                None,
-                false,
-            ),
+            } => {
+                if let Some(diagnostics) = &self.diagnostics {
+                    diagnostics.record_tool_call(tool_name);
+                }
+                self.render_native_tool_block(
+                    tool_call_id,
+                    tool_name,
+                    Some(input.clone()),
+                    None,
+                    ToolStatus::Running,
+                    None,
+                    false,
+                );
+            }
             Event::ToolApprovalRequest { tool_call_id, .. } => {
                 self.set_tool_status(tool_call_id, ToolStatus::Approval);
             }
@@ -3213,6 +3234,18 @@ impl RendererState {
                 tool_call_id,
                 error_text,
             } => {
+                // Tool failures reach the diagnostic log even when tool display is hidden.
+                if let Some(diagnostics) = &self.diagnostics {
+                    let subject = self
+                        .tool_name_of(tool_call_id)
+                        .unwrap_or_else(|| tool_call_id.clone());
+                    diagnostics.append(crate::diagnostics::DevDiagnosticEntry {
+                        source: "tool".to_string(),
+                        summary: Some(format!("{subject} failed")),
+                        detail: error_text.clone(),
+                        hint: None,
+                    });
+                }
                 if let Some(tool_name) = self.tool_name_of(tool_call_id) {
                     self.render_native_tool_block(
                         tool_call_id,
@@ -3246,11 +3279,29 @@ impl RendererState {
                 hint,
                 detail,
             } => {
+                // eve's `#addErrorBlock`: every error block lands in the diagnostic log, detail
+                // or not, with the hint as its own field; the transcript then points at the log
+                // instead of dumping the detail.
+                let body = strip_terminal_controls(error_text);
+                let hint = hint.as_deref().map(strip_terminal_controls);
+                let detail = detail.as_deref().map(strip_terminal_controls);
+                let detail = match &self.diagnostics {
+                    Some(diagnostics) => {
+                        diagnostics.append(crate::diagnostics::DevDiagnosticEntry {
+                            source: "workflow".to_string(),
+                            summary: Some(format!("Error: {body}")),
+                            detail: detail.clone().unwrap_or_else(|| body.clone()),
+                            hint: hint.clone(),
+                        });
+                        detail.map(|_| format!("details: {}", diagnostics.display_path()))
+                    }
+                    None => detail,
+                };
                 self.push_block(Block {
                     kind: BlockKind::Error,
-                    body: Some(strip_terminal_controls(error_text)),
-                    hint: hint.as_deref().map(strip_terminal_controls),
-                    detail: detail.as_deref().map(strip_terminal_controls),
+                    body: Some(body),
+                    hint,
+                    detail,
                     live: Some(false),
                     ..Block::default()
                 });
@@ -3622,6 +3673,9 @@ impl SubagentView for RendererSubagents {
     }
 
     fn upsert_step(&self, update: SubagentStepUpdate) {
+        if let Some(diagnostics) = self.state.lock().diagnostics.clone() {
+            diagnostics.record_subagent_dispatch(&update.call_id);
+        }
         if self.mode.is_hidden() {
             return;
         }
@@ -3658,6 +3712,24 @@ impl SubagentView for RendererSubagents {
     }
 
     fn upsert_tool(&self, update: SubagentToolUpdate) {
+        if let Some(diagnostics) = self.state.lock().diagnostics.clone() {
+            diagnostics.record_subagent_dispatch(&update.call_id);
+            // Captured before the display guards: hidden or collapsed subagent views must not
+            // keep tool failures out of the diagnostic log.
+            if matches!(update.status, SubagentToolStatus::Failed)
+                && let Some(error_text) = &update.error_text
+            {
+                diagnostics.append(crate::diagnostics::DevDiagnosticEntry {
+                    source: "tool".to_string(),
+                    summary: Some(format!(
+                        "{} failed (subagent {})",
+                        update.tool_name, update.subagent_name
+                    )),
+                    detail: error_text.clone(),
+                    hint: None,
+                });
+            }
+        }
         if self.mode.is_hidden() {
             return;
         }
