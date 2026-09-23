@@ -1,13 +1,15 @@
 //! `/login`: connect a model credential (eve `setup/flows/model-login.ts`).
 //!
 //! eve's version juggles a Vercel account/team, a linked project's OIDC
-//! token, and eve's own model-helper (ChatGPT/OpenAI/Anthropic-as-helper)
-//! machinery on top of the raw connection attempt. adam has none of that —
-//! [`crate::flows::model_login_connection`] already collapsed the connection
-//! set onto adam's three rungs — so this flow is eve's outer loop only: try
-//! the saved (or inferable) connection silently when `automatic`, otherwise
-//! ask the user to choose one, retrying on failure until it succeeds or the
-//! user cancels.
+//! token, and eve's model-helper machinery (rewriting the authored model to
+//! one the new connection can reach) on top of the raw connection attempt.
+//! [`crate::flows::model_login_connection`] ports the connections that are not
+//! Vercel accounts (see its module doc), and this flow is eve's outer loop:
+//! try the saved (or inferable) connection silently when `automatic`,
+//! otherwise ask the user to choose one, retrying on failure until it succeeds
+//! or the user cancels. The authored-model rewrite (`applyConnection`'s
+//! "Choose an available model") is not ported; `/model` lists a helper
+//! connection's models instead.
 
 use std::path::Path;
 
@@ -17,8 +19,9 @@ use crate::credentials::CredentialKeyring;
 use crate::env::{Clock, Env};
 use crate::flows::chatgpt_auth::ChatGptBrokerAuth;
 use crate::flows::model_login_connection::{
-    CONNECTION_OPTIONS, ConnectionDeps, GatewayKeyValidator, authenticate_model_connection,
-    connection_label, reuse_model_connection,
+    CONNECTION_OPTIONS, ConnectionDeps, DirectModelLister, GatewayKeyValidator,
+    authenticate_model_connection, connection_label, direct_key_env_var, direct_provider,
+    reuse_model_connection,
 };
 use crate::prompter::{PromptOption, Prompter, SelectCommon, SingleSelectOptions};
 use crate::provider_settings::{
@@ -60,6 +63,9 @@ pub struct ModelLoginInput<'a> {
     /// The ChatGPT token broker (eve `getDefaultCodexTokenBroker()`); `None`
     /// keeps the ChatGPT sign-in adam-owned over [`Self::vault`].
     pub chatgpt: Option<ChatGptBrokerAuth>,
+    /// Replaces the live OpenAI/Anthropic model listing; `None` lists models
+    /// at the provider.
+    pub list_direct_models: Option<DirectModelLister>,
 }
 
 /// Records a connection `/login` established (eve `applyConnection`'s
@@ -116,8 +122,10 @@ async fn key_source_for(deps: &ConnectionDeps<'_>) -> Option<KeySource> {
 }
 
 /// The default connection an automatic attempt infers when nothing was saved
-/// yet: a gateway key if one is already detectable, else ChatGPT (eve's
-/// `environmentConnection` / `"vercel-cli"` fallback, minus the Vercel rungs).
+/// yet: a gateway key if one is already detectable, then an OpenAI or
+/// Anthropic key in the environment, then this machine's default, else ChatGPT
+/// (eve's `environmentConnection` / `"vercel-cli"` fallback, minus the Vercel
+/// rungs).
 async fn inferred_default(
     deps: &ConnectionDeps<'_>,
     env: &dyn Env,
@@ -137,6 +145,15 @@ async fn inferred_default(
     if resolution != ResolvedCredentialStore::Unresolved {
         return ProviderSelection::GatewayKey;
     }
+    for selection in [ProviderSelection::OpenAi, ProviderSelection::Anthropic] {
+        if let Some(provider) = direct_provider(selection)
+            && env
+                .var(direct_key_env_var(provider))
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            return selection;
+        }
+    }
     // eve's `readDefaultConnection()`: the connection last chosen on this machine.
     home.and_then(adam_model::model_auth::store::read_default_connection)
         .and_then(|connection| ProviderSelection::from_model_connection(&connection))
@@ -153,6 +170,8 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
         signal: input.signal,
         validate_gateway_key: input.validate_gateway_key,
         chatgpt: input.chatgpt.clone(),
+        env: Some(input.env),
+        list_direct_models: input.list_direct_models,
     };
 
     if input.automatic {
@@ -163,10 +182,23 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
         };
         input.signal.throw_if_aborted()?;
         if let Some(connection) = reuse_model_connection(selected, &deps).await? {
-            let key_source = if connection.selected == ProviderSelection::GatewayKey {
-                key_source_for(&deps).await
-            } else {
-                None
+            let key_source = match direct_provider(connection.selected) {
+                // eve: an automatic reuse keeps the key where it was found.
+                Some(provider) => Some(
+                    if input
+                        .env
+                        .var(direct_key_env_var(provider))
+                        .is_some_and(|key| !key.trim().is_empty())
+                    {
+                        KeySource::Environment
+                    } else {
+                        KeySource::Secret
+                    },
+                ),
+                None if connection.selected == ProviderSelection::GatewayKey => {
+                    key_source_for(&deps).await
+                }
+                None => None,
             };
             // eve leaves an unchanged connection alone (`providerSettingsMatch`)
             // and records no machine default for an automatic reuse.
@@ -216,7 +248,9 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
 
         match authenticate_model_connection(selected, input.prompter, &deps).await {
             Ok(connection) => {
-                let key_source = (connection.selected == ProviderSelection::GatewayKey)
+                let key_source = connection
+                    .selected
+                    .is_key_connection()
                     .then_some(KeySource::Secret);
                 record_connection_selection(
                     input.project_root,
@@ -245,6 +279,8 @@ fn selection_id(selection: ProviderSelection) -> &'static str {
         ProviderSelection::ChatGpt => "chatgpt",
         ProviderSelection::Claude => "claude",
         ProviderSelection::GatewayKey => "gateway-key",
+        ProviderSelection::OpenAi => "openai",
+        ProviderSelection::Anthropic => "anthropic",
     }
 }
 
@@ -253,6 +289,8 @@ fn parse_selection_id(id: &str) -> Option<ProviderSelection> {
         "chatgpt" => Some(ProviderSelection::ChatGpt),
         "claude" => Some(ProviderSelection::Claude),
         "gateway-key" => Some(ProviderSelection::GatewayKey),
+        "openai" => Some(ProviderSelection::OpenAi),
+        "anthropic" => Some(ProviderSelection::Anthropic),
         _ => None,
     }
 }
@@ -297,6 +335,7 @@ mod tests {
             validate_gateway_key: None,
             home: None,
             chatgpt: None,
+            list_direct_models: None,
         })
         .await
         .expect_err("aborted");
@@ -340,6 +379,7 @@ mod tests {
             validate_gateway_key: None,
             home: None,
             chatgpt: None,
+            list_direct_models: None,
         })
         .await
         .expect_err("aborted");
@@ -365,6 +405,8 @@ mod tests {
             signal: &signal,
             validate_gateway_key: None,
             chatgpt: None,
+            env: None,
+            list_direct_models: None,
         };
         assert_eq!(
             inferred_default(&deps, &env, None).await,
@@ -388,6 +430,8 @@ mod tests {
             signal: &signal,
             validate_gateway_key: None,
             chatgpt: None,
+            env: None,
+            list_direct_models: None,
         };
         assert_eq!(
             inferred_default(&deps, &env, None).await,
@@ -401,7 +445,7 @@ mod tests {
     async fn infers_the_machine_default_connection_before_chatgpt() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = tempfile::tempdir().expect("home");
-        adam_model::model_auth::store::write_default_connection(home.path(), "openai")
+        adam_model::model_auth::store::write_default_connection(home.path(), "ai-gateway-key")
             .expect("default");
         let keyring = FakeKeyring::new();
         let vault = vault().await;
@@ -416,6 +460,8 @@ mod tests {
             signal: &signal,
             validate_gateway_key: None,
             chatgpt: None,
+            env: None,
+            list_direct_models: None,
         };
         assert_eq!(
             inferred_default(&deps, &env, Some(home.path())).await,
