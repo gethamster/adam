@@ -11,6 +11,7 @@ use adam_model::{
 
 mod approval_resume;
 mod attachment_staging_integration;
+mod background;
 mod compaction_accounting;
 mod compaction_context;
 mod dynamic_model;

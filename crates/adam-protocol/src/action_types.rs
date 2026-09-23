@@ -520,7 +520,8 @@ mod tests {
             tool_name: "delegate".into(),
             workflow_id: "workflow//x".into(),
         };
-        let plain = json!({"callId": "c1", "input": {}, "kind": "tool-call", "toolName": "delegate"});
+        let plain =
+            json!({"callId": "c1", "input": {}, "kind": "tool-call", "toolName": "delegate"});
         assert_eq!(serde_json::to_value(&marked).unwrap(), plain);
         // The older explicit protocol kind still reads back as the marked call.
         let older: RuntimeActionRequest = serde_json::from_value(json!({
