@@ -438,3 +438,6 @@ mod tests {
         assert!(create_session(&CreateSessionInput::default(), &agent).is_err());
     }
 }
+
+#[cfg(test)]
+mod create_tests;
