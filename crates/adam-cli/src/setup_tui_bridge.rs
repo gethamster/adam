@@ -49,6 +49,7 @@ use adam_oauth::vault::{TokenVault, VaultKey};
 use adam_setup::cli::{ChannelSetupAwaitChoice, ChannelSetupChoice, ChannelSetupChoiceOptions};
 use adam_setup::flows::chatgpt_auth::ChatGptBrokerAuth;
 use adam_setup::flows::login::{LoginFlowInput, LoginFlowResult, run_login_flow};
+use adam_setup::flows::model_login::{ModelLoginInput, ModelLoginResult, run_model_login};
 use adam_setup::model_auth_store::vault_chatgpt_session_storage;
 use adam_setup::prompter::{
     AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, HintLayout,
@@ -754,6 +755,52 @@ impl AdamSetupTuiBridge {
         Ok(generated)
     }
 
+    /// `/login` (eve's `"login"` command): [`run_model_login`] with the connection picker —
+    /// ChatGPT, Claude, an AI Gateway key, or an OpenAI / Anthropic key.
+    async fn run_connection_login(&self, renderer: &dyn SetupFlowRenderer) -> SetupOutcome {
+        let vault = match self.open_vault().await {
+            Ok(vault) => Arc::new(vault),
+            Err(error) => {
+                return SetupOutcome::Failed {
+                    message: error.to_string(),
+                };
+            }
+        };
+        let keyring = adam_setup::credentials::OsKeyring;
+        let clock = SystemClock;
+        let env = adam_setup::env::SystemEnv;
+        let signal = Signal::none();
+        let (prompter, calls) = TuiPrompter::channel();
+        let home = adam_model::model_auth::ModelAuthEnv::process().home_dir();
+        let input = ModelLoginInput {
+            project_root: &self.app_root,
+            prompter: prompter.as_ref(),
+            automatic: false,
+            signal: &signal,
+            keyring: &keyring,
+            vault: &vault,
+            clock: &clock,
+            env: &env,
+            validate_gateway_key: None,
+            home: home.as_deref(),
+            chatgpt: Some(chatgpt_broker_auth(vault.clone())),
+            list_direct_models: None,
+        };
+        match serve_prompter(renderer, calls, run_model_login(input)).await {
+            Ok(ModelLoginResult::Ready { reload: true }) => SetupOutcome::Completed {
+                summary: "Connected. Start chatting \u{b7} /add to extend your agent".to_string(),
+                requires_restart: true,
+            },
+            Ok(ModelLoginResult::Ready { reload: false }) => SetupOutcome::NoChange {
+                summary: "A model credential is already connected.".to_string(),
+            },
+            Ok(ModelLoginResult::Cancelled) | Err(SetupError::Cancelled) => SetupOutcome::Cancelled,
+            Err(error) => SetupOutcome::Failed {
+                message: error.to_string(),
+            },
+        }
+    }
+
     /// Drives [`run_login_flow`] (eve `runModelLogin`'s adam equivalent — see the module doc on
     /// `crates/adam-setup/src/flows/login.rs`), used by both `/login` and `/model`'s credential
     /// refresh. `force` re-runs the sign-in even when a credential is already resolvable.
@@ -1040,7 +1087,7 @@ impl SetupBridge for AdamSetupTuiBridge {
     fn login<'a>(&'a self, renderer: &'a dyn SetupFlowRenderer) -> BridgeFuture<'a, SetupOutcome> {
         Box::pin(async move {
             renderer.begin("Connecting your model", SetupFlowIndicator::Pulse);
-            let outcome = self.run_login(renderer, false).await;
+            let outcome = self.run_connection_login(renderer).await;
             renderer.end(outcome.is_failure());
             outcome
         })
@@ -1251,29 +1298,38 @@ mod tests {
         assert!(renderer.pending_select().is_none());
     }
 
+    /// eve's `/login` opens the connection picker (`runModelLogin`, not automatic), offering
+    /// every connection adam ports; cancelling it returns to chat.
     #[tokio::test]
-    async fn login_short_circuits_when_a_credential_file_already_exists() {
-        // Mirrors `adam-setup`'s own `short_circuits_when_already_logged_in` test
-        // (`crates/adam-setup/src/flows/login.rs`), driven through the TUI bridge instead of
-        // calling `run_login_flow` directly — proves the adapter's happy path never has to touch
-        // the renderer at all (no question is ever asked).
+    async fn login_opens_the_connection_picker() {
         let dir = tempfile::tempdir().expect("tempdir");
-        tokio::fs::write(dir.path().join(".env.local"), "AI_GATEWAY_API_KEY=key\n")
-            .await
-            .expect("write");
         let bridge = AdamSetupTuiBridge::new(dir.path());
         let renderer = adam_tui::tui_prompter::TuiPrompter::new();
 
-        let outcome = SetupBridge::login(&bridge, &renderer).await;
-
-        assert_eq!(
-            outcome,
-            SetupOutcome::NoChange {
-                summary: "A model credential is already connected.".to_string(),
+        let answer = async {
+            for _ in 0..10_000 {
+                if let Some(request) = renderer.pending_select() {
+                    renderer.answer_select(SetupSelectResult::Cancelled);
+                    return Some(request);
+                }
+                tokio::task::yield_now().await;
             }
-        );
-        // `begin`/`end` still bracket the call even though no question was ever asked; `end`
-        // clears the title it set, so by the time the outcome is back there is no open region.
+            None
+        };
+        let (outcome, request) = tokio::join!(SetupBridge::login(&bridge, &renderer), answer);
+
+        let request = request.expect("the connection picker opened");
+        let labels = format!("{request:?}");
+        for label in [
+            "ChatGPT Subscription",
+            "Claude Subscription",
+            "AI Gateway API Key",
+            "OpenAI API Key",
+            "Anthropic API Key",
+        ] {
+            assert!(labels.contains(label), "{label} missing from {labels}");
+        }
+        assert_eq!(outcome, SetupOutcome::Cancelled);
         assert!(renderer.title().is_none());
     }
 

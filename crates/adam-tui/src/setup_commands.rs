@@ -231,6 +231,8 @@ pub struct ModelFlowInput<'a> {
     pub cancel: CancelFlag,
     /// Where the picker's model listing comes from (eve's `deps.selectModel.fetchModels`).
     pub fetch_models: crate::model_catalog::ModelCatalogFetch,
+    /// Where a helper connection's model ids come from (eve's `availableHelperModels`).
+    pub fetch_helper_models: crate::model_catalog::HelperModelFetch,
 }
 
 /// Test seam for `/model`'s bare-command flow (eve's injectable `deps.pickModelSettings`-style
@@ -1083,6 +1085,7 @@ async fn run_model_flow(input: &TuiSetupCommandInput<'_>, cancel: CancelFlag) ->
             .model_catalog
             .clone()
             .unwrap_or_else(crate::model_catalog::live_model_catalog),
+        fetch_helper_models: crate::model_catalog::live_helper_models(),
     };
     match &input.model_flow {
         Some(overridden) => overridden(model_input).await,
@@ -1167,6 +1170,7 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
         on_onboarding_screen,
         cancel,
         fetch_models,
+        fetch_helper_models,
         ..
     } = input;
 
@@ -1183,11 +1187,29 @@ async fn default_model_flow(input: ModelFlowInput<'_>) -> ModelFlowResult {
     // eve reads the authored model and fetches the catalog together (`Promise.all`); a failed
     // fetch is `undefined`, which the option builder turns into the static shortlist.
     let current_model = read_current_model_id(&app_root);
-    let catalog = fetch_models().await;
+    // eve: an authored helper selection (`openai-api/…`, `anthropic-api/…`, `chatgpt/…`) lists
+    // the ids that connection can reach instead of the Gateway catalog.
+    let helper = current_model
+        .as_deref()
+        .and_then(adam_definitions::agent::parse_model_helper)
+        .map(|(helper, _)| helper);
+    let models = match helper {
+        Some(helper) => match fetch_helper_models(helper).await {
+            Ok(ids) => crate::model_catalog::helper_model_choices(helper, &ids),
+            Err(message) => {
+                renderer.set_status(None);
+                return ModelFlowResult::Failed(SetupFlowError::Failed(message));
+            }
+        },
+        None => {
+            let catalog = fetch_models().await;
+            crate::model_catalog::model_choices_from_catalog(catalog.as_deref())
+        }
+    };
     renderer.set_status(None);
 
     let request = ModelSettingsRequest {
-        models: crate::model_catalog::model_choices_from_catalog(catalog.as_deref()),
+        models,
         current_model: current_model.clone(),
         current_reasoning: ReasoningSetting::ProviderDefault,
         current_fast: false,

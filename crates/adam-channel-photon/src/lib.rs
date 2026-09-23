@@ -56,11 +56,87 @@ pub struct PhotonIMessageChannelConfig {
     /// Photon webhook signing secret. eve falls back to the `IMESSAGE_WEBHOOK_SECRET`
     /// environment variable when this is unset; adam does not read environment variables inside
     /// library crates (`clippy.toml`'s `disallowed-methods` bans `std::env::var` here), so the
-    /// caller must read it and pass it in explicitly.
-    pub webhook_secret: Option<String>,
+    /// caller must read it and pass it in explicitly. A plain string converts with `.into()`; a
+    /// resolver (for example `adam::channels::credential("photon")
+    /// .secret("IMESSAGE_WEBHOOK_SECRET")`) is called on every inbound request, so a rotated
+    /// secret applies without a restart.
+    pub webhook_secret: Option<PhotonWebhookSecret>,
     /// Trusted webhook verifier. Takes precedence over `webhook_secret`.
     pub webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
     pub base_url: Option<String>,
+}
+
+/// Photon's webhook signing secret: a literal string, or a resolver called on every inbound
+/// request.
+#[derive(Clone)]
+pub enum PhotonWebhookSecret {
+    /// A fixed secret.
+    Static(String),
+    /// A per-request resolver.
+    Resolver(PhotonWebhookSecretResolver),
+}
+
+/// The resolver [`PhotonWebhookSecret::Resolver`] wraps.
+pub type PhotonWebhookSecretResolver =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, BoxError>> + Send>> + Send + Sync>;
+
+impl PhotonWebhookSecret {
+    /// Wraps an asynchronous resolver, called once per inbound request.
+    pub fn resolver<F, Fut>(resolve: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, BoxError>> + Send + 'static,
+    {
+        PhotonWebhookSecret::Resolver(Arc::new(move || Box::pin(resolve())))
+    }
+
+    /// The current secret.
+    pub async fn resolve(&self) -> Result<String, BoxError> {
+        match self {
+            PhotonWebhookSecret::Static(secret) => Ok(secret.clone()),
+            PhotonWebhookSecret::Resolver(resolve) => resolve().await,
+        }
+    }
+}
+
+impl std::fmt::Debug for PhotonWebhookSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PhotonWebhookSecret::Static(_) => {
+                f.write_str("PhotonWebhookSecret::Static(<redacted>)")
+            }
+            PhotonWebhookSecret::Resolver(_) => f.write_str("PhotonWebhookSecret::Resolver(..)"),
+        }
+    }
+}
+
+impl From<&str> for PhotonWebhookSecret {
+    fn from(value: &str) -> Self {
+        PhotonWebhookSecret::Static(value.to_string())
+    }
+}
+
+impl From<String> for PhotonWebhookSecret {
+    fn from(value: String) -> Self {
+        PhotonWebhookSecret::Static(value)
+    }
+}
+
+/// [`HmacWebhookVerifier`] over a webhook secret resolved per request. A secret that fails to
+/// resolve rejects the request.
+struct LazyHmacWebhookVerifier {
+    webhook_secret: PhotonWebhookSecret,
+}
+
+#[async_trait]
+impl IMessageWebhookVerifier for LazyHmacWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+        let webhook_secret = match &self.webhook_secret {
+            PhotonWebhookSecret::Static(secret) => secret.clone(),
+            PhotonWebhookSecret::Resolver(resolve) => resolve().await?,
+        };
+        HmacWebhookVerifier { webhook_secret }.verify(request).await
+    }
 }
 
 /// A credential provider over fixed Photon project credentials (eve's plain
@@ -150,13 +226,13 @@ impl IMessageWebhookVerifier for VercelOidcWebhookVerifier {
 
 fn resolve_verifier(
     webhook_verifier: Option<Arc<dyn IMessageWebhookVerifier>>,
-    webhook_secret: Option<String>,
+    webhook_secret: Option<PhotonWebhookSecret>,
 ) -> Arc<dyn IMessageWebhookVerifier> {
     if let Some(verifier) = webhook_verifier {
         return verifier;
     }
     if let Some(webhook_secret) = webhook_secret {
-        return Arc::new(HmacWebhookVerifier { webhook_secret });
+        return Arc::new(LazyHmacWebhookVerifier { webhook_secret });
     }
     // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for webhooks relayed by
     // Vercel Connect. See `adam-channel-linq`'s matching `VercelOidcWebhookVerifier`.
@@ -391,6 +467,45 @@ mod tests {
             url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
         );
         assert!(!verifier.verify(&unsigned_request).await.unwrap());
+    }
+
+    /// adam-only: a resolver-backed webhook secret is read on every request, so a rotated
+    /// secret applies without rebuilding the channel, and a resolver failure rejects.
+    #[tokio::test]
+    async fn resolves_a_lazy_webhook_secret_on_every_request() {
+        use hmac::Mac;
+        fn signed(secret: &str) -> ChannelRequest {
+            let body = b"{}".to_vec();
+            let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(&body);
+            ChannelRequest::new(
+                http::Method::POST,
+                url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
+            )
+            .with_header(
+                adam_chat_adapter_imessage::verify::IMESSAGE_SIGNATURE_HEADER,
+                &hex::encode(mac.finalize().into_bytes()),
+            )
+            .with_body(body)
+        }
+        let current = Arc::new(std::sync::Mutex::new(Some("first".to_string())));
+        let source = current.clone();
+        let verifier = resolve_verifier(
+            None,
+            Some(PhotonWebhookSecret::resolver(move || {
+                let value = source.lock().unwrap().clone();
+                async move { value.ok_or_else(|| BoxError::from("unset")) }
+            })),
+        );
+        assert!(verifier.verify(&signed("first")).await.unwrap());
+        *current.lock().unwrap() = Some("rotated".to_string());
+        assert!(!verifier.verify(&signed("first")).await.unwrap());
+        assert!(verifier.verify(&signed("rotated")).await.unwrap());
+        *current.lock().unwrap() = None;
+        assert!(verifier.verify(&signed("rotated")).await.is_err());
+
+        let literal = resolve_verifier(None, Some("whsec".into()));
+        assert!(literal.verify(&signed("whsec")).await.unwrap());
     }
 
     #[test]

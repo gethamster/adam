@@ -1,8 +1,9 @@
 //! Structured evaluation of typed questions about a state (`ai/evaluate.ts`).
 //!
 //! eve delegates to the AI SDK's `experimental_evaluate` with the hosted TypeSafe Jev model.
-//! adam asks any language model for a JSON answer that matches the questions' schema and
-//! validates it locally.
+//! adam does the same whenever a gateway connection exists ([`EvaluationModel::Default`] and ids
+//! under `adam dev` go to the gateway's evaluation-model endpoint); otherwise it asks a language
+//! model for a JSON answer that matches the questions' schema and validates it locally.
 
 use std::sync::Arc;
 
@@ -98,7 +99,10 @@ impl EvaluationAnswer {
 /// Which model answers the questions.
 #[derive(Clone)]
 pub enum EvaluationModel {
-    /// The session's effective model, resolved through the ambient context.
+    /// eve's default, [`DEFAULT_EVALUATION_MODEL`] (TypeSafe Jev) through the AI Gateway: the local
+    /// connection `/login` selected under `adam dev`, else `AI_GATEWAY_API_KEY` /
+    /// `VERCEL_OIDC_TOKEN`. With no gateway connection, or when authored models are mocked, the
+    /// session's effective model answers instead (resolved through the ambient context).
     Default,
     /// A gateway-style id resolved through the ambient resolver.
     Id(String),
@@ -176,14 +180,39 @@ pub async fn evaluate(input: EvaluateInput) -> ModelResult<EvaluateResult> {
             }
             ambient_resolver()?.resolve_id(id).await?
         }
-        EvaluationModel::Default => resolve_effective_model(ambient_resolver()?.as_ref()).await?,
+        EvaluationModel::Default => {
+            // eve `evaluate`'s `model = DEFAULT_EVALUATION_MODEL`: Jev through the local Gateway
+            // connection, else the AI SDK's default gateway provider (environment credential).
+            if let Some(model) =
+                default_gateway_evaluation_model(&crate::model_auth::ModelAuthEnv::process())
+            {
+                return model.evaluate(&input).await;
+            }
+            resolve_effective_model(ambient_resolver()?.as_ref()).await?
+        }
     };
     evaluate_with(model.as_ref(), &input).await
 }
 
+/// The gateway model [`EvaluationModel::Default`] resolves to in `env`: Jev through the local
+/// connection, else through the environment credential; `None` when authored models are mocked or
+/// no gateway connection exists.
+pub fn default_gateway_evaluation_model(
+    env: &crate::model_auth::ModelAuthEnv,
+) -> Option<GatewayEvaluationModel> {
+    if mock_models_requested_in(env) {
+        return None;
+    }
+    GatewayEvaluationModel::local_in(env, DEFAULT_EVALUATION_MODEL)
+        .or_else(|| GatewayEvaluationModel::from_env_in(env, DEFAULT_EVALUATION_MODEL))
+}
+
 /// eve's `AI_SDK_DEFAULT_PROVIDER` check: authored models are mocked in this process.
 fn mock_models_requested() -> bool {
-    let env = crate::model_auth::ModelAuthEnv::process();
+    mock_models_requested_in(&crate::model_auth::ModelAuthEnv::process())
+}
+
+fn mock_models_requested_in(env: &crate::model_auth::ModelAuthEnv) -> bool {
     crate::mock_authored::should_mock_authored_runtime_models(
         env.get("NODE_ENV").as_deref(),
         env.get(crate::resolve::MOCK_AUTHORED_MODELS_ENV).as_deref(),
@@ -440,6 +469,39 @@ fn invalid(key: &str, field: &str) -> ModelError {
 mod tests {
     use super::*;
     use crate::mock::MockModel;
+
+    /// eve `evaluate`'s default: `typesafe-ai/jev` through the gateway whenever a gateway
+    /// connection exists, never when authored models are mocked.
+    #[test]
+    fn defaults_to_jev_through_the_gateway_when_a_gateway_connection_exists() {
+        use crate::model_auth::ModelAuthEnv;
+        let env = |pairs: &[(&str, &str)]| ModelAuthEnv::from_map(pairs.iter().copied());
+        assert!(default_gateway_evaluation_model(&env(&[])).is_none());
+        assert!(default_gateway_evaluation_model(&env(&[("OPENAI_API_KEY", "sk")])).is_none());
+        let keyed = default_gateway_evaluation_model(&env(&[("AI_GATEWAY_API_KEY", "key")]))
+            .expect("an environment gateway key");
+        assert_eq!(keyed.model_id(), DEFAULT_EVALUATION_MODEL);
+        let local = default_gateway_evaluation_model(&env(&[
+            ("EVE_DEV", "1"),
+            ("EVE_MODEL_CONNECTION", "ai-gateway-key"),
+        ]))
+        .expect("the local gateway connection");
+        assert_eq!(local.model_id(), "typesafe-ai/jev");
+        assert!(
+            default_gateway_evaluation_model(&env(&[
+                ("AI_GATEWAY_API_KEY", "key"),
+                ("EVE_MOCK_AUTHORED_MODELS", "1"),
+            ]))
+            .is_none()
+        );
+        assert!(
+            default_gateway_evaluation_model(&env(&[
+                ("AI_GATEWAY_API_KEY", "key"),
+                ("NODE_ENV", "test"),
+            ]))
+            .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn evaluates_choice_with_mock_model() {

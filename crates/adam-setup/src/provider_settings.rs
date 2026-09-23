@@ -2,13 +2,17 @@
 //!
 //! eve's `ProviderSelection` spans Vercel-specific rungs (`vercel`,
 //! `ai-gateway-project`, `vercel-cli`) alongside the provider-agnostic ones
-//! (`chatgpt`, `ai-gateway-key`, `openai`, `anthropic`). adam collapses the
-//! provider-key rungs into one [`ProviderSelection::GatewayKey`] — the same
+//! (`chatgpt`, `ai-gateway-key`, `openai`, `anthropic`). adam keeps the
+//! provider-agnostic ones: [`ProviderSelection::GatewayKey`] is the
 //! `AI_GATEWAY_API_KEY` [`crate::credentials`] resolves, whether it lives in
-//! the OS keychain or a dotenv file — and keeps eve's `keySource` field to
-//! say which: `"secret"` is adam's keychain, `"environment"` is the dotenv
-//! file. `vercel`/`ai-gateway-project` become [`ProviderSelection::Claude`],
-//! the Claude subscription OAuth rung ([`crate::flows::claude_auth`]).
+//! the OS keychain or a dotenv file, and [`ProviderSelection::OpenAi`] /
+//! [`ProviderSelection::Anthropic`] are direct provider keys saved as eve's
+//! named model secrets (`openai-key`, `anthropic-key`). eve's `keySource`
+//! field says where a key lives: `"secret"` is adam's keychain,
+//! `"environment"` is the dotenv file or process environment. adam adds
+//! [`ProviderSelection::Claude`], the Claude subscription OAuth rung
+//! ([`crate::flows::claude_auth`]); the Vercel account rungs have no adam
+//! equivalent (adam deploys to self-hosted targets, not a Vercel team).
 
 use std::path::{Path, PathBuf};
 
@@ -20,18 +24,25 @@ use crate::env::Env;
 use crate::{SetupError, SetupResult};
 
 /// A model-provider connection a user can select (eve `ProviderSelection` /
-/// `ModelConnectionSelection`, collapsed onto adam's three credential rungs).
+/// `ModelConnectionSelection`, minus the Vercel account rungs, plus Claude).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderSelection {
     /// ChatGPT subscription OAuth ([`crate::flows::chatgpt_auth`]).
     ChatGpt,
-    /// Claude subscription OAuth ([`crate::flows::claude_auth`]), eve's `vercel`.
+    /// Claude subscription OAuth ([`crate::flows::claude_auth`]); no eve
+    /// connection.
     Claude,
     /// `AI_GATEWAY_API_KEY`, in the OS keychain or a dotenv file — which one is
-    /// [`ProviderSettings::key_source`], eve's `ai-gateway-key` / `openai` /
-    /// `anthropic` rungs.
+    /// [`ProviderSettings::key_source`] (eve `ai-gateway-key`).
     GatewayKey,
+    /// An OpenAI API key: `OPENAI_API_KEY` or the saved `openai-key` secret
+    /// (eve `openai`).
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// An Anthropic API key: `ANTHROPIC_API_KEY` or the saved `anthropic-key`
+    /// secret (eve `anthropic`).
+    Anthropic,
 }
 
 /// Where the gateway key lives (eve `ProviderSettings["keySource"]`).
@@ -138,19 +149,27 @@ impl ProviderSelection {
         match self {
             Self::ChatGpt => Some("chatgpt"),
             Self::GatewayKey => Some("ai-gateway-key"),
+            Self::OpenAi => Some("openai"),
+            Self::Anthropic => Some("anthropic"),
             Self::Claude => None,
         }
     }
 
-    /// The rung a saved eve connection maps onto: `chatgpt` is unchanged and
-    /// every provider-key connection is [`Self::GatewayKey`]. Vercel account
-    /// connections have no adam rung.
+    /// The rung a saved eve connection maps onto. Vercel account connections
+    /// have no adam rung.
     pub fn from_model_connection(connection: &str) -> Option<Self> {
         match connection {
             "chatgpt" => Some(Self::ChatGpt),
-            "ai-gateway-key" | "openai" | "anthropic" => Some(Self::GatewayKey),
+            "ai-gateway-key" => Some(Self::GatewayKey),
+            "openai" => Some(Self::OpenAi),
+            "anthropic" => Some(Self::Anthropic),
             _ => None,
         }
+    }
+
+    /// Whether this connection is an API key (and so records a `keySource`).
+    pub fn is_key_connection(self) -> bool {
+        matches!(self, Self::GatewayKey | Self::OpenAi | Self::Anthropic)
     }
 }
 

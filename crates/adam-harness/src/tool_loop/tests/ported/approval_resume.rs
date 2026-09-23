@@ -888,3 +888,352 @@ async fn emits_action_result_before_message_events_when_a_resumed_tool_result_la
         })]
     );
 }
+
+// --- `harness/tool-loop.test.ts` approval-resume cases (tool-loop audit) -------------------
+
+/// eve's "persists the SDK's accumulated approval-resume messages into session history": the
+/// durable history holds the approval response and the approved result ahead of the answer,
+/// and a projected-out message never reaches the model. adam runs the approved call itself
+/// before the model call, so there are no SDK `responseMessages` to prefer; the committed
+/// history is the contract.
+#[tokio::test]
+async fn persists_the_sdks_accumulated_approval_resume_messages_into_session_history() {
+    let model = ScriptedModel::new(|_, _| Ok(text_answer("`/workspace`")));
+    let (mut tool, _) = bash_tool(None);
+    tool.to_model_output = None;
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![tool]),
+        &model,
+        &EventCollector::new(),
+    );
+    let hidden = ModelMessage::user_text("HIDE_FROM_APPROVAL_RESUME");
+    let hidden_projection = hidden.clone();
+    config.history_projector = Some(Arc::new(move |messages, _| {
+        messages
+            .iter()
+            .filter(|message| **message != hidden_projection)
+            .cloned()
+            .collect()
+    }));
+    let session = one_pending(Some(json!([
+        { "content": "HIDE_FROM_APPROVAL_RESUME", "kind": "user", "role": "user" },
+    ])));
+
+    let result = ToolLoopHarness::new(config)
+        .run_step(session, Some(approve_all(&[("approval-1", "approve")])))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        roles(&result.session),
+        vec!["user", "assistant", "tool", "tool", "assistant"]
+    );
+    assert!(
+        !serde_json::to_string(&model.requests.lock()[0].messages)
+            .unwrap()
+            .contains("HIDE_FROM_APPROVAL_RESUME")
+    );
+    let history = history_values(&result.session);
+    assert_eq!(
+        history[2]["content"],
+        json!([{ "approvalId": "approval-1", "approved": true, "type": "tool-approval-response" }])
+    );
+    let results = history[3]["content"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["toolCallId"], json!("call-1"));
+    assert_eq!(results[0]["toolName"], json!("bash"));
+    assert_eq!(results[0]["type"], json!("tool-result"));
+    assert_eq!(history.last().unwrap()["role"], json!("assistant"));
+}
+
+#[tokio::test]
+async fn persists_approved_tool_results_when_event_handling_is_disabled() {
+    let model = ScriptedModel::new(|_, _| Ok(text_answer("`/workspace`")));
+    let (mut tool, _) = bash_tool(None);
+    tool.to_model_output = None;
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![tool]),
+        &model,
+        &EventCollector::new(),
+    );
+    config.handle_event = None;
+
+    let result = ToolLoopHarness::new(config)
+        .run_step(
+            one_pending(Some(json!([]))),
+            Some(approve_all(&[("approval-1", "approve")])),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 1);
+    let history = history_values(&result.session);
+    let call = find_part(&history, "tool-call").expect("the approved call");
+    let committed = find_part(&history, "tool-result").expect("the approved result");
+    assert_eq!(
+        [
+            history[0]["role"].clone(),
+            call["type"].clone(),
+            committed["type"].clone(),
+            history.last().unwrap()["role"].clone(),
+        ],
+        [
+            json!("assistant"),
+            json!("tool-call"),
+            json!("tool-result"),
+            json!("assistant")
+        ]
+    );
+    assert_eq!(
+        committed,
+        json!({
+            "output": { "type": "text", "value": "/workspace" },
+            "toolCallId": "call-1",
+            "toolName": "bash",
+            "type": "tool-result",
+        })
+    );
+}
+
+#[tokio::test]
+async fn defers_an_agents_announcement_until_an_approved_sibling_tool_has_produced_its_result() {
+    let model = ScriptedModel::new(|_, _| Ok(text_answer("Done.")));
+    let (tool, _) = bash_tool(None);
+    let mut session = one_pending(None);
+    let mut state = session.state.clone().unwrap_or_default();
+    state.insert(
+        crate::handles::store::AGENT_HANDLES_STATE_KEY.into(),
+        json!({
+            "handles": [{
+                "address": {
+                    "continuationToken": "private-token",
+                    "kind": "agent/local",
+                    "sessionId": "child-session-123456789012",
+                },
+                "identity": {
+                    "id": "ag_research:123456789012",
+                    "name": "research",
+                    "nodeId": "subagents/research",
+                },
+                "lastStatus": "waiting",
+                "phase": "parked",
+            }],
+        }),
+    );
+    session.state = Some(state);
+
+    resume_harness(&model, tool, &EventCollector::new())
+        .run_step(session, Some(approve_all(&[("approval-1", "approve")])))
+        .await
+        .unwrap();
+
+    assert!(
+        !serde_json::to_string(&model.requests.lock()[0].messages)
+            .unwrap()
+            .contains("[Agents]")
+    );
+}
+
+#[tokio::test]
+async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_call() {
+    let model =
+        ScriptedModel::with_provider("anthropic.messages", |_, _| Ok(text_answer("Approved.")));
+    let (tool, _) = bash_tool(None);
+    let harness = resume_harness(&model, tool, &EventCollector::new());
+    let context = "<linear_context>issue metadata</linear_context>";
+    let ephemeral = "Client context:\ncurrent page";
+    let mut input = approve_all(&[("approval-1", "approve")]);
+    input.context = Some(vec![context.into()]);
+    let input = input.with_client_context(Some(vec![ephemeral.into()]));
+
+    let first = harness
+        .run_step(one_pending(None), Some(input))
+        .await
+        .unwrap();
+
+    let first_messages = prompt_at(&model, 0);
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    assert_eq!(first_messages.last().unwrap()["role"], json!("tool"));
+    let first_text = serde_json::to_string(&first_messages).unwrap();
+    assert!(!first_text.contains("linear_context"), "{first_text}");
+    assert!(!first_text.contains("current page"), "{first_text}");
+
+    let second = harness.run_step(first.session, None).await.unwrap();
+
+    let second_messages = prompt_at(&model, 1);
+    assert!(second.next.is_park(), "{:?}", second.next);
+    // eve compares the messages handed to `generate`, before `prepareStep` moves the Anthropic
+    // cache markers; adam's request already carries them, so they are stripped here.
+    let strip_options = |message: &JsonValue| {
+        let mut message = message.clone();
+        if let Some(object) = message.as_object_mut() {
+            object.remove("providerOptions");
+        }
+        message
+    };
+    let unmarked = |messages: &[JsonValue]| messages.iter().map(strip_options).collect::<Vec<_>>();
+    assert_eq!(
+        unmarked(&second_messages[..first_messages.len()]),
+        unmarked(&first_messages)
+    );
+    assert!(
+        second_messages.last().unwrap()["providerOptions"]["anthropic"]["cacheControl"].is_object(),
+        "{:?}",
+        second_messages.last()
+    );
+    let tail: Vec<JsonValue> = second_messages[second_messages.len() - 2..]
+        .iter()
+        .map(strip_options)
+        .collect();
+    assert_eq!(
+        tail,
+        vec![
+            json!({ "content": ephemeral, "kind": "context.instruction", "role": "user" }),
+            json!({ "content": context, "kind": "context.instruction", "role": "user" }),
+        ]
+    );
+    assert!(
+        !history_values(&second.session)
+            .contains(&json!({ "content": ephemeral, "kind": "user", "role": "user" }))
+    );
+}
+
+fn protected_action_request() -> adam_protocol::InputRequest {
+    serde_json::from_value(json!({
+        "action": {
+            "callId": "call-1",
+            "input": { "action": "run" },
+            "kind": "tool-call",
+            "toolName": "protected_action",
+        },
+        "allowFreeform": false,
+        "display": "confirmation",
+        "kind": "tool-approval",
+        "options": [{ "id": "approve", "label": "Approve" }, { "id": "cancel", "label": "Cancel" }],
+        "prompt": "Approve tool call: protected_action",
+        "requestId": "approval-1",
+    }))
+    .unwrap()
+}
+
+/// Adapted: eve's pending batch leaves the sibling `call-2` unanswered and its mocked resume
+/// stream supplies that result along with the approved call's; a real parked step has already
+/// run its unapproved sibling, so here the sibling's result is in the parked response messages
+/// and the check is that it survives while the interrupted call is removed.
+#[tokio::test]
+async fn emits_authorization_required_and_parks_when_an_approved_tool_returns_an_auth_signal_on_the_inline_resume_path()
+ {
+    let signal = crate::authorization::request_authorization(vec![
+        serde_json::from_value(json!({
+            "attemptId": "attempt-protected-action",
+            "name": "protected_action",
+            "challenge": {
+                "url": "https://idp.example/auth",
+                "instructions": "Sign in to continue",
+                "userCode": "GFI-QLM",
+            },
+            "hookUrl": "https://app.example/callback",
+            "principal": { "type": "app" },
+            "resume": { "nonce": "n1" },
+        }))
+        .unwrap(),
+    ]);
+    let tool_signal = signal.clone();
+    let mut tool = HarnessToolDefinition::new(
+        "protected_action",
+        "Run a protected action",
+        object(json!({ "type": "object" })),
+    );
+    tool.execute = Some(HarnessToolDefinition::execute_fn(move |input, _options| {
+        let signal = tool_signal.clone();
+        async move {
+            Ok(if input["action"] == json!("run") {
+                ToolOutcome::Authorization(signal)
+            } else {
+                ToolOutcome::Value(json!("sibling completed"))
+            })
+        }
+    }));
+    let collector = EventCollector::new();
+    let model = generate_model();
+    let harness = resume_harness(&model, tool, &collector);
+    let session = crate::pending_input_batches::append_pending_input_batch(
+        &base_session(Some(json!([]))),
+        None,
+        None,
+        vec![protected_action_request()],
+        None,
+        messages(json!([
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "tool-call", "toolCallId": "call-1", "toolName": "protected_action", "input": { "action": "run" } },
+                    { "type": "tool-approval-request", "approvalId": "approval-1", "toolCallId": "call-1" },
+                    { "type": "tool-call", "toolCallId": "call-2", "toolName": "protected_action", "input": { "action": "sibling" } },
+                ],
+            },
+            {
+                "role": "tool",
+                "content": [{
+                    "type": "tool-result",
+                    "toolCallId": "call-2",
+                    "toolName": "protected_action",
+                    "output": { "type": "text", "value": "sibling completed" },
+                }],
+            },
+        ])),
+    );
+
+    let result = adam_context::scoped(
+        test_context(),
+        harness.run_step(session, Some(approve_all(&[("approval-1", "approve")]))),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(result.settled_turn, None);
+    assert_eq!(
+        crate::authorization::get_pending_authorization(result.session.state.as_ref())
+            .map(|pending| pending.challenges),
+        Some(signal.challenges.clone())
+    );
+    let required = events_of(&collector, "authorization.required");
+    assert_eq!(required.len(), 1, "{:?}", collector.types());
+    let data = &required[0]["data"];
+    assert_eq!(
+        data["authorization"]["url"],
+        json!("https://idp.example/auth")
+    );
+    assert_eq!(
+        data["authorization"]["instructions"],
+        json!("Sign in to continue")
+    );
+    assert_eq!(data["authorization"]["userCode"], json!("GFI-QLM"));
+    assert_eq!(data["name"], json!("protected_action"));
+    assert_eq!(data["webhookUrl"], json!("https://app.example/callback"));
+    // The interrupted call never reports a result.
+    assert!(
+        !events_of(&collector, "action.result")
+            .iter()
+            .any(|event| event["data"]["result"]["callId"] == json!("call-1")),
+        "{:?}",
+        collector.types()
+    );
+    let history = history_values(&result.session);
+    let count = |role: &str, part_type: &str, call_id: &str| {
+        history
+            .iter()
+            .filter(|message| message["role"] == json!(role))
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|part| part["type"] == json!(part_type) && part["toolCallId"] == json!(call_id))
+            .count()
+    };
+    assert_eq!(count("tool", "tool-result", "call-1"), 0, "{history:?}");
+    assert_eq!(count("assistant", "tool-call", "call-1"), 0, "{history:?}");
+    assert_eq!(count("tool", "tool-result", "call-2"), 1, "{history:?}");
+    assert_eq!(count("assistant", "tool-call", "call-2"), 1, "{history:?}");
+}

@@ -44,8 +44,7 @@ use crate::connect_provisioning::webhook_trigger_url;
 use crate::deploy::DeployResolution;
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_secret_expr, credential_value_expr, store_channel_credentials,
-    stored_credentials_note,
+    credential_secret_expr, store_channel_credentials, stored_credentials_note,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
@@ -341,7 +340,7 @@ pub fn render_stored_slack_channel() -> SetupResult<String> {
         webhook_verifier: None,
     }}",
                 credential_secret_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_BOT_TOKEN_ENV),
-                credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_SIGNING_SECRET_ENV),
+                credential_secret_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_SIGNING_SECRET_ENV),
             ),
         )],
         struct_update: true,

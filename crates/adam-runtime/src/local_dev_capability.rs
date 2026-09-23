@@ -1,34 +1,26 @@
 //! Local development capability (`runtime/local-dev-capability.ts`,
-//! `internal/nitro/dev-client-address.ts`).
+//! `internal/nitro/dev-client-address.ts`, `services/dev-client/runtime-artifacts.ts`).
+//!
+//! The capability exists wherever the `adam dev` host published the authored app root and its
+//! control-plane origin ([`install_local_dev_capability_environment`]); a production runtime has
+//! neither, so [`get_local_dev_capability`] answers `None` there. Request provenance, seeded at
+//! the HTTP ingress by [`with_local_dev_request_scope`] from the address the dev host signed,
+//! only decides the dev-TUI hint ([`LocalDevCapability::interactive_client`]), never access.
 
 use std::sync::{Arc, RwLock};
 
 use adam_context::keys::{LOCAL_DEV_REQUEST_KEY, LocalDevRequestProvenance};
 use adam_context::{ContextReaderExt, current_context};
 use adam_protocol::network_address::is_loopback_hostname;
-use base64::Engine;
-use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::BoxError;
 
-/// Authored application root published by the `adam dev` host that owns the watcher.
-pub const LOCAL_DEV_APP_ROOT_ENV: &str = "EVE_DEV_APP_ROOT";
-/// Origin of the dev host's control plane, which owns the watcher handle.
-pub const LOCAL_DEV_CONTROL_URL_ENV: &str = "EVE_DEV_CONTROL_URL";
-pub const LOCAL_DEV_INTERACTIVE_CLIENT_HEADER: &str = "x-eve-dev-interactive-client";
-/// Per-process dev transport secret shared between the dev host and its worker.
-pub const DEVELOPMENT_WORKFLOW_SECRET_ENV: &str = "EVE_DEV_WORKFLOW_TRANSPORT_SECRET";
-pub const DEVELOPMENT_CLIENT_ADDRESS_HEADER: &str = "x-eve-dev-client-address";
-pub const DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER: &str = "x-eve-dev-client-address-signature";
-
-/// Signs a client address with the dev transport secret (`signClientAddress`).
-pub fn sign_client_address(address: &str, secret: &str) -> String {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
-    mac.update(address.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
-}
+pub use adam_protocol::dev_client_address::{
+    DEVELOPMENT_CLIENT_ADDRESS_HEADER, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+    DEVELOPMENT_WORKFLOW_SECRET_ENV, LOCAL_DEV_APP_ROOT_ENV, LOCAL_DEV_CONTROL_URL_ENV,
+    LOCAL_DEV_INTERACTIVE_CLIENT_HEADER, sign_client_address,
+};
 
 /// Constant-time string comparison over fixed-length digests.
 pub fn timing_safe_equal_strings(a: &str, b: &str) -> bool {
@@ -99,11 +91,12 @@ pub fn local_dev_request_provenance(
     })
 }
 
-/// Runs `callback` with durable local-dev provenance seeded on a fresh context, but only when the
-/// parent host signed a loopback peer address (`withLocalDevRequestScope`). Public address
-/// headers cannot grant access; without trusted provenance `callback` runs in the caller's scope.
+/// Runs `callback` in a fresh context that carries the dev-TUI hint only when the dev host
+/// signed a loopback peer address (`withLocalDevRequestScope`). Client-supplied address headers
+/// cannot create that hint, and an untrusted request clears any hint the caller's scope carried.
 ///
-/// `header` reads one request header by (lower-case) name.
+/// `header` reads one request header by (lower-case) name; `secret` is the dev transport secret
+/// ([`DEVELOPMENT_WORKFLOW_SECRET_ENV`]).
 pub async fn with_local_dev_request_scope<F: std::future::Future>(
     header: impl Fn(&str) -> Option<String>,
     secret: Option<&str>,
@@ -112,25 +105,21 @@ pub async fn with_local_dev_request_scope<F: std::future::Future>(
     let address = header(DEVELOPMENT_CLIENT_ADDRESS_HEADER);
     let signature = header(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER);
     let interactive = header(LOCAL_DEV_INTERACTIVE_CLIENT_HEADER);
-    match local_dev_request_provenance(
+    let provenance = local_dev_request_provenance(
         address.as_deref(),
         signature.as_deref(),
         interactive.as_deref(),
         secret,
-    ) {
-        None => callback.await,
-        Some(provenance) => {
-            let ctx = adam_context::share(adam_context::ContextContainer::with_local_dev_request(
-                Some(provenance),
-            ));
-            adam_context::scoped(ctx, callback).await
-        }
-    }
+    );
+    let ctx = adam_context::share(adam_context::ContextContainer::with_local_dev_request(
+        provenance,
+    ));
+    adam_context::scoped(ctx, callback).await
 }
 
 /// Publishes the authored app root and the dev host's control origin to this process
 /// (`installLocalDevCapabilityEnvironment`), returning a function that restores the previous
-/// values. The dev host calls it once while starting, before the runtime serves requests.
+/// values. A development server calls it once while starting, before it serves requests.
 pub fn install_local_dev_capability_environment(
     app_root: &str,
     server_url: &str,
@@ -179,25 +168,136 @@ pub trait DevRuntimeArtifactsControl: Send + Sync {
     ) -> adam_definitions::BoxFuture<'_, Option<String>>;
 }
 
+/// The control eve's capability always uses (`suspendDevelopmentRuntimeArtifacts` /
+/// `resumeDevelopmentRuntimeArtifacts`): `POST <control origin>/eve/v1/dev/runtime-artifacts/
+/// {suspend,resume}?lease=<id>`. [`LocalDevCapability::suspend_source`] reaches it unless another
+/// control was installed with [`install_dev_runtime_artifacts_control`].
+pub struct HttpDevRuntimeArtifactsControl {
+    client: reqwest::Client,
+}
+
+impl Default for HttpDevRuntimeArtifactsControl {
+    fn default() -> Self {
+        Self {
+            // The control plane is the dev host on loopback: never route it through a proxy,
+            // and never follow a redirect away from it.
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl HttpDevRuntimeArtifactsControl {
+    fn url(server_url: &str, path: &str, lease_id: &str) -> Option<reqwest::Url> {
+        let mut url = reqwest::Url::parse(server_url).ok()?.join(path).ok()?;
+        url.query_pairs_mut().append_pair("lease", lease_id);
+        Some(url)
+    }
+}
+
+impl DevRuntimeArtifactsControl for HttpDevRuntimeArtifactsControl {
+    fn suspend(&self, server_url: &str, lease_id: &str) -> adam_definitions::BoxFuture<'_, bool> {
+        let url = Self::url(
+            server_url,
+            adam_protocol::routes::EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
+            lease_id,
+        );
+        Box::pin(async move {
+            let Some(url) = url else { return false };
+            self.client
+                .post(url)
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+        })
+    }
+
+    fn resume(
+        &self,
+        server_url: &str,
+        lease_id: &str,
+    ) -> adam_definitions::BoxFuture<'_, Option<String>> {
+        let url = Self::url(
+            server_url,
+            adam_protocol::routes::EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
+            lease_id,
+        );
+        Box::pin(async move {
+            let response = self.client.post(url?).send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let body: serde_json::Value = response.json().await.ok()?;
+            body.get("revision")
+                .and_then(serde_json::Value::as_str)
+                .filter(|revision| !revision.is_empty())
+                .map(str::to_string)
+        })
+    }
+}
+
 static DEV_RUNTIME_ARTIFACTS_CONTROL: RwLock<Option<Arc<dyn DevRuntimeArtifactsControl>>> =
     RwLock::new(None);
 
-/// Installs the client that reaches the dev host's control plane.
+/// Replaces the client that reaches the dev host's control plane (by default
+/// [`HttpDevRuntimeArtifactsControl`]).
 pub fn install_dev_runtime_artifacts_control(control: Arc<dyn DevRuntimeArtifactsControl>) {
     *DEV_RUNTIME_ARTIFACTS_CONTROL
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some(control);
 }
 
-/// Capabilities available to authored code in an execution initiated by a same-machine request
-/// to `adam dev`. Absence is the signal: a deployed runtime has no authored tree to mutate.
+fn dev_runtime_artifacts_control() -> Arc<dyn DevRuntimeArtifactsControl> {
+    DEV_RUNTIME_ARTIFACTS_CONTROL
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| Arc::new(HttpDevRuntimeArtifactsControl::default()))
+        .clone()
+}
+
+const SUSPEND_FAILED: &str = "Could not pause the eve development server. Its authored-source watcher must be suspended before the authored tree is modified.";
+const RESUME_FAILED: &str = "Could not resume the eve development server after modifying the authored tree. Restart eve dev before making further source changes.";
+
+/// Host facilities available to authored code running on an `adam dev` server. Absence means
+/// this host has no authored tree to mutate or watcher to pause.
 #[derive(Clone)]
 pub struct LocalDevCapability {
     /// Absolute path of the authored application root, never a runtime snapshot.
     pub app_root: String,
-    /// Whether the requesting client is the dev TUI and can ask questions in its terminal.
+    /// Whether the originating client is the dev TUI and can run a flow that asks questions in
+    /// its terminal. An inherited hint, not proof that the current sender has a live terminal.
     pub interactive_client: bool,
     control_url: String,
+}
+
+/// One held suspension of the authored-source watcher ([`LocalDevCapability::suspend_source`]).
+/// Release it with [`SuspendedSource::resume`]; the lease is idempotent on the host, so a
+/// retried release cannot resume another holder's suspension.
+pub struct SuspendedSource {
+    control: Arc<dyn DevRuntimeArtifactsControl>,
+    control_url: String,
+    lease_id: String,
+}
+
+impl SuspendedSource {
+    /// Releases this lease, retrying once when the first request does not reach the host.
+    pub async fn resume(self) -> Result<(), BoxError> {
+        let first = self.control.resume(&self.control_url, &self.lease_id).await;
+        if first.is_some()
+            || self
+                .control
+                .resume(&self.control_url, &self.lease_id)
+                .await
+                .is_some()
+        {
+            Ok(())
+        } else {
+            Err(RESUME_FAILED.into())
+        }
+    }
 }
 
 impl std::fmt::Debug for LocalDevCapability {
@@ -210,27 +310,29 @@ impl std::fmt::Debug for LocalDevCapability {
 }
 
 impl LocalDevCapability {
+    /// Pauses the authored-source watcher under a fresh lease.
+    pub async fn suspend_source(&self) -> Result<SuspendedSource, BoxError> {
+        let control = dev_runtime_artifacts_control();
+        let lease_id = uuid::Uuid::new_v4().to_string();
+        if !control.suspend(&self.control_url, &lease_id).await {
+            return Err(SUSPEND_FAILED.into());
+        }
+        Ok(SuspendedSource {
+            control,
+            control_url: self.control_url.clone(),
+            lease_id,
+        })
+    }
+
     /// Runs `task` with the authored-source watcher paused, then resumes it. Each suspension
     /// has an idempotent lease so concurrent holders cannot resume each other early.
     pub async fn with_suspended_source<T, F>(&self, task: F) -> Result<T, BoxError>
     where
         F: std::future::Future<Output = Result<T, BoxError>>,
     {
-        let control = DEV_RUNTIME_ARTIFACTS_CONTROL
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or("Could not pause the eve development server. Its authored-source watcher must be suspended before the authored tree is modified.")?;
-        let lease_id = uuid::Uuid::new_v4().to_string();
-        if !control.suspend(&self.control_url, &lease_id).await {
-            return Err("Could not pause the eve development server. Its authored-source watcher must be suspended before the authored tree is modified.".into());
-        }
+        let suspended = self.suspend_source().await?;
         let outcome = task.await;
-        let resumed = control.resume(&self.control_url, &lease_id).await.is_some()
-            || control.resume(&self.control_url, &lease_id).await.is_some();
-        if !resumed {
-            return Err("Could not resume the eve development server after modifying the authored tree. Restart eve dev before making further source changes.".into());
-        }
+        suspended.resume().await?;
         outcome
     }
 }
@@ -254,24 +356,27 @@ impl LocalDevEnvironment {
     }
 }
 
-/// Resolves the local dev capability, or `None` outside an execution initiated by an authorized
-/// local request to `adam dev`.
+/// Resolves the local development host facilities, or `None` when this host lacks the authored
+/// root or the watcher control origin `adam dev` publishes. Request provenance affects only the
+/// dev-TUI hint, never access to the authored tree.
 pub fn get_local_dev_capability(environment: &LocalDevEnvironment) -> Option<LocalDevCapability> {
-    let ctx = current_context()?;
-    let provenance = ctx.lock().get(&LOCAL_DEV_REQUEST_KEY).cloned()?;
-    if !is_loopback_hostname(&provenance.address)
-        || !is_trusted_development_client_address(
-            &provenance.address,
-            &provenance.signature,
-            environment.secret.as_deref(),
-        )
-    {
-        return None;
-    }
+    let app_root = environment.app_root.clone().filter(|v| !v.is_empty())?;
+    let control_url = environment.control_url.clone().filter(|v| !v.is_empty())?;
+    let provenance =
+        current_context().and_then(|ctx| ctx.lock().get(&LOCAL_DEV_REQUEST_KEY).cloned());
+    let interactive_client = provenance.is_some_and(|provenance| {
+        provenance.interactive_client
+            && is_loopback_hostname(&provenance.address)
+            && is_trusted_development_client_address(
+                &provenance.address,
+                &provenance.signature,
+                environment.secret.as_deref(),
+            )
+    });
     Some(LocalDevCapability {
-        app_root: environment.app_root.clone()?,
-        interactive_client: provenance.interactive_client,
-        control_url: environment.control_url.clone()?,
+        app_root,
+        interactive_client,
+        control_url,
     })
 }
 

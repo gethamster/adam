@@ -13,10 +13,10 @@
 //! (`#setup/project-resolution.js`, not one of this task's files) likely carries more (its own
 //! `.test.ts` fixtures also set a `teamName`).
 //!
-//! `detectProjectIdentity` and `resolveModelTeamSlug` shell out to the `vercel` CLI
-//! (`#setup/project-resolution.js`, `#internal/model-auth/vercel-team.js`); neither exists
-//! elsewhere in adam and neither is one of this task's ten files, so both are trait seams here
-//! with no production implementation, the same posture as [`crate::remote_auth::RemoteAuthDeps`].
+//! `detectProjectIdentity` (`#setup/project-resolution.js`) shells out to the `vercel` CLI and
+//! has no adam equivalent, so it stays a trait seam with no production implementation, the same
+//! posture as [`crate::remote_auth::RemoteAuthDeps`]. `resolveModelTeamSlug` is ported as
+//! `adam_model::model_auth::vercel_team`; [`AccountModelTeamSlug`] is its production resolver.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -79,6 +79,25 @@ pub trait ProjectIdentityDetector: Send + Sync {
 pub trait ModelTeamSlugResolver: Send + Sync {
     /// Resolves the active model account's team slug.
     fn resolve(&self, signal: CancelSignal) -> RemoteFuture<'_, Result<Option<String>, String>>;
+}
+
+/// The production [`ModelTeamSlugResolver`]: the selected `vercel` / `vercel-cli` connection's
+/// team slug (`adam_model::model_auth::vercel_team::resolve_model_team_slug`), `None` for every
+/// other connection. Errors carry only the model-auth layer's fixed, token-free messages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AccountModelTeamSlug;
+
+impl ModelTeamSlugResolver for AccountModelTeamSlug {
+    fn resolve(&self, signal: CancelSignal) -> RemoteFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            if signal.is_cancelled() {
+                return Ok(None);
+            }
+            adam_model::model_auth::vercel_team::resolve_model_team_slug(None)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
 }
 
 /// Owns the Vercel segment of the dev TUI status line: cached deployment identity and

@@ -85,6 +85,11 @@ pub struct HostConfig {
     /// that never spawns a worker either). Only takes effect when [`Self::engine`] is set.
     pub sweeper_interval: Option<Duration>,
     pub sweeper_batch_limit: usize,
+    /// The dev transport secret the `adam dev` host signs forwarded client addresses with
+    /// (`EVE_DEV_WORKFLOW_TRANSPORT_SECRET`). A development host verifies it on every channel
+    /// request to seed the local-dev request scope
+    /// ([`adam_runtime::with_local_dev_request_scope`]); `None` means no address can verify.
+    pub local_dev_transport_secret: Option<String>,
 }
 
 /// eve's Nitro default JSON body cap.
@@ -111,6 +116,7 @@ impl HostConfig {
             remote_agent_stream_headers_resolver: None,
             sweeper_interval: Some(DEFAULT_SWEEP_INTERVAL),
             sweeper_batch_limit: DEFAULT_SWEEP_BATCH_LIMIT,
+            local_dev_transport_secret: None,
         }
     }
 
@@ -145,6 +151,12 @@ impl HostConfig {
 
     pub fn with_mode(mut self, mode: HostMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Sets [`Self::local_dev_transport_secret`].
+    pub fn with_local_dev_transport_secret(mut self, secret: Option<String>) -> Self {
+        self.local_dev_transport_secret = secret.filter(|secret| !secret.is_empty());
         self
     }
 
