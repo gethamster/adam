@@ -11,6 +11,7 @@ use adam_model::{
 
 mod approval_resume;
 mod compaction_accounting;
+mod recovery;
 mod steering;
 
 type Script =
