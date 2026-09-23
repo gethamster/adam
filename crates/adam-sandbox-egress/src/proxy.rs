@@ -223,10 +223,7 @@ impl EgressProxy {
     }
 }
 
-async fn serve_connection(
-    mut stream: TcpStream,
-    state: Arc<SharedState>,
-) -> Result<(), BoxError> {
+async fn serve_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Result<(), BoxError> {
     if let Some(token) = &state.connection_token
         && !read_connection_token(&mut stream, token).await
     {
