@@ -639,7 +639,7 @@ mod tests {
             assert_eq!(token.token, "abc");
         }
 
-        /// eve: "defaults getToken-only auth to principalType \"app\"" / "accepts
+        /// eve: "defaults getToken-only auth to principalType "app"" / "accepts
         /// getToken-only auth without principalType".
         #[test]
         fn defaults_get_token_only_auth_to_principal_type_app() {
@@ -727,7 +727,7 @@ mod tests {
             );
         }
 
-        /// eve: "rejects interactive auth with principalType \"app\"".
+        /// eve: "rejects interactive auth with principalType "app"".
         #[test]
         fn rejects_interactive_auth_with_principal_type_app() {
             let error = rejected(

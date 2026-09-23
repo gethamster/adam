@@ -50,14 +50,14 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
-| eve/context | 19 | 6 | 10 | 3 | 0 | 193 | 116 |
+| eve/context | 19 | 7 | 9 | 3 | 0 | 193 | 162 |
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
 | eve/evals | 30 | 26 | 4 | 0 | 0 | 224 | 195 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
 | eve/execution | 144 | 30 | 54 | 50 | 10 | 1086 | 215 |
 | eve/harness | 56 | 45 | 2 | 9 | 0 | 871 | 685 |
 | eve/instrumentation | 22 | 10 | 4 | 6 | 2 | 191 | 104 |
-| eve/internal | 142 | 7 | 24 | 50 | 61 | 1107 | 71 |
+| eve/internal | 142 | 11 | 21 | 48 | 62 | 1107 | 276 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
 | eve/public | 105 | 62 | 19 | 12 | 12 | 1282 | 890 |
@@ -75,7 +75,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 15 | 3 | 5 | 3 | 250 | 112 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 372 | 282 | 287 | 115 | 9523 | 4137 |
+| **all** | 1056 | 377 | 278 | 285 | 116 | 9523 | 4388 |
 
 
 ## Cheapest next ports
@@ -328,7 +328,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `context/dynamic-resolve-context.test.ts` | 6 | `adam-context/tests/keys_and_serialize.rs` | 6 | ported |  |
 | `context/dynamic-skill-lifecycle.test.ts` | 7 | `adam-runtime/src/lifecycles/dynamic_skill_lifecycle.rs` | 7 | ported | this branch: the authored-skill override case checks the manifest; the sandbox write path is not asserted (no recording sandbox access in the lifecycle tests) |
 | `context/dynamic-subagent-lifecycle.test.ts` | 15 | `adam-runtime/src/lifecycles/dynamic_subagent_lifecycle.rs` | 15 | ported | this branch: the background-execution cases assert the prepared tool (`execution: "background"`, task receipt description) rather than running the delegated task, which is the execution tier's job; "exposes a dynamic selection without root configuration" and the local/remote background cases share one test |
-| `context/dynamic-tool-lifecycle.test.ts` | 65 | `adam-runtime/src/lifecycles/dynamic_skill_lifecycle.rs`, `adam-runtime/src/lifecycles/dynamic_tool_lifecycle.rs` | 19 | partial | missing: "preserves JSON values and explicitly omits undefined object properties"; "rejects a %s capture with the tool and phase"; "rejects cyclic captures"; "falls back to the tool name when presentation callbacks are not durable"; "still requires durable behavioral callbacks"; +41 more |
+| `context/dynamic-tool-lifecycle.test.ts` | 65 | `adam-runtime/src/lifecycles/dynamic_tool_lifecycle.rs`, `adam-runtime/src/lifecycles/dynamic_tool_lifecycle_parity_tests.rs`, `adam-runtime/tests/dynamic_tool_eviction.rs` | 65 | ported | this branch: the remaining 46 cases, driven through the lifecycle entry points and `build_dynamic_tools` replay; the registry-eviction case runs in its own test binary. The non-serializable/cyclic capture cases are type-enforced (a closure is a `JsonObject`); "still requires durable behavioral callbacks" asserts the always-present approval descriptor because adam derives callback stamps at validation time |
 | `context/dynamic-tool-metadata.test.ts` | 7 | `adam-context/tests/durable_callbacks.rs` | 6 | partial | missing: "requires a matching resolver replacement before converting source offsets" |
 | `context/dynamic-tool-schema-replay.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
 | `context/effective-model.test.ts` | 3 | `adam-context/tests/keys_and_serialize.rs` | 3 | ported |  |
@@ -656,13 +656,13 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/attachments/errors.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/attachments/refs.test.ts` | 18 | `adam-protocol/src/stream_version.rs` | 2 | partial | missing: "builds an eve-attachment: URL with a v=1 version and a base64url JSON payload"; "omits size from the payload when unset"; "encodes typed params with numbers, booleans, and nested objects"; "rejects a non-integer size"; "rejects a negative size"; +11 more |
 | `internal/attachments/sandbox-refs.test.ts` | 18 | `adam-protocol/src/attachments.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "builds an eve-sandbox: URL carrying path, size, and media type as query params"; "percent-encodes path and media type so the URL round-trips through new URL()"; "accepts size = 0 (empty file)"; "throws RangeError when path is empty"; "throws RangeError when size is negative"; +13 more |
-| `internal/authored-definition/connection.test.ts` | 60 | `adam-connections/src/validate_authorization.rs` | 2 | partial | missing: "preserves protocolVersionDiscovery %s"; "rejects a non-boolean protocolVersionDiscovery: %j"; "accepts a valid definition with a getToken function"; "preserves a stable connection instance key"; "preserves the author's getToken reference"; +53 more |
-| `internal/authored-definition/core.test.ts` | 27 | `adam-discover/src/lowering.rs` | 0 | partial | no case maps by name; cited adam files hold 7 tests of their own. missing: "normalizes agent tool visibility"; "accepts provider-agnostic reasoning effort"; "accepts dynamic model definitions"; "rejects fallback-shaped dynamic models"; "rejects definition-level model metadata for dynamic models"; +22 more |
+| `internal/authored-definition/connection.test.ts` | 60 | `adam-compiler/tests/authored_definition.rs`, `adam-connections/src/validate_authorization.rs` | 60 | ported | this branch: 50 cases through `compile_connection_definition` and the auth validator; 10 type-enforced cases (non-boolean/non-string/non-function values, unknown keys) adapted and listed in the test module doc |
+| `internal/authored-definition/core.test.ts` | 27 | `adam-macros/src/authored_definition_tests.rs`, `adam-definitions/src/agent.rs`, `adam-discover/src/lowering.rs` | 27 | ported | this branch: `agent!` expansion checks, `AgentDefinition::validate` and the discover instructions/schedule normalizers; fixed: zero/non-finite limits and a blank workflow world were accepted, and the removed `experimental.tasks` flag was still authorable |
 | `internal/authored-definition/memory.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `internal/authored-definition/openapi-connection.test.ts` | 13 | — | 0 | missing | no adam module cites this source |
-| `internal/authored-definition/schema-backed.test.ts` | 21 | `adam-compiler/src/normalize_tool.rs` | 0 | missing | source ported, tests not |
+| `internal/authored-definition/schema-backed.test.ts` | 21 | `adam-compiler/tests/authored_definition.rs`, `adam-macros/src/authored_definition_tests.rs` | 21 | ported | this branch: 19 cases through `compile_tool_entry` and `#[adam::tool]`/`dynamic!` expansion; 2 type-enforced cases (malformed labels, non-function `toModelOutput`) adapted |
 | `internal/authored-module-conditions.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
-| `internal/authored-module-loader.scenario.test.ts` | 31 | — | 0 | missing | no adam module cites this source |
+| `internal/authored-module-loader.scenario.test.ts` | 31 | `adam-compiler/tests/authored_definition.rs` | 31 | adapted | this branch: 4 compile-time analogues ported (background executor rejected, workflow tool handling, dynamic callback stamping, module initialization failure); 27 esbuild/npm/tsconfig/`"use workflow"` cases have no counterpart (adam links authored crates) and are listed in the test module doc |
 | `internal/authored-package-boundary.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `internal/authored-package-tsconfig-paths.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/authored-relative-extension-resolver.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
@@ -769,7 +769,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/workflow-bundle/builder-support.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/workflow-bundle/builder.scenario.test.ts` | 13 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/workflow-bundle/dynamic-remote-agent-transform.test.ts` | 5 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `internal/workflow-bundle/dynamic-tool-transform.test.ts` | 70 | `adam-runtime/src/lifecycles/dynamic_tool_lifecycle.rs` | 2 | partial | missing: "stamps independent durable descriptors for every callback phase"; "preserves top-level function-form approval properties"; "wrapper calls hoisted function with correct closure vars"; "forwards destructured parameters with defaults"; "__closureVars captures a snapshot at resolver return time"; +63 more |
+| `internal/workflow-bundle/dynamic-tool-transform.test.ts` | 70 | `adam-runtime/src/lifecycles/dynamic_tool_transform_parity_tests.rs` | 70 | ported | this branch: 50 cases ported as observable behaviour (per-phase durable descriptors, stable callback identities, replayed tool shape) using `ToolDefinition::new_durable`/stamped callbacks in the eve source shapes; 20 cases that only test the JavaScript rewrite are adapted and listed in the test module doc |
 | `internal/workflow-bundle/nitro-step-entry.scenario.test.ts` | 3 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/workflow-bundle/workflow-builders.test.ts` | 20 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/workflow-bundle/workflow-core-shim.test.ts` | 5 | `adam-session/src/tools/workflow/body.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "forwards durable durations to the workflow VM implementation"; "rejects use outside a workflow body"; "creates a publicly resumable webhook with an encoded generated token"; "preserves the webhook response mode as hook metadata"; "rejects authored tokens before creating a public hook" |

@@ -9,6 +9,42 @@
 //! Cases that only exist because a JavaScript value can have any shape (a numeric `url`, a
 //! non-function `getToken`, a string `approval`, unknown object keys) are enforced by the Rust
 //! type system and have no runtime equivalent; the doc comment of the nearest test names them.
+//!
+//! Adapted (type-enforced) connection cases: "rejects a non-boolean protocolVersionDiscovery:
+//! %j", "rejects a non-string description", "rejects a non-function getToken", "rejects unknown
+//! keys in auth", "rejects a non-object, non-function headers", "rejects a headers value that is
+//! not string/Promise/function", "rejects a null header value", "rejects unknown toolCall
+//! fields", "rejects non-JSON static values", "rejects unknown top-level keys". Adapted
+//! (type-enforced) tool cases: "rejects malformed label definitions", "rejects authored tools
+//! whose `toModelOutput` is not a function". The `auth` validation cases ("defaults getToken-only
+//! auth to principalType "app"", "rejects interactive auth with principalType "app"", ...) are
+//! ported beside the validator in `adam-connections/src/validate_authorization.rs`.
+//!
+//! Adapted module-loader cases: adam links authored modules as Rust crates (`adam-build`), so
+//! esbuild bundling, npm/pnpm package resolution, tsconfig paths, symlinked workspaces, asset
+//! imports and the `"use workflow"` directive have no counterpart: "rejects the removed
+//! eve/workflow %s import at build time", "rejects a named workflow channel handler during
+//! compilation", "rejects a workflow tool with a %s executor directive during compilation",
+//! "compiles a workflow tool that calls agent through an imported helper", "rejects an imported
+//! workflow handler while compiling %s", "preserves cached channel identity for relative channel
+//! imports", "explains when an installed package contains Node-incompatible extensionless ESM",
+//! "does not infer a compiler requirement when package output is simply missing", "resolves
+//! extensionless relative imports with dotted TypeScript basenames", "resolves extensionless
+//! relative directory imports to index modules", "resolves extensionless CommonJS requires with
+//! dotted JavaScript basenames", "bundles symlinked workspace packages that export TypeScript
+//! source", "does not collide with authored modules that already declare __dirname", "uses a
+//! symlinked workspace package's tsconfig paths when bundling its source", "loads a linked
+//! package tsconfig from its real workspace location", "keeps configured dependencies external
+//! when they are imported from workspace packages", "bundles unconfigured dependencies imported
+//! from workspace packages", "inlines store-sibling dependencies of modules reached through
+//! literal symlink paths", "prefers a package's store sibling over a consumer copy of the same
+//! dependency", "resolves store siblings for generation bundles entered at node_modules paths",
+//! "keeps configured dependency subpaths importable after externalizing them", "resolves
+//! configured dependency subpaths from the importing package", "applies agent build externals
+//! while compiling authored modules", "inherits root build externals while compiling subagent
+//! authored modules", "loads authored modules that use asset imports", "rejects asset imports
+//! outside the authored package", "recovers in the same process once a missing package is
+//! installed", "adds actionable hints when authored bundling hits native module imports".
 
 mod common;
 
@@ -355,7 +391,7 @@ fn accepts_generic_approval_helpers_on_schema_typed_tools() {
 }
 
 /// eve: "returns a dynamic-tool entry for a defineDynamic({ events }) export with a map" /
-/// "... with a single entry" / "handles defineDynamic with multiple events".
+/// "returns a dynamic-tool entry for a defineDynamic({ events }) export with a single entry" / "handles defineDynamic with multiple events".
 #[test]
 fn returns_a_dynamic_tool_entry_for_a_define_dynamic_events_export() {
     let manifest = compile_tool(Export::DynamicTools(Arc::new(stub_dynamic::<
