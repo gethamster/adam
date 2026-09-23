@@ -56,7 +56,7 @@ impl ChannelKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Adam => "Web chat",
+            Self::Adam => "Web Chat",
             Self::Slack => "Slack",
             Self::Discord => "Discord",
             Self::Github => "GitHub",

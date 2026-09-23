@@ -175,6 +175,12 @@ mod tests {
     async fn checks_the_deploy_target_before_running_the_integration() {
         let (plain, out) = PlainPrompter::scripted::<_, String>([]);
         let app_root = tempfile::tempdir().expect("tempdir").keep();
+        // The web setup scaffolds the Web Chat client into the project's cargo workspace.
+        std::fs::write(
+            app_root.join("Cargo.toml"),
+            "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
         let options = RunIntegrationSetupOptions::new(app_root, Arc::new(plain));
         let deps = IntegrationSetupRunnerDeps {
             detect_deploy_resolution: Arc::new(|_root, _signal| {
@@ -205,6 +211,12 @@ mod tests {
     async fn downgrades_a_detection_failure_instead_of_aborting() {
         let (plain, out) = PlainPrompter::scripted::<_, String>([]);
         let app_root = tempfile::tempdir().expect("tempdir").keep();
+        // The web setup scaffolds the Web Chat client into the project's cargo workspace.
+        std::fs::write(
+            app_root.join("Cargo.toml"),
+            "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
         let options = RunIntegrationSetupOptions::new(app_root, Arc::new(plain));
         let deps = IntegrationSetupRunnerDeps {
             detect_deploy_resolution: Arc::new(|_root, _signal| {
