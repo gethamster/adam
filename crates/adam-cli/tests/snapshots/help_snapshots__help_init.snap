@@ -14,8 +14,8 @@ Options:
       --model <MODEL>          Set the agent model (provider/model-id)
       --reasoning <REASONING>  Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
       --name <NAME>            Package name (defaults to the target directory name)
-      --adam-path <ADAM_PATH>  Use path dependencies on an adam checkout instead of published crates
-                               [env: ADAM_LOCAL_PATH=]
+      --adam-path <ADAM_PATH>  Use path dependencies on a local adam checkout instead of the
+                               release-tagged git crates [env: ADAM_LOCAL_PATH=]
   -y, --yes                    Skip interactive prompts (refuses instead of guessing where a prompt
                                is required)
   -h, --help                   Print help

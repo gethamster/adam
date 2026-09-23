@@ -542,6 +542,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn depends_on_this_releases_git_tag_by_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target_root = scaffold_base_project(ScaffoldBaseProjectOptions {
+            project_name: "tagged-agent",
+            model: "anthropic/claude-sonnet-5",
+            reasoning: None,
+            target_directory: Some(dir.path()),
+            overwrite_existing: false,
+            on_overwrite_file: None,
+            adam_version: None,
+            adam_path: None,
+            workspace_probe_directory: None,
+            workspace_root_mutations: None,
+            byok_provider: false,
+            with_web_chat: true,
+        })
+        .await
+        .expect("scaffold");
+        let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let manifest: toml::Table = std::fs::read_to_string(target_root.join("Cargo.toml"))
+            .expect("read")
+            .parse()
+            .expect("toml");
+        for (table, name) in [("dependencies", "adam"), ("build-dependencies", "adam-build")] {
+            let dependency = &manifest[table][name];
+            assert_eq!(
+                dependency["git"].as_str(),
+                Some("https://github.com/gethamster/adam"),
+                "{name}"
+            );
+            assert_eq!(dependency["tag"].as_str(), Some(tag.as_str()), "{name}");
+            assert!(dependency.get("path").is_none(), "{name}");
+            assert!(dependency.get("version").is_none(), "{name}");
+        }
+        let web: toml::Table = std::fs::read_to_string(target_root.join("web/Cargo.toml"))
+            .expect("read web")
+            .parse()
+            .expect("web toml");
+        assert_eq!(
+            web["dependencies"]["adam-client"]["tag"].as_str(),
+            Some(tag.as_str())
+        );
+    }
+
+    #[tokio::test]
     async fn refuses_an_existing_target_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("my-agent")).expect("mkdir");
