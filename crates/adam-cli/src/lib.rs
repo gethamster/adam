@@ -14,6 +14,7 @@ pub mod eval;
 pub mod extension_cmd;
 pub mod info;
 pub mod init;
+pub mod init_agent_workspace;
 pub mod integration;
 pub mod invoke;
 pub mod link;

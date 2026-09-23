@@ -156,6 +156,13 @@ async fn add(
     let official_base = deps.official_registry_base()?;
     let address = adam_registry::address::item_address(item, &official_base);
     let official = is_official_item_address(&address, &official_base);
+    // Fetch the resolved address when it is a URL (so an `ADAM_DEV_OFFICIAL_REGISTRY_URL`
+    // override is the registry the item comes from), otherwise the item as given.
+    let fetch = if address.starts_with("http://") || address.starts_with("https://") {
+        address.as_str()
+    } else {
+        item
+    };
     if options.skip_install {
         if options.overwrite {
             return Err("--overwrite cannot be used with --skip-install.".to_string());
@@ -169,7 +176,7 @@ async fn add(
                     .to_string(),
             );
         }
-        let manifest = deps.show(item).await?;
+        let manifest = deps.show(fetch).await?;
         let Some(setups) = adam_metadata_from_registry_item(&manifest).and_then(|meta| meta.setup)
         else {
             return Err(format!(
@@ -185,17 +192,25 @@ async fn add(
         return Ok(code);
     }
 
-    let outcome = deps.install(item, options.overwrite).await?;
+    // eve resolves the item and reads its setup metadata before installing, and only from
+    // official items: a URL or namespaced item never runs setup commands.
+    let declared_setups = if official {
+        let manifest = deps.show(fetch).await?;
+        adam_metadata_from_registry_item(&manifest)
+            .and_then(|metadata| metadata.setup)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let outcome = deps.install(fetch, options.overwrite).await?;
     if !options.non_interactive {
         logger.log(&format!(
             "Installed {item} ({} file(s)).",
             outcome.installed_files.len()
         ));
     }
-    // eve only reads setup metadata from official items: a URL or namespaced item never runs
-    // setup commands.
-    let setups = if official && !outcome.declared_setups.is_empty() {
-        outcome.declared_setups
+    let setups = if !declared_setups.is_empty() {
+        declared_setups
     } else {
         return Ok(report_completion(
             logger,
@@ -393,7 +408,12 @@ pub struct DefaultAddDependencies {
 #[async_trait::async_trait(?Send)]
 impl AddCommandDependencies for DefaultAddDependencies {
     fn official_registry_base(&self) -> Result<String, String> {
-        adam_registry::address::resolve_official_registry_url(None).map_err(|e| e.to_string())
+        adam_registry::address::resolve_official_registry_url(
+            std::env::var(adam_registry::address::ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV)
+                .ok()
+                .as_deref(),
+        )
+        .map_err(|error| error.to_string())
     }
 
     async fn show(&self, item: &str) -> Result<RegistryItem, String> {
