@@ -31,7 +31,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[tokio::main]
 async fn main() {
+    // `ADAM_BIND` is what a real `adam dev` supervisor hands its worker; the supervisor tests set
+    // `FAKE_WORKER_BIND` instead.
     let bind: SocketAddr = std::env::var("FAKE_WORKER_BIND")
+        .or_else(|_| std::env::var("ADAM_BIND"))
         .unwrap_or_else(|_| "127.0.0.1:0".to_string())
         .parse()
         .expect("FAKE_WORKER_BIND must be host:port");

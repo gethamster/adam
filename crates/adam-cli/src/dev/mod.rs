@@ -30,7 +30,9 @@ use std::path::PathBuf;
 use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
 
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
-use crate::project::{cargo_build_package, package_name, resolve_project};
+use crate::project::{
+    cargo_build_package, cargo_workspace_root, package_name, package_root, resolve_project,
+};
 
 /// `adam dev [url]` options (`DevelopmentCliOptions`): the render-mode flags are threaded through
 /// to [`TuiBridge`] via [`resolve_tui_display_options`], mirroring eve's
@@ -130,6 +132,9 @@ pub async fn run(
         return Ok(0);
     }
 
+    // Installed before the first worker exists, so a signal during the initial build is held
+    // until the supervisor can drain what it started rather than killing it mid-spawn.
+    let mut shutdown = ShutdownSignals::install()?;
     let project = resolve_project(root)?;
     let app_root = PathBuf::from(&project.app_root);
     let name = package_name(&app_root)?;
@@ -154,26 +159,31 @@ pub async fn run(
         })
         .await?;
 
-    let (mut batches, _watch_handle) = watcher::watch(&app_root)?;
+    let package_root = package_root(&app_root);
+    let watch_set = watcher::resolve_watch_set(
+        &app_root,
+        &package_root,
+        cargo_workspace_root(&package_root).as_deref(),
+    );
+    let (mut batches, _watch_handle) = watcher::watch(watch_set)?;
     let server_url = format!("http://{}", supervisor.public_addr());
 
-    // `--no-ui` skips the TUI bridge entirely (a plain banner + Ctrl-C wait) rather than
+    // `--no-ui` skips the TUI bridge entirely (a plain banner + signal wait) rather than
     // delegating to a bridge implementation that, once `adam-tui` is wired in, would otherwise
     // always try to paint a screen.
     if options.no_ui {
         println!("[dev] server listening at {server_url}");
-        let ctrl_c = tokio::signal::ctrl_c();
-        tokio::pin!(ctrl_c);
         loop {
             tokio::select! {
                 biased;
-                _ = &mut ctrl_c => break,
+                () = shutdown.recv() => break,
                 batch = batches.recv() => {
                     let Some(batch) = batch else { break };
                     supervisor.handle_batch(&batch).await;
                 }
             }
         }
+        supervisor.shutdown().await;
         return Ok(0);
     }
 
@@ -193,18 +203,61 @@ pub async fn run(
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);
 
-    loop {
+    let outcome = loop {
         tokio::select! {
             biased;
-            result = &mut attach => {
-                result?;
-                break;
-            }
+            () = shutdown.recv() => break Ok(()),
+            result = &mut attach => break result,
             batch = batches.recv() => {
-                let Some(batch) = batch else { break };
+                let Some(batch) = batch else { break Ok(()) };
                 supervisor.handle_batch(&batch).await;
             }
         }
-    }
+    };
+    supervisor.shutdown().await;
+    outcome?;
     Ok(0)
+}
+
+/// The signals that stop `adam dev`: `SIGINT` (Ctrl-C), `SIGTERM` and `SIGHUP` on Unix, Ctrl-C
+/// elsewhere. Each one runs the same orderly teardown, which drains the worker's process group.
+struct ShutdownSignals {
+    #[cfg(unix)]
+    signals: Vec<tokio::signal::unix::Signal>,
+}
+
+impl ShutdownSignals {
+    fn install() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                signals: vec![
+                    signal(SignalKind::interrupt())?,
+                    signal(SignalKind::terminate())?,
+                    signal(SignalKind::hangup())?,
+                ],
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {})
+        }
+    }
+
+    /// Resolves when any of the signals arrives.
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        {
+            let waits = self
+                .signals
+                .iter_mut()
+                .map(|signal| Box::pin(async move { signal.recv().await }));
+            futures::future::select_all(waits).await;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }
