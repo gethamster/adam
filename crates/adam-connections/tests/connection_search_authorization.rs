@@ -184,11 +184,9 @@ async fn fails_a_private_only_search_when_missing(missing: &str) {
     if missing != "session" {
         state.context.lock().delete(&CALLBACK_BASE_URL_KEY);
     }
-    let error = state
-        .search(Some("private-catalog"))
-        .await
-        .err()
-        .expect("the search fails");
+    let Err(error) = state.search(Some("private-catalog")).await else {
+        panic!("the search fails");
+    };
     assert!(
         error
             .to_string()

@@ -258,8 +258,7 @@ mod tests {
             None,
         );
         let error = workflow_tool_run_request_to_input_request_payload(&message)
-            .err()
-            .expect("an agent request is not human input");
+            .expect_err("an agent request is not human input");
         assert_eq!(
             error.to_string(),
             "A workflow agent request cannot be normalized as human input."
