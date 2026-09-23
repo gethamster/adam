@@ -19,8 +19,10 @@ use crate::session::turn_step_types::{
 /// Context slots that always carry forward from the interrupted batch.
 const CARRIED_FORWARD_SLOTS: [&str; 5] = [
     "eve.turnDeliveryIds",
-    "eve.agentTraceState",
-    "eve.instrumentationState",
+    // `adam_tracing::agent_trace_context_codec::AGENT_TRACE_CONTEXT_KEY` (eve's `AgentTraceContextKey`).
+    "eve.harness.agentTrace",
+    // adam-instrumentation's `INSTRUMENTATION_STATE_KEY` (`SERIALIZED_INSTRUMENTATION_STATE_KEYS.providerState`).
+    "eve.harness.instrumentationState",
     "eve.sessionDynamicModelReference",
     "eve.activityRootTurnId",
 ];
@@ -106,4 +108,62 @@ pub async fn create_cancelled_model_call_batch_result(
             session_state: create_durable_session_state(&cancelled_session),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn object(value: serde_json::Value) -> JsonObject {
+        value.as_object().cloned().expect("object")
+    }
+
+    /// The interrupted batch's trace and instrumentation state move forward onto the committed
+    /// checkpoint under their real slot names (`eve.harness.agentTrace`,
+    /// `eve.harness.instrumentationState`), like eve's `preserveSerializedAgentTraceState` and
+    /// `preserveSerializedInstrumentationState`.
+    #[tokio::test]
+    async fn a_cancelled_batch_carries_the_interrupted_trace_and_instrumentation_state() {
+        // The live context holds the slots under their typed keys (adam-tracing's and
+        // adam-instrumentation's codecs in production; plain JSON stand-ins here).
+        adam_context::context_key!(static TRACE: serde_json::Value = "eve.harness.agentTrace");
+        adam_context::context_key!(
+            static INSTRUMENTATION: serde_json::Value = "eve.harness.instrumentationState"
+        );
+        let mut interrupted = adam_context::ContextContainer::new();
+        interrupted.set(&TRACE, json!({ "marker": "interrupted" }));
+        interrupted.set(&INSTRUMENTATION, json!({ "marker": "interrupted" }));
+        let ctx = adam_context::share(interrupted);
+        let checkpoint = CompletedModelCallCheckpoint {
+            result: adam_harness::types::StepResult::park(HarnessSession::default()),
+            serialized_context: object(json!({
+                "eve.harness.agentTrace": { "marker": "checkpoint" },
+                "eve.harness.instrumentationState": { "marker": "checkpoint" },
+                "eve.sessionId": "checkpoint-session",
+            })),
+        };
+        let result = create_cancelled_model_call_batch_result(
+            &JsonObject::new(),
+            Some(&checkpoint),
+            &ctx,
+            &HarnessSession::default(),
+            None,
+        )
+        .await
+        .expect("cancelled result");
+        let context = &result.fields.serialized_context;
+        assert_eq!(
+            context.get("eve.harness.agentTrace"),
+            Some(&json!({ "marker": "interrupted" }))
+        );
+        assert_eq!(
+            context.get("eve.harness.instrumentationState"),
+            Some(&json!({ "marker": "interrupted" }))
+        );
+        assert_eq!(
+            context.get("eve.sessionId"),
+            Some(&json!("checkpoint-session"))
+        );
+    }
 }
