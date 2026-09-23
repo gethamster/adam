@@ -982,7 +982,9 @@ fn spawn_step(
                 workflow_name: workflow_name.clone(),
                 engine: Arc::clone(&engine),
             };
-            let outcome = body(ctx, input.clone()).await;
+            let outcome = crate::ctx::ENCLOSING_STEP
+                .scope(ctx.clone(), body(ctx, input.clone()))
+                .await;
             match outcome {
                 Ok(result) => {
                     let _ = store
