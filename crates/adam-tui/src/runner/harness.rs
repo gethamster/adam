@@ -1664,3 +1664,97 @@ pub(crate) fn lifecycle() -> (
         stops,
     )
 }
+
+// ---- boot detections and startup ---------------------------------------------------------------
+
+/// A detection answer.
+pub(crate) type DetectionAnswer = Box<
+    dyn Fn(
+            Option<&crate::setup_issues::AgentModelSnapshot>,
+        ) -> BoxFut<Vec<crate::setup_issues::SetupIssue>>
+        + Send
+        + Sync,
+>;
+
+/// eve's `{ id: "test", detect }` boot detection spy: records the inspection each call saw and
+/// answers from `answer`, possibly later.
+pub(crate) struct FakeDetection {
+    /// The model snapshot every call saw (`None` without inspection).
+    pub calls: Mutex<Vec<Option<crate::setup_issues::AgentModelSnapshot>>>,
+    answer: DetectionAnswer,
+}
+
+impl FakeDetection {
+    /// A detection answering with `answer`.
+    pub(crate) fn new(
+        answer: impl Fn(
+            Option<&crate::setup_issues::AgentModelSnapshot>,
+        ) -> BoxFut<Vec<crate::setup_issues::SetupIssue>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            answer: Box::new(answer),
+        })
+    }
+
+    /// A detection always reporting `issues`.
+    pub(crate) fn reporting(issues: Vec<crate::setup_issues::SetupIssue>) -> Arc<Self> {
+        Self::new(move |_| ready(issues.clone()))
+    }
+
+    /// The boxed detection the runner options take.
+    pub(crate) fn boxed(self: &Arc<Self>) -> Box<dyn crate::setup_issues::BootDetection> {
+        Box::new(DetectionHandle(self.clone()))
+    }
+}
+
+struct DetectionHandle(Arc<FakeDetection>);
+
+impl crate::setup_issues::BootDetection for DetectionHandle {
+    fn id(&self) -> &'static str {
+        "test"
+    }
+
+    fn detect<'a>(
+        &'a self,
+        context: &'a crate::setup_issues::BootDetectionContext<'a>,
+    ) -> crate::setup_issues::DetectFuture<'a> {
+        self.0.calls.lock().push(context.info.cloned());
+        (self.0.answer)(context.info)
+    }
+}
+
+/// eve's `startup: { finish: vi.fn(() => ...) }`.
+pub(crate) struct FakeStartup {
+    /// `finish` calls.
+    pub finishes: AtomicUsize,
+    draft: crate::runner::StartupDraft,
+}
+
+impl FakeStartup {
+    /// A startup composer holding `draft` and `queued_prompt`.
+    pub(crate) fn new(draft: &str, queued_prompt: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            finishes: AtomicUsize::new(0),
+            draft: crate::runner::StartupDraft {
+                draft: draft.to_string(),
+                queued_prompt: queued_prompt.map(str::to_string),
+            },
+        })
+    }
+}
+
+impl crate::runner::TuiStartup for FakeStartup {
+    fn finish(&self) -> crate::runner::StartupDraft {
+        self.finishes.fetch_add(1, Ordering::SeqCst);
+        self.draft.clone()
+    }
+}
+
+/// A `{ revision }` answer from the dev runtime-artifact routes.
+pub(crate) fn revision(revision: &str) -> BoxFut<Reply> {
+    ready(Reply::Json(200, json!({"revision": revision})))
+}
