@@ -1263,3 +1263,144 @@ async fn retries_a_model_call_after_an_undici_body_timeout() {
         ])
     );
 }
+
+// --- AI Gateway model-call errors -----------------------------------------------------------
+
+/// An AI Gateway error response as adam's gateway provider surfaces it: one `ApiCall` from the
+/// `gateway` provider carrying the gateway's JSON error body. eve's `@ai-sdk/gateway` wraps the
+/// same response in a named `Gateway*Error` around the upstream `AI_APICallError`.
+fn gateway_error(status: u16, message: &str, error_type: &str) -> ModelError {
+    let body = json!({
+        "error": { "message": message, "type": error_type },
+        "generationId": "gen_tool_loop",
+    });
+    ModelError::ApiCall {
+        provider: "gateway".into(),
+        status,
+        message: message.into(),
+        body: body.to_string(),
+        data: Some(body),
+    }
+}
+
+/// eve: "parks the session for the recoverable AI Gateway error: $message", all three cases.
+#[tokio::test]
+async fn parks_the_session_for_the_recoverable_ai_gateway_error() {
+    for (message, hint) in [
+        (
+            "AI Gateway requires a valid credit card on file to service requests.",
+            "Add a valid credit card or credits",
+        ),
+        (
+            "Model call failed: Free tier users do not have access to this model.",
+            "Switch to a model available on the free tier",
+        ),
+        (
+            "Model call failed: Free tier requests on this model are rate-limited.",
+            "Wait for the free-tier limit to reset",
+        ),
+    ] {
+        let collector = EventCollector::new();
+        let model = failing_model(move || gateway_error(403, message, "invalid_request_error"));
+        let harness = ToolLoopHarness::new(scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        ));
+
+        let result = harness
+            .run_step(test_session(), Some(user_input("Hi")))
+            .await
+            .unwrap();
+
+        assert!(result.next.is_park(), "{message}: {:?}", result.next);
+        let settled = result.settled_turn.expect("a settled turn");
+        assert_eq!(settled.is_error, Some(true), "{message}");
+        assert!(
+            settled.output.as_str().unwrap_or_default().contains(hint),
+            "{message}: {:?}",
+            settled.output
+        );
+        let types = collector.types();
+        assert!(types.contains(&"session.waiting"), "{message}: {types:?}");
+        assert!(!types.contains(&"session.failed"), "{message}: {types:?}");
+    }
+}
+
+#[tokio::test]
+async fn parks_the_session_on_an_ambiguous_gateway_internal_server_error_400_model_call_error() {
+    let collector = EventCollector::new();
+    let model = failing_model(|| gateway_error(400, "Bad Request", "internal_server_error"));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    let types = collector.types();
+    for expected in ["step.failed", "turn.failed", "session.waiting"] {
+        assert!(types.contains(&expected), "{expected}: {types:?}");
+    }
+    assert!(!types.contains(&"session.failed"), "{types:?}");
+    let failed = event_json(&collector, "step.failed");
+    assert_eq!(failed["data"]["code"], json!("MODEL_CALL_FAILED"));
+    assert_eq!(
+        failed["data"]["message"],
+        json!("AI Gateway rejected the model request before the agent produced a response.")
+    );
+    let details = &failed["data"]["details"];
+    assert_eq!(details["gatewayName"], json!("GatewayInternalServerError"));
+    assert_eq!(details["gatewayType"], json!("internal_server_error"));
+    assert_eq!(details["generationId"], json!("gen_tool_loop"));
+    assert!(
+        details["responseBodySnippet"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("internal_server_error"),
+        "{details}"
+    );
+    assert_eq!(details["statusCode"], json!(400));
+    assert_eq!(details["upstreamMessage"], json!("Bad Request"));
+    assert_eq!(details["upstreamStatusCode"], json!(400));
+    assert_eq!(details["upstreamType"], json!("internal_server_error"));
+}
+
+#[tokio::test]
+async fn emits_the_full_terminal_failure_cascade_on_an_explicit_gateway_invalid_request_error() {
+    let collector = EventCollector::new();
+    let model = failing_model(|| gateway_error(400, "Bad Request", "invalid_request_error"));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+
+    let StepNext::Done(done) = &result.next else {
+        panic!("expected done, got {:?}", result.next);
+    };
+    assert_eq!(done.output, json!(""));
+    let types = collector.types();
+    for expected in ["step.failed", "turn.failed", "session.failed"] {
+        assert!(types.contains(&expected), "{expected}: {types:?}");
+    }
+    assert!(!types.contains(&"session.waiting"), "{types:?}");
+    let details = event_json(&collector, "step.failed")["data"]["details"].clone();
+    assert_eq!(details["gatewayName"], json!("GatewayInvalidRequestError"));
+    assert_eq!(details["gatewayType"], json!("invalid_request_error"));
+    assert_eq!(details["statusCode"], json!(400));
+    assert_eq!(details["upstreamType"], json!("invalid_request_error"));
+}
