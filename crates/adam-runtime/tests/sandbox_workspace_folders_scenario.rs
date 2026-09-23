@@ -3,7 +3,7 @@
 //! materialization into a live sandbox.
 //!
 //! eve's hermetic just-bash backend is adam's pure-Rust `shell` backend (see
-//! `tests/just_bash_scenario.rs`). The fixture is eve's `SANDBOX_WORKSPACES_DESCRIPTOR`, written to
+//! `adam-sandbox-shell/tests/just_bash_scenario.rs`). The fixture is eve's `SANDBOX_WORKSPACES_DESCRIPTOR`, written to
 //! a temporary app root and discovered under eve's module grammar (its `sandbox.ts`).
 
 use std::path::Path;
