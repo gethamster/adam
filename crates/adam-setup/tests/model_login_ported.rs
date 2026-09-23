@@ -273,6 +273,42 @@ async fn keeps_the_selected_connection_intact_when_secure_storage_is_unavailable
     assert!(out.contents().contains("Unlock the OS secret store"));
 }
 
+/// eve: "leaves an unchanged connection alone".
+#[tokio::test]
+async fn leaves_an_unchanged_connection_alone() {
+    let harness = Harness::new().await;
+    write_provider_selection(harness.root(), ProviderSelection::ChatGpt, None)
+        .await
+        .expect("seed selection");
+    seed_chatgpt_session(&harness.vault).await;
+    // Re-save the same settings in a form the writer never produces: any
+    // rewrite would normalize it back.
+    let settings_file = std::fs::read_dir(harness.root().join(".adam"))
+        .expect("read dir")
+        .next()
+        .expect("settings file")
+        .expect("entry")
+        .path();
+    let compact: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_file).expect("read"))
+            .expect("json");
+    let hand_written = compact.to_string();
+    std::fs::write(&settings_file, &hand_written).expect("rewrite");
+    let keyring = FakeKeyring::new();
+    let (prompter, _out) = PlainPrompter::scripted(Vec::<String>::new());
+
+    let result = harness
+        .run(&prompter, &keyring, true, valid)
+        .await
+        .expect("login");
+
+    assert_eq!(result, ModelLoginResult::Ready { reload: false });
+    assert_eq!(
+        std::fs::read_to_string(&settings_file).expect("read"),
+        hand_written
+    );
+}
+
 /// eve: "honors explicit environment credentials in a deterministic order".
 ///
 /// adam's only explicit environment credential is `AI_GATEWAY_API_KEY`; with

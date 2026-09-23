@@ -124,7 +124,18 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
             } else {
                 None
             };
-            persist_selection(input.project_root, connection.selected, key_source).await?;
+            // eve leaves an unchanged connection alone (`providerSettingsMatch`).
+            let unchanged = crate::provider_settings::provider_settings_match(
+                input.project_root,
+                &crate::provider_settings::ProviderSettings {
+                    selected: connection.selected,
+                    key_source,
+                },
+            )
+            .await;
+            if !unchanged {
+                persist_selection(input.project_root, connection.selected, key_source).await?;
+            }
             return Ok(ModelLoginResult::Ready { reload: false });
         }
     }

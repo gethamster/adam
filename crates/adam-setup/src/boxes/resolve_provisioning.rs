@@ -909,6 +909,44 @@ mod tests {
         assert_eq!(plans.model_wiring, WiringMode::Gateway);
     }
 
+    /// eve: "resolves to Vercel without asking when a Connect-backed connection was selected".
+    #[tokio::test]
+    async fn resolves_to_a_deployment_without_asking_when_a_brokered_connection_was_selected() {
+        // No answer for the where-to-run gate: asking it would fail headlessly.
+        let asker = with_answers(headless_asker(), BTreeMap::new(), Arc::new(MapEnv::new()));
+        let setup_box = resolve_provisioning(
+            ResolveProvisioningOptions::new(
+                asker,
+                Arc::new(HeadlessPrompter::stdout()),
+                ProvisioningMode::Interactive,
+            )
+            .with_deps(ResolveProvisioningDeps {
+                detect_deploy_resolution: Arc::new(|_path| {
+                    Box::pin(async { Ok(DeployResolution::Unresolved) })
+                }),
+                target_ready: Arc::new(|_target, _root| Box::pin(async { true })),
+            }),
+        );
+        let mut state = state_with_connect("linear");
+        state.agent_name = "my-agent".to_string();
+        let signal = Signal::none();
+        let plans = setup_box
+            .gather(GatherCtx {
+                state: &state,
+                initial: None,
+                signal: &signal,
+            })
+            .await
+            .expect("gather");
+        assert!(matches!(
+            plans.deploy_target,
+            ResolvedDeployTarget::New {
+                target: DeployTargetKind::Docker,
+                ..
+            }
+        ));
+    }
+
     /// eve: "derives the provider key hint from the model picked earlier".
     #[test]
     fn derives_the_provider_key_hint_from_the_model_picked_earlier() {
