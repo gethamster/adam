@@ -38,9 +38,11 @@ use crate::registry_setup::protocol::{
 };
 
 use super::management::{
-    PhotonManagedProject, find_dedicated_photon_line, photon_dashboard_url,
+    PhotonApi, PhotonManagedProject, find_dedicated_photon_line, photon_dashboard_url,
     register_photon_webhook, validate_photon_phone_number,
 };
+use crate::integrations::types::ExternalActionInput;
+use crate::primitives::open_url::open_url;
 
 /// The generated module's path inside the agent crate.
 pub const PHOTON_CHANNEL_RELATIVE_PATH: &str = "agent/channels/photon.rs";
@@ -272,7 +274,13 @@ pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<
     let dedicated_line = match &photon_project {
         PhotonProjectChoice::Create => None,
         _ if skip => None,
-        existing => find_dedicated_photon_line(existing, &context.signal).await?,
+        PhotonProjectChoice::Existing {
+            project_id,
+            project_secret,
+        } => {
+            context.signal.throw_if_aborted()?;
+            find_dedicated_photon_line(&PhotonApi::default(), project_id, project_secret).await?
+        }
     };
     let phone_number = match dedicated_line {
         Some(_) => None,
@@ -307,14 +315,14 @@ async fn resolve_photon_project(
     {
         if skip_credential_validation(&SystemEnv) {
             warn_validation_skipped(context.presenter.as_ref(), "Photon");
-            return Ok(PhotonManagedProject {
-                project_id: project_id.clone(),
-                project_secret: project_secret.clone(),
-                assigned_phone_number: None,
-                created: false,
-            });
+            return Ok(PhotonManagedProject::adopted(
+                project_id.clone(),
+                project_secret.clone(),
+                None,
+            ));
         }
         return super::management::use_photon_project(
+            &PhotonApi::default(),
             project_id,
             project_secret,
             plan.dedicated_line.as_deref(),
@@ -328,16 +336,32 @@ async fn resolve_photon_project(
             "Photon phone number is required.",
         ));
     };
-    super::management::provision_photon_project(
+    // eve opens the external action from `onAuthorization` and completes it once
+    // the project is provisioned.
+    let presenter = Arc::clone(&context.presenter);
+    let mut authorization_action = None;
+    let project = super::management::provision_photon_project(
+        &PhotonApi::default(),
         plan.photon_project_name
             .clone()
             .unwrap_or_else(|| default_project_name(&plan.agent_name))
             .as_str(),
         phone_number,
-        Arc::clone(&context.presenter),
+        &mut |authorization| {
+            authorization_action = Some(presenter.begin_external_action(ExternalActionInput {
+                message: "Authorize Photon".to_string(),
+                url: authorization.verification_url.clone(),
+                user_code: Some(authorization.user_code.clone()),
+            }));
+            open_url(&authorization.verification_url);
+        },
         &context.signal,
     )
-    .await
+    .await;
+    if let Some(action) = authorization_action {
+        action.complete();
+    }
+    project
 }
 
 /// eve `applyPhotonSetup`.
