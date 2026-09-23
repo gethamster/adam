@@ -70,6 +70,7 @@ impl SystemdDriver {
             "adam.service",
             UNIT_TEMPLATE,
             serde_json::json!({
+                "workspace": !request.workspace_agents().is_empty(),
                 "name": request.link.name,
                 "binary": request.binary(),
                 "port": request.port(),
@@ -183,9 +184,14 @@ impl DeployDriver for SystemdDriver {
                 deployed: false,
                 production_url: None,
                 detail: Some(format!(
-                    "Install the unit, then start it:\n  sudo install -D -m 0755 target/release/{} {path}/bin/{}\n  sudo cp -R agent {path}/agent\n  sudo cp {UNIT_OUTPUT_DIRECTORY}/{unit_name} /etc/systemd/system/{unit_name}\n  sudo systemctl daemon-reload && sudo systemctl enable --now {unit_name}",
+                    "Install the unit, then start it:\n  sudo install -D -m 0755 target/release/{} {path}/bin/{}\n  sudo cp -R {agent_dir} {path}/{agent_dir}\n  sudo cp {UNIT_OUTPUT_DIRECTORY}/{unit_name} /etc/systemd/system/{unit_name}\n  sudo systemctl daemon-reload && sudo systemctl enable --now {unit_name}",
                     request.binary(),
-                    request.binary()
+                    request.binary(),
+                    agent_dir = if request.workspace_agents().is_empty() {
+                        "agent"
+                    } else {
+                        "agents"
+                    },
                 )),
             });
         }
@@ -292,6 +298,27 @@ mod tests {
         assert!(unit.contains("NoNewPrivileges=true"));
         assert!(unit.contains("ProtectSystem=strict"));
         assert!(unit.contains("WantedBy=multi-user.target"));
+        assert!(unit.contains("ExecStart=/opt/adam/agent/bin/agent serve\n"));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_unit_serves_every_agent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("agents/support/agent")).expect("mkdir");
+        let link = link();
+        let signal = Signal::none();
+        let request = DeployRequest {
+            project_root: dir.path(),
+            link: &link,
+            headless: true,
+            on_output: None,
+            signal: &signal,
+        };
+        let unit = SystemdDriver::render_unit(&request).expect("render");
+        assert!(
+            unit.contains("ExecStart=/opt/adam/agent/bin/agent serve --workspace\n"),
+            "{unit}"
+        );
     }
 
     #[tokio::test]
