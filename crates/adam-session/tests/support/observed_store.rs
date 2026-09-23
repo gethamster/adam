@@ -45,6 +45,8 @@ pub struct ObservedStore {
     log: parking_lot::Mutex<Vec<Observed>>,
     fault: parking_lot::Mutex<Option<(FaultPredicate, String)>>,
     rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
+    /// Fails every `get_hook_by_token` read with a storage error carrying this message.
+    read_fault: parking_lot::Mutex<Option<String>>,
 }
 
 impl ObservedStore {
@@ -54,6 +56,7 @@ impl ObservedStore {
             log: parking_lot::Mutex::new(Vec::new()),
             fault: parking_lot::Mutex::new(None),
             rewrite: parking_lot::Mutex::new(None),
+            read_fault: parking_lot::Mutex::new(None),
         })
     }
 
@@ -74,7 +77,15 @@ impl ObservedStore {
         *self.rewrite.lock() = Some(Arc::new(Box::new(rewrite)));
     }
 
+    /// Fails every hook-by-token read (a backing-store outage on the lookup path) with a storage
+    /// error carrying `message`, until [`ObservedStore::disarm`].
+    #[allow(dead_code)]
+    pub fn fail_hook_reads(&self, message: impl Into<String>) {
+        *self.read_fault.lock() = Some(message.into());
+    }
+
     pub fn disarm(&self) {
+        *self.read_fault.lock() = None;
         *self.fault.lock() = None;
     }
 
@@ -216,6 +227,9 @@ impl WorldStore for ObservedStore {
         self.inner.get_hook(hook_id)
     }
     fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        if let Some(message) = self.read_fault.lock().clone() {
+            return Box::pin(async move { Err(WorldError::Storage(message)) });
+        }
         self.inner.get_hook_by_token(token)
     }
     fn list_hooks<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<Hook>>> {

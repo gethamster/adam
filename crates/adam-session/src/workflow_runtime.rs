@@ -110,11 +110,44 @@ impl SessionRuntime {
         &self.config
     }
 
-    /// The session timeout this runtime arms, in milliseconds.
-    fn session_timeout_ms(&self) -> Option<i64> {
-        match self.config.session_timeout_ms {
+    /// The session timeout a new session arms, in milliseconds (`None` disables it).
+    ///
+    /// eve reads `resolveEffectiveAgentRuntime(bundle, ctx).limits.sessionTimeoutMs`: a dynamic
+    /// subagent selection's own limits, else the bundled agent's authored limits. A dynamic
+    /// selection's timeout wins over this runtime's configured one; the configured value (the
+    /// host's resolved root limit or its environment override) wins over the bundle.
+    fn session_timeout_ms(
+        &self,
+        bundle: &adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle,
+    ) -> Option<i64> {
+        let from_limit = |limit: adam_protocol::Limit<u64>| match limit {
+            adam_protocol::Limit::Value(value) => Some(value as i64),
+            adam_protocol::Limit::Off(_) => None,
+        };
+        let dynamic = self
+            .dynamic_subagent_agent_config
+            .as_ref()
+            .and_then(|config| config.limits.as_ref())
+            .and_then(|limits| limits.session_timeout_ms);
+        if let Some(limit) = dynamic {
+            return from_limit(limit);
+        }
+        if let Some(value) = self.config.session_timeout_ms {
+            return value;
+        }
+        let authored = if self.dynamic_subagent_agent_config.is_some() {
+            None
+        } else {
+            bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .and_then(|config| config.limits.as_ref())
+                .and_then(|limits| limits.session_timeout_ms)
+        };
+        match authored {
+            Some(limit) => from_limit(limit),
             None => Some(DEFAULT_SESSION_TIMEOUT_MS),
-            Some(value) => value,
         }
     }
 
@@ -129,6 +162,7 @@ impl SessionRuntime {
             .node_id
             .clone()
             .unwrap_or_else(|| adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.to_string());
+        let session_timeout_ms = self.session_timeout_ms(&bundle);
         let mut ctx = build_run_context(bundle, &input)?;
         if let Some(config) = &self.dynamic_subagent_agent_config {
             ctx.set(
@@ -171,7 +205,7 @@ impl SessionRuntime {
             },
             limits: input.limits,
             owner_deployment_id: self.engine.deployment_id().to_string(),
-            session_timeout_ms: self.session_timeout_ms(),
+            session_timeout_ms,
             serialized_context,
             task_id,
         };
