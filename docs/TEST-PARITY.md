@@ -1166,7 +1166,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
-| `eve/test/bin-bootstrap.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
+| `eve/test/bin-bootstrap.test.ts` | 10 | — | 0 | adapted | hand-checked: all 10 cases test eve's `bin/eve.js` Node launcher (Node.js engine-range checks, rebuilding the CLI with `tsc` and the vendor/post-build scripts when `dist/` is missing or stale, importing the compiled `run.js`); adam's CLI is a compiled cargo binary with no launcher or self-rebuild |
 | `eve/test/build-profile-report.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `eve/test/client.test.ts` | 30 | `adam-client/src/client_test_eve_ports.rs` | 30 | ported | this branch: all 30 cases ported by name over an in-memory fetch mock; fixed: a `MessageResponse` could be consumed more than once (eve throws `MessageResponse has already been consumed.`), and `HandleMessageStreamEvent` was not exported |
 | `eve/test/default-backend.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
