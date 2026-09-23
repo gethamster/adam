@@ -69,6 +69,21 @@ const ENVIRONMENT_ONLY_ENTRIES: &[&str] = &[
     ".vscode",
 ];
 
+/// `path.resolve` without touching the filesystem: drops `.` components and folds `..`.
+fn lexically_normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
 fn directory_entries(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|entries| {
@@ -333,7 +348,10 @@ fn run_init(
             )
         })?),
     };
-    let reasoning_str = reasoning.map(|value| value.as_str().to_string());
+    // `provider-default` is the absence of an authored reasoning setting (eve omits it).
+    let reasoning_str = reasoning
+        .filter(|value| *value != Reasoning::ProviderDefault)
+        .map(|value| value.as_str().to_string());
     // eve `addAgentsToWorkspace`: inside an `agents/` workspace, `adam init <name>` (or
     // `--agents`) adds agents instead of scaffolding a project.
     let workspace_model = options
@@ -393,16 +411,44 @@ fn run_init(
             return Err(anyhow!("--channel-web cannot be combined with --agents."));
         }
     }
-    let mut target = match &options.target {
-        Some(target) => Path::new(&options.root).join(target),
-        None => PathBuf::from(&options.root),
-    };
+    // eve `resolveInitTarget`: `resolve(parent, target ?? ".")`, so `.`/`./` name the current
+    // directory itself (`createInPlace`).
+    let explicit_target = options
+        .target
+        .as_deref()
+        .map(|target| lexically_normalize(&Path::new(&options.root).join(target)))
+        .filter(|target| *target != lexically_normalize(Path::new(&options.root)));
+    let explicit_current = options.target.is_some() && explicit_target.is_none();
+    let mut target = explicit_target
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(&options.root));
     // eve's `InitTarget.createInPlace`: true until a `create-a-subdirectory` answer (or an
     // explicit `target` argument) points the scaffold somewhere other than `options.root`.
-    let mut create_in_place = options.target.is_none();
+    let mut create_in_place = explicit_target.is_none();
     // eve's `resolveInitTarget` classifies the target before any prompt: an existing agent
     // project is a `target_conflict`, never a candidate for the non-empty-directory prompt.
     reject_existing_adam_project(&target)?;
+    // A new directory's name must be a valid project name (eve `parseProjectName`).
+    if explicit_target.is_some()
+        && !target.exists()
+        && let Some(leaf) = target.file_name().map(|leaf| leaf.to_string_lossy())
+        && let Some(message) = adam_setup::project_name::validate_project_name(&leaf)
+    {
+        return Err(anyhow!(message));
+    }
+    // An explicit `.` is not asked about: a non-empty directory that is not a cargo package is a
+    // target conflict.
+    if explicit_current && !target.join("Cargo.toml").exists() {
+        let entries = directory_entries(&target);
+        if !entries.is_empty() && !is_environment_only(&entries) {
+            let listed: Vec<String> = entries.iter().map(|entry| format!("  {entry}")).collect();
+            return Err(anyhow!(
+                "Cannot initialize an agent in the non-empty directory \"{}\". Move or remove these entries, or choose an empty target:\n{}",
+                target.display(),
+                listed.join("\n")
+            ));
+        }
+    }
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
