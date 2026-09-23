@@ -181,11 +181,11 @@ fn framework_channels(slot: &str) -> Option<Export> {
         "channels/home" => "/",
         _ => return None,
     };
-    Some(Export::Channel(define_channel(ChannelDefinition::<()>::new(
-        vec![get(path, |_, _| async {
+    Some(Export::Channel(define_channel(
+        ChannelDefinition::<()>::new(vec![get(path, |_, _| async {
             Ok(ChannelResponse::ok_json(&serde_json::json!({})))
-        })],
-    ))))
+        })]),
+    )))
 }
 
 /// A materialized test app on a live in-process deployment.
@@ -202,8 +202,9 @@ impl TestRuntime {
     pub async fn start(app: TestApp) -> Self {
         let lock = PROCESS_LOCK.clone().lock_owned().await;
         let grammar = adam_discover::module_grammar::ModuleGrammar::rust();
-        let framework = adam_tools::framework_registry(grammar.primary_extension, &framework_channels)
-            .expect("framework registry");
+        let framework =
+            adam_tools::framework_registry(grammar.primary_extension, &framework_channels)
+                .expect("framework registry");
         let mut input = CompileFromMemoryInput::model(app.model.clone());
         input.name = Some(app.name.clone());
         input.app_root = Some("/virtual/adam-test-app".into());
@@ -255,11 +256,9 @@ impl TestRuntime {
                 ..Default::default()
             },
         );
-        let config = adam_subagents::child_runtime::SubagentTierConfig::new(
-            engine.clone(),
-            source.clone(),
-        )
-        .with_callback_base_url(TEST_DEPLOYMENT_ORIGIN);
+        let config =
+            adam_subagents::child_runtime::SubagentTierConfig::new(engine.clone(), source.clone())
+                .with_callback_base_url(TEST_DEPLOYMENT_ORIGIN);
         adam_subagents::runtime::install_subagent_runtime(config);
         adam_session::install_default_prepared_tool_lowering(
             adam_subagents::dynamic_tools::prepared_tool_lowering_fn(),
@@ -436,6 +435,16 @@ impl TestRuntime {
             .collect()
     }
 
+    /// One run's whole event log, serialized (for failure diagnostics).
+    pub async fn event_log(&self, run_id: &str) -> Vec<JsonValue> {
+        adam_workflow::store::load_all_events(self.engine.store().as_ref(), run_id)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap_or(JsonValue::Null))
+            .collect()
+    }
+
     /// The steps one run journaled.
     pub async fn steps(&self, run_id: &str) -> Vec<adam_workflow::Step> {
         self.engine
@@ -556,5 +565,8 @@ impl TurnCapture {
 
 /// eve's `filterEventsByType`.
 pub fn events_of<'a>(events: &'a [JsonValue], kind: &str) -> Vec<&'a JsonValue> {
-    events.iter().filter(|event| event["type"] == kind).collect()
+    events
+        .iter()
+        .filter(|event| event["type"] == kind)
+        .collect()
 }
