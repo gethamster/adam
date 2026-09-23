@@ -331,7 +331,7 @@ async fn executes_an_approval_before_replaying_its_message_after_a_limit_continu
     let limited_session = {
         let limits = create_limit_reached_session();
         let mut session = one_pending(None);
-        session.limits = limits.limits.clone();
+        session.limits = limits.limits;
         for (key, value) in limits.state.unwrap_or_default() {
             session
                 .state

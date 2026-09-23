@@ -456,8 +456,8 @@ fn derive_task_id_is_deterministic_for_the_same_originating_call_and_distinct_ot
         parent_session_id: "session-1",
         parent_turn_id: "turn-1",
     };
-    let id = derive_task_id(input.clone());
-    assert_eq!(derive_task_id(input.clone()), id);
+    let id = derive_task_id(input);
+    assert_eq!(derive_task_id(input), id);
     assert!(id.starts_with("task_") && id.len() == 5 + 24, "{id}");
     assert!(
         id[5..]
