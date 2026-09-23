@@ -1180,6 +1180,59 @@
       }
     },
     {
+      "name": "channel/telegram",
+      "type": "registry:item",
+      "title": "Telegram",
+      "description": "Connect your agent to a Telegram bot for 1:1 and group chats.",
+      "dependencies": [
+        "adam-channel-telegram"
+      ],
+      "envVars": {
+        "TELEGRAM_BOT_TOKEN": ""
+      },
+      "files": [
+        {
+          "path": "channels/telegram.rs",
+          "type": "registry:file",
+          "target": "agent/channels/telegram.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/telegram",
+          "implementation": "native"
+        }
+      }
+    },
+    {
+      "name": "channel/twilio",
+      "type": "registry:item",
+      "title": "Twilio",
+      "description": "Put your agent on a phone number: SMS and speech-transcribed calls.",
+      "dependencies": [
+        "adam-channel-twilio"
+      ],
+      "envVars": {
+        "TWILIO_ACCOUNT_SID": "",
+        "TWILIO_AUTH_TOKEN": ""
+      },
+      "files": [
+        {
+          "path": "channels/twilio.rs",
+          "type": "registry:file",
+          "target": "agent/channels/twilio.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/twilio",
+          "implementation": "native"
+        }
+      }
+    },
+    {
       "name": "channel/github",
       "type": "registry:item",
       "title": "GitHub",
