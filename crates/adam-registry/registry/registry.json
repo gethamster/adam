@@ -13,7 +13,7 @@
           "requires": ">=0.1.0",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -36,7 +36,7 @@
           "hidden": true,
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -66,7 +66,7 @@
           "docs": "/docs/memory/file",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -88,7 +88,7 @@
           "requires": ">=0.1.0",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -112,7 +112,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -136,7 +136,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -160,7 +160,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -184,7 +184,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -208,7 +208,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -232,7 +232,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -256,7 +256,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",
@@ -280,7 +280,7 @@
           "implementation": "native",
           "setup": [
             {
-              "package": "adam-cli",
+              "package": "adam",
               "bin": "adam",
               "args": [
                 "integration",

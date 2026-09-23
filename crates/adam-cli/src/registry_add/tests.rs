@@ -180,6 +180,7 @@ impl AddCommandDependencies for FakeDeps {
             installed_files: vec![PathBuf::from("/project/agent/file.rs")],
             added_dependencies: Vec::new(),
             declared_setups,
+            env_vars: Vec::new(),
         })
     }
 
