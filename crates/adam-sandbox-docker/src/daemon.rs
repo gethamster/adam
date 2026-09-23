@@ -32,6 +32,25 @@ fn is_reachable_host(host: &str) -> bool {
     }
 }
 
+/// Whether a daemon reporting `os` (`docker version`'s `Server.Os`) runs Linux containers, the
+/// only kind the sandbox image and its `bash`-based primitives work in.
+pub fn is_linux_daemon_os(os: &str) -> bool {
+    os.trim() == "linux"
+}
+
+/// Rejects a reachable daemon that runs non-Linux (Windows) containers, with an actionable error.
+pub async fn ensure_linux_daemon(docker: &Docker) -> Result<(), BoxError> {
+    let os = docker.version().await?.os.unwrap_or_default();
+    if is_linux_daemon_os(&os) {
+        return Ok(());
+    }
+    Err(format!(
+        "the Docker daemon runs \"{}\" containers; the docker sandbox needs a Linux-container daemon (switch Docker to Linux containers)",
+        os.trim()
+    )
+    .into())
+}
+
 #[cfg(unix)]
 fn default_socket_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from("/var/run/docker.sock"))
@@ -49,6 +68,18 @@ mod tests {
     #[test]
     fn unix_docker_host_checks_socket_existence() {
         assert!(!is_reachable_host("unix:///no/such/socket/for/this/test"));
+    }
+
+    /// "accepts a reachable Linux-container daemon"
+    #[test]
+    fn accepts_a_reachable_linux_container_daemon() {
+        assert!(is_linux_daemon_os("linux\n"));
+    }
+
+    /// "rejects a reachable Windows-container daemon"
+    #[test]
+    fn rejects_a_reachable_windows_container_daemon() {
+        assert!(!is_linux_daemon_os("windows\n"));
     }
 
     #[test]

@@ -74,7 +74,18 @@ pub async fn run_prepared_session(
         turn_id: None,
     };
     let children = boot.children.clone();
-    let loop_outcome = run_session_loop(ctx, &boot, &mut cursor, &mut progress, &inbox).await;
+    // eve starts a reader per claimed hook that runs until disposal; running the whole loop
+    // under the pump gives every step (not only `turnStep`) the same accept-on-arrival timing
+    // for interrupts, steering observers and cross-address order.
+    let loop_outcome = inbox
+        .with_pump(run_session_loop(
+            ctx,
+            &boot,
+            &mut cursor,
+            &mut progress,
+            &inbox,
+        ))
+        .await;
     inbox.dispose();
 
     match loop_outcome {

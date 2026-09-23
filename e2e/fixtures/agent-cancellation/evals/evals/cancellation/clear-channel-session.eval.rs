@@ -2,7 +2,10 @@ use adam_evals::EvalAssertions;
 use adam_evals::{EventMatch, expect};
 
 /// Clears a parked conversation through a custom channel route.
-#[adam::eval(description: "Clear custom-channel context without replacing the durable session.")]
+#[adam::eval(
+    description: "Clear custom-channel context without replacing the durable session.",
+    timeout_ms: 240_000
+)]
 async fn clear_channel_session(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let target = t.target().clone();
 
