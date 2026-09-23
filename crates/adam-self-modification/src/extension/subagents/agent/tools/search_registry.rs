@@ -396,6 +396,12 @@ struct CachedIndex {
 
 static CACHE: LazyLock<Mutex<Option<CachedIndex>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Serializes the tests that use the process-level index cache (search_registry's and
+/// registry_add's): they clear it and count fetches, so running them concurrently let one test
+/// clear the cache between another's two searches.
+#[cfg(test)]
+pub(crate) static CACHE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Clears the process-level index cache. Test seam.
 pub fn clear_registry_index_cache() {
     *CACHE.lock() = None;
@@ -1090,6 +1096,7 @@ mod tests {
 
     #[tokio::test]
     async fn loads_the_embedded_registry_index_offline() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         let entries = load_registry_index(&official_registry_index_url(), 0)
             .await
             .expect("embedded index");
@@ -1144,6 +1151,7 @@ mod tests {
 
     #[tokio::test]
     async fn returns_catalog_rows_with_installed_state_from_the_source_mount() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         clear_registry_index_cache();
         let server = index_server(200).await;
         let source = FakeSource::with("/source/channels/slack.rs", "// slack");
@@ -1177,6 +1185,7 @@ mod tests {
 
     #[tokio::test]
     async fn leaves_installed_absent_when_the_source_cannot_be_read() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         clear_registry_index_cache();
         let server = index_server(200).await;
         let result = execute_search_registry(
@@ -1197,6 +1206,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_a_catalog_failure_instead_of_throwing() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         clear_registry_index_cache();
         let server = index_server(503).await;
         let url = format!("{}/registry.json", server.uri());
@@ -1216,6 +1226,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_an_invalid_registry_override_without_fetching() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         clear_registry_index_cache();
         let result = execute_search_registry(
             SearchRegistryInput::default(),
@@ -1231,6 +1242,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_repeat_searches_from_one_fetch() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
         clear_registry_index_cache();
         let server = index_server(200).await;
         let url = format!("{}/registry.json", server.uri());
