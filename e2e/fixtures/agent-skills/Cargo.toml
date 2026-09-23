@@ -9,8 +9,6 @@ publish = false
 
 [dependencies]
 adam.workspace = true
-adam-channel-auth.workspace = true
-adam-channel-eve.workspace = true
 adam-protocol.workspace = true
 anyhow = "1"
 schemars.workspace = true

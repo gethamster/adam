@@ -6,14 +6,14 @@
 //! entirely, exactly as eve's `eveChannel({ auth })` does.
 
 adam::export!(
-    adam_channel_eve::channel::eve_channel(adam_channel_eve::types::EveChannelInput::new(vec![
+    adam::channels::eve::channel::eve_channel(adam::channels::eve::types::EveChannelInput::new(vec![
         fixture_auth(),
     ]))
     .into_export()
 );
 
-fn fixture_auth() -> adam_channel_auth::AuthFn {
-    adam_channel_auth::AuthFn::new(|request: adam::channel::http::ChannelRequest| async move {
+fn fixture_auth() -> adam::channels::auth::AuthFn {
+    adam::channels::auth::AuthFn::new(|request: adam::channel::http::ChannelRequest| async move {
         let principal_id = request
             .headers
             .get("x-eve-forwarded-principal-id")
