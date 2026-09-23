@@ -951,6 +951,10 @@ mod approval_resume_tests;
 mod parity_tests;
 
 #[cfg(test)]
+#[path = "dynamic_tool_transform_parity_tests.rs"]
+mod transform_parity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::lifecycles::test_support::*;
