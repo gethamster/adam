@@ -44,6 +44,7 @@ use adam_workflow::worker::WorkerHandle;
 use adam_workflow::{Engine, EngineConfig, RunStatus, SqliteStore, WorkflowRegistry};
 use futures::StreamExt;
 
+pub mod authored;
 pub mod memory_sandbox;
 pub mod slow_stream_store;
 
@@ -503,6 +504,50 @@ impl TestRuntime {
             .list_steps(run_id)
             .await
             .unwrap_or_default()
+    }
+
+    /// The compiled bundle this runtime installed (eve's `getCompiledRuntimeAgentBundle()` over
+    /// the test app), for tests that hand it to a turn step directly.
+    pub async fn bundle(&self) -> adam_runtime::runtime_context_keys::CompiledBundle {
+        adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+            &RuntimeCompiledArtifactsSource::bundled(),
+            None,
+        )
+        .await
+        .expect("the test bundle resolves")
+    }
+
+    /// Runs `body` as a one-off workflow on this runtime's engine and waits for it to settle:
+    /// eve's unit tests call a `"use step"` function straight inside their workflow world, and a
+    /// Rust step only runs inside a live [`adam_workflow::WorkflowCtx`].
+    pub async fn run_workflow<F, Fut>(&self, run_id: &str, body: F) -> adam_workflow::WorkflowRun
+    where
+        F: Fn(adam_workflow::WorkflowCtx) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<JsonValue, adam_workflow::WorkflowError>>
+            + Send
+            + 'static,
+    {
+        let workflow_id = format!("workflow//adam-test-runtime//{run_id}");
+        self.engine
+            .registry()
+            .register_fn(workflow_id.clone(), move |ctx, _input| Box::pin(body(ctx)));
+        let handle = self
+            .engine
+            .start(
+                &workflow_id,
+                JsonValue::Null,
+                adam_workflow::StartOptions {
+                    run_id: Some(run_id.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start the workflow");
+        self.engine
+            .get_run(handle.run_id())
+            .wait_for_terminal(DEFAULT_WAIT)
+            .await
+            .expect("the workflow settles")
     }
 
     /// Stops the worker. Dropping the runtime stops it too, without waiting.
