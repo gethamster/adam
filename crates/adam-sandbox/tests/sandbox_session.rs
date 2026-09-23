@@ -123,12 +123,12 @@ impl InternalSandboxSession for TestPrimitives {
             .lock()
             .unwrap()
             .push((options.cmd.clone(), options.args.clone()));
-        let (code, stdout, stderr) = self
-            .process
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or((0, String::new(), String::new()));
+        let (code, stdout, stderr) =
+            self.process
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or((0, String::new(), String::new()));
         Box::pin(async move { Ok(SyntheticProcess::boxed(code, &stdout, &stderr)) })
     }
     fn read_file(
@@ -532,7 +532,11 @@ async fn returns_the_full_file_content_when_no_options_are_provided() {
 
 #[tokio::test]
 async fn resolves_the_path_before_reading() {
-    let (primitives, session) = build(TestPrimitives::new().resolve_under("/cwd").content("content"));
+    let (primitives, session) = build(
+        TestPrimitives::new()
+            .resolve_under("/cwd")
+            .content("content"),
+    );
 
     session
         .read_text_file(text_options("relative.txt", None, None))

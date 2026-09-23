@@ -134,7 +134,9 @@ fn preserves_parent_lineage_on_the_active_session() {
 
 #[test]
 fn throws_when_called_outside_of_a_context_scope() {
-    let error = load_context().err().expect("no active context");
+    let Err(error) = load_context() else {
+        panic!("no context scope is active");
+    };
     assert!(
         error.to_string().contains("No active eve context"),
         "{error}"
@@ -150,10 +152,10 @@ fn returns_undefined_for_unset_keys_via_try_get_context() {
 
 #[test]
 fn throws_for_unset_keys_via_get_context() {
-    let error = ContextContainer::new()
-        .require(&SESSION_KEY)
-        .err()
-        .expect("unset");
+    let ctx = ContextContainer::new();
+    let Err(error) = ctx.require(&SESSION_KEY) else {
+        panic!("the session key is unset");
+    };
     assert_eq!(error.to_string(), "Context key \"eve.session\" is not set.");
 }
 
@@ -399,7 +401,7 @@ fn keeps_forwarded_origin_policy_separate_from_inherited_channel_metadata() {
 
     assert_eq!(
         serde_json::to_value(
-            &ctx.get(&PARENT_TRACE_CONTEXT_KEY)
+            ctx.get(&PARENT_TRACE_CONTEXT_KEY)
                 .unwrap()
                 .forwarded_trace_policy
         )
