@@ -74,10 +74,16 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    (hard-cancel after N seconds, retry after inbox closed) that adam's `tasks/parent/{dispatch,task_cancel}.rs`
    lacks; the child-side task machinery is now ported (`crates/adam-session/src/tasks/child/notify.rs`, tests in
    `tests/tasks_child_notify.rs`) and `BackgroundOwner` now notifies through `tasks::child::notify_task_parent` (journaled step), but
-   `emit_task_activity_step` still has no caller and fixture-tasks' 21 skipped evals still stall: e.g.
+   `emit_task_activity_step` is called in production (`run_background_owner` → `emit_task_activity`, eve's
+   `createBackgroundWorkflowOwner` call site; the old "no caller" note was stale). Historical note — fixture-tasks' skipped evals used to stall: e.g.
    `task.lifecycle.fail.accepted-nonterminal` passes all 96 pre-terminal gates then the task never reaches
    `failed` within 30s — the child's terminal outcome never reaches the parent; trace run_background_owner's
    outcome path (child turn end → owner `handle_report`/outcome → parent inbox) with a live run.
+   claude/terminal-instr-task-leftovers: out-of-turn terminal `session.completed`/`session.failed` now go through
+   `SessionInstrumentationInstaller::bind_terminal_session_event` (eve's `bindSessionInstrumentation(...).createHandleEvent`,
+   terminal span + flush); `create_hook`/`set_attributes` inside a step get step-mode semantics (hook reads fail with the
+   SDK error, attributes are a direct unjournaled run write); `shared/serialized-observability-state` is ported in
+   `adam-protocol` and used by the turn-step result and cancelled-batch epilogue. fixture-tasks now 22/24 (2 skipped).
 3. **New fixtures, first end-to-end run**: agent-channels 1/1 and agent-openapi-swagger 2/2 runnable pass.
    fixture-tasks: 2/24 pass, 21 skipped with reasons — background child tasks never reach a terminal state in
    the eval harness (needs item 2). extensions 9/9 runnable and dist-extensions 3/3 pass (marker-scoped mocks; `skill-script-resource` stays
