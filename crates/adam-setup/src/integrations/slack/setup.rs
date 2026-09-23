@@ -36,9 +36,16 @@ use futures::future::BoxFuture;
 
 use crate::SetupResult;
 use crate::ask::{Asker, Question, SelectOption, ask_as};
-use crate::codegen::{WriteOutcome, ensure_provider_dependency, write_rendered_file};
+use crate::codegen::{
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    write_rendered_file,
+};
 use crate::connect_provisioning::webhook_trigger_url;
 use crate::deploy::DeployResolution;
+use crate::integrations::shared::channel_credentials::{
+    ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
+    credential_value_expr, store_channel_credentials, stored_credentials_note,
+};
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
     SetupApplyContext, SetupIntegration, SetupPrepareContext, define_setup_integration,
@@ -289,23 +296,163 @@ pub async fn apply_managed_slack_setup(
     })
 }
 
-/// eve `SLACK_SETUP`. The managed path needs a caller-supplied
+/// The provider name the credentials are stored under (`adam::channels::credential("slack")`).
+pub const SLACK_CREDENTIAL_PROVIDER: &str = "slack";
+/// The bot-token variable (the channel's own fallback).
+pub const SLACK_BOT_TOKEN_ENV: &str = "SLACK_BOT_TOKEN";
+/// The signing-secret variable (the channel's own fallback).
+pub const SLACK_SIGNING_SECRET_ENV: &str = "SLACK_SIGNING_SECRET";
+
+/// The installed app's bot token.
+pub fn slack_bot_token_question() -> Question {
+    Question::secret(
+        "slack-bot-token",
+        "Slack bot token (xoxb-...)",
+        SLACK_BOT_TOKEN_ENV,
+    )
+    .required(true)
+}
+
+/// The app's signing secret.
+pub fn slack_signing_secret_question() -> Question {
+    Question::secret(
+        "slack-signing-secret",
+        "Slack signing secret",
+        SLACK_SIGNING_SECRET_ENV,
+    )
+    .required(true)
+}
+
+/// Renders `agent/channels/slack.rs` for the stored-credentials path: the channel reads the bot
+/// token and signing secret the setup stored (eve `connectSlackCredentials(uid)`).
+pub fn render_stored_slack_channel() -> SetupResult<String> {
+    render_channel(&ChannelCodegen {
+        slug: "slack".to_string(),
+        provider_crate: "adam_channel_slack::slack_channel".to_string(),
+        constructor: "slack_channel".to_string(),
+        config_type: "adam_channel_slack::slack_channel::SlackChannelConfig".to_string(),
+        fields: vec![ChannelField::new(
+            "credentials",
+            format!(
+                "adam_channel_slack::slack_channel::SlackChannelCredentials {{
+        bot_token: {}.map(Into::into),
+        signing_secret: {},
+        webhook_verifier: None,
+    }}",
+                credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_BOT_TOKEN_ENV),
+                credential_value_expr(SLACK_CREDENTIAL_PROVIDER, SLACK_SIGNING_SECRET_ENV),
+            ),
+        )],
+        struct_update: true,
+        imports: Vec::new(),
+        notes: vec![stored_credentials_note(SLACK_CREDENTIAL_PROVIDER)],
+    })
+    .map_err(|error| crate::SetupError::message(format!("rendering slack channel: {error}")))
+}
+
+/// The registry [`slack_setup`]'s plan: [`SlackSetupPlan`], except that the managed path, which
+/// has no [`SlackbotProvisionDeps`] from the registry, becomes an authorize step over an existing
+/// Slack app's credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackRegistryPlan {
+    Environment,
+    /// The existing app's credentials, stored in the agent's vault on apply.
+    Stored {
+        bot_token: String,
+        signing_secret: String,
+    },
+}
+
+/// The registry path's `prepare`: eve's credential choice, then (managed) the app's credentials.
+pub async fn prepare_registry_slack_setup(
+    context: &SetupPrepareContext,
+) -> SetupResult<SlackRegistryPlan> {
+    match prepare_slack_setup(context, None).await? {
+        SlackSetupPlan::Environment { .. } => Ok(SlackRegistryPlan::Environment),
+        SlackSetupPlan::Managed { .. } => {
+            context.presenter.log().info(
+                "Create a Slack app (https://api.slack.com/apps?new_app=1), install it to your workspace, then copy its Bot User OAuth Token and Signing Secret.",
+            );
+            let bot_token = ask_as::<String>(&*context.asker, &slack_bot_token_question()).await?;
+            let signing_secret =
+                ask_as::<String>(&*context.asker, &slack_signing_secret_question()).await?;
+            Ok(SlackRegistryPlan::Stored {
+                bot_token: bot_token.trim().to_string(),
+                signing_secret: signing_secret.trim().to_string(),
+            })
+        }
+    }
+}
+
+/// The stored-credentials apply: store the app's credentials, then write the channel module.
+pub async fn apply_stored_slack_setup(
+    bot_token: &str,
+    signing_secret: &str,
+    context: &SetupApplyContext,
+    store: &dyn ChannelCredentialStore,
+) -> SetupResult<RegistrySetupCompletion> {
+    store_channel_credentials(
+        store,
+        context.presenter.as_ref(),
+        &context.app_root,
+        SLACK_CREDENTIAL_PROVIDER,
+        "Slack",
+        &channel_credentials([
+            (SLACK_BOT_TOKEN_ENV, bot_token),
+            (SLACK_SIGNING_SECRET_ENV, signing_secret),
+        ]),
+    )
+    .await?;
+    context.signal.throw_if_aborted()?;
+    let written = write_rendered_file(
+        &context.app_root,
+        SLACK_CHANNEL_RELATIVE_PATH,
+        &render_stored_slack_channel()?,
+        context.force,
+    )?;
+    ensure_provider_dependency(&context.app_root, SLACK_PROVIDER_CRATE)?;
+    if written.action == WriteOutcome::Overwritten {
+        report_overwritten_files(
+            context.presenter.log(),
+            &[written.path.display().to_string()],
+        );
+    }
+    context.presenter.log().success("Scaffolded channel: slack");
+    context.presenter.next_steps(&[format!(
+        "Configure your Slack app to send events to {SLACK_TRIGGER_PATH} on your public agent URL."
+    )]);
+    Ok(RegistrySetupCompletion {
+        facts: Vec::new(),
+        deployment_required: true,
+    })
+}
+
+/// eve `SLACK_SETUP`. The app-creating managed path needs a caller-supplied
 /// [`SlackbotProvisionDeps`] (the Slack app manifest and configuration token are secrets this
-/// crate does not own); [`slack_setup`] wires the portable-credentials path, which needs none.
+/// crate does not own) and is reached through [`apply_managed_slack_setup`]; the registry's
+/// managed path stores an existing app's credentials instead ([`SlackRegistryPlan::Stored`]).
 pub fn slack_setup() -> SetupIntegration {
-    define_setup_integration::<SlackSetupPlan, _, _, _, _>(
+    define_setup_integration::<SlackRegistryPlan, _, _, _, _>(
         "slack",
         "Slack",
         Some("Slack app mentions and DMs"),
         None,
-        |context| async move { prepare_slack_setup(&context, None).await },
+        |context| async move { prepare_registry_slack_setup(&context).await },
         |plan, context| async move {
             match plan {
-                SlackSetupPlan::Environment { .. } => apply_environment_slack_setup(&context),
-                SlackSetupPlan::Managed { .. } => Err(crate::error::SetupError::message(
-                    "Slack managed-app setup needs a broker-backed SlackbotProvisionDeps; call \
-                     `apply_managed_slack_setup` directly with one instead of the registry default.",
-                )),
+                SlackRegistryPlan::Environment => apply_environment_slack_setup(&context),
+                SlackRegistryPlan::Stored {
+                    bot_token,
+                    signing_secret,
+                } => {
+                    apply_stored_slack_setup(
+                        &bot_token,
+                        &signing_secret,
+                        &context,
+                        &VaultChannelCredentialStore::default(),
+                    )
+                    .await
+                }
             }
         },
     )
@@ -558,6 +705,84 @@ mod tests {
         assert_eq!(
             answered,
             SlackAppSelection::Use(SlackAppRef::new("slack/from-prepare", 7))
+        );
+    }
+
+    // ---- the registry's stored-credentials path --------------------------------------------
+
+    #[tokio::test]
+    async fn the_registry_managed_path_collects_and_stores_the_app_credentials() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "slack-credentials".to_string(),
+            serde_json::json!("managed"),
+        );
+        answers.insert("slack-bot-token".to_string(), serde_json::json!(" xoxb-1 "));
+        answers.insert(
+            "slack-signing-secret".to_string(),
+            serde_json::json!("signing"),
+        );
+        let contexts = contexts(answers);
+        let plan = prepare_registry_slack_setup(&contexts.prepare)
+            .await
+            .expect("prepares");
+        assert_eq!(
+            plan,
+            SlackRegistryPlan::Stored {
+                bot_token: "xoxb-1".to_string(),
+                signing_secret: "signing".to_string(),
+            }
+        );
+        let store =
+            crate::integrations::shared::channel_credentials::MemoryChannelCredentialStore::default(
+            );
+        let SlackRegistryPlan::Stored {
+            bot_token,
+            signing_secret,
+        } = plan
+        else {
+            unreachable!()
+        };
+        apply_stored_slack_setup(&bot_token, &signing_secret, &contexts.apply, &store)
+            .await
+            .expect("applies");
+        assert_eq!(
+            store.writes(),
+            vec![(
+                "slack".to_string(),
+                channel_credentials([
+                    (SLACK_BOT_TOKEN_ENV, "xoxb-1"),
+                    (SLACK_SIGNING_SECRET_ENV, "signing"),
+                ])
+            )]
+        );
+        let written =
+            std::fs::read_to_string(contexts.apply.app_root.join(SLACK_CHANNEL_RELATIVE_PATH))
+                .expect("module written");
+        assert!(
+            written.contains("adam::channels::credential(\"slack\").value(\"SLACK_BOT_TOKEN\")")
+        );
+        assert!(written.contains(".into_export()"));
+    }
+
+    #[tokio::test]
+    async fn the_registry_managed_path_refuses_a_missing_token_before_mutation() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "slack-credentials".to_string(),
+            serde_json::json!("managed"),
+        );
+        let contexts = contexts(answers);
+        let error = prepare_registry_slack_setup(&contexts.prepare)
+            .await
+            .expect_err("missing token");
+        assert!(matches!(error, crate::SetupError::PrerequisiteRequired(_)));
+        assert!(
+            !contexts
+                .apply
+                .app_root
+                .join(SLACK_CHANNEL_RELATIVE_PATH)
+                .exists()
         );
     }
 }

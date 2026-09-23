@@ -31,6 +31,7 @@ pub mod sandbox_access;
 pub mod serialize;
 pub mod serialized_dynamic_model_selection;
 pub mod session_provider;
+pub mod state;
 pub mod tool_context;
 
 pub use accessors::*;
@@ -52,6 +53,7 @@ pub use sandbox_access::*;
 pub use serialize::*;
 pub use serialized_dynamic_model_selection::*;
 pub use session_provider::*;
+pub use state::{StateHandle, define_state};
 pub use tool_context::*;
 
 // Re-exported for the `context_key!` macro.

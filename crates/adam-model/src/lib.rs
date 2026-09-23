@@ -23,6 +23,7 @@ pub mod evaluate;
 pub mod gateway_models;
 pub mod http;
 pub mod mock;
+pub mod mock_authored;
 pub mod model;
 pub mod model_auth;
 pub mod pricing;
@@ -41,6 +42,9 @@ pub use catalog::*;
 pub use error::*;
 pub use evaluate::*;
 pub use mock::*;
+pub use mock_authored::{
+    MOCK_RUNTIME_MODEL_PROVIDER, MockAuthoredModel, should_mock_authored_runtime_models,
+};
 pub use model::*;
 pub use pricing::*;
 pub use prompt_cache::*;

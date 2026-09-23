@@ -2,43 +2,41 @@
 //! (`execution/channel-context.ts`).
 
 use adam_channel::adapter::ChannelAdapter;
-use adam_channel::instrumentation::{
-    ChannelInstrumentationInput, build_channel_instrumentation_projection,
-};
-use adam_context::keys::{CHANNEL_INSTRUMENTATION_KEY, ChannelInstrumentationProjection};
-use adam_context::{ContextContainer, ContextReaderExt};
+use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_runtime::runtime_context_keys::CHANNEL_KEY;
 
-/// Stamps the adapter (with its current state) onto the context, refreshing its observability
-/// projection under `eve.channelInstrumentation`.
+/// Stamps the adapter (with its current state) onto the context.
 pub fn set_channel_context(ctx: &mut ContextContainer, adapter: ChannelAdapter) {
-    set_named_channel_context(ctx, adapter, None);
+    set_channel_context_named(ctx, adapter, None);
 }
 
-/// [`set_channel_context`] for a root session started from a registered channel route
-/// (`setChannelContext(ctx, adapter, { channelName })`).
-///
-/// An existing projection keeps its kind, and keeps its metadata when the adapter has no
-/// metadata projector of its own (a subagent grafting its parent's channel metadata).
-pub fn set_named_channel_context(
+/// [`set_channel_context`] with the route's channel name (`setChannelContext(ctx, adapter,
+/// { channelName })`): stores the adapter and refreshes its `eve.channelInstrumentation`
+/// projection, keeping an already-recorded kind and — when the adapter projects no metadata of its
+/// own — the already-recorded metadata (a subagent inherits its parent's custom metadata).
+pub fn set_channel_context_named(
     ctx: &mut ContextContainer,
     adapter: ChannelAdapter,
     channel_name: Option<&str>,
 ) {
-    let existing = ctx.get(&CHANNEL_INSTRUMENTATION_KEY).cloned();
-    let projection = build_channel_instrumentation_projection(ChannelInstrumentationInput {
-        adapter: &adapter,
-        channel_name,
-        existing_kind: existing.as_ref().map(|existing| existing.kind.as_str()),
-    });
-    let metadata = match existing {
-        Some(existing) if adapter.instrumentation().metadata.is_none() => existing.metadata,
-        _ => projection.metadata,
+    let existing = ctx
+        .get(&adam_context::keys::CHANNEL_INSTRUMENTATION_KEY)
+        .cloned();
+    let projection = adam_channel::instrumentation::build_channel_instrumentation_projection(
+        adam_channel::instrumentation::ChannelInstrumentationInput {
+            adapter: &adapter,
+            channel_name,
+            existing_kind: existing.as_ref().map(|existing| existing.kind.as_str()),
+        },
+    );
+    let metadata = match &existing {
+        Some(existing) if adapter.instrumentation().metadata.is_none() => existing.metadata.clone(),
+        _ => projection.metadata.clone(),
     };
     ctx.set(&CHANNEL_KEY, adapter);
     ctx.set(
-        &CHANNEL_INSTRUMENTATION_KEY,
-        ChannelInstrumentationProjection {
+        &adam_context::keys::CHANNEL_INSTRUMENTATION_KEY,
+        adam_context::keys::ChannelInstrumentationProjection {
             metadata,
             ..projection
         },

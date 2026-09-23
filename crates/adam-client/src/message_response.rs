@@ -82,6 +82,8 @@ pub struct MessageResponse {
     /// eve's `#cancellation`: one guarded cancellation per response. A successful outcome is
     /// reused by later calls; a failed request is forgotten so the caller can retry.
     cancellation: AsyncMutex<Option<CancelTurnResult>>,
+    /// eve's `#consumed`: each response can only be consumed once.
+    consumed: AtomicBool,
 }
 
 impl MessageResponse {
@@ -99,6 +101,7 @@ impl MessageResponse {
             turn_id: Arc::new(TurnIdCell::new()),
             settled: Arc::new(AtomicBool::new(false)),
             cancellation: AsyncMutex::new(None),
+            consumed: AtomicBool::new(false),
         }
     }
 
@@ -161,7 +164,17 @@ impl MessageResponse {
         self.observe(Some(source))
     }
 
+    /// Each response can only be consumed once (eve throws `MessageResponse has already been
+    /// consumed.`); a second [`MessageResponse::events`], [`MessageResponse::consume`] or
+    /// [`MessageResponse::result`] yields that error instead of opening another stream.
     fn observe(&self, source: Option<EventStream>) -> EventStream {
+        if self.consumed.swap(true, Ordering::SeqCst) {
+            return Box::pin(futures::stream::once(async {
+                Err(OpenStreamError::Other(
+                    "MessageResponse has already been consumed.".into(),
+                ))
+            }));
+        }
         let create_stream = self.create_stream.clone();
         let turn_id = self.turn_id.clone();
         let settled = self.settled.clone();

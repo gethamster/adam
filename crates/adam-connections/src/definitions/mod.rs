@@ -6,6 +6,9 @@ pub mod openapi;
 pub mod protocol;
 pub mod tool_call;
 
+#[cfg(test)]
+mod definition_eve_tests;
+
 pub use dynamic::define_dynamic_connections;
 pub use mcp::define_mcp_client_connection;
 pub use openapi::define_openapi_connection;

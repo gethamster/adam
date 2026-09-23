@@ -208,6 +208,9 @@ pub fn connection_protocols(connection: &ConnectionIdentity) -> Vec<ConnectionPr
 }
 
 #[cfg(test)]
+mod index_eve_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

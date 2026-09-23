@@ -1,8 +1,10 @@
 //! The new-user path end to end, as a person following the README would run it:
 //!
 //! `adam init my-agent` (against this checkout via `ADAM_LOCAL_PATH`), `adam add` a tool, a
-//! connection and an instrumentation item, `adam integration setup web`, `adam build`, then
-//! `adam start` in the background, create a session over HTTP and read the reply off its stream.
+//! connection and an instrumentation item, `adam integration setup web`, `adam integration setup
+//! discord --non-interactive --answer ..` with a fake bot token (stored in the agent's vault),
+//! `adam build`, then `adam start` in the background, create a session over HTTP, read the reply
+//! off its stream, and check the Discord route is served.
 //! The model is the scripted mock (`adam::models::mock` + `ADAM_MOCK_SCRIPT`), so no provider is
 //! contacted. The project lives in an uncanonicalized temp dir, which on macOS sits behind the
 //! `/var` -> `/private/var` symlink.
@@ -135,11 +137,36 @@ fn a_new_agent_inits_adds_items_builds_serves_and_answers() {
     assert!(project.join("agent/instrumentation/sentry.rs").is_file());
     assert!(project.join("web/Cargo.toml").is_file());
 
+    // A managed channel, non-interactively: the authorize step stores the (fake) bot token in the
+    // agent's vault instead of a Vercel Connect connector. `ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION`
+    // skips the Discord API calls a real token would get.
+    run(
+        adam(&project)
+            .args(["integration", "setup", "discord", "--non-interactive"])
+            .args([
+                "--answer",
+                r#"discord-bot-token="MTIzNDU2Nzg5MDEyMzQ1Njc4.fake.token""#,
+                "--answer",
+                r#"discord-command-name="ask""#,
+                "--answer",
+                r#"discord-command-description="Ask the agent""#,
+            ])
+            .env("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION", "1"),
+        "adam integration setup discord",
+    );
+    let discord = std::fs::read_to_string(project.join("agent/channels/discord.rs"))
+        .expect("agent/channels/discord.rs");
+    assert!(
+        discord.contains("adam::channels::credential(\"discord\")"),
+        "{discord}"
+    );
+    assert!(project.join(".adam/oauth.db").is_file());
+
     // The scripted mock model, so the turn is deterministic and offline.
     std::fs::write(
         project.join("agent/agent.rs"),
-        "adam::agent! {\n    model: adam::models::mock(\"hello\"),\n    \
-         model_context_window_tokens: 200_000,\n}\n",
+        // No `model_context_window_tokens`: the mock model compiles with a default window.
+        "adam::agent! {\n    model: adam::models::mock(\"hello\"),\n}\n",
     )
     .expect("write agent.rs");
     let mock_script = project.join("mock.json");
@@ -207,4 +234,12 @@ fn a_new_agent_inits_adds_items_builds_serves_and_answers() {
     );
     assert!(stream.contains(REPLY), "no reply on the stream:\n{stream}");
     assert!(stream.contains("session.started"), "{stream}");
+
+    // The Discord channel loaded with the stored credentials: its interactions route exists and
+    // refuses an unsigned request instead of answering 404.
+    let interaction = http(port, "POST", "/eve/v1/discord", Some("{}"), None);
+    assert!(
+        interaction.starts_with("HTTP/1.1 4") && !interaction.starts_with("HTTP/1.1 404"),
+        "{interaction}"
+    );
 }

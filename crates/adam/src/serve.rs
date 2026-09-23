@@ -529,6 +529,8 @@ pub async fn build_deployment(
 ) -> Result<Deployment, BoxError> {
     crate::channels::set_development_mode(options.development);
     let app_root = resolve_app_root(manifest, options);
+    // Generated channel modules read their stored credentials from this agent's vault.
+    crate::channels::set_credential_root(&app_root);
     let artifacts = prepare_artifacts(manifest, &app_root)?;
     let source = install_artifacts(&artifacts);
     let deployment_id = deployment_id(&artifacts, options);

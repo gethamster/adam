@@ -118,6 +118,7 @@ pub trait SetupBridge: Send + Sync {
 }
 
 /// `adam dev`'s interactive attach point (`runInteractiveDevelopmentUi`/`startDevelopmentTuiStartup`).
+#[derive(Clone, Debug)]
 pub struct TuiAttachOptions {
     pub app_root: PathBuf,
     /// The supervisor's public URL once the local server (or a remote `--url` target) is ready.

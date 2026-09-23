@@ -1,13 +1,11 @@
 //! The bootstrap context of one run (`execution/runtime-context.ts`).
 
-use adam_channel::conversation_context::build_conversation_context;
 use adam_channel::runtime::RunInput;
 use adam_context::keys::*;
-use adam_context::{ContextContainer, ContextReaderExt};
-use adam_protocol::ConversationEnvironment;
+use adam_context::{ContextContainer, ContextReaderExt as _};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CompiledBundle};
 
-use crate::channel_context::set_named_channel_context;
+use crate::channel_context::set_channel_context_named;
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 
@@ -21,22 +19,17 @@ pub fn build_run_context(
 ) -> SessionResult<ContextContainer> {
     let mut ctx = ContextContainer::new();
     ctx.set(&BUNDLE_KEY, bundle);
-    seed_run_context(&mut ctx, run);
-    Ok(ctx)
-}
-
-/// Everything [`build_run_context`] seeds besides the compiled bundle.
-fn seed_run_context(ctx: &mut ContextContainer, run: &RunInput) {
+    set_channel_context_named(&mut ctx, run.adapter.clone(), run.channel_name.as_deref());
+    ctx.set(
+        &CONVERSATION_CONTEXT_KEY,
+        adam_channel::conversation_context::build_conversation_context(
+            run,
+            resolve_instrumentation_environment(),
+        ),
+    );
     if let Some(conversation_id) = &run.conversation_id {
         ctx.set(&CONVERSATION_ID_KEY, conversation_id.clone());
     }
-    set_named_channel_context(ctx, run.adapter.clone(), run.channel_name.as_deref());
-    // Every run classifies its conversation at start; a subagent inherits only the parent's
-    // audience (or the forwarded origin audience), never its channel, mode or principal.
-    ctx.set(
-        &CONVERSATION_CONTEXT_KEY,
-        build_conversation_context(run, conversation_environment()),
-    );
     if run.parent.is_none() {
         // eve: `deriveSessionTitle(run.title ?? run.input.message)`.
         let title = match &run.title {
@@ -48,7 +41,7 @@ fn seed_run_context(ctx: &mut ContextContainer, run: &RunInput) {
         }
     }
     if let Some(metadata) = &run.channel_metadata {
-        // The run's own adapter keeps its kind; only the parent's custom metadata is grafted.
+        // The run's own projection (kind, channel type) wins; the parent contributes metadata.
         let existing = ctx.get(&CHANNEL_INSTRUMENTATION_KEY).cloned();
         ctx.set(
             &CHANNEL_INSTRUMENTATION_KEY,
@@ -104,17 +97,24 @@ fn seed_run_context(ctx: &mut ContextContainer, run: &RunInput) {
     if let Some(trace) = &run.parent_trace_context {
         ctx.set(&PARENT_TRACE_CONTEXT_KEY, trace.clone());
     }
+    Ok(ctx)
 }
 
-/// `resolveInstrumentationEnvironment()` as a conversation environment.
-fn conversation_environment() -> ConversationEnvironment {
-    match crate::node_step::instrumentation_environment() {
-        "development" => ConversationEnvironment::Development,
-        "preview" => ConversationEnvironment::Preview,
-        _ => ConversationEnvironment::Production,
+/// `resolveInstrumentationEnvironment` (`internal/application/dev-environment.ts`): the
+/// deployment environment the conversation is classified under. `adam-instrumentation-runtime`
+/// ports the same reads, but sits above this crate.
+fn resolve_instrumentation_environment() -> adam_protocol::ConversationEnvironment {
+    let flag = |name: &str| std::env::var(name).is_ok_and(|value| value == "1");
+    let deployment_env = std::env::var("ADAM_ENV")
+        .ok()
+        .or_else(|| std::env::var("VERCEL_ENV").ok())
+        .filter(|value| !value.is_empty());
+    if flag("EVE_DEV") || flag("ADAM_DEV") || deployment_env.as_deref() == Some("development") {
+        return adam_protocol::ConversationEnvironment::Development;
+    }
+    if deployment_env.as_deref() == Some("preview") {
+        adam_protocol::ConversationEnvironment::Preview
+    } else {
+        adam_protocol::ConversationEnvironment::Production
     }
 }
-
-#[cfg(test)]
-#[path = "runtime_context_tests.rs"]
-mod tests;

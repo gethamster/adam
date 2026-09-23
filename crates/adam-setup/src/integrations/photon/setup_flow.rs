@@ -4,8 +4,15 @@
 //! creates or adopts a Photon project, resolves a dedicated line or asks for a
 //! phone number, drives a browser authorization for a new project, and cleans
 //! the project up if anything after it fails. All of that is eve's; the
-//! credential path's managed branch runs through the `adam-oauth` broker and
-//! the generated module is **`agent/channels/photon.rs`**.
+//! generated module is **`agent/channels/photon.rs`**.
+//!
+//! eve's managed branch hands the project credentials to a Vercel Connect
+//! connector. adam has no connector service, so its managed branch stores the
+//! (already validated) project id and secret in the agent's encrypted vault
+//! ([`crate::integrations::shared::channel_credentials`]) and the module reads
+//! them back through `adam::channels::credential("photon")`. With
+//! `ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION` set, an existing project is adopted
+//! without calling Photon.
 
 use std::sync::Arc;
 
@@ -15,10 +22,12 @@ use crate::codegen::{
     ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
     write_rendered_file,
 };
-use crate::connection_connector::ConnectPrincipalType;
+use crate::env::SystemEnv;
 use crate::env_file::{AppendEnvOptions, append_env};
-use crate::integrations::connector::{
-    ProvisionConnectorInput, provision_connector, unconfigured_connector_deps,
+use crate::integrations::shared::channel_credentials::{
+    VaultChannelCredentialStore, channel_credentials, credential_value_expr,
+    skip_credential_validation, store_channel_credentials, stored_credentials_note,
+    warn_validation_skipped,
 };
 use crate::integrations::shared::environment::IntegrationSetupEnvironment;
 use crate::integrations::shared::scaffold::report_overwritten_files;
@@ -42,6 +51,8 @@ pub const PHOTON_PROVIDER_CRATE: &str = "adam-channel-photon";
 pub const IMESSAGE_PROJECT_ID_ENV: &str = "IMESSAGE_PROJECT_ID";
 pub const IMESSAGE_PROJECT_SECRET_ENV: &str = "IMESSAGE_PROJECT_SECRET";
 pub const IMESSAGE_WEBHOOK_SECRET_ENV: &str = "IMESSAGE_WEBHOOK_SECRET";
+/// The provider name the credentials are stored under (`adam::channels::credential("photon")`).
+pub const PHOTON_CREDENTIAL_PROVIDER: &str = "photon";
 
 /// Which credential path the interview chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,20 +169,34 @@ pub fn photon_phone_number_question() -> Question {
 
 /// Renders the brokered `agent/channels/photon.rs` (eve `connectTemplate`).
 ///
-/// adam has no connector-backed Photon credential, so the module reads the same environment
-/// variables as the portable one and names the broker scope the setup authorized.
-pub fn render_photon_managed_channel(uid: &str) -> SetupResult<String> {
-    render_photon_channel(vec![format!(
-        "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
-    )])
+/// The channel reads the project credentials the setup stored (eve
+/// `connectPhotonCredentials(uid)`) and the webhook secret, falling back to the environment.
+pub fn render_photon_managed_channel() -> SetupResult<String> {
+    let read = |env: &str| credential_value_expr(PHOTON_CREDENTIAL_PROVIDER, env);
+    render_photon_channel(
+        vec![stored_credentials_note(PHOTON_CREDENTIAL_PROVIDER)],
+        [
+            format!("{}.unwrap_or_default()", read(IMESSAGE_PROJECT_ID_ENV)),
+            format!("{}.unwrap_or_default()", read(IMESSAGE_PROJECT_SECRET_ENV)),
+            read(IMESSAGE_WEBHOOK_SECRET_ENV),
+        ],
+    )
 }
 
 /// Renders the portable `agent/channels/photon.rs` (eve `PORTABLE_TEMPLATE`).
 pub fn render_photon_portable_channel() -> SetupResult<String> {
-    render_photon_channel(Vec::new())
+    render_photon_channel(
+        Vec::new(),
+        [
+            format!("std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default()"),
+            format!("std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default()"),
+            format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
+        ],
+    )
 }
 
-fn render_photon_channel(notes: Vec<String>) -> SetupResult<String> {
+fn render_photon_channel(notes: Vec<String>, values: [String; 3]) -> SetupResult<String> {
+    let [project_id, project_secret, webhook_secret] = values;
     render_channel(&ChannelCodegen {
         slug: "photon".to_string(),
         provider_crate: "adam_channel_photon".to_string(),
@@ -182,8 +207,8 @@ fn render_photon_channel(notes: Vec<String>) -> SetupResult<String> {
                 "credentials",
                 format!(
                     "adam_channel_photon::photon_static_credentials(
-        std::env::var({IMESSAGE_PROJECT_ID_ENV:?}).unwrap_or_default(),
-        std::env::var({IMESSAGE_PROJECT_SECRET_ENV:?}).unwrap_or_default(),
+        {project_id},
+        {project_secret},
     )"
                 ),
             ),
@@ -191,10 +216,7 @@ fn render_photon_channel(notes: Vec<String>) -> SetupResult<String> {
             ChannelField::new("route", "None"),
             ChannelField::new("turn_policy", "None"),
             ChannelField::new("user_name", "None"),
-            ChannelField::new(
-                "webhook_secret",
-                format!("std::env::var({IMESSAGE_WEBHOOK_SECRET_ENV:?}).ok()"),
-            ),
+            ChannelField::new("webhook_secret", webhook_secret),
             ChannelField::new("webhook_verifier", "None"),
             ChannelField::new("base_url", "None"),
         ],
@@ -243,8 +265,10 @@ pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<
         }
     };
 
+    let skip = skip_credential_validation(&SystemEnv);
     let dedicated_line = match &photon_project {
         PhotonProjectChoice::Create => None,
+        _ if skip => None,
         existing => find_dedicated_photon_line(existing, &context.signal).await?,
     };
     let phone_number = match dedicated_line {
@@ -274,6 +298,15 @@ async fn resolve_photon_project(
         project_secret,
     } = &plan.photon_project
     {
+        if skip_credential_validation(&SystemEnv) {
+            warn_validation_skipped(context.presenter.as_ref(), "Photon");
+            return Ok(PhotonManagedProject {
+                project_id: project_id.clone(),
+                project_secret: project_secret.clone(),
+                assigned_phone_number: None,
+                created: false,
+            });
+        }
         return super::management::use_photon_project(
             project_id,
             project_secret,
@@ -324,19 +357,26 @@ async fn apply_with_project(
 ) -> SetupResult<RegistrySetupCompletion> {
     let contents = match plan.credentials {
         PhotonCredentials::Managed => {
-            let connector = provision_connector(
-                ProvisionConnectorInput {
-                    presenter: Arc::clone(&context.presenter),
-                    project_root: context.project_root.clone(),
-                    slug: "photon".to_string(),
-                    service: "Photon".to_string(),
-                    principal_type: ConnectPrincipalType::App,
-                    signal: context.signal.clone(),
-                },
-                unconfigured_connector_deps("Photon").as_ref(),
+            store_channel_credentials(
+                &VaultChannelCredentialStore::default(),
+                context.presenter.as_ref(),
+                &context.app_root,
+                PHOTON_CREDENTIAL_PROVIDER,
+                "Photon",
+                &channel_credentials([
+                    (IMESSAGE_PROJECT_ID_ENV, managed.project_id.as_str()),
+                    (IMESSAGE_PROJECT_SECRET_ENV, managed.project_secret.as_str()),
+                ]),
             )
             .await?;
-            render_photon_managed_channel(&connector.uid)?
+            context.signal.throw_if_aborted()?;
+            context.presenter.next_steps(&[
+                "Deploy the agent, then create a Photon webhook pointing to https://<your-host>/eve/v1/photon.".to_string(),
+                format!(
+                    "Set {IMESSAGE_WEBHOOK_SECRET_ENV} to the webhook signing secret in your host's encrypted environment variables."
+                ),
+            ]);
+            render_photon_managed_channel()?
         }
         PhotonCredentials::Environment => {
             append_env(
@@ -459,11 +499,19 @@ mod tests {
     }
 
     #[test]
-    fn the_brokered_module_names_the_broker_scope() {
-        let rendered = render_photon_managed_channel("photon").expect("render");
+    fn the_managed_module_reads_the_stored_credentials() {
+        let rendered = render_photon_managed_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("photon_imessage_channel"));
-        assert!(rendered.contains("broker scope \"photon\""));
+        for variable in [
+            IMESSAGE_PROJECT_ID_ENV,
+            IMESSAGE_PROJECT_SECRET_ENV,
+            IMESSAGE_WEBHOOK_SECRET_ENV,
+        ] {
+            assert!(rendered.contains(&format!(
+                "adam::channels::credential(\"photon\").value(\"{variable}\")"
+            )));
+        }
         assert!(!rendered.contains("import "));
     }
 

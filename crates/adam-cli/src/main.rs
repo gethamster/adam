@@ -110,10 +110,10 @@ enum Command {
     Init {
         target: Option<String>,
         /// Set the agent model (provider/model-id)
-        #[arg(long)]
+        #[arg(long, value_name = "model")]
         model: Option<String>,
         /// Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
-        #[arg(long)]
+        #[arg(long, value_name = "effort")]
         reasoning: Option<String>,
         /// Package name (defaults to the target directory name)
         #[arg(long)]
@@ -146,6 +146,7 @@ enum Command {
         #[arg(long, value_name = "name")]
         agent: Option<String>,
         /// Connect to an existing server URL
+        #[arg(value_parser = parse_server_url)]
         url: Option<String>,
         /// Host interface to bind
         #[arg(long)]
@@ -154,7 +155,7 @@ enum Command {
         #[arg(long)]
         port: Option<u16>,
         /// Connect to an existing server URL
-        #[arg(short = 'u', long = "url", value_name = "URL")]
+        #[arg(short = 'u', long = "url", value_name = "URL", value_parser = parse_server_url)]
         url_flag: Option<String>,
         /// Request header for a URL target, in "Name: value" form (repeatable)
         #[arg(short = 'H', long = "header", value_parser = parse_header)]
@@ -332,10 +333,10 @@ enum Command {
         #[arg(long, value_name = "name")]
         agent: Option<String>,
         /// Set the agent model (provider/model-id)
-        #[arg(long)]
+        #[arg(long, value_name = "model")]
         model: Option<String>,
         /// Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
-        #[arg(long)]
+        #[arg(long, value_name = "effort")]
         reasoning: Option<String>,
     },
     /// Build the agent and serve it in the foreground.
@@ -434,6 +435,17 @@ enum Command {
 
 #[derive(Subcommand)]
 enum LogsAction {
+    /// Print one diagnostic log (the most recent when logid is omitted).
+    Show {
+        /// Log id (the most recent when omitted)
+        logid: Option<String>,
+        /// Prepend the log's environment dump
+        #[arg(long)]
+        dump: bool,
+        /// Interleave session events from the local workflow store
+        #[arg(long)]
+        events: bool,
+    },
     /// List diagnostic logs, most recent first.
     Ls {
         #[arg(long)]
@@ -502,7 +514,7 @@ enum RegistryAction {
         #[arg(short = 'r', long, value_name = "SOURCE")]
         registry: Option<String>,
         /// Maximum results to return
-        #[arg(long, value_name = "COUNT", default_value_t = 10, value_parser = registry_cmd::parse_search_limit)]
+        #[arg(long, value_name = "count", default_value_t = 10, value_parser = registry_cmd::parse_search_limit)]
         limit: usize,
         /// Output as JSON
         #[arg(long)]
@@ -558,6 +570,30 @@ enum TelemetryAction {
     Flush { payload: String },
 }
 
+/// `Cli::parse`, plus eve `runCli`'s usage-error hook: commander can reject `init` before its
+/// action detects a coding agent, so a coding agent still gets the setup guide.
+fn parse_cli() -> Cli {
+    match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let usage_error = !matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp
+                    | clap::error::ErrorKind::DisplayVersion
+                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            );
+            let init = std::env::args().nth(1).as_deref() == Some("init");
+            if usage_error
+                && init
+                && adam_setup::primitives::in_coding_agent(adam_setup::env::system_env().as_ref())
+            {
+                println!("{}", adam_setup::init_agent_instructions());
+            }
+            error.exit()
+        }
+    }
+}
+
 fn block_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
     future: F,
 ) -> anyhow::Result<i32> {
@@ -566,7 +602,7 @@ fn block_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     let root = cli.cwd.clone().unwrap_or_else(|| {
         std::env::current_dir()
             .map(|p| p.to_string_lossy().into_owned())
@@ -586,7 +622,10 @@ fn main() {
             if workspace || project::resolve_project(&root).is_ok() {
                 block_on(dev::run(
                     &agent_root(&root, None, true),
-                    dev::DevOptions::default(),
+                    dev::DevOptions {
+                        non_interactive_terminal: !adam_cli::link::has_interactive_terminal(),
+                        ..dev::DevOptions::default()
+                    },
                     setup_bridge.as_ref(),
                     tui_bridge.as_ref(),
                 ))
@@ -597,7 +636,8 @@ fn main() {
                     model: None,
                     reasoning: None,
                     name: None,
-                    adam_path: None,
+                    // Bare `adam` is `adam init`, including its `ADAM_LOCAL_PATH` default.
+                    adam_path: std::env::var("ADAM_LOCAL_PATH").ok(),
                     non_interactive: false,
                     with_web_chat: false,
                     agents: None,
@@ -655,7 +695,8 @@ fn main() {
         }) => block_on(dev::run(
             &agent_root(&root, agent.as_deref(), url.is_none() && url_flag.is_none()),
             dev::DevOptions {
-                url: url.or(url_flag),
+                url: url_flag,
+                bare_url: url,
                 host,
                 port,
                 headers: header,
@@ -671,6 +712,7 @@ fn main() {
                 context_size,
                 logs,
                 worker_env: Vec::new(),
+                non_interactive_terminal: !adam_cli::link::has_interactive_terminal(),
             },
             setup_bridge.as_ref(),
             tui_bridge.as_ref(),
@@ -775,6 +817,16 @@ fn main() {
             let root = agent_root(&root, agent.as_deref(), true);
             match action {
                 Some(LogsAction::Ls { json }) => logs::ls(&root, json),
+                Some(LogsAction::Show {
+                    logid: show_logid,
+                    dump: show_dump,
+                    events: show_events,
+                }) => logs::show(
+                    &root,
+                    show_logid.or(logid),
+                    show_dump || dump,
+                    show_events || events,
+                ),
                 None => logs::show(&root, logid, dump, events),
             }
         }

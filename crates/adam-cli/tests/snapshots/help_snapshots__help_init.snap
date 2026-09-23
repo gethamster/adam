@@ -11,8 +11,8 @@ Arguments:
 
 Options:
       --cwd <CWD>              Project directory (defaults to the current directory)
-      --model <MODEL>          Set the agent model (provider/model-id)
-      --reasoning <REASONING>  Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
+      --model <model>          Set the agent model (provider/model-id)
+      --reasoning <effort>     Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)
       --name <NAME>            Package name (defaults to the target directory name)
       --adam-path <ADAM_PATH>  Use path dependencies on a local adam checkout instead of the
                                release-tagged git crates [env: ADAM_LOCAL_PATH=]

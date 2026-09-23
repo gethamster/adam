@@ -91,6 +91,7 @@ pub async fn resolve_discord_application(
     Ok(super::setup::DiscordApplication {
         id: payload.id,
         name: payload.name,
+        public_key: payload.verify_key,
     })
 }
 

@@ -1,0 +1,836 @@
+//! Port of eve's `test/scenarios/compile-agent.scenario.test.ts` ("compiler artifacts" and
+//! "compileAgent").
+//!
+//! eve writes a throwaway app to disk, lets `compileAgent` bundle and import each authored
+//! module, and inspects the written `.eve/` artifacts. Here the app lives in a
+//! [`MemoryProjectSource`] (discovery reads it), each authored module's default export is served
+//! by a [`MapAuthoredModuleLoader`] keyed by its source path (adam links modules into the binary
+//! instead of importing them), and [`compile_agent_in_workspace`] writes the artifacts under
+//! `CARGO_TARGET_TMPDIR` while recording them at the app's `.adam/` published root.
+//!
+//! Adapted (no adam equivalent), by eve title:
+//! - "loads the selected memory and derived wrapper from a generated map in a fresh process":
+//!   eve imports the generated JavaScript module map in a child Node process; adam's module map
+//!   is a JSON index resolved against constructors linked into the binary.
+//! - "narrows authored channel metadata without generated declarations": a `tsc` type-check of
+//!   generated `.d.ts` declarations; Rust channel metadata is typed by the compiler itself.
+//! - "compiles verbose-bundling fixture tools that import from @/ and @/lib/* aliases" and
+//!   "compiles authored modules from cjs and cts extensions": JavaScript bundler/module-format
+//!   behavior; adam links Rust modules.
+//! - "rejects unsupported inline local subagent fields instead of silently dropping them",
+//!   "rejects legacy workspace kind fields in authored agent config modules",
+//!   "rejects the removed experimental.codeMode field" and
+//!   "rejects the removed experimental.subagentPersistentSessions field": runtime shape checks
+//!   of an untyped JavaScript object; `AgentDefinition` has none of these fields, so the Rust
+//!   compiler rejects them before adam's compiler runs.
+//!
+//! Not yet ported: "compiles the provided sleep definition as a workflow tool" (needs
+//! `adam-tools`' real `sleep` definition, which this crate cannot depend on), "composes a mounted
+//! extension's tools into the consuming agent" and "compiles extension-variant authored modules
+//! from a fixture app" (need a packaged extension mount in the memory project).
+//!
+//! Within ported cases, the type-level halves are dropped: the omitted-`model` rejection in
+//! "uses the framework default model when agent.ts is omitted" (`AgentDefinition::new` requires
+//! a model) and the non-string key in "rejects sandbox bootstrap revalidation keys that resolve
+//! to empty or non-string values" (the key function returns a `String`).
+
+// The crate's own `CompileAgentFailure` is large by design (see `lib.rs`).
+#![allow(clippy::result_large_err)]
+
+mod common;
+
+use std::sync::Arc;
+
+use adam_compiler::artifacts::{
+    COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION, CompilerArtifactLocations,
+    CreateCompileMetadataInput, create_compile_metadata, resolve_compiler_artifact_paths,
+};
+use adam_compiler::compile_agent::{
+    CompileAgentFailure, CompileAgentResult, compile_agent_in_workspace,
+};
+use adam_compiler::loader::MapAuthoredModuleLoader;
+use adam_compiler::model_catalog::BuiltInModelCatalog;
+use adam_compiler::namespace::ModuleNamespace;
+use adam_compiler::normalize_helpers::CompileEnvironment;
+use adam_compiler::source_graph::AgentSourceRegistry;
+use adam_compiler::testing::{StubChannel, stub_tool, test_framework_registry};
+use adam_definitions::Export;
+use adam_definitions::agent::{AgentDefinition, DEFAULT_AGENT_MODEL_ID};
+use adam_definitions::channel::ChannelRouteMethod;
+use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
+use adam_definitions::schedule::ScheduleDefinition;
+use adam_discover::diagnostics::DiscoverDiagnosticsSummary;
+use adam_discover::path;
+use adam_discover::testing::{
+    MemoryAgentProject, MemoryAgentProjectInput, build_memory_agent_project,
+};
+use common::{assert_match_object, json};
+use serde_json::{Value, json};
+
+/// eve's `createAppRoot(..., { packageName: "test-agent" })` plus the authored modules it wrote.
+struct App {
+    project: MemoryAgentProject,
+    loader: MapAuthoredModuleLoader,
+    framework: AgentSourceRegistry,
+    catalog: BuiltInModelCatalog,
+    write_root: String,
+}
+
+impl App {
+    /// `name` keeps each test's artifacts apart; `files` are agent-root relative (content only
+    /// matters for markdown); `directories` are agent-root relative empty directories.
+    fn new(name: &str, files: &[(&str, &str)], directories: &[&str]) -> Self {
+        let project = build_memory_agent_project(
+            MemoryAgentProjectInput::default()
+                .package_name("test-agent")
+                .agent_files(files.iter().map(|(p, c)| (p.to_string(), c.to_string())))
+                .agent_directories(directories.iter().map(|d| d.to_string())),
+        );
+        let framework = test_framework_registry(&project.grammar);
+        Self {
+            project,
+            loader: MapAuthoredModuleLoader::new(),
+            framework,
+            catalog: BuiltInModelCatalog::new(),
+            write_root: format!(
+                "{}/compile-agent-scenario/{name}/.adam",
+                env!("CARGO_TARGET_TMPDIR")
+            ),
+        }
+    }
+
+    /// Serves `export` as the default export of the agent-root relative `logical_path`.
+    fn export(mut self, logical_path: &str, export: Export) -> Self {
+        let source_path = path::join2(&self.project.agent_root, logical_path);
+        self.loader
+            .insert(source_path, ModuleNamespace::default_export(export));
+        self
+    }
+
+    fn compile(&self) -> Result<CompileAgentResult, CompileAgentFailure> {
+        let _ = std::fs::remove_dir_all(&self.write_root);
+        let env = CompileEnvironment {
+            framework_registry: &self.framework,
+            source_registries: vec![],
+            model_catalog: &self.catalog,
+            authored_loader: &self.loader,
+            project_source: &self.project.source,
+            grammar: &self.project.grammar,
+        };
+        compile_agent_in_workspace(
+            &env,
+            &self.project.app_root,
+            CompilerArtifactLocations {
+                published_root: path::join2(&self.project.app_root, ".adam"),
+                write_root: self.write_root.clone(),
+            },
+        )
+    }
+
+    fn compiled(&self) -> CompileAgentResult {
+        match self.compile() {
+            Ok(result) => result,
+            Err(error) => panic!("compile failed: {error}"),
+        }
+    }
+
+    fn compile_error(&self) -> String {
+        match self.compile() {
+            Ok(_) => panic!("expected the compile to fail"),
+            Err(error) => error.to_string(),
+        }
+    }
+}
+
+fn agent(model: &str) -> Export {
+    Export::Agent(Arc::new(AgentDefinition::new(model)))
+}
+
+fn subagent(model: &str, description: &str) -> Export {
+    let mut definition = AgentDefinition::new(model);
+    definition.description = Some(description.into());
+    Export::Agent(Arc::new(definition))
+}
+
+fn tool(description: &str) -> Export {
+    Export::Tool(stub_tool(description))
+}
+
+fn sandbox(bootstrap: bool, on_session: bool, revalidation_key: Option<&'static str>) -> Export {
+    Export::Sandbox(Arc::new(SandboxDefinition::Own(OwnSandboxDefinition {
+        backend: None,
+        description: None,
+        on_session: on_session.then(|| {
+            let hook: adam_definitions::sandbox::SandboxOnSessionFn =
+                Arc::new(|_| Box::pin(async { Ok(()) }));
+            hook
+        }),
+        bootstrap: bootstrap.then(|| {
+            let hook: adam_definitions::sandbox::SandboxBootstrapFn =
+                Arc::new(|_| Box::pin(async { Ok(()) }));
+            hook
+        }),
+        revalidation_key: revalidation_key.map(|key| {
+            Arc::new(move || Ok(key.to_string()))
+                as adam_definitions::sandbox::SandboxRevalidationKeyFn
+        }),
+    })))
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"))
+}
+
+/// Entries whose binding is application-owned (eve's `applicationOwnedEntries`).
+fn application_owned(manifest: &Value, entries: &Value) -> Vec<Value> {
+    entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            let source_id = entry["sourceId"].as_str().unwrap();
+            manifest["bindings"][source_id]["owner"]["kind"] == "application"
+        })
+        .cloned()
+        .collect()
+}
+
+const INSTRUCTIONS: (&str, &str) = ("instructions.md", "You are a precise assistant.");
+
+// -------------------------------------------------------------------------------------------
+// compiler artifacts
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn uses_the_framework_default_model_when_agent_ts_is_omitted() {
+    let app = App::new(
+        "default-model",
+        &[("instructions.md", "You are a precise assistant.")],
+        &[],
+    );
+    let result = app.compiled();
+    let manifest = json(&result.manifest);
+    assert_match_object(
+        &manifest["config"],
+        &json!({ "compaction": {}, "model": { "id": DEFAULT_AGENT_MODEL_ID }, "name": "test-agent" }),
+    );
+    assert!(manifest["config"]["model"]["contextWindowTokens"].is_number());
+    let source = &manifest["config"]["source"];
+    assert_eq!(source["sourceKind"], "module");
+    assert_eq!(source["sourceId"], "eve:defaults:agent.ts");
+    assert_eq!(source["logicalPath"], "agent.ts");
+    assert_eq!(
+        manifest["bindings"]["eve:defaults:agent.ts"]["owner"],
+        json!({ "feature": "eve:defaults", "kind": "framework" })
+    );
+}
+
+#[test]
+fn writes_stable_discovery_artifacts_under_adam() {
+    let app = App::new(
+        "stable-artifacts",
+        &[
+            ("agent.mjs", ""),
+            ("channels/support.mjs", ""),
+            ("instructions.md", "You are a precise assistant."),
+        ],
+        &["drafts"],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export(
+        "channels/support.mjs",
+        Export::Channel(StubChannel::routes(vec![
+            (ChannelRouteMethod::Post, "/support"),
+            (ChannelRouteMethod::Get, "/support/events"),
+        ])),
+    );
+    let result = app.compiled();
+    let app_root = &app.project.app_root;
+
+    // eve hand-builds this discovery manifest with `defineInstructions({ markdown })`; discovery
+    // itself lowers `instructions.md` to the `{ content, role }` instructions definition.
+    let discovery: Value =
+        serde_json::from_str(&read(&result.paths.discovery_manifest_path)).unwrap();
+    assert_match_object(
+        &discovery,
+        &json!({
+            "agentId": "test-agent",
+            "agentRoot": format!("{app_root}/agent"),
+            "appRoot": app_root,
+            "diagnosticsSummary": { "errors": 0, "warnings": 1 },
+            "channels": [{ "logicalPath": "channels/support.mjs", "sourceId": "channels/support.mjs", "sourceKind": "module" }],
+            "kind": "eve-agent-discovery-manifest",
+            "instructions": [{ "definition": { "content": "You are a precise assistant.", "role": "system" }, "sourceKind": "markdown", "logicalPath": "instructions.md", "sourceId": "instructions.md" }],
+        }),
+    );
+
+    let compiled: Value =
+        serde_json::from_str(&read(&result.paths.compiled_manifest_path)).unwrap();
+    assert_match_object(
+        &compiled,
+        &json!({
+            "agentRoot": format!("{app_root}/agent"),
+            "appRoot": app_root,
+            "config": { "compaction": {}, "model": { "id": "openai/gpt-5.4" }, "name": "test-agent" },
+            "diagnosticsSummary": { "errors": 0, "warnings": 1 },
+            "kind": "eve-agent-compiled-manifest",
+            "instructions": [{ "content": "You are a precise assistant.", "name": "instructions", "logicalPath": "instructions.md", "role": "system", "sourceId": "instructions.md", "sourceKind": "markdown" }],
+        }),
+    );
+    let routes = compiled["channelRoutes"]["effective"].as_array().unwrap();
+    for (method, url_path) in [("POST", "/support"), ("GET", "/support/events")] {
+        assert!(
+            common::contains_object(
+                routes,
+                &json!({ "kind": "channel", "logicalPath": "channels/support.mjs", "method": method, "name": "support", "sourceId": "channels/support.mjs", "sourceKind": "module", "urlPath": url_path }),
+            ),
+            "missing {method} {url_path} in {routes:#?}"
+        );
+    }
+
+    let diagnostics: Value = serde_json::from_str(&read(&result.paths.diagnostics_path)).unwrap();
+    assert_match_object(
+        &diagnostics,
+        &json!({
+            "diagnostics": [{
+                "code": "discover/unsupported-directory",
+                "message": "Ignoring unsupported directory \"drafts/\" in the agent root.",
+                "severity": "warning",
+                "sources": [{ "nodeId": "__root__", "sourcePath": format!("{app_root}/agent/drafts") }],
+            }],
+            "kind": "eve-compiler-diagnostics",
+            "summary": { "errors": 0, "warnings": 1 },
+            "version": 2,
+        }),
+    );
+
+    let metadata: Value = serde_json::from_str(&read(&result.paths.compile_metadata_path)).unwrap();
+    assert_match_object(
+        &metadata,
+        &json!({
+            "compile": { "moduleMap": { "path": ".adam/compile/module-map.json" } },
+            "discovery": {
+                "diagnostics": { "path": ".adam/discovery/diagnostics.json" },
+                "manifest": { "path": ".adam/discovery/agent-discovery-manifest.json" },
+                "summary": { "errors": 0, "warnings": 1 },
+            },
+            "generator": { "name": "adam" },
+            "kind": COMPILE_METADATA_KIND,
+            "status": "ready",
+            "version": COMPILE_METADATA_VERSION,
+        }),
+    );
+    for digest in [
+        &metadata["compile"]["moduleMap"]["sha256"],
+        &metadata["discovery"]["diagnostics"]["sha256"],
+        &metadata["discovery"]["manifest"]["sha256"],
+        &metadata["discovery"]["sourceGraphHash"],
+    ] {
+        assert!(
+            digest.as_str().is_some_and(|d| !d.is_empty()),
+            "{metadata:#}"
+        );
+    }
+
+    let module_map = read(&result.paths.module_map_path);
+    assert!(module_map.contains("__root__"), "{module_map}");
+    assert!(
+        module_map.contains("\"channels/support.mjs\""),
+        "{module_map}"
+    );
+    assert!(!module_map.contains("\"agent.mjs\""), "{module_map}");
+    assert!(!module_map.contains("subagents/"), "{module_map}");
+}
+
+#[test]
+fn generates_a_recursive_module_map_for_module_backed_authored_sources() {
+    let app = App::new(
+        "module-map",
+        &[
+            ("agent.mjs", ""),
+            ("instructions.md", "Root instructions prompt."),
+            (
+                "schedules/daily-digest.md",
+                "---\ncron: \"0 8 * * *\"\n---\nSend a digest.",
+            ),
+            ("tools/get_weather.mjs", ""),
+            ("subagents/reviewer/agent.mjs", ""),
+            (
+                "subagents/reviewer/instructions.md",
+                "Reviewer instructions prompt.",
+            ),
+            ("subagents/reviewer/tools/review.mjs", ""),
+        ],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export("tools/get_weather.mjs", tool("Get the weather."))
+    .export(
+        "subagents/reviewer/agent.mjs",
+        subagent("openai/gpt-5.4", "Review one draft."),
+    )
+    .export(
+        "subagents/reviewer/tools/review.mjs",
+        tool("Review content."),
+    );
+    let result = app.compiled();
+    let module_map = read(&result.paths.module_map_path);
+    assert!(module_map.contains("__root__"), "{module_map}");
+    assert!(!module_map.contains("\"agent.mjs\""), "{module_map}");
+    assert!(
+        module_map.contains("\"tools/get_weather.mjs\""),
+        "{module_map}"
+    );
+    assert!(
+        module_map.contains("\"subagents/reviewer\""),
+        "{module_map}"
+    );
+    assert!(module_map.contains("\"tools/review.mjs\""), "{module_map}");
+}
+
+#[test]
+fn records_versioned_artifact_hashes_in_compile_metadata() {
+    let app_root = "/tmp/weather-agent";
+    let paths = resolve_compiler_artifact_paths(app_root);
+    let metadata = |discovery_manifest_json: &str| {
+        create_compile_metadata(CreateCompileMetadataInput {
+            app_root,
+            compiled_manifest_json: "{\"kind\":\"eve-compiled-agent-manifest\"}\n",
+            diagnostics_artifact_json: "{\"kind\":\"eve-compiler-diagnostics\"}\n",
+            diagnostics_summary: DiscoverDiagnosticsSummary {
+                errors: 0,
+                warnings: 1,
+            },
+            discovery_manifest_json,
+            module_map_source: "{}\n",
+            paths: &paths,
+        })
+    };
+    let first =
+        metadata("{\"kind\":\"eve-agent-discovery-manifest\",\"agentId\":\"weather-agent\"}\n");
+    let second =
+        metadata("{\"kind\":\"eve-agent-discovery-manifest\",\"agentId\":\"weather-agent-v2\"}\n");
+    assert_eq!(first.kind, COMPILE_METADATA_KIND);
+    assert_eq!(first.version, COMPILE_METADATA_VERSION);
+    assert_eq!(
+        first.compile.module_map.path,
+        ".adam/compile/module-map.json"
+    );
+    assert_eq!(
+        first.discovery.manifest.path,
+        ".adam/discovery/agent-discovery-manifest.json"
+    );
+    assert_eq!(
+        first.discovery.diagnostics.path,
+        ".adam/discovery/diagnostics.json"
+    );
+    assert_ne!(
+        first.discovery.manifest.sha256,
+        second.discovery.manifest.sha256
+    );
+    assert_ne!(
+        first.discovery.source_graph_hash,
+        second.discovery.source_graph_hash
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// compileAgent
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn compiles_nested_authored_tools_using_the_path_derived_tool_name() {
+    let app = App::new(
+        "nested-tools",
+        &[
+            ("agent.mjs", ""),
+            INSTRUCTIONS,
+            ("tools/ping.ts", ""),
+            ("tools/billing/refund.ts", ""),
+        ],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export("tools/ping.ts", tool("Ping."))
+    .export("tools/billing/refund.ts", tool("Refund a charge."));
+    let manifest = json(&app.compiled().manifest);
+    let tools = application_owned(&manifest, &manifest["tools"]);
+    assert_match_object(
+        &Value::Array(tools),
+        &json!([
+            { "description": "Refund a charge.", "logicalPath": "tools/billing/refund.ts", "name": "billing-refund", "sourceId": "tools/billing/refund.ts", "sourceKind": "module" },
+            { "description": "Ping.", "logicalPath": "tools/ping.ts", "name": "ping", "sourceId": "tools/ping.ts", "sourceKind": "module" },
+        ]),
+    );
+}
+
+#[test]
+fn compiles_authored_schedules_into_deterministic_manifest_entries_module_and_markdown_forms() {
+    let app = App::new(
+        "schedules",
+        &[
+            ("agent.mjs", ""),
+            INSTRUCTIONS,
+            ("schedules/daily-digest.mjs", ""),
+            (
+                "schedules/cleanup.md",
+                "---\ncron: \"0 0 * * 0\"\n---\nClean up stale data.",
+            ),
+            ("schedules/heartbeat.mjs", ""),
+        ],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export(
+        "schedules/daily-digest.mjs",
+        Export::Schedule(Arc::new(ScheduleDefinition::run(
+            "0 8 * * *",
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        ))),
+    )
+    .export(
+        "schedules/heartbeat.mjs",
+        Export::Schedule(Arc::new(ScheduleDefinition::markdown(
+            "*/1 * * * *",
+            "Heartbeat — no channel.",
+        ))),
+    );
+    let manifest = json(&app.compiled().manifest);
+    assert_match_object(
+        &manifest["schedules"],
+        &json!([
+            { "cron": "0 0 * * 0", "hasRun": false, "name": "cleanup", "logicalPath": "schedules/cleanup.md", "markdown": "Clean up stale data.", "sourceId": "schedules/cleanup.md", "sourceKind": "markdown" },
+            { "cron": "0 8 * * *", "hasRun": true, "name": "daily-digest", "logicalPath": "schedules/daily-digest.mjs", "sourceId": "schedules/daily-digest.mjs", "sourceKind": "module" },
+            { "cron": "*/1 * * * *", "hasRun": false, "name": "heartbeat", "logicalPath": "schedules/heartbeat.mjs", "markdown": "Heartbeat — no channel.", "sourceId": "schedules/heartbeat.mjs", "sourceKind": "module" },
+        ]),
+    );
+}
+
+fn researcher_app(name: &str, files: &[(&str, &str)]) -> App {
+    let mut all = vec![
+        ("agent.mjs", ""),
+        INSTRUCTIONS,
+        (
+            "subagents/researcher/instructions.md",
+            "Research tasks deeply.",
+        ),
+        ("subagents/researcher/agent.mjs", ""),
+    ];
+    all.extend_from_slice(files);
+    App::new(name, &all, &[])
+        .export("agent.mjs", agent("openai/gpt-5.4"))
+        .export(
+            "subagents/researcher/agent.mjs",
+            subagent("openai/gpt-5.4", "Investigate one task in depth."),
+        )
+}
+
+#[test]
+fn uses_the_authored_local_subagent_id_as_the_canonical_compiled_runtime_id() {
+    let manifest = json(&researcher_app("subagent-id", &[]).compiled().manifest);
+    let subagents = manifest["subagents"].as_array().unwrap();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0]["sourceId"], "subagents/researcher");
+    assert!(
+        subagents[0]
+            .get("configResolver")
+            .is_none_or(Value::is_null)
+    );
+    assert_eq!(subagents[0]["agent"]["config"]["name"], "researcher");
+}
+
+fn sandbox_app(name: &str, export: Export) -> App {
+    App::new(
+        name,
+        &[("agent.mjs", ""), INSTRUCTIONS, ("sandbox/sandbox.mjs", "")],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export("sandbox/sandbox.mjs", export)
+}
+
+#[test]
+fn stores_resolved_sandbox_bootstrap_revalidation_keys_in_compiled_artifacts() {
+    let app = sandbox_app(
+        "sandbox-revalidation-key",
+        sandbox(true, false, Some("bootstrap-revalidation-key-v1")),
+    );
+    let manifest = json(&app.compiled().manifest);
+    let sandbox = &manifest["sandbox"];
+    assert_match_object(
+        sandbox,
+        &json!({ "logicalPath": "sandbox/sandbox.mjs", "revalidationKey": "bootstrap-revalidation-key-v1", "sourceId": "sandbox/sandbox.mjs", "sourceKind": "module" }),
+    );
+    assert!(sandbox["sourceHash"].is_string(), "{sandbox:#}");
+    assert!(sandbox.get("description").is_none_or(Value::is_null));
+    assert!(sandbox.get("exportName").is_none_or(Value::is_null));
+}
+
+#[test]
+fn compiles_sandbox_bootstrap_without_a_revalidation_key() {
+    let app = sandbox_app("sandbox-without-key", sandbox(true, false, None));
+    let manifest = json(&app.compiled().manifest);
+    let sandbox = &manifest["sandbox"];
+    assert_match_object(
+        sandbox,
+        &json!({ "logicalPath": "sandbox/sandbox.mjs", "sourceId": "sandbox/sandbox.mjs", "sourceKind": "module" }),
+    );
+    assert!(sandbox["sourceHash"].is_string(), "{sandbox:#}");
+    assert!(sandbox.get("revalidationKey").is_none_or(Value::is_null));
+}
+
+#[test]
+fn rejects_sandbox_bootstrap_revalidation_keys_that_resolve_to_empty_or_non_string_values() {
+    let app = sandbox_app("sandbox-empty-key", sandbox(true, false, Some("")));
+    let error = app.compile_error();
+    assert!(error.contains("must return a non-empty string"), "{error}");
+}
+
+#[test]
+fn compiles_authored_subagent_sandboxes_into_child_runtime_nodes() {
+    let app = researcher_app(
+        "subagent-sandbox",
+        &[("subagents/researcher/sandbox/sandbox.mjs", "")],
+    )
+    .export(
+        "subagents/researcher/sandbox/sandbox.mjs",
+        sandbox(false, true, None),
+    );
+    let result = app.compiled();
+    let manifest = json(&result.manifest);
+    assert_match_object(
+        &manifest["subagents"][0],
+        &json!({
+            "agent": { "sandbox": { "logicalPath": "sandbox/sandbox.mjs", "sourceId": "sandbox/sandbox.mjs", "sourceKind": "module" } },
+            "nodeId": "subagents/researcher",
+            "sourceId": "subagents/researcher",
+        }),
+    );
+    let module_map = read(&result.paths.module_map_path);
+    assert!(
+        module_map.contains("\"subagents/researcher\""),
+        "{module_map}"
+    );
+    assert!(
+        module_map.contains("\"sandbox/sandbox.mjs\""),
+        "{module_map}"
+    );
+    assert!(!module_map.contains("\"agent.mjs\""), "{module_map}");
+}
+
+#[test]
+fn fails_fast_on_discovery_errors_after_writing_inspectable_artifacts() {
+    // No instructions authored: discovery fails with the required-instructions diagnostic.
+    let app = App::new("fast-fail", &[("agent.mjs", "")], &[])
+        .export("agent.mjs", agent("openai/gpt-5.4"));
+    let error = match app.compile() {
+        Err(CompileAgentFailure::Diagnostics(error)) => error,
+        Err(other) => panic!("expected a CompileAgentError, got {other}"),
+        Ok(_) => panic!("expected a CompileAgentError"),
+    };
+    for artifact in [
+        &error.paths.compiled_manifest_path,
+        &error.paths.discovery_manifest_path,
+        &error.paths.compile_metadata_path,
+    ] {
+        read(artifact);
+    }
+    let diagnostics: Value = serde_json::from_str(&read(&error.paths.diagnostics_path)).unwrap();
+    let metadata: Value = serde_json::from_str(&read(&error.paths.compile_metadata_path)).unwrap();
+    assert!(
+        error
+            .message
+            .contains("Discovery failed with 1 error(s) and 0 warning(s)."),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        diagnostics["summary"],
+        json!({ "errors": 1, "warnings": 0 })
+    );
+    assert_eq!(metadata["status"], "failed");
+}
+
+fn remote(description: &str, url: adam_definitions::subagent::RemoteAgentUrl) -> Export {
+    Export::Subagent(adam_definitions::subagent::SubagentExport::Remote(
+        Arc::new(adam_definitions::subagent::RemoteAgentDefinition {
+            auth: None,
+            credentials_step_id: None,
+            description: description.into(),
+            forward_principal: None,
+            headers: None,
+            output_schema: None,
+            path: "/eve/v1/session".into(),
+            tool: None,
+            url,
+            workspace_name: None,
+        }),
+    ))
+}
+
+#[test]
+fn compiles_remote_subagents_into_the_owning_node_manifest() {
+    let app = researcher_app(
+        "remote-subagents",
+        &[
+            ("subagents/weather.ts", ""),
+            ("subagents/researcher/subagents/qux.ts", ""),
+        ],
+    )
+    .export(
+        "subagents/weather.ts",
+        remote(
+            "Answer weather questions remotely.",
+            adam_definitions::subagent::RemoteAgentUrl::Resolver(Arc::new(|| {
+                Box::pin(async { Ok("https://weather.example.com".to_string()) })
+            })),
+        ),
+    )
+    .export(
+        "subagents/researcher/subagents/qux.ts",
+        remote(
+            "Answer niche follow-up questions remotely.",
+            "https://qux.example.com".into(),
+        ),
+    );
+    let result = app.compiled();
+    let manifest = json(&result.manifest);
+    assert_match_object(
+        &manifest["remoteAgents"],
+        &json!([{ "description": "Answer weather questions remotely.", "logicalPath": "subagents/weather.ts", "name": "weather", "nodeId": "subagents/weather.ts", "path": "/eve/v1/session", "sourceId": "subagents/weather.ts" }]),
+    );
+    // A resolver `url` is resolved at runtime, so nothing is baked here.
+    assert!(
+        manifest["remoteAgents"][0]
+            .get("url")
+            .is_none_or(Value::is_null)
+    );
+    let subagents = manifest["subagents"].as_array().unwrap();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0]["name"], "researcher");
+    assert_match_object(
+        &subagents[0]["agent"]["remoteAgents"],
+        &json!([{ "description": "Answer niche follow-up questions remotely.", "logicalPath": "subagents/qux.ts", "name": "qux", "nodeId": "subagents/researcher::subagents/qux.ts", "path": "/eve/v1/session", "sourceId": "subagents/qux.ts", "url": "https://qux.example.com" }]),
+    );
+    let module_map = read(&result.paths.module_map_path);
+    assert!(module_map.contains("subagents/weather.ts"), "{module_map}");
+    assert!(module_map.contains("subagents/qux.ts"), "{module_map}");
+}
+
+/// eve's `TOOL_OVERRIDES_DESCRIPTOR` scenario app: wraps `bash`, replaces `todo`, and disables
+/// `agent`, `web_fetch` and `web_search`.
+#[test]
+fn compiles_a_fixture_that_wraps_disables_and_replaces_framework_tools() {
+    let app = App::new(
+        "tool-overrides",
+        &[
+            ("agent.ts", ""),
+            INSTRUCTIONS,
+            ("tools/agent.ts", ""),
+            ("tools/bash.ts", ""),
+            ("tools/todo.ts", ""),
+            ("tools/web_fetch.ts", ""),
+            ("tools/web_search.ts", ""),
+        ],
+        &[],
+    )
+    .export("agent.ts", agent("openai/gpt-5.4"))
+    .export("tools/agent.ts", Export::DisabledTool)
+    .export("tools/web_fetch.ts", Export::DisabledTool)
+    .export("tools/web_search.ts", Export::DisabledTool)
+    .export(
+        "tools/bash.ts",
+        tool("Run a vetted shell command in the project sandbox."),
+    )
+    .export(
+        "tools/todo.ts",
+        tool("Append a note or read the running list of notes."),
+    );
+    let result = app.compiled();
+    let manifest = json(&result.manifest);
+    let mut disabled: Vec<String> = manifest["sourceComposition"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "disabled")
+        .map(|entry| entry["source"]["logicalPath"].as_str().unwrap().to_string())
+        .collect();
+    disabled.sort();
+    assert_eq!(
+        disabled,
+        vec![
+            "tools/agent.ts",
+            "tools/web_fetch.ts",
+            "tools/web_search.ts"
+        ]
+    );
+    let mut tools = application_owned(&manifest, &manifest["tools"]);
+    tools.sort_by_key(|tool| tool["name"].as_str().unwrap().to_string());
+    assert_match_object(
+        &Value::Array(tools),
+        &json!([
+            { "description": "Run a vetted shell command in the project sandbox.", "logicalPath": "tools/bash.ts", "name": "bash", "sourceId": "tools/bash.ts", "sourceKind": "module" },
+            { "description": "Append a note or read the running list of notes.", "logicalPath": "tools/todo.ts", "name": "todo", "sourceId": "tools/todo.ts", "sourceKind": "module" },
+        ]),
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn materializes_typescript_authored_skill_package_files_as_workspace_resources() {
+    use adam_definitions::skill::{SkillDefinition, SkillFileContent};
+    let files = [
+        (
+            "references/checklist.md".to_string(),
+            SkillFileContent::Text("# Checklist\n\n- Find primary sources.\n".into()),
+        ),
+        (
+            "assets/query-template.bin".to_string(),
+            SkillFileContent::Bytes(vec![0, 1, 255]),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let app = App::new(
+        "skill-package-files",
+        &[("agent.mjs", ""), INSTRUCTIONS, ("skills/research.mjs", "")],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export(
+        "skills/research.mjs",
+        Export::Skill(Arc::new(SkillDefinition {
+            description: "Research unfamiliar topics.".into(),
+            license: None,
+            markdown: "Gather evidence first.".into(),
+            metadata: None,
+            files: Some(files),
+        })),
+    );
+    let result = app.compiled();
+    let skill_root = format!(
+        "{}/workspace-resources/__root__/skills/research",
+        result.paths.compile_directory_path
+    );
+    assert_eq!(
+        read(&format!("{skill_root}/SKILL.md")),
+        "Gather evidence first."
+    );
+    assert_eq!(
+        read(&format!("{skill_root}/references/checklist.md")),
+        "# Checklist\n\n- Find primary sources.\n"
+    );
+    assert_eq!(
+        std::fs::read(format!("{skill_root}/assets/query-template.bin")).unwrap(),
+        vec![0, 1, 255]
+    );
+    let manifest = json(&result.manifest);
+    assert_match_object(
+        &Value::Array(application_owned(&manifest, &manifest["skills"])),
+        &json!([{ "description": "Research unfamiliar topics.", "logicalPath": "skills/research.mjs", "markdown": "Gather evidence first.", "name": "research", "sourceId": "skills/research.mjs", "sourceKind": "module" }]),
+    );
+    let compiled = read(&result.paths.compiled_manifest_path);
+    assert!(!compiled.contains("Find primary sources"));
+    assert!(!compiled.contains("query-template.bin"));
+    assert!(!read(&result.paths.module_map_path).contains("Find primary sources"));
+}
