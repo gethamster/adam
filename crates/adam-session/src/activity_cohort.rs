@@ -199,6 +199,49 @@ mod tests {
         serde_json::from_value(value).expect("delivery")
     }
 
+    /// eve `execution/activity-cohort.test.ts`: "restores authorization activity by attempt ID".
+    #[test]
+    fn restores_authorization_activity_by_attempt_id() {
+        let mut ctx = ContextContainer::new();
+        let pending: PendingAuthorizationState = serde_json::from_value(json!({
+            "activityRootTurnIds": { "attempt-1": "turn-origin" },
+            "challenges": [{
+                "attemptId": "attempt-1",
+                "candidateId": "candidate-1",
+                "challenge": { "url": "https://auth.example.com" },
+                "hookUrl": "https://app.example.com/callback",
+                "name": "github",
+                "principal": { "type": "app" },
+            }],
+        }))
+        .expect("pending authorization");
+        let payloads = vec![
+            serde_json::from_value(json!({
+                "authorizationCallback": {
+                    "attemptId": "attempt-1",
+                    // eve's fixture omits `method`; adam's typed callback requires it (the
+                    // callback route always records one).
+                    "callback": { "method": "GET", "params": { "code": "callback-code" } },
+                    "connectionName": "github",
+                },
+            }))
+            .expect("payload"),
+        ];
+        let (matches, _) =
+            crate::authorization_callback_match::match_authorization_callbacks(&pending, &payloads);
+        let ids: Vec<String> = matches
+            .iter()
+            .map(|matched| matched.attempt_id.clone())
+            .collect();
+        restore_authorization_activity(&mut ctx, &ids, &pending);
+        assert_eq!(ids, vec!["attempt-1".to_string()]);
+        assert_eq!(
+            ctx.get(&ACTIVITY_ROOT_TURN_ID_KEY).map(String::as_str),
+            Some("turn-origin")
+        );
+        assert!(!ctx.has(&ACTIVITY_PENDING_BLOCKERS_KEY));
+    }
+
     #[test]
     fn a_fresh_message_starts_a_new_cohort_and_clears_its_blockers() {
         let mut ctx = observed();
