@@ -332,6 +332,146 @@ async fn poll_photon_authorization(
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct SpectrumWebhook {
+    id: String,
+    #[serde(rename = "webhookUrl")]
+    webhook_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SpectrumWebhookList {
+    #[serde(default)]
+    data: Vec<SpectrumWebhook>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SpectrumCreatedWebhook {
+    #[serde(rename = "signingSecret")]
+    signing_secret: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SpectrumCreatedWebhookEnvelope {
+    data: SpectrumCreatedWebhook,
+}
+
+/// Registers the agent's webhook with Photon and returns its signing secret (the value the
+/// channel reads as `IMESSAGE_WEBHOOK_SECRET`).
+///
+/// eve leaves this as a manual step: its managed path routes Photon webhooks through a Vercel
+/// Connect trigger verified with `vercelOidc()`, and its portable path asks the user to create
+/// the webhook in the dashboard. adam has no Connect trigger, so once the agent has a public URL
+/// it uses Spectrum's webhook API instead (`POST /projects/{projectId}/webhooks/`, basic auth
+/// with the project credentials), whose response is the only place the secret is ever returned.
+/// Photon cannot show an existing webhook's secret again, so a webhook already registered for
+/// the same URL is deleted and replaced rather than left delivering with a secret nobody holds.
+pub async fn register_photon_webhook(
+    project_id: &str,
+    project_secret: &str,
+    webhook_url: &str,
+    signal: &Signal,
+) -> SetupResult<String> {
+    register_photon_webhook_at(
+        PHOTON_SPECTRUM_HOST,
+        project_id,
+        project_secret,
+        webhook_url,
+        signal,
+    )
+    .await
+}
+
+/// [`register_photon_webhook`] against an explicit Spectrum host (tests).
+pub async fn register_photon_webhook_at(
+    host: &str,
+    project_id: &str,
+    project_secret: &str,
+    webhook_url: &str,
+    signal: &Signal,
+) -> SetupResult<String> {
+    let client = reqwest::Client::new();
+    let base = format!(
+        "{}/projects/{}/webhooks/",
+        host.trim_end_matches('/'),
+        urlencoding_segment(project_id)
+    );
+    let unreachable =
+        |error: reqwest::Error| SetupError::message(format!("Could not reach Photon: {error}"));
+
+    signal.throw_if_aborted()?;
+    let listed = client
+        .get(&base)
+        .basic_auth(project_id, Some(project_secret))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !listed.status().is_success() {
+        return Err(SetupError::message(format!(
+            "Photon refused to list the project's webhooks (HTTP {}).",
+            listed.status().as_u16()
+        )));
+    }
+    let existing: SpectrumWebhookList =
+        serde_json::from_str(&listed.text().await.unwrap_or_default())
+            .map_err(|_| SetupError::message("Photon returned an invalid webhook list."))?;
+    for webhook in existing.data.iter().filter(|webhook| {
+        webhook.webhook_url.trim_end_matches('/') == webhook_url.trim_end_matches('/')
+    }) {
+        signal.throw_if_aborted()?;
+        let deleted = client
+            .delete(format!("{base}{}", urlencoding_segment(&webhook.id)))
+            .basic_auth(project_id, Some(project_secret))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let status = deleted.status();
+        if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
+            return Err(SetupError::message(format!(
+                "Photon refused to replace the existing webhook for {webhook_url} (HTTP {}).",
+                status.as_u16()
+            )));
+        }
+    }
+
+    signal.throw_if_aborted()?;
+    let created = client
+        .post(&base)
+        .basic_auth(project_id, Some(project_secret))
+        .json(&serde_json::json!({
+            "webhookUrl": webhook_url,
+            "schemaVersion": "normalized-events.v1",
+            "eventTypes": ["message.received"],
+        }))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    let status = created.status();
+    if !status.is_success() {
+        return Err(SetupError::message(format!(
+            "Photon webhook registration failed (HTTP {}).",
+            status.as_u16()
+        )));
+    }
+    let created: SpectrumCreatedWebhookEnvelope =
+        serde_json::from_str(&created.text().await.unwrap_or_default()).map_err(|_| {
+            SetupError::message("Photon did not return the new webhook's signing secret.")
+        })?;
+    if created.data.signing_secret.is_empty() {
+        return Err(SetupError::message(
+            "Photon did not return the new webhook's signing secret.",
+        ));
+    }
+    Ok(created.data.signing_secret)
+}
+
+/// Percent-encodes one URL path segment (eve's `encodeURIComponent`).
+fn urlencoding_segment(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,6 +559,100 @@ mod tests {
             .await
             .expect_err("needs a number");
         assert!(error.to_string().contains("phone number is required"));
+    }
+
+    mod webhook_registration {
+        use super::*;
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const AUTH: &str = "Basic cDE6c2VjcmV0"; // base64("p1:secret")
+        const URL: &str = "https://agent.example/eve/v1/photon";
+
+        async fn server(existing: serde_json::Value) -> MockServer {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/projects/p1/webhooks/"))
+                .and(header("authorization", AUTH))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "succeed": true, "data": existing })),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/projects/p1/webhooks/"))
+                .and(header("authorization", AUTH))
+                .and(body_json(serde_json::json!({
+                    "webhookUrl": URL,
+                    "schemaVersion": "normalized-events.v1",
+                    "eventTypes": ["message.received"],
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "succeed": true,
+                    "data": {
+                        "id": "w-new",
+                        "webhookUrl": URL,
+                        "signingSecret": "legacy-secret",
+                        "standardSigningSecret": "whsec_standard",
+                    },
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            server
+        }
+
+        #[tokio::test]
+        async fn registers_the_webhook_and_returns_its_signing_secret() {
+            let server = server(serde_json::json!([])).await;
+            let secret =
+                register_photon_webhook_at(&server.uri(), "p1", "secret", URL, &Signal::none())
+                    .await
+                    .expect("register");
+            assert_eq!(secret, "legacy-secret");
+        }
+
+        #[tokio::test]
+        async fn replaces_a_webhook_already_registered_for_the_same_url() {
+            let server = server(serde_json::json!([
+                { "id": "w-old", "webhookUrl": format!("{URL}/") },
+                { "id": "w-other", "webhookUrl": "https://other.example/hook" },
+            ]))
+            .await;
+            Mock::given(method("DELETE"))
+                .and(path("/projects/p1/webhooks/w-old"))
+                .and(header("authorization", AUTH))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/projects/p1/webhooks/w-other"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(0)
+                .mount(&server)
+                .await;
+            let secret =
+                register_photon_webhook_at(&server.uri(), "p1", "secret", URL, &Signal::none())
+                    .await
+                    .expect("register");
+            assert_eq!(secret, "legacy-secret");
+        }
+
+        #[tokio::test]
+        async fn a_refused_registration_is_an_error() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(401))
+                .mount(&server)
+                .await;
+            let error =
+                register_photon_webhook_at(&server.uri(), "p1", "secret", URL, &Signal::none())
+                    .await
+                    .expect_err("refused");
+            assert!(error.to_string().contains("HTTP 401"));
+        }
     }
 
     #[tokio::test]
