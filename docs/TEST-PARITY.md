@@ -1196,7 +1196,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 |---|---:|---|---:|---|---|
 | `eve/test/bin-bootstrap.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
 | `eve/test/build-profile-report.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `eve/test/client.test.ts` | 30 | — | 0 | missing | no adam module cites this source |
+| `eve/test/client.test.ts` | 30 | `adam-client/src/client_test_eve_ports.rs` | 30 | ported | this branch: all 30 cases ported by name over an in-memory fetch mock; fixed: a `MessageResponse` could be consumed more than once (eve throws `MessageResponse has already been consumed.`), and `HandleMessageStreamEvent` was not exported |
 | `eve/test/default-backend.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `eve/test/dev-request-headers.test.ts` | 11 | — | 0 | missing | no adam module cites this source |
 | `eve/test/dev-send-message.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
