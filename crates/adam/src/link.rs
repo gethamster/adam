@@ -42,8 +42,8 @@ fn index_node(node: &LinkedNode, modules: &mut BTreeMap<String, fn() -> Export>)
 static WORKSPACE_PEERS: std::sync::OnceLock<Vec<&'static LinkedManifest>> =
     std::sync::OnceLock::new();
 
-/// Registers the manifests of every workspace member (see [`WORKSPACE_PEERS`]). Only the first
-/// call takes effect.
+/// Registers the manifests of every workspace member, so [`LinkedLoader`] also resolves the
+/// peers' modules. Only the first call takes effect.
 pub fn register_workspace_peers(manifests: Vec<&'static LinkedManifest>) {
     let _ = WORKSPACE_PEERS.set(manifests);
 }
