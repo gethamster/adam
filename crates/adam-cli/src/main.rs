@@ -10,7 +10,7 @@
 
 use adam_cli::{
     acp, bridge, build, channels, dev, eval, extension_cmd, info, init, integration, invoke, logs,
-    project, registry_cmd, set, start, telemetry, traces,
+    registry_cmd, set, start, telemetry, traces,
 };
 use clap::{Parser, Subcommand};
 
@@ -95,6 +95,21 @@ fn parse_context_size(raw: &str) -> Result<u64, String> {
     Ok(size as u64)
 }
 
+/// eve `parsePortOption`: a whole number between 0 and 65535.
+fn parse_port(raw: &str) -> Result<u16, String> {
+    let value: i64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("Expected a numeric port, received \"{raw}\"."))?;
+    u16::try_from(value)
+        .map_err(|_| format!("Expected a port between 0 and 65535, received \"{raw}\"."))
+}
+
+/// [`parse_port`], kept as text for the `serve` argument it is forwarded as.
+fn parse_port_text(raw: &str) -> Result<String, String> {
+    parse_port(raw).map(|port| port.to_string())
+}
+
 /// `adam init --agents` names (eve `parseAgentNamesOption`), wrapped so clap treats the list as
 /// one value.
 #[derive(Clone, Debug)]
@@ -152,7 +167,7 @@ enum Command {
         #[arg(long)]
         host: Option<String>,
         /// Port to listen on (defaults to $PORT, then 2000)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_port, allow_hyphen_values = true)]
         port: Option<u16>,
         /// Connect to an existing server URL
         #[arg(short = 'u', long = "url", value_name = "URL", value_parser = parse_server_url)]
@@ -353,7 +368,7 @@ enum Command {
         #[arg(long)]
         host: Option<String>,
         /// Port to listen on (defaults to $PORT, then 3000)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_port_text, allow_hyphen_values = true)]
         port: Option<String>,
         /// Bind address (host:port); overrides --host and --port
         #[arg(long)]
@@ -596,6 +611,11 @@ fn parse_cli() -> Cli {
             {
                 println!("{}", adam_setup::init_agent_instructions());
             }
+            if error.kind() == clap::error::ErrorKind::DisplayVersion {
+                // eve prints the bare installed version (`runCli(["--version"])`).
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             error.exit()
         }
     }
@@ -671,12 +691,9 @@ fn main() {
     let outcome = match cli.command {
         None => {
             // Bare `adam`: `dev` inside a resolvable project, `init` otherwise (`runCli`).
-            // eve `runCli`: an `agents/` workspace root also runs `dev` (for a selected member).
-            let workspace = matches!(
-                adam_cli::agent_command::project_context(&root),
-                Some(adam_discover::project_context::ProjectContext::Workspace { .. })
-            );
-            if workspace || project::resolve_project(&root).is_ok() {
+            if adam_cli::agent_command::bare_command(&root)
+                == adam_cli::agent_command::BareCommand::Dev
+            {
                 track_dev_context(false, false);
                 block_on(dev::run(
                     &agent_root(&root, None, true),

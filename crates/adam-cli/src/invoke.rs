@@ -20,15 +20,18 @@
 //! `authenticationFailure`'s Vercel Trusted-Sources/Deployment-Protection branches). adam has no
 //! Vercel deploy target (`adam-setup`'s `DeployTargetKind` is docker/systemd/fly/ssh, not
 //! vercel) — that whole code path has no adam equivalent, matching the project's established
-//! self-host-instead-of-Vercel decision elsewhere (deploy/link). A remote target's `Client`
-//! errors surface as an ordinary command failure instead of an `authentication-required` result.
+//! self-host-instead-of-Vercel decision elsewhere (deploy/link). The one non-Vercel branch of
+//! eve's `authenticationFailure` — the agent's own `{ ok: false, code: "unauthorized" }` 401 — is
+//! ported: it yields `authentication-required`, keeping the resume cursor when the session was
+//! already accepted. Every other client error surfaces as an ordinary command failure.
 
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use adam_client::client::Client;
-use adam_client::session::ClientSession;
+use adam_client::client_error::ClientError;
+use adam_client::session::{ClientSession, SessionError};
 use adam_client::session_utils::summarize_turn_events;
 use adam_client::types::{
     ClientOptions, HeadersValue, RespondTurnOptions, SendTurnOptions, StreamOptions,
@@ -212,18 +215,24 @@ impl InvokeResult {
     }
 }
 
-/// Parses a complete, resumable result from a previous `adam invoke` command
-/// (`parseInvokeResumeInput`).
+/// Parses a complete, resumable result from a previous `adam invoke` command read from stdin
+/// (`readJsonFromStdin` + `parseInvokeResumeInput`): unparseable text is invalid JSON; valid JSON
+/// that is not a result carrying a resume cursor is not a resumable result.
 pub fn parse_invoke_resume_input(text: &str) -> anyhow::Result<InvokeResult> {
     if text.trim().is_empty() {
         anyhow::bail!("--resume expected a resumable adam invoke result on stdin.");
     }
-    let result: InvokeResult = serde_json::from_str(text)
+    let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|_| anyhow::anyhow!("--resume received invalid JSON on stdin."))?;
-    if result.resume().is_none() {
-        anyhow::bail!("Resume JSON is not a valid resumable adam invoke result.");
+    parse_invoke_resume_value(value)
+}
+
+/// eve's `parseInvokeResumeInput` over an already-parsed JSON value.
+pub fn parse_invoke_resume_value(value: serde_json::Value) -> anyhow::Result<InvokeResult> {
+    match serde_json::from_value::<InvokeResult>(value) {
+        Ok(result) if result.resume().is_some() => Ok(result),
+        _ => anyhow::bail!("Resume JSON is not a valid resumable adam invoke result."),
     }
-    Ok(result)
 }
 
 /// JSON Schema for [`InvokeResult`] (`invokeResultJsonSchema`).
@@ -353,18 +362,20 @@ fn create_resume(is_local: bool, host: &str, session: &ClientSession) -> InvokeR
     }
 }
 
-async fn collect_events(
-    mut stream: std::pin::Pin<
-        Box<
-            dyn futures::Stream<
-                    Item = Result<StreamEvent, adam_client::open_stream::OpenStreamError>,
-                > + Send,
-        >,
+type InvokeEventStream = std::pin::Pin<
+    Box<
+        dyn futures::Stream<Item = Result<StreamEvent, adam_client::open_stream::OpenStreamError>>
+            + Send,
     >,
-) -> anyhow::Result<Vec<StreamEvent>> {
+>;
+
+/// eve's `collectTurnEvents`: one segment of the stream through its current-turn boundary.
+async fn collect_events(
+    mut stream: InvokeEventStream,
+) -> Result<Vec<StreamEvent>, adam_client::open_stream::OpenStreamError> {
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
-        let event = event.map_err(|error| anyhow::anyhow!("{error}"))?;
+        let event = event?;
         let boundary = event.is_current_turn_boundary_event();
         events.push(event);
         if boundary {
@@ -372,6 +383,73 @@ async fn collect_events(
         }
     }
     Ok(events)
+}
+
+/// eve's `isEveAuthorizationError`: a 401 whose body is eve's `{ ok: false, code:
+/// "unauthorized" }` route rejection.
+fn is_eve_authorization_error(error: &ClientError) -> bool {
+    if error.status != 401 {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&error.body).is_ok_and(|payload| {
+        payload.get("ok") == Some(&serde_json::Value::Bool(false))
+            && payload.get("code").and_then(serde_json::Value::as_str) == Some("unauthorized")
+    })
+}
+
+/// eve's `authenticationFailure` for the one branch adam's self-hosted targets can hit: the
+/// agent's own channel authorization rejecting the credentials. (The Vercel Deployment
+/// Protection / Trusted Sources branches have no adam equivalent; see the module doc.)
+fn authentication_failure(
+    error: Option<&ClientError>,
+    resume: Option<InvokeResume>,
+) -> Option<InvokeResult> {
+    if !is_eve_authorization_error(error?) {
+        return None;
+    }
+    Some(InvokeResult::AuthenticationRequired {
+        code: None,
+        message: "The deployment rejected the available credentials. Confirm its adam channel \
+            authorization and that your account can access the owning project."
+            .to_string(),
+        resume,
+    })
+}
+
+fn session_client_error(error: &SessionError) -> Option<&ClientError> {
+    match error {
+        SessionError::Client(error) => Some(error),
+        _ => None,
+    }
+}
+
+fn stream_client_error(error: &adam_client::open_stream::OpenStreamError) -> Option<&ClientError> {
+    match error {
+        adam_client::open_stream::OpenStreamError::Client(error) => Some(error),
+        _ => None,
+    }
+}
+
+/// eve's `observeSafely`: an authorization rejection after the session was accepted keeps the
+/// session's resume cursor so the caller can retry with credentials.
+async fn observe_safely(
+    is_local: bool,
+    host: &str,
+    session: &ClientSession,
+    stream: Result<InvokeEventStream, adam_client::open_stream::OpenStreamError>,
+) -> anyhow::Result<InvokeResult> {
+    let events = match stream {
+        Ok(stream) => collect_events(stream).await,
+        Err(error) => Err(error),
+    };
+    match events {
+        Ok(events) => observe_invocation(is_local, host, session, &events),
+        Err(error) => authentication_failure(
+            stream_client_error(&error),
+            Some(create_resume(is_local, host, session)),
+        )
+        .ok_or_else(|| anyhow::anyhow!("{error}")),
+    }
 }
 
 fn observe_invocation(
@@ -420,7 +498,7 @@ fn observe_invocation(
         {
             return Ok(InvokeResult::Failed {
                 message: "Local adam invoke cannot pause for connection authorization because \
-                    its temporary server must remain available for the callback. Run `adam dev`, \
+                    its temporary server must remain available for the callback. Run adam dev, \
                     then invoke its URL with --url."
                     .to_string(),
             });
@@ -469,7 +547,7 @@ async fn run_invoke(
     }
     let client = Client::new(client_options);
 
-    let (session, events) = match operation {
+    match operation {
         InvokeOperation::Follow { resume } => {
             let session = client
                 .sessions
@@ -478,22 +556,16 @@ async fn run_invoke(
                     Some(resume.session.stream_index),
                 )
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
-            let stream = session
-                .stream(StreamOptions::default())
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            let events = collect_events(stream).await?;
-            (session, events)
+            let stream = session.stream(StreamOptions::default());
+            observe_safely(is_local, host, &session, stream).await
         }
         InvokeOperation::Send { prompt, resume } => {
-            let (session, response) = match resume {
-                None => {
-                    let created = client
-                        .sessions
-                        .create(UserContent::text(prompt), SendTurnOptions::default())
-                        .await
-                        .map_err(|error| anyhow::anyhow!("{error}"))?;
-                    (created.session, created.response)
-                }
+            let sent = match resume {
+                None => client
+                    .sessions
+                    .create(UserContent::text(prompt), SendTurnOptions::default())
+                    .await
+                    .map(|created| (created.session, created.response)),
                 Some(resume) => {
                     let session = client
                         .sessions
@@ -502,20 +574,22 @@ async fn run_invoke(
                             Some(resume.session.stream_index),
                         )
                         .map_err(|error| anyhow::anyhow!("{error}"))?;
-                    let response = session
+                    session
                         .send(UserContent::text(prompt), SendTurnOptions::default())
                         .await
-                        .map_err(|error| anyhow::anyhow!("{error}"))?;
-                    (session, response)
+                        .map(|response| (session, response))
                 }
             };
-            let stream = response.events();
-            let events = collect_events(stream).await?;
-            (session, events)
+            let (session, response) = match sent {
+                Ok(sent) => sent,
+                Err(error) => {
+                    return authentication_failure(session_client_error(&error), None)
+                        .ok_or_else(|| anyhow::anyhow!("{error}"));
+                }
+            };
+            observe_safely(is_local, host, &session, Ok(response.events())).await
         }
-    };
-
-    observe_invocation(is_local, host, &session, &events)
+    }
 }
 
 /// Answers a pending input request through [`ClientSession::respond`] (used when the previous
@@ -548,8 +622,7 @@ async fn respond_invoke(
         .respond(responses, RespondTurnOptions::default())
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let events = collect_events(response.events()).await?;
-    observe_invocation(is_local, host, &session, &events)
+    observe_safely(is_local, host, &session, Ok(response.events())).await
 }
 
 // -------------------------------------------------------------------------------------------
@@ -831,3 +904,7 @@ mod tests {
         assert_eq!(round_tripped, ready);
     }
 }
+
+/// 1:1 ports of eve's `cli/invoke/invoke.test.ts`.
+#[cfg(test)]
+mod eve_invoke_tests;

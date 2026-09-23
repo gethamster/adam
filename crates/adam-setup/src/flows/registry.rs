@@ -94,10 +94,12 @@ pub fn declared_setup_invocation(
     ("cargo".to_string(), args)
 }
 
-/// The real declared-setup runner: spawns [`declared_setup_invocation`] in
-/// `app_root` and drives it as a registry-setup child.
+/// The real declared-setup runner (eve `runRegistrySetupCommand`): spawns
+/// [`declared_setup_invocation`] in `app_root` as the setup child for registry
+/// `item` and drives it until it exits.
 pub fn run_declared_setup_via_cargo<'a>(
     command: &'a RegistrySetupCommand,
+    item: &'a str,
     app_root: &'a Path,
     prompter: &'a dyn Prompter,
     signal: Signal,
@@ -105,10 +107,8 @@ pub fn run_declared_setup_via_cargo<'a>(
     Box::pin(async move {
         let current_exe = std::env::current_exe().ok();
         let (program, args) = declared_setup_invocation(command, current_exe.as_deref());
-        let mut transport = spawn_registry_setup_child(&program, &args, app_root)?;
-        let outcome = run_registry_setup_child(&mut transport, prompter, &signal).await?;
-        transport.wait().await?;
-        Ok(outcome)
+        let mut transport = spawn_registry_setup_child(&program, &args, app_root, item)?;
+        run_registry_setup_child(&mut transport, prompter, &signal).await
     })
 }
 

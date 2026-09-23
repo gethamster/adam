@@ -58,6 +58,14 @@ pub enum SetupError {
     #[error("{0}")]
     Retryable(String),
 
+    /// `PlannerNavigationError`: a batch-planner step asked to move back or forward instead of
+    /// answering, carrying the values selected at the time.
+    #[error("Planner requested {} navigation.", match .0.direction {
+        crate::prompter::PlannerDirection::Back => "back",
+        crate::prompter::PlannerDirection::Forward => "forward",
+    })]
+    PlannerNavigation(crate::prompter::PlannerNavigationRequest),
+
     /// `SkippedSignal`: a skippable question was skipped.
     #[error("Skipped: {0}")]
     Skipped(String),

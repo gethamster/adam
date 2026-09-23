@@ -130,7 +130,7 @@ fn init_adds_agent_to_existing_project() {
         stdout.contains("  Next: Start the agent binary with `adam::main!();`."),
         "{stdout}"
     );
-    assert!(stdout.contains("added an adam agent to"), "{stdout}");
+    assert!(stdout.contains("Added an adam agent to"), "{stdout}");
 
     assert_eq!(
         std::fs::read_to_string(dir.path().join("agent/agent.rs")).unwrap(),
