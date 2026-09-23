@@ -262,12 +262,14 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
    - Before the first deploy the webhook is still a manual step (or a second `adam integration setup photon` run
      that adopts the existing project once the agent is deployed).
    - The Photon validation skip covers only adopting an existing project.
-   - **Suspected parity bug, not verified against Photon:** `adam-setup/src/integrations/photon/management.rs` calls
-     endpoints eve does not (`spectrum.photon.codes/oauth/device/code`, `/api/v1/projects`, `/dedicated_lines`,
-     bearer auth). eve's `management.ts` uses `app.photon.codes/api/auth/device/{code,token}`, `/api/projects`,
-     `/api/projects/{id}/regenerate-secret`, and Spectrum `/projects/{id}/users/` and `/projects/{id}/lines/route`
-     with basic auth. The new webhook registration follows Photon's published API reference (basic auth), not
-     `management.rs`.
+   - Photon's management calls now match eve's `management.ts`, which Photon's published OpenAPI documents
+     (`photon.codes/docs/api-reference/dashboard-openapi.json`, `spectrum.photon.codes/openapi/json`) confirm:
+     the device flow and `/api/projects{,/{id}/regenerate-secret}` on `app.photon.codes` with the device token as
+     bearer, and `/projects/{id}/users/` and `/projects/{id}/lines/route` on Spectrum with basic auth (#117). Two
+     differences between the docs and eve are still open. Photon's OpenAPI says the device token arrives in a
+     `set-auth-token` header: adam falls back to it when the body has none, while eve reads only the body. The
+     OpenAPI also says `POST /api/projects` with `spectrum: true` returns a `spectrumProjectId` for basic auth, but
+     eve uses the dashboard `id` and never sends `spectrum`. Neither has been checked against live Photon.
 3. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
