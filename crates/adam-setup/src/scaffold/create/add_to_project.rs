@@ -249,11 +249,18 @@ mod tests {
             ]
         );
         let manifest = manifest(&dir);
-        assert_eq!(manifest["dependencies"]["adam"].as_str(), Some("1.2.3"));
+        assert_eq!(
+            manifest["dependencies"]["adam"]["git"].as_str(),
+            Some("https://github.com/gethamster/adam")
+        );
+        assert_eq!(
+            manifest["dependencies"]["adam"]["tag"].as_str(),
+            Some("v1.2.3")
+        );
         // `build.rs` cannot see dev-dependencies.
         assert_eq!(
-            manifest["build-dependencies"]["adam-build"].as_str(),
-            Some("1.2.3")
+            manifest["build-dependencies"]["adam-build"]["tag"].as_str(),
+            Some("v1.2.3")
         );
         assert!(manifest.get("dev-dependencies").is_none());
         assert_eq!(

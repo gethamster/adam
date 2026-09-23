@@ -44,8 +44,34 @@ pub struct AdamRegistryMetadata {
     /// Raw passthrough; see the struct doc comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// One setup command or a list of them; eve still accepts the legacy singular object form
+    /// (`registry.test.ts` "accepts a legacy singular setup command").
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_setup_commands"
+    )]
     pub setup: Option<Vec<RegistrySetupCommand>>,
+}
+
+fn deserialize_setup_commands<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<RegistrySetupCommand>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<RegistrySetupCommand>),
+        One(RegistrySetupCommand),
+    }
+    Ok(
+        Option::<OneOrMany>::deserialize(deserializer)?.map(|value| match value {
+            OneOrMany::Many(commands) => commands,
+            OneOrMany::One(command) => vec![command],
+        }),
+    )
 }
 
 /// The subset of [`AdamRegistryMetadata`] surfaced by catalog search results.
@@ -164,6 +190,31 @@ pub fn parse_registry_presentation_manifest(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn accepts_a_legacy_singular_setup_command() {
+        let item: crate::item::RegistryItem = serde_json::from_value(json!({
+            "name": "channel/web",
+            "type": "registry:item",
+            "meta": {"adam": {"setup": {"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "web"]}}}
+        }))
+        .unwrap();
+        let setup = adam_metadata_from_registry_item(&item)
+            .and_then(|metadata| metadata.setup)
+            .unwrap();
+        assert_eq!(
+            setup,
+            vec![RegistrySetupCommand {
+                package: "adam-cli".to_string(),
+                bin: "adam".to_string(),
+                args: vec![
+                    "integration".to_string(),
+                    "setup".to_string(),
+                    "web".to_string()
+                ],
+            }]
+        );
+    }
 
     #[test]
     fn parses_adam_metadata_from_a_registry_item() {

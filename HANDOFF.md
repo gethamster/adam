@@ -144,8 +144,10 @@ Closed by verification (no code needed): Slack socket mode does not exist in eve
    native clipboard command only (the `Screen` seam has no raw write for OSC 52).
 6. **`adam init`**: install-diagnostics, failure-policy cleanup, agent-instructions text and the
    `scaffold_base_project` scaffold are ported (#9, #13); `--channel-web` and `--non-interactive --answer` for the
-   non-empty-directory questions landed with the setup-answers PR. Still open: eve's `--agents <names>` workspace
-   flag, and `adam add` runs no declared registry setups itself (it lists them; `/add` in the TUI runs them).
+   non-empty-directory questions landed with the setup-answers PR. `init --agents <names>` and `adam add` running
+   declared setups (`--non-interactive`/`--answer`/`-y`, blocked exit 2) landed in `claude/cli-add-agents`. Still
+   open: `adam_build::agent()` cannot build an `agents/` workspace root and there is no `--agent <name>` selector, so
+   a scaffolded workspace does not compile yet.
 7. **Schema validation stage**: adam-harness has no JSON-Schema constraint enforcement before `actions.requested`
    (`agent-tools/schema-validation`).
 8. ~~Extension config / empty `seed_files`~~ — **both stale, verified on main 2026-09-22**. Extension config is bound

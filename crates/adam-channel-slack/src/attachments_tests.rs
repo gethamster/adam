@@ -625,6 +625,21 @@ async fn throws_on_non_2xx_responses() {
     let message = error.to_string();
     assert!(message.contains("HTTP 403"), "message was: {message}");
     assert!(!message.contains("PRIVATE"), "message was: {message}");
+    assert_slack_attachment_error(&*error, "Slack file fetch returned HTTP 403.");
+}
+
+/// The resolver raises a model-safe `EveAttachmentError` (eve `new EveAttachmentError({
+/// adapterKind: "slack", kind: "resolver-threw", ... })`), so the harness shows its message.
+fn assert_slack_attachment_error(error: &(dyn std::error::Error + 'static), expected: &str) {
+    let error = error
+        .downcast_ref::<adam_channel::attachment_error::EveAttachmentError>()
+        .expect("slack resolver failures are EveAttachmentErrors");
+    assert_eq!(
+        error.kind,
+        adam_channel::attachment_error::EveAttachmentErrorKind::ResolverThrew
+    );
+    assert_eq!(error.adapter_kind.as_deref(), Some("slack"));
+    assert_eq!(error.message, expected);
 }
 
 /// eve: "rejects HTML returned for a private Slack file".
@@ -653,6 +668,10 @@ async fn rejects_html_returned_for_a_private_slack_file() {
     assert!(message.contains("files:read"), "message was: {message}");
     assert!(message.contains("reinstall"), "message was: {message}");
     assert!(!message.contains("PRIVATE"), "message was: {message}");
+    assert_slack_attachment_error(
+        &*error,
+        "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.",
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

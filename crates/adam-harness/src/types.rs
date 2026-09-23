@@ -434,9 +434,13 @@ pub trait HarnessInstrumentation: Send + Sync {
     fn prepare_attempt(&self, _input: PrepareAttemptInput) -> Option<Arc<dyn AttemptScope>> {
         None
     }
-    /// Telemetry runtime context for one model call (`resolveRuntimeContext`).
-    fn resolve_runtime_context(&self, _input: &RuntimeContextInput) -> JsonObject {
-        JsonObject::new()
+    /// Telemetry runtime context for one model call (`resolveRuntimeContext`). A failure is
+    /// warning-only: the harness logs it and runs the model call without runtime context.
+    fn resolve_runtime_context(
+        &self,
+        _input: &RuntimeContextInput,
+    ) -> Result<JsonObject, BoxError> {
+        Ok(JsonObject::new())
     }
     /// Wraps the base emit function so every event is attributed to the active attempt.
     fn wrap_handle_event(&self, base: HarnessEmitFn, _turn_id: &str) -> HarnessEmitFn {

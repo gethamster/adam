@@ -96,9 +96,13 @@ impl HarnessInstrumentation for HarnessStepInstrumentation {
         }))
     }
 
-    fn resolve_runtime_context(&self, input: &RuntimeContextInput) -> JsonObject {
-        self.scope
-            .resolve_runtime_context(&input.emission_state, &input.session_id)
+    fn resolve_runtime_context(
+        &self,
+        input: &RuntimeContextInput,
+    ) -> Result<JsonObject, adam_definitions::BoxError> {
+        Ok(self
+            .scope
+            .resolve_runtime_context(&input.emission_state, &input.session_id))
     }
 }
 

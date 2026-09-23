@@ -104,23 +104,28 @@ fn assert_can_scaffold_in_place(target_dir: &Path) -> Result<(), InitError> {
 #[derive(Clone, Debug)]
 pub struct InitOptions {
     pub crate_name: String,
-    /// A local adam checkout (`--adam-path`/`ADAM_PATH`): the scaffold depends on its `adam`,
-    /// `adam-build` and `adam-macros` crates by path instead of by published version.
+    /// A local adam checkout (`--adam-path`/`ADAM_LOCAL_PATH`): the scaffold depends on its
+    /// `adam`, `adam-build` and `adam-macros` crates by path instead of the release-tagged git
+    /// dependency.
     pub adam_path: Option<PathBuf>,
 }
 
-/// The published adam version a fresh extension depends on.
-const ADAM_VERSION_REQUIREMENT: &str = "0.1";
+/// The repository adam crates are distributed from, as git dependencies pinned to a release tag
+/// (kept in step with `adam_setup::scaffold::distribution::ADAM_GIT_REPOSITORY`).
+pub const ADAM_GIT_REPOSITORY: &str = "https://github.com/gethamster/adam";
 
-/// The TOML value for one adam crate dependency: a path under `adam_path/crates/<name>`, or the
-/// published version requirement.
+/// The TOML value for one adam crate dependency: a path under `adam_path/crates/<name>`, or a git
+/// dependency on [`ADAM_GIT_REPOSITORY`] pinned to this release's `v<version>` tag.
 fn adam_dependency(adam_path: Option<&Path>, name: &str) -> String {
     match adam_path {
         Some(root) => format!(
             "{{ path = {:?} }}",
             root.join("crates").join(name).display().to_string()
         ),
-        None => format!("{ADAM_VERSION_REQUIREMENT:?}"),
+        None => format!(
+            "{{ git = {ADAM_GIT_REPOSITORY:?}, tag = \"v{}\" }}",
+            env!("CARGO_PKG_VERSION")
+        ),
     }
 }
 
@@ -283,6 +288,10 @@ mod tests {
         )
         .unwrap();
         let manifest = std::fs::read_to_string(target.join("Cargo.toml")).unwrap();
-        assert!(manifest.contains("adam = \"0.1\""), "{manifest}");
+        let expected = format!(
+            "adam = {{ git = \"https://github.com/gethamster/adam\", tag = \"v{}\" }}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(manifest.contains(&expected), "{manifest}");
     }
 }
