@@ -625,7 +625,11 @@ fn block_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
     future: F,
 ) -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(future)
+    let result = runtime.block_on(future);
+    // A command that returned while blocking work is still running (`adam dev` signalled during
+    // its initial `cargo build`) must not wait for it on the way out.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(100));
+    result
 }
 
 /// This run's CLI telemetry batch (`createEveCliTelemetry` in eve's `runCli`).

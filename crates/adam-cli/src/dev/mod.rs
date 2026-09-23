@@ -204,8 +204,8 @@ pub async fn run(
         return Ok(0);
     }
 
-    // Installed before the first worker exists, so a signal during the initial build is held
-    // until the supervisor can drain what it started rather than killing it mid-spawn.
+    // Installed before the first worker exists, so a signal during the initial build or health
+    // wait abandons the start (see below) instead of being lost.
     let mut shutdown = ShutdownSignals::install()?;
     let project = resolve_project(root)?;
     let app_root = PathBuf::from(&project.app_root);
@@ -225,12 +225,21 @@ pub async fn run(
     worker_env.push(sandbox_run.worker_env());
     worker_env.extend(options.worker_env.clone());
 
-    let started = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
+    let starting = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
         let mut launch = WorkerLaunch::serve_dev();
         launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
         launch
-    })
-    .await;
+    });
+    // eve's dev host returns promptly when signalled during startup: dropping the pending start
+    // drops (and so stops) any worker it already spawned, and the initial build is left behind.
+    let started = tokio::select! {
+        biased;
+        () = shutdown.recv() => {
+            sandbox_run.finish().await;
+            return Ok(0);
+        }
+        started = starting => started,
+    };
     let mut supervisor = match started {
         Ok(supervisor) => supervisor,
         Err(error) => {

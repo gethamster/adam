@@ -65,13 +65,24 @@ impl WorkerLaunch {
     }
 }
 
+/// Runs one (blocking) candidate build off the async workers, so the proxy keeps serving and a
+/// shutdown signal can still be observed while `cargo build` runs.
+async fn build_candidate(
+    builder: &std::sync::Arc<dyn CandidateBuilder>,
+) -> anyhow::Result<PathBuf> {
+    let builder = builder.clone();
+    tokio::task::spawn_blocking(move || builder.build())
+        .await
+        .map_err(|error| anyhow::anyhow!("candidate build task failed: {error}"))?
+}
+
 pub struct DevSupervisor {
     app_root: PathBuf,
     package_name: String,
     proxy: DevProxy,
     current: Worker,
     generation: u64,
-    builder: Box<dyn CandidateBuilder>,
+    builder: std::sync::Arc<dyn CandidateBuilder>,
     launch: WorkerLaunch,
     /// The TUI's captured-output feed, once attached ([`DevSupervisor::attach_output`]).
     tap: OutputTap,
@@ -100,7 +111,8 @@ impl DevSupervisor {
         builder: Box<dyn CandidateBuilder>,
         launch: WorkerLaunch,
     ) -> anyhow::Result<Self> {
-        let executable = builder.build()?;
+        let builder: std::sync::Arc<dyn CandidateBuilder> = std::sync::Arc::from(builder);
+        let executable = build_candidate(&builder).await?;
         let addr: SocketAddr = format!("127.0.0.1:{}", ephemeral_port()?).parse().unwrap();
         let extra_env = (launch.extra_env_fn)(addr);
         let tap = OutputTap::default();
@@ -236,7 +248,7 @@ impl DevSupervisor {
         self.log(&format!(
             "structural rebuild starting (generation {next_generation})"
         ));
-        let executable = match self.builder.build() {
+        let executable = match build_candidate(&self.builder).await {
             Ok(path) => path,
             Err(error) => {
                 self.lifecycle(
@@ -341,6 +353,6 @@ impl DevSupervisor {
     /// "candidate never becomes healthy" abort path without a second `DevSupervisor::start`.
     #[doc(hidden)]
     pub fn set_builder_for_test(&mut self, builder: Box<dyn CandidateBuilder>) {
-        self.builder = builder;
+        self.builder = std::sync::Arc::from(builder);
     }
 }
