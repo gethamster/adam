@@ -203,6 +203,16 @@ async fn handle(
     }
 
     let (parts, body) = req.into_parts();
+    // A bodyless GET/HEAD that raced a worker replacement (routed to the retired worker just as
+    // its drain stopped accepting connections) is replayed once against the new generation, so
+    // the public port answers continuously through a swap.
+    let replay = matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD).then(|| {
+        (
+            parts.method.clone(),
+            parts.uri.clone(),
+            parts.headers.clone(),
+        )
+    });
     let mut builder = Request::builder()
         .method(parts.method)
         .uri(rewrite_uri(&parts.uri, upstream));
@@ -211,13 +221,48 @@ async fn handle(
         return Ok(bad_gateway("could not build the upstream request"));
     };
 
-    match state.client.request(outbound).await {
+    let mut result = state.client.request(outbound).await;
+    if result.is_err()
+        && let Some((method, uri, headers)) = replay
+        && state.upstream.get() != upstream
+    {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(rewrite_uri(&uri, state.upstream.get()));
+        *builder.headers_mut().unwrap() = headers;
+        if let Ok(outbound) = builder.body(empty_body()) {
+            result = state.client.request(outbound).await;
+        }
+    }
+    match result {
         Ok(response) => {
-            let (parts, body) = response.into_parts();
+            let (mut parts, body) = response.into_parts();
+            strip_connection_headers(&mut parts.headers);
             Ok(Response::from_parts(parts, body.boxed()))
         }
         Err(error) => Ok(bad_gateway(&format!("upstream request failed: {error}"))),
     }
+}
+
+/// Drops the upstream hop's connection-management headers (RFC 9110 §7.6.1): the client's
+/// connection to this proxy is its own hop. Forwarding a worker's `Connection: close` would close
+/// a client's kept-alive connection, which must instead stay open across a worker replacement
+/// (each request on it resolves the current upstream).
+fn strip_connection_headers(headers: &mut hyper::HeaderMap) {
+    let listed: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in listed {
+        headers.remove(name.as_str());
+    }
+    headers.remove(CONNECTION);
+    headers.remove("keep-alive");
+    headers.remove("proxy-connection");
 }
 
 fn rewrite_uri(original: &hyper::Uri, upstream: SocketAddr) -> hyper::Uri {
@@ -259,18 +304,66 @@ async fn proxy_upgrade(mut req: Request<Incoming>, upstream: SocketAddr) -> Resp
         return bad_gateway("failed writing the upgrade request upstream");
     }
 
+    // The worker's own handshake answer is the client's: its status and headers (for a
+    // WebSocket, `Sec-WebSocket-Accept`) must reach the client once, as the response head, not
+    // behind a `101` the proxy made up.
+    let Some((head, leftover)) = read_response_head(&mut upstream_stream).await else {
+        return bad_gateway("upstream closed before answering the upgrade");
+    };
+    let Some(mut response) = parse_response_head(&head) else {
+        return bad_gateway("upstream sent an invalid upgrade response");
+    };
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return response;
+    }
+
     tokio::spawn(async move {
         let Ok(mut client_upgraded) = hyper::upgrade::on(&mut req).await else {
             return;
         };
         let mut client_io = TokioIo::new(&mut client_upgraded);
+        if !leftover.is_empty() && client_io.write_all(&leftover).await.is_err() {
+            return;
+        }
         let _ = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_stream).await;
     });
 
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .body(empty_body())
-        .unwrap_or_else(|_| Response::new(empty_body()))
+    *response.body_mut() = empty_body();
+    response
+}
+
+/// Reads an HTTP/1.1 response head off `stream`, returning it and any bytes read past it.
+async fn read_response_head(stream: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let leftover = buffer.split_off(end + 4);
+            return Some((buffer, leftover));
+        }
+        if buffer.len() > 64 * 1024 {
+            return None;
+        }
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+/// The status and headers of a raw response head, as a body-less response.
+fn parse_response_head(head: &[u8]) -> Option<Response<ProxyBody>> {
+    let text = std::str::from_utf8(head).ok()?;
+    let mut lines = text.split("\r\n");
+    let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+    let mut builder = Response::builder().status(status);
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (name, value) = line.split_once(':')?;
+        builder = builder.header(name.trim(), value.trim());
+    }
+    builder.body(empty_body()).ok()
 }
 
 fn encode_request_head(req: &Request<Incoming>, upstream: SocketAddr) -> std::io::Result<Vec<u8>> {

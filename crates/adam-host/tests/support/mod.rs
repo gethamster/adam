@@ -165,6 +165,15 @@ pub fn test_state(
     runtime: Arc<RecordingRuntime>,
     channels: Vec<ResolvedChannelDefinition>,
 ) -> Arc<AppState> {
+    test_state_with_mode(runtime, channels, HostMode::Production)
+}
+
+/// [`test_state`] for a host in `mode` (an `adam dev` worker runs `Development`).
+pub fn test_state_with_mode(
+    runtime: Arc<RecordingRuntime>,
+    channels: Vec<ResolvedChannelDefinition>,
+    mode: HostMode,
+) -> Arc<AppState> {
     let runtime: SharedRuntime = runtime;
     let mut all_channels = resolve("eve", eve_channel(EveChannelInput::new(vec![no_auth()])));
     all_channels.extend(channels);
@@ -180,7 +189,7 @@ pub fn test_state(
         "127.0.0.1:0".parse().unwrap(),
         clock,
     )
-    .with_mode(HostMode::Production);
+    .with_mode(mode);
     Arc::new(AppState {
         manifest: test_manifest(),
         module_map: Arc::new(CompiledModuleMap::default()),

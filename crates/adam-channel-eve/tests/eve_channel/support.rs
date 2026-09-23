@@ -97,6 +97,8 @@ pub struct MockRuntime {
     pub active_session: Mutex<Option<String>>,
     /// Every `get_event_stream` options argument.
     pub stream_calls: Mutex<Vec<GetEventStreamOptions>>,
+    /// The session id of every `get_event_stream` call.
+    pub stream_sessions: Mutex<Vec<String>>,
     /// Number of `get_stream_tail_index` calls.
     pub tail_calls: Mutex<usize>,
     /// The tail index `get_stream_tail_index` reports.
@@ -211,10 +213,11 @@ impl Runtime for MockRuntime {
 
     async fn get_event_stream(
         &self,
-        _session_id: &str,
+        session_id: &str,
         options: GetEventStreamOptions,
     ) -> Result<EventStream, BoxError> {
         self.stream_calls.lock().push(options);
+        self.stream_sessions.lock().push(session_id.to_string());
         let events = self.stream_events.lock().clone();
         let stays_open = *self.stream_stays_open.lock();
         let flag = DropFlag(self.stream_cancelled.clone());
@@ -316,6 +319,22 @@ impl Harness {
         pattern: &str,
         request: ChannelRequest,
     ) -> ChannelResponse {
+        let mut params = BTreeMap::new();
+        if pattern.contains(":sessionId") {
+            params.insert("sessionId".to_string(), SESSION_ID.to_string());
+        }
+        self.fire_with_params(method, pattern, request, params)
+            .await
+    }
+
+    /// Runs the route registered for `method pattern` with explicit path parameters.
+    pub async fn fire_with_params(
+        &self,
+        method: Method,
+        pattern: &str,
+        request: ChannelRequest,
+        params: BTreeMap<String, String>,
+    ) -> ChannelResponse {
         let route = self
             .channel
             .routes
@@ -329,10 +348,6 @@ impl Harness {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no {method} {pattern} route"));
-        let mut params = BTreeMap::new();
-        if pattern.contains(":sessionId") {
-            params.insert("sessionId".to_string(), SESSION_ID.to_string());
-        }
         (route.handler)(request, self.args(params))
             .await
             .expect("route handler returns a response")

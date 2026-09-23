@@ -108,5 +108,7 @@ axum = "0.8"
 # into the workspace gateway (`adam-host`); only the facade may depend on both.
 reqwest.workspace = true
 tower ={ version = "0.5", features = ["util"] }
+# `tests/agent_info_route_scenario.rs` hands the host a recording runtime.
+adam-channel = { workspace = true, features = ["testing"] }
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["full"] }
