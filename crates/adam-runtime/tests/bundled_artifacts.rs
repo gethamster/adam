@@ -163,11 +163,12 @@ async fn invalidates_metadata_less_compiled_artifact_replacements() {
     .await;
 }
 
-/// adam-only: a bundled source's sandbox keys are scoped by the app identity (root agent name +
+/// adam-only: a bundled source's session keys are scoped by the app identity (root agent name +
 /// hash of the compiled manifest's app root), not a host-wide `hash("bundled")`, so two adam
-/// binaries on one host with the same node/source ids never share Docker templates or sessions.
+/// binaries on one host with coinciding session ids never share a session container. Template
+/// keys keep eve's content-addressed scope, shared across deploy roots.
 #[test]
-fn bundled_sandbox_keys_are_scoped_by_the_app_identity() {
+fn bundled_sandbox_session_keys_are_scoped_by_the_app_identity() {
     use adam_runtime::sandbox_keys::{
         CreateRuntimeSandboxKeysInput, RuntimeSandboxKeys, RuntimeSandboxTemplatePlan,
         bundled_sandbox_app_identity, create_runtime_sandbox_keys,
@@ -215,9 +216,10 @@ fn bundled_sandbox_keys_are_scoped_by_the_app_identity() {
     );
     let a = keys_for(&app_a);
     assert_eq!(a, keys_for(&app_a), "the scope is stable per app");
-    assert_ne!(a.template_key, unscoped.template_key);
     assert_ne!(a.session_key, unscoped.session_key);
-    assert_ne!(a.template_key, keys_for(&app_b).template_key);
     assert_ne!(a.session_key, keys_for(&app_b).session_key);
-    assert_ne!(a.template_key, keys_for(&app_a_renamed).template_key);
+    assert_ne!(a.session_key, keys_for(&app_a_renamed).session_key);
+    // Templates are content-addressed as in eve: identical content shares one template.
+    assert_eq!(a.template_key, unscoped.template_key);
+    assert_eq!(a.template_key, keys_for(&app_b).template_key);
 }

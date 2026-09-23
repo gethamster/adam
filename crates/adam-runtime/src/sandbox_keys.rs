@@ -81,7 +81,10 @@ pub struct RuntimeSandboxKeys {
 
 struct KeyParts {
     metadata: Option<std::sync::Arc<CompileMetadata>>,
+    /// eve's scope, used by template keys (content-addressed, so identical templates are shared).
     scope: String,
+    /// The session-key scope: `scope`, or the bundled app identity when there is one.
+    session_scope: String,
     version_hash: Option<String>,
 }
 
@@ -179,7 +182,13 @@ fn derive_key_parts_with(
     source_id: &str,
     template_plan: &RuntimeSandboxTemplatePlan,
 ) -> KeyParts {
-    let scope = resolve_runtime_sandbox_scope(backend_name, source, bundled_identity, env);
+    let scope = resolve_runtime_sandbox_scope(backend_name, source, env);
+    // A Vercel project id already scopes per app, so the bundled identity applies elsewhere only.
+    let vercel_scoped = backend_name == "vercel" && resolve_vercel_project_id_from(env).is_some();
+    let session_scope = match bundled_identity {
+        Some(identity) if !vercel_scoped => stable_hash(identity)[..16].to_string(),
+        _ => scope.clone(),
+    };
     let version_hash = match template_plan {
         RuntimeSandboxTemplatePlan::None => None,
         RuntimeSandboxTemplatePlan::Bootstrap {
@@ -201,6 +210,7 @@ fn derive_key_parts_with(
     KeyParts {
         metadata,
         scope,
+        session_scope,
         version_hash,
     }
 }
@@ -241,7 +251,7 @@ fn build_session_key(
     let node_scope = sanitize_key(node_id);
     sanitize_key(&format!(
         "eve-sbx-ses-{backend_name}-{}-{version}-{session_id}-{node_scope}",
-        parts.scope
+        parts.session_scope
     ))
 }
 
@@ -251,10 +261,11 @@ fn build_session_key(
 ///
 /// eve scopes every bundled source by `hash("bundled")`, which is harmless there (bundled builds
 /// deploy to Vercel, scoped by project id), but every adam binary is a bundled build: without
-/// this, two apps on one host with the same node/source ids would share Docker template and
-/// session keys. Changing the scope only changes key names, so templates keyed under the old
-/// shared scope are simply rebuilt once under the new one (and their images age out through the
-/// per-app template marker pruning).
+/// this, two apps on one host whose session ids coincide (channel-derived ids, say) with the same
+/// node would share one session container. Only session keys take this scope. Template keys keep
+/// eve's: they are content-addressed, and eve's prewarm scenario requires identical content to
+/// map to one template across deploy roots. Sessions keyed under the old shared scope start in a
+/// new container once, as they do when content changes.
 pub fn resolve_bundled_sandbox_app_identity(
     session: &RuntimeSession,
     source: &RuntimeCompiledArtifactsSource,
@@ -274,16 +285,16 @@ pub fn bundled_sandbox_app_identity(name: &str, app_root: &str) -> String {
     format!("bundled:{name}:{}", stable_hash(app_root))
 }
 
-/// The partition scope shared by template and session keys.
+/// eve's partition scope for template and session keys (adam narrows session keys further; see
+/// [`resolve_bundled_sandbox_app_identity`]).
 ///
 /// On Vercel the scope is the project id (env var or OIDC token claim), never a
 /// deployment-scoped identifier: a key that varies per deployment would orphan sandbox state on
-/// every redeploy. Everywhere else the scope falls back to the realpath of the app root, then
-/// (adam-only) the bundled app identity, then the compiled-artifacts cache key.
+/// every redeploy. Everywhere else the scope falls back to the realpath of the app root, then the
+/// compiled-artifacts cache key.
 fn resolve_runtime_sandbox_scope(
     backend_name: &str,
     source: &RuntimeCompiledArtifactsSource,
-    bundled_identity: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     if backend_name == "vercel"
@@ -296,9 +307,6 @@ fn resolve_runtime_sandbox_scope(
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|_| app_root.to_string());
         return stable_hash(&real)[..16].to_string();
-    }
-    if let Some(identity) = bundled_identity {
-        return stable_hash(identity)[..16].to_string();
     }
     stable_hash(&source.cache_key())[..16].to_string()
 }

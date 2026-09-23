@@ -2472,14 +2472,20 @@ mod tests {
         }
     }
 
+    /// A name suffix unique across parallel tests and concurrent test processes sharing one
+    /// daemon: the clock alone collides (macOS resolves it to microseconds).
     fn uuid_like() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         format!(
-            "{}",
+            "{}-{}-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         )
     }
 }

@@ -188,7 +188,9 @@ no network at all).
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
    `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background.
-   Bundled sandbox keys are scoped by `bundled:<root agent>:<sha256(app root)>` (`adam-runtime/src/sandbox_keys.rs`).
+   Bundled sandbox session keys are scoped by `bundled:<root agent>:<sha256(app root)>`
+   (`adam-runtime/src/sandbox_keys.rs`). Template keys keep eve's content-addressed scope, so identical content shares
+   one template across deploy roots, as eve's prewarm scenario requires.
    What remains:
    - Stopped session containers still accumulate. eve has no retention policy either and removes a container only on
      an explicit session delete.
