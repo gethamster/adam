@@ -1237,7 +1237,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/scenarios/runtime-model-resolution.scenario.test.ts` | 6 | `adam/tests/runtime_model_resolution_scenario.rs` | 6 | ported | this branch: all cases ported (the `it.each` helper case as one test per row) against a memory project compiled to a temp app root; provider keys and `NODE_ENV=test` are the resolver's `EnvCredentials` seam, and eve's `testMarker` root/child models are told apart by their OpenAI wire API |
 | `eve/test/scenarios/runtime-sandbox-keys.scenario.test.ts` | 12 | `adam-runtime/src/sandbox_keys_scenario_tests.rs` | 12 | ported | this branch: 1:1 with an injected environment seam |
 | `eve/test/scenarios/sandbox-workspace-folders.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `eve/test/scenarios/schedule-trigger.scenario.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
+| `eve/test/scenarios/schedule-trigger.scenario.test.ts` | 3 | `adam-runtime/tests/schedule_trigger_scenario.rs` | 3 | ported | this branch: all 3 cases ported by name through disk-compiled artifacts; the step boundary is the real durable-context round trip of the bundle and channel adapter |
 | `eve/test/scenarios/steering.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/turn-cancellation.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/scenarios/vercel-build-prewarm.scenario.test.ts` | 7 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
