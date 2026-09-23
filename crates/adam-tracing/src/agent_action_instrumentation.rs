@@ -267,6 +267,7 @@ impl AgentActionInstrumentation {
             kind: event.kind,
             name: event.name.clone(),
             parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                is_remote: None,
                 span_id: self
                     .input
                     .id_generator

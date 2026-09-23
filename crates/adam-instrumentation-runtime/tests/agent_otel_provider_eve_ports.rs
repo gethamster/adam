@@ -2156,8 +2156,6 @@ async fn records_a_subagent_child_in_a_separate_trace_linked_to_its_caller() {
 }
 
 #[tokio::test]
-#[ignore = "parity gap: adam_protocol::RuntimeTraceContext has no `isRemote`, so a handed remote \
-            parent is linked as local (eve's adoptedSpanContext keeps isRemote: true)"]
 async fn links_a_remote_action_to_a_separately_rooted_remote_child_turn() {
     let runtime = create_runtime(Options::default());
     let parent = json!({ "isRemote": true, "spanId": "2".repeat(16), "traceFlags": 1, "traceId": "1".repeat(32) });

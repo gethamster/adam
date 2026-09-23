@@ -59,6 +59,7 @@ fn session_state() -> JsonObject {
 
 fn parent(trace_flags: u32) -> RuntimeTraceContext {
     RuntimeTraceContext {
+        is_remote: None,
         span_id: "2".repeat(16),
         trace_flags,
         trace_id: "1".repeat(32),
