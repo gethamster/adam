@@ -781,6 +781,31 @@ enum TurnInput {
     Follow,
 }
 
+/// The headers the dev TUI's client sends: the caller's, a `user-agent` unless one was given,
+/// and for a local target the interactive-client hint (`resolveLocalDevelopmentClientOptions`
+/// with `interactiveClient: true`), which tells authored code it can hand a flow to this
+/// terminal. A remote target never gets the hint.
+pub fn development_client_headers(
+    mut headers: Vec<(String, String)>,
+    local: bool,
+) -> Vec<(String, String)> {
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+    {
+        headers.push((
+            "user-agent".to_string(),
+            format!("adam-tui/{}", env!("CARGO_PKG_VERSION")),
+        ));
+    }
+    if local {
+        let hint = adam_protocol::dev_client_address::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER;
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case(hint));
+        headers.push((hint.to_string(), "1".to_string()));
+    }
+    headers
+}
+
 /// The live [`TurnSource`], backed by an `adam-client` [`Client`] (eve's runner `#session` +
 /// `#streamTurn`).
 pub struct ClientTurnSource {
@@ -836,17 +861,10 @@ impl ClientTurnSource {
         local_hints: bool,
     ) -> Self {
         let mut options = ClientOptions::new(server_url.to_string());
-        let mut headers = headers;
-        if !headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
-        {
-            headers.push((
-                "user-agent".to_string(),
-                format!("adam-tui/{}", env!("CARGO_PKG_VERSION")),
-            ));
-        }
-        options.headers = Some(HeadersValue::Static(headers));
+        options.headers = Some(HeadersValue::Static(development_client_headers(
+            headers,
+            local_hints,
+        )));
         Self::new(Client::new(options), sleeper, local_hints)
     }
 
