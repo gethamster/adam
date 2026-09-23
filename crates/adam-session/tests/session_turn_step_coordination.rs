@@ -166,7 +166,8 @@ struct Dispatched {
 
 /// Runs `dispatchCoordinationStep({ action: "park", ... })` inside a real workflow run.
 async fn dispatch(run_id: &str, session: HarnessSession) -> Dispatched {
-    let slot: Arc<Mutex<Option<(Result<usize, String>, DurableSessionState)>>> = Arc::default();
+    type Slot = Arc<Mutex<Option<(Result<usize, String>, DurableSessionState)>>>;
+    let slot: Slot = Arc::default();
     let out = slot.clone();
     let session_id = session.session_id.clone();
     let (engine, outcome) = support::run_ctx(run_id, move |ctx| {
