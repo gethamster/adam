@@ -2,20 +2,47 @@
 
 use std::sync::Arc;
 
-use adam_protocol::ChannelAudience;
-use adam_protocol::conversation::ConversationEnvironment;
+use adam_protocol::conversation::{
+    ConversationChannel, ConversationContext, ConversationEnvironment, unknown_conversation_context,
+};
 use adam_protocol::instrumentation::{
     DROP_INSTRUMENTATION, InstrumentationContentContext, InstrumentationDecision,
     should_capture_instrumentation_content,
 };
+use adam_protocol::{ChannelAudience, RunMode};
 
-/// `{ agentName } & ConversationContext`, projected down to what a trace policy reads
+/// `{ agentName } & ConversationContext`: everything a trace policy may read
 /// (`TraceCaptureContext`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceCaptureContext {
     pub agent_name: String,
     pub audience: ChannelAudience,
+    pub channel: ConversationChannel,
     pub environment: ConversationEnvironment,
+    pub mode: RunMode,
+    pub principal_type: String,
+}
+
+impl TraceCaptureContext {
+    /// `{ agentName, ...conversation }`.
+    pub fn new(agent_name: impl Into<String>, conversation: &ConversationContext) -> Self {
+        Self {
+            agent_name: agent_name.into(),
+            audience: conversation.audience,
+            channel: conversation.channel.clone(),
+            environment: conversation.environment,
+            mode: conversation.mode,
+            principal_type: conversation.principal_type.clone(),
+        }
+    }
+}
+
+/// An unnamed agent over eve's legacy-session projection (`unknownConversationContext`); call
+/// sites that only know part of the conversation override the fields they have.
+impl Default for TraceCaptureContext {
+    fn default() -> Self {
+        Self::new("", &unknown_conversation_context())
+    }
 }
 
 /// What a trace policy returns for one trace (`TracePolicyDecision | boolean`).
@@ -104,6 +131,7 @@ mod tests {
             agent_name: "agent".into(),
             audience,
             environment,
+            ..Default::default()
         }
     }
 
@@ -210,6 +238,7 @@ mod eve_ports {
             agent_name: "weather".into(),
             audience,
             environment,
+            ..Default::default()
         }
     }
     fn record(content_in: bool, content_out: bool) -> InstrumentationDecision {

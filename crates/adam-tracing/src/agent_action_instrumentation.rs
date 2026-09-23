@@ -18,7 +18,7 @@ use crate::agent_otel_attributes::agent_trace_identity_attributes;
 use crate::agent_otel_content::content_attribute;
 use crate::agent_otel_usage::set_agent_usage;
 use crate::agent_span_contract::{span_names, workflow_invocation_span_name};
-use crate::agent_span_error::{PolicyProjectedError, record_agent_span_error};
+use crate::agent_span_error::record_serialized_span_error;
 use crate::agent_span_id_generator::AgentSpanIdGenerator;
 use crate::agent_span_naming::agent_span_naming_attributes;
 use crate::agent_trace_state::{
@@ -372,22 +372,7 @@ impl AgentActionInstrumentation {
                 continue;
             };
             let mut span = self.start_span(ActionLikeState::Action(&state));
-            match error {
-                Some(error) => record_agent_span_error(
-                    &mut span,
-                    PolicyProjectedError::WithContent {
-                        name: "Error",
-                        message: &error.to_string(),
-                        stack: None,
-                    },
-                ),
-                None => record_agent_span_error(
-                    &mut span,
-                    PolicyProjectedError::TypeOnly {
-                        error_type: "_OTHER",
-                    },
-                ),
-            }
+            record_serialized_span_error(&mut span, error, None);
             opentelemetry::trace::Span::end(&mut span);
             self.input.state_store.delete_action(&key).await;
         }
@@ -496,7 +481,7 @@ impl AgentActionInstrumentation {
         );
         match &event.output {
             InstrumentationActionOutput::Error { error } => {
-                record_output_error(&mut span, error.as_ref());
+                record_serialized_span_error(&mut span, error.as_ref(), None);
             }
             InstrumentationActionOutput::Result { output } => {
                 if let Some(usage) = &event.usage {
@@ -538,7 +523,7 @@ impl AgentActionInstrumentation {
                 KeyValue::new("agent.action.error.code", error_code.clone()),
             );
         }
-        record_output_error(&mut span, event.error.as_ref());
+        record_serialized_span_error(&mut span, event.error.as_ref(), event.error_code.as_deref());
         opentelemetry::trace::Span::end_with_timestamp(
             &mut span,
             event
@@ -570,22 +555,7 @@ impl AgentActionInstrumentation {
             } else {
                 None
             };
-            match error {
-                Some(error) => record_agent_span_error(
-                    &mut span,
-                    PolicyProjectedError::WithContent {
-                        name: "Error",
-                        message: &error.to_string(),
-                        stack: None,
-                    },
-                ),
-                None => record_agent_span_error(
-                    &mut span,
-                    PolicyProjectedError::TypeOnly {
-                        error_type: "_OTHER",
-                    },
-                ),
-            }
+            record_serialized_span_error(&mut span, error, None);
         }
         opentelemetry::trace::Span::end_with_timestamp(
             &mut span,
@@ -619,25 +589,6 @@ impl AgentActionInstrumentation {
             );
             self.input.state_store.delete_invocation(&key).await;
         }
-    }
-}
-
-fn record_output_error(span: &mut SdkSpan, error: Option<&serde_json::Value>) {
-    match error {
-        Some(error) => record_agent_span_error(
-            span,
-            PolicyProjectedError::WithContent {
-                name: "Error",
-                message: &error.to_string(),
-                stack: None,
-            },
-        ),
-        None => record_agent_span_error(
-            span,
-            PolicyProjectedError::TypeOnly {
-                error_type: "_OTHER",
-            },
-        ),
     }
 }
 

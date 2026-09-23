@@ -445,7 +445,7 @@ mod tests {
 
     fn seed_official_catalog(io: &FakeIo) {
         io.seed_json(
-            "https://adam.dev/r/registry.json",
+            "adam://registry/registry.json",
             serde_json::json!({
                 "items": [
                     {"name": "linear", "title": "Linear", "description": "Connect Linear."}
@@ -453,7 +453,7 @@ mod tests {
             }),
         );
         io.seed_json(
-            "https://adam.dev/r/linear.json",
+            "adam://registry/linear.json",
             serde_json::json!({
                 "name": "linear",
                 "type": "registry:item",

@@ -505,4 +505,227 @@ mod tests {
         assert_eq!(routed.for_children[0].task_id.as_deref(), Some("task-1"));
         assert_eq!(routed.for_children[1].task_id.as_deref(), Some("task-2"));
     }
+
+    fn answer(request_id: &str, option_id: Option<&str>, text: Option<&str>) -> InputResponse {
+        InputResponse {
+            option_id: option_id.map(str::to_string),
+            request_id: request_id.into(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    /// eve: "keeps original child inboxes separate when they share a continuation alias".
+    #[test]
+    fn keeps_original_child_inboxes_separate_when_they_share_a_continuation_alias() {
+        let state = state(json!({
+            "req-a": {
+                "childContinuationToken": "child-alias",
+                "childSessionInbox": { "sessionId": "child-a" },
+                "kind": "question",
+            },
+            "req-b": {
+                "childContinuationToken": "child-alias",
+                "childSessionInbox": { "sessionId": "child-b" },
+                "kind": "question",
+            },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![
+                answer("req-a", None, Some("A")),
+                answer("req-b", None, Some("B")),
+            ]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.for_children.len(), 2);
+        let [child_a, child_b] = [&routed.for_children[0], &routed.for_children[1]];
+        assert_eq!(child_a.child_continuation_token, "child-alias");
+        assert_eq!(
+            child_a
+                .child_session_inbox
+                .as_ref()
+                .map(|inbox| inbox.session_id.as_str()),
+            Some("child-a")
+        );
+        assert_eq!(child_a.payload, vec![answer("req-a", None, Some("A"))]);
+        assert_eq!(
+            child_b
+                .child_session_inbox
+                .as_ref()
+                .map(|inbox| inbox.session_id.as_str()),
+            Some("child-b")
+        );
+        assert_eq!(child_b.payload, vec![answer("req-b", None, Some("B"))]);
+    }
+
+    /// eve: "routes responses to matching descendants and keeps unknown ones on forSelf".
+    #[test]
+    fn routes_responses_to_matching_descendants_and_keeps_unknown_ones_on_forself() {
+        let state = state(json!({
+            "req-a": { "childContinuationToken": "child-a", "kind": "tool-approval" },
+            "req-b": { "childContinuationToken": "child-b", "kind": "tool-approval" },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![
+                answer("req-a", Some("approve"), None),
+                answer("req-b", Some("cancel"), None),
+                answer("req-parent", Some("ignore"), None),
+            ]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.for_children.len(), 2);
+        let child = |token: &str| {
+            routed
+                .for_children
+                .iter()
+                .find(|child| child.child_continuation_token == token)
+                .map(|child| child.payload.clone())
+        };
+        assert_eq!(
+            child("child-a"),
+            Some(vec![answer("req-a", Some("approve"), None)])
+        );
+        assert_eq!(
+            child("child-b"),
+            Some(vec![answer("req-b", Some("cancel"), None)])
+        );
+        assert_eq!(
+            routed.for_self.and_then(|payload| payload.input_responses),
+            Some(vec![answer("req-parent", Some("ignore"), None)])
+        );
+    }
+
+    /// eve: "preserves non-inputResponses fields on forSelf".
+    #[test]
+    fn preserves_non_inputresponses_fields_on_forself() {
+        let delivery: DeliverPayload =
+            serde_json::from_value(json!({ "message": "hello", "customField": { "foo": 1 } }))
+                .expect("payload");
+        let routed = route_deliver_payload(&delivery, None, None);
+        assert!(routed.for_children.is_empty());
+        assert_eq!(
+            serde_json::to_value(routed.for_self).unwrap(),
+            json!({ "message": "hello", "customField": { "foo": 1 } })
+        );
+    }
+
+    /// eve: "returns forSelf as undefined when every response routes to a descendant".
+    #[test]
+    fn returns_forself_as_undefined_when_every_response_routes_to_a_descendant() {
+        let state = state(json!({
+            "req-a": { "childContinuationToken": "child-a", "kind": "tool-approval" },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![answer("req-a", Some("approve"), None)]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(routed.for_children.len(), 1);
+        assert_eq!(routed.for_self, None);
+    }
+
+    /// eve: "keeps one task response batch atomic and marks it for its task run".
+    #[test]
+    fn keeps_one_task_response_batch_atomic_and_marks_it_for_its_task_run() {
+        let state = state(json!({
+            "task-1:req-a": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-a",
+                "kind": "tool-approval",
+                "taskId": "task-1",
+            },
+            "task-1:req-b": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-b",
+                "kind": "question",
+                "taskId": "task-1",
+            },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![
+                answer("task-1:req-a", Some("approve"), None),
+                answer("task-1:req-b", None, Some("west")),
+            ]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(
+            routed.for_children,
+            vec![RoutedChildDelivery {
+                answer_hook: None,
+                child_continuation_token: "child-a".into(),
+                child_session_inbox: None,
+                child_response_url: None,
+                payload: vec![
+                    answer("req-a", Some("approve"), None),
+                    answer("req-b", None, Some("west")),
+                ],
+                retire_request_ids: vec!["task-1:req-a".into(), "task-1:req-b".into()],
+                task_id: Some("task-1".into()),
+            }]
+        );
+    }
+
+    /// eve: "keeps identical child-local ids isolated across tasks".
+    #[test]
+    fn keeps_identical_child_local_ids_isolated_across_tasks() {
+        let state = state(json!({
+            "task-1:req-shared": {
+                "childContinuationToken": "child-a",
+                "childRequestId": "req-shared",
+                "kind": "tool-approval",
+                "taskId": "task-1",
+            },
+            "task-2:req-shared": {
+                "childContinuationToken": "child-b",
+                "childRequestId": "req-shared",
+                "kind": "tool-approval",
+                "taskId": "task-2",
+            },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![answer("task-1:req-shared", Some("approve"), None)]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(
+            routed.for_children,
+            vec![RoutedChildDelivery {
+                answer_hook: None,
+                child_continuation_token: "child-a".into(),
+                child_session_inbox: None,
+                child_response_url: None,
+                payload: vec![answer("req-shared", Some("approve"), None)],
+                retire_request_ids: vec!["task-1:req-shared".into()],
+                task_id: Some("task-1".into()),
+            }]
+        );
+    }
+
+    /// eve: "asks the parent to cancel after routing Stop to a descendant session-limit request".
+    #[test]
+    fn asks_the_parent_to_cancel_after_routing_stop_to_a_descendant_session_limit_request() {
+        let state = state(json!({
+            "req-limit": { "childContinuationToken": "child-a", "kind": "session-limit" },
+        }));
+        let routed = route_deliver_payload(
+            &payload(vec![answer("req-limit", Some("stop"), None)]),
+            Some(&state),
+            None,
+        );
+        assert_eq!(
+            routed.for_children,
+            vec![RoutedChildDelivery {
+                answer_hook: None,
+                child_continuation_token: "child-a".into(),
+                child_session_inbox: None,
+                child_response_url: None,
+                payload: vec![answer("req-limit", Some("stop"), None)],
+                retire_request_ids: vec!["req-limit".into()],
+                task_id: None,
+            }]
+        );
+        assert_eq!(routed.parent_action, Some(RoutedParentAction::CancelTurn));
+    }
 }

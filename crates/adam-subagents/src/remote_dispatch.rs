@@ -476,10 +476,15 @@ pub async fn cancel_remote_agent_turn(
     .map_err(RemoteDispatchError::message)?;
     let mut request = HttpRequest::post(url).with_headers(headers);
     if turn_id.is_some() || task_id.is_some() {
-        request = request.with_json_body(&serde_json::json!({
-            "taskId": task_id,
-            "turnId": turn_id,
-        }))?;
+        // eve's `JSON.stringify` drops an undefined guard; a `null` would reach the receiver.
+        let mut guard = serde_json::Map::new();
+        if let Some(task_id) = task_id {
+            guard.insert("taskId".into(), task_id.into());
+        }
+        if let Some(turn_id) = turn_id {
+            guard.insert("turnId".into(), turn_id.into());
+        }
+        request = request.with_json_body(&guard)?;
     }
     let response = http.send(request).await?;
     if !response.ok() {
@@ -1353,6 +1358,478 @@ mod tests {
             .await
             .expect("headers"),
             BTreeMap::from([("authorization".to_string(), "Bearer dynamic".to_string())])
+        );
+    }
+
+    // ---- eve cases, one per `it` (`describe("startRemoteAgentSession")`) ----
+
+    fn eve_session() -> HarnessSession {
+        HarnessSession {
+            continuation_token: "eve:parent-token".into(),
+            session_id: "parent-session".into(),
+            ..Default::default()
+        }
+    }
+
+    fn bare_parent(continuation_token: Option<&str>) -> SubagentParentContext {
+        SubagentParentContext {
+            conversation_id: None,
+            lineage: None,
+            continuation_token: continuation_token.map(str::to_string),
+            trace_context: None,
+            origin_audience: None,
+        }
+    }
+
+    fn accepted_202() -> FakeRemoteHttp {
+        FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "remote-session", "status": "accepted" }).to_string(),
+        )
+    }
+
+    async fn start_with(
+        http: &FakeRemoteHttp,
+        remote: &ResolvedRuntimeRemoteAgentNode,
+        action: &RuntimeAgentDispatchRequest,
+        parent: Option<&SubagentParentContext>,
+        operation_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> RemoteDispatchResult<RemoteAgentSessionCoordinates> {
+        let session = eve_session();
+        start_remote_agent_session(
+            http,
+            StartRemoteAgentSession {
+                action,
+                auth: None,
+                callback_base_url: Some("https://caller.example.com"),
+                origin_audience: None,
+                activity_observer: None,
+                initiator_auth: None,
+                operation_id,
+                parent,
+                remote,
+                session: &session,
+                task_id: task_id.map(str::to_string),
+            },
+        )
+        .await
+    }
+
+    /// eve: "carries a replay-stable operation id so the receiver can create once".
+    #[tokio::test]
+    async fn carries_a_replay_stable_operation_id_so_the_receiver_can_create_once() {
+        let http = accepted_202();
+        let remote = remote("https://remote.example.com");
+        start_with(
+            &http,
+            &remote,
+            &action("go"),
+            None,
+            Some("operation-1"),
+            None,
+        )
+        .await
+        .expect("started");
+        assert_eq!(
+            http.last_body().expect("body")["operationId"],
+            "operation-1"
+        );
+    }
+
+    /// eve: "binds a task id to an opaque invocation callback token".
+    #[tokio::test]
+    async fn binds_a_task_id_to_an_opaque_invocation_callback_token() {
+        let http = accepted_202();
+        let remote = remote("https://remote.example.com");
+        let parent = bare_parent(Some("invocation-reply"));
+        start_with(
+            &http,
+            &remote,
+            &action("go"),
+            Some(&parent),
+            None,
+            Some("task-1"),
+        )
+        .await
+        .expect("started");
+        let callback = &http.last_body().expect("body")["callback"];
+        assert_eq!(callback["taskId"], "task-1");
+        assert_eq!(callback["token"], "invocation-reply");
+        assert_eq!(
+            callback["url"],
+            "https://caller.example.com/eve/v1/callback/invocation-reply"
+        );
+    }
+
+    /// eve: "rejects the former create-session response shape".
+    #[tokio::test]
+    async fn rejects_the_former_create_session_response_shape() {
+        let http = FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "remote-session" }).to_string(),
+        );
+        let remote = remote("https://remote.example.com");
+        let error = start_with(&http, &remote, &action("go"), None, None, None)
+            .await
+            .expect_err("rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("create-session response was invalid"),
+            "{error}"
+        );
+    }
+
+    /// eve: "rejects a create-session response without any sessionId".
+    #[tokio::test]
+    async fn rejects_a_create_session_response_without_any_sessionid() {
+        let http = FakeRemoteHttp::constant(202, json!({ "ok": true }).to_string());
+        let remote = remote("https://remote.example.com");
+        let error = start_with(&http, &remote, &action("go"), None, None, None)
+            .await
+            .expect_err("rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("create-session response was invalid"),
+            "{error}"
+        );
+    }
+
+    /// eve: "preserves a prefixed remote base path on create-session requests".
+    #[tokio::test]
+    async fn preserves_a_prefixed_remote_base_path_on_create_session_requests() {
+        let http = accepted_202();
+        let remote = remote("https://remote.example.com/eve/researcher");
+        start_with(&http, &remote, &action("go"), None, None, None)
+            .await
+            .expect("started");
+        let request = http.last_request().expect("request");
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://remote.example.com/eve/researcher/v1/session"
+        );
+    }
+
+    /// eve: "sends a declared outputSchema on the remote create-session request".
+    #[tokio::test]
+    async fn sends_a_declared_outputschema_on_the_remote_create_session_request() {
+        let http = accepted_202();
+        let output_schema = json!({
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"],
+            "type": "object",
+        });
+        let remote = ResolvedRuntimeRemoteAgentNode {
+            output_schema: output_schema.as_object().cloned(),
+            ..remote("https://remote.example.com")
+        };
+        start_with(&http, &remote, &action("go"), None, None, None)
+            .await
+            .expect("started");
+        let body = http.last_body().expect("body");
+        assert_eq!(body["outputSchema"], output_schema);
+        assert_eq!(body["mode"], "conversation");
+        assert_eq!(body["capabilities"], json!({}));
+    }
+
+    /// eve: "ignores an empty model-passed outputSchema instead of forwarding it".
+    #[tokio::test]
+    async fn ignores_an_empty_model_passed_outputschema_instead_of_forwarding_it() {
+        let http = accepted_202();
+        let remote = remote("https://remote.example.com");
+        let RuntimeAgentDispatchRequest::RemoteAgentCall {
+            call_id,
+            description,
+            mut input,
+            name,
+            node_id,
+            remote_agent_name,
+        } = action("go")
+        else {
+            unreachable!("a remote agent call");
+        };
+        input.insert("outputSchema".into(), json!({}));
+        let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
+            call_id,
+            description,
+            input,
+            name,
+            node_id,
+            remote_agent_name,
+        };
+        start_with(&http, &remote, &action, None, None, None)
+            .await
+            .expect("started");
+        assert!(
+            http.last_body()
+                .expect("body")
+                .get("outputSchema")
+                .is_none()
+        );
+    }
+
+    /// eve: "targets an active turn inbox when a callback token is supplied".
+    #[tokio::test]
+    async fn targets_an_active_turn_inbox_when_a_callback_token_is_supplied() {
+        let http = accepted_202();
+        let remote = remote("https://remote.example.com");
+        let parent = bare_parent(Some("turn-inbox"));
+        start_with(&http, &remote, &action("go"), Some(&parent), None, None)
+            .await
+            .expect("started");
+        assert_eq!(
+            http.last_body().expect("body")["callback"],
+            json!({
+                "callId": "call-1",
+                "subagentName": "researcher",
+                "token": "turn-inbox",
+                "url": "https://caller.example.com/eve/v1/callback/turn-inbox",
+            })
+        );
+    }
+
+    // ---- eve cases (`describe("cancelRemoteAgentTurn")`, `describe("resetRemoteAgentSession")`) ----
+
+    /// eve's `createRemoteAgent()`: a static header plus bearer auth resolved per request; the
+    /// counter makes each resolution distinguishable ("Bearer first", "Bearer second", ...).
+    fn eve_remote(url: &str, bearer: Option<Vec<&'static str>>) -> ResolvedRuntimeRemoteAgentNode {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tokens = bearer.unwrap_or_else(|| vec!["remote-token"]);
+        ResolvedRuntimeRemoteAgentNode {
+            headers: Some(HeadersValue::Static(BTreeMap::from([(
+                "x-static".to_string(),
+                "yes".to_string(),
+            )]))),
+            auth: Some(Arc::new(move || {
+                let index = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let token = tokens[index.min(tokens.len() - 1)];
+                Box::pin(async move {
+                    Ok(OutboundAuth {
+                        headers: BTreeMap::from([(
+                            "authorization".to_string(),
+                            format!("Bearer {token}"),
+                        )]),
+                    })
+                })
+            })),
+            ..remote(url)
+        }
+    }
+
+    fn sequence(responses: Vec<(u16, JsonValue)>) -> FakeRemoteHttp {
+        let responses = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+            responses,
+        )));
+        FakeRemoteHttp::responding(move |_| {
+            let (status, body) = responses
+                .lock()
+                .expect("not poisoned")
+                .pop_front()
+                .expect("a scripted response");
+            Ok(crate::http::HttpResponse {
+                status,
+                body: if body.is_null() {
+                    String::new()
+                } else {
+                    body.to_string()
+                },
+            })
+        })
+    }
+
+    /// eve: "posts to the standard cancel endpoint with freshly resolved remote auth".
+    #[tokio::test]
+    async fn posts_to_the_standard_cancel_endpoint_with_freshly_resolved_remote_auth() {
+        let http = sequence(vec![
+            (200, json!({ "ok": true, "status": "no_active_turn" })),
+            (
+                202,
+                json!({ "ok": true, "sessionId": "remote/session id", "status": "accepted" }),
+            ),
+        ]);
+        let remote = eve_remote("https://remote.example.com", Some(vec!["first", "second"]));
+        assert_eq!(
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+                .await
+                .expect("cancelled"),
+            CancelTurnResult::NoActiveTurn
+        );
+        assert_eq!(
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+                .await
+                .expect("cancelled"),
+            CancelTurnResult::Accepted {
+                session_id: "remote/session id".into()
+            }
+        );
+        let requests = http.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].url,
+            "https://remote.example.com/eve/v1/session/remote%2Fsession%20id/cancel"
+        );
+        assert_eq!(requests[0].body, None);
+        assert_eq!(
+            requests[0].headers,
+            BTreeMap::from([
+                ("authorization".to_string(), "Bearer first".to_string()),
+                ("x-static".to_string(), "yes".to_string()),
+            ])
+        );
+        assert_eq!(
+            requests[1].headers,
+            BTreeMap::from([
+                ("authorization".to_string(), "Bearer second".to_string()),
+                ("x-static".to_string(), "yes".to_string()),
+            ])
+        );
+    }
+
+    /// eve: "sends the observed child turn guard".
+    #[tokio::test]
+    async fn sends_the_observed_child_turn_guard() {
+        let http = FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "child-1", "status": "accepted" }).to_string(),
+        );
+        let remote = eve_remote("https://remote.example.com", None);
+        cancel_remote_agent_turn(&http, &remote, "child-1", None, Some("turn_child_7"), None)
+            .await
+            .expect("cancelled");
+        let request = http.last_request().expect("request");
+        assert_eq!(
+            request.url,
+            "https://remote.example.com/eve/v1/session/child-1/cancel"
+        );
+        assert_eq!(
+            request.body.as_deref(),
+            Some(r#"{"turnId":"turn_child_7"}"#)
+        );
+    }
+
+    /// eve: "preserves a prefixed remote base path on cancel-turn requests".
+    #[tokio::test]
+    async fn preserves_a_prefixed_remote_base_path_on_cancel_turn_requests() {
+        let http = FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "remote/session id", "status": "accepted" })
+                .to_string(),
+        );
+        let remote = eve_remote("https://remote.example.com/eve/researcher/", None);
+        assert_eq!(
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+                .await
+                .expect("cancelled"),
+            CancelTurnResult::Accepted {
+                session_id: "remote/session id".into()
+            }
+        );
+        assert_eq!(
+            http.last_request().expect("request").url,
+            "https://remote.example.com/eve/researcher/v1/session/remote%2Fsession%20id/cancel"
+        );
+    }
+
+    /// eve: "rejects responses for a different session".
+    #[tokio::test]
+    async fn rejects_responses_for_a_different_session() {
+        let http = FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "another-session", "status": "accepted" }).to_string(),
+        );
+        let remote = eve_remote("https://remote.example.com", None);
+        let error = cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
+            .await
+            .expect_err("rejected");
+        assert!(!is_retryable_remote_agent_cancel_error(&error));
+    }
+
+    /// eve: "classifies only propagation and transient HTTP failures as retryable". eve's
+    /// third assertion (a bare network `TypeError`) is adam's transport error, covered by
+    /// `is_retryable_remote_agent_cancel_error`'s `Http` arm.
+    #[tokio::test]
+    async fn classifies_only_propagation_and_transient_http_failures_as_retryable() {
+        let http = sequence(vec![(503, JsonValue::Null), (404, JsonValue::Null)]);
+        let remote = eve_remote("https://remote.example.com", None);
+        let transient =
+            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
+                .await
+                .expect_err("503");
+        let permanent =
+            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
+                .await
+                .expect_err("404");
+        assert!(is_retryable_remote_agent_cancel_error(&transient));
+        assert!(!is_retryable_remote_agent_cancel_error(&permanent));
+    }
+
+    /// eve: "retires the exact remote session with fresh auth and a preserved base path".
+    #[tokio::test]
+    async fn retires_the_exact_remote_session_with_fresh_auth_and_a_preserved_base_path() {
+        let http = FakeRemoteHttp::constant(
+            200,
+            json!({ "ok": true, "previousSessionId": "remote/session id", "status": "reset" })
+                .to_string(),
+        );
+        let remote = eve_remote("https://remote.example.com/eve/researcher/", None);
+        assert_eq!(
+            reset_remote_agent_session(&http, &remote, "remote/session id", None)
+                .await
+                .expect("reset"),
+            ResetSessionResult::Reset {
+                previous_session_id: "remote/session id".into()
+            }
+        );
+        let request = http.last_request().expect("request");
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://remote.example.com/eve/researcher/v1/session/remote%2Fsession%20id/reset"
+        );
+        assert_eq!(
+            request.body.as_deref(),
+            Some(r#"{"reason":"Parent session ended"}"#)
+        );
+        assert_eq!(
+            request.headers,
+            BTreeMap::from([
+                (
+                    "authorization".to_string(),
+                    "Bearer remote-token".to_string()
+                ),
+                ("content-type".to_string(), "application/json".to_string()),
+                ("x-static".to_string(), "yes".to_string()),
+            ])
+        );
+    }
+
+    /// eve: "accepts an already inactive remote session and rejects a mismatched reset".
+    #[tokio::test]
+    async fn accepts_an_already_inactive_remote_session_and_rejects_a_mismatched_reset() {
+        let http = sequence(vec![
+            (200, json!({ "ok": true, "status": "no_active_session" })),
+            (
+                200,
+                json!({ "ok": true, "previousSessionId": "other", "status": "reset" }),
+            ),
+        ]);
+        let remote = eve_remote("https://remote.example.com", None);
+        assert_eq!(
+            reset_remote_agent_session(&http, &remote, "remote-session", None)
+                .await
+                .expect("no active session"),
+            ResetSessionResult::NoActiveSession
+        );
+        let error = reset_remote_agent_session(&http, &remote, "remote-session", None)
+            .await
+            .expect_err("mismatched");
+        assert!(
+            error.to_string().contains("response was invalid"),
+            "{error}"
         );
     }
 }

@@ -36,6 +36,7 @@ fn trace_context(agent_name: &str, audience: ChannelAudience) -> TraceCaptureCon
         agent_name: agent_name.to_string(),
         audience,
         environment: ConversationEnvironment::Production,
+        ..Default::default()
     }
 }
 

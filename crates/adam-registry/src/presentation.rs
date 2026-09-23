@@ -115,8 +115,10 @@ pub fn registry_view_text(item: &str, manifest: &RegistryItem) -> String {
             lines.push("Setup           Guided setup".to_string());
         }
         if let Some(docs) = &metadata.docs {
+            // Site-relative docs paths (`/docs/channels/slack`) point at the repository's
+            // `docs/` tree; there is no hosted docs site.
             let docs = if let Some(path) = docs.strip_prefix('/') {
-                format!("https://adam.dev/{path}")
+                format!("https://github.com/gethamster/adam/blob/main/{path}.md")
             } else {
                 docs.clone()
             };

@@ -76,17 +76,129 @@ pub fn add_dependencies(
     let dependencies = dependencies
         .as_table_mut()
         .ok_or(DependencyEditError::NotATable)?;
+    let adam_source = adam_crate_source(dependencies);
     for dep in deps {
         if !dependencies.contains_key(&dep.name) {
-            dependencies[&dep.name] = dep.to_item();
+            let item = adam_source
+                .as_ref()
+                .and_then(|source| source.item_for(dep))
+                .unwrap_or_else(|| dep.to_item());
+            dependencies[&dep.name] = item;
         }
     }
     Ok(document.to_string())
 }
 
+/// Where the project's `adam` dependency comes from, when that is not a registry version: adam
+/// crates are distributed as git dependencies pinned to a release tag (or path dependencies on a
+/// local checkout), not through crates.io, so another adam crate a registry item needs
+/// (`adam-channel-slack`, ...) must come from the same place.
+enum AdamCrateSource {
+    /// `{ git = ..., tag|rev|branch = ... }`: every key except `version`/`features`/`package`.
+    Git(Vec<(String, Value)>),
+    /// `{ path = "<checkout>/crates/adam" }`: the directory holding the adam crates.
+    Path(String),
+}
+
+fn adam_crate_source(dependencies: &toml_edit::Table) -> Option<AdamCrateSource> {
+    let adam = dependencies.get("adam")?;
+    let table = adam.as_inline_table().map(|table| {
+        table
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect::<Vec<_>>()
+    });
+    let table = table.or_else(|| {
+        adam.as_table().map(|table| {
+            table
+                .iter()
+                .filter_map(|(key, item)| Some((key.to_string(), item.as_value()?.clone())))
+                .collect()
+        })
+    })?;
+    let get = |name: &str| table.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    if get("git").is_some() {
+        return Some(AdamCrateSource::Git(
+            table
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "version" | "features" | "package"))
+                .map(|(key, value)| {
+                    let mut value = value.clone();
+                    value.decor_mut().clear();
+                    (key.clone(), value)
+                })
+                .collect(),
+        ));
+    }
+    let path = get("path")?.as_str()?;
+    let crates_dir = path.trim_end_matches('/').strip_suffix("/adam")?;
+    Some(AdamCrateSource::Path(crates_dir.to_string()))
+}
+
+impl AdamCrateSource {
+    fn item_for(&self, dep: &DependencySpec) -> Option<Item> {
+        if !dep.name.starts_with("adam-") {
+            return None;
+        }
+        let mut table = InlineTable::new();
+        match self {
+            Self::Git(entries) => {
+                for (key, value) in entries {
+                    table.insert(key, value.clone());
+                }
+            }
+            Self::Path(crates_dir) => {
+                table.insert("path", Value::from(format!("{crates_dir}/{}", dep.name)));
+            }
+        }
+        if !dep.features.is_empty() {
+            let mut features = toml_edit::Array::new();
+            for feature in &dep.features {
+                features.push(feature.as_str());
+            }
+            table.insert("features", Value::Array(features));
+        }
+        table.fmt();
+        Some(Item::Value(Value::InlineTable(table)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adam_crates_follow_the_projects_git_tag() {
+        let source = "[dependencies]\nadam = { git = \"https://github.com/gethamster/adam\", tag = \"v0.3.0\" }\n";
+        let updated = add_dependencies(
+            source,
+            &[
+                DependencySpec::parse("adam-channel-slack@0.3"),
+                DependencySpec::parse("serde@1"),
+            ],
+        )
+        .unwrap();
+        assert!(
+            updated.contains(
+                "adam-channel-slack = { git = \"https://github.com/gethamster/adam\", tag = \"v0.3.0\" }"
+            ),
+            "{updated}"
+        );
+        assert!(updated.contains("serde = \"1\""), "{updated}");
+    }
+
+    #[test]
+    fn adam_crates_follow_a_local_checkout() {
+        let source = "[dependencies]\nadam = { path = \"/checkout/crates/adam\" }\n";
+        let updated =
+            add_dependencies(source, &[DependencySpec::parse("adam-channel-slack")]).unwrap();
+        assert!(
+            updated.contains(
+                "adam-channel-slack = { path = \"/checkout/crates/adam-channel-slack\" }"
+            ),
+            "{updated}"
+        );
+    }
 
     #[test]
     fn parses_bare_and_versioned_specs() {

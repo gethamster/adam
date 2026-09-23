@@ -22,15 +22,18 @@ impl HarnessInstrumentation for OrderedInstrumentation {
         self.attempts.lock().push(input);
         None
     }
-    fn resolve_runtime_context(&self, input: &RuntimeContextInput) -> JsonObject {
+    fn resolve_runtime_context(
+        &self,
+        input: &RuntimeContextInput,
+    ) -> Result<JsonObject, adam_definitions::BoxError> {
         self.order.lock().push("runtimeContext".into());
         self.contexts.lock().push(input.clone());
-        object(json!({
+        Ok(object(json!({
             "test.step": format!(
                 "{}:{}",
                 input.emission_state.turn_id, input.emission_state.step_index
             ),
-        }))
+        })))
     }
 }
 
@@ -158,5 +161,75 @@ async fn resolves_runtime_context_for_each_step_and_turn_coordinate() {
             (1, "turn_0".to_string(), 0),
             (0, "turn_1".to_string(), 1),
         ]
+    );
+}
+
+/// Instrumentation whose runtime-context resolver fails (eve: a `runtimeContext` that throws).
+#[derive(Default)]
+struct FailingInstrumentation {
+    attempts: PlMutex<Vec<PrepareAttemptInput>>,
+}
+
+impl HarnessInstrumentation for FailingInstrumentation {
+    fn prepare_attempt(
+        &self,
+        input: PrepareAttemptInput,
+    ) -> Option<Arc<dyn crate::types::AttemptScope>> {
+        self.attempts.lock().push(input);
+        None
+    }
+    fn resolve_runtime_context(
+        &self,
+        _input: &RuntimeContextInput,
+    ) -> Result<JsonObject, adam_definitions::BoxError> {
+        Err("runtime context resolver failed".into())
+    }
+}
+
+/// eve: "continues the normal turn flow when runtime context throws". The `eve.session.id` that
+/// eve still sends comes from the instrumentation runtime's own warning-only provider-resolver
+/// loop (adam-instrumentation-runtime); at the harness seam a failed resolution is logged and the
+/// model call runs without runtime context.
+#[tokio::test]
+async fn continues_the_normal_turn_flow_when_runtime_context_throws() {
+    let (_guard, logs) = super::logging::capture_logs();
+    let instrumentation = StdArc::new(FailingInstrumentation::default());
+    let model = ScriptedModel::new(|_, _| Ok(reply("Hello!", FinishReason::Stop)));
+    let collector = EventCollector::new();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    config.instrumentation = Some(instrumentation.clone());
+
+    let result = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("hi")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(
+        collector.compatibility_types(),
+        vec![
+            "session.started",
+            "turn.started",
+            "message.received",
+            "step.started",
+            "message.completed",
+            "step.completed",
+            "turn.completed",
+            "session.waiting",
+        ]
+    );
+    let attempts = instrumentation.attempts.lock();
+    assert_eq!(attempts.len(), 1);
+    assert!(attempts[0].runtime_context.is_empty());
+    let warned = super::logging::logged(&logs, "instrumentation runtime context resolver failed");
+    assert_eq!(warned.len(), 1);
+    assert_eq!(
+        warned[0].get("error.message").map(String::as_str),
+        Some("runtime context resolver failed")
     );
 }

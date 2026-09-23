@@ -277,7 +277,7 @@ pub fn record_nested_agent_invocation(input: RecordNestedAgentInvocationInput<'_
     if let Some(anchor) = state.action_anchors.get_mut(&outer_key) {
         promote(anchor);
     }
-    if let std::collections::hash_map::Entry::Vacant(entry) = state.invocations.entry(key) {
+    if let indexmap::map::Entry::Vacant(entry) = state.invocations.entry(key) {
         entry.insert(AgentInvocationTraceState {
             attempt_index: outer.attempt_index,
             call_id: input.call_id.to_string(),
@@ -467,7 +467,7 @@ impl AgentTraceStateStore for ContextAgentTraceStateStore {
 
     fn delete_invocation<'a>(&'a self, idempotency_key: &'a str) -> BoxFuture<'a, ()> {
         update_state(|state| {
-            state.invocations.remove(idempotency_key);
+            state.invocations.shift_remove(idempotency_key);
         });
         ready(())
     }

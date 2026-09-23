@@ -176,6 +176,7 @@ pub async fn settle_channel_deliveries(
                     .channel_audience
                     .unwrap_or(conversation.audience),
                 environment: conversation.environment,
+                ..Default::default()
             })
             .unwrap_or_else(|| hooks.clone());
         let captures_outputs = bound_hooks
@@ -251,6 +252,7 @@ mod tests {
             agent_name: "agent".into(),
             audience: ChannelAudience::Public,
             environment: ConversationEnvironment::Production,
+            ..Default::default()
         })
         .expect("root hooks bind")
     }
@@ -262,6 +264,7 @@ mod tests {
             agent_name: "agent".into(),
             audience: ChannelAudience::Public,
             environment: ConversationEnvironment::Production,
+            ..Default::default()
         };
         let metadata = vec![ChannelDeliveryMetadata {
             delivery_id: "d1".into(),

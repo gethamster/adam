@@ -395,7 +395,7 @@ async fn ensure_adam_channel(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let adam_version = resolve_adam_version(options.adam_version)?;
-        for (relative_path, content) in web_app_template_files(&app_name, &adam_version)? {
+        for (relative_path, content) in web_app_template_files(&app_name, &adam_version, None)? {
             let file_path = options.project_root.join(&relative_path);
             let existed = path_exists(&file_path).await;
             write_text_file(&file_path, &content, WriteFileOptions { force: true }).await?;

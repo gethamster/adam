@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use semver::{Version, VersionReq};
 
-use crate::address::{item_address, resolve_fetch_url, resolve_official_registry_url};
+use crate::address::{item_address, official_registry_base, resolve_fetch_url};
 use crate::config::RegistryConfig;
 use crate::dependency_edit::{DependencySpec, add_dependencies};
 use crate::error::RegistryError;
@@ -129,7 +129,7 @@ pub async fn add_item(
     options: AddOptions,
 ) -> Result<AddOutcome, RegistryError> {
     let config = &crate::config::with_built_in_registries(config.clone());
-    let official_base = resolve_official_registry_url(None)?;
+    let official_base = official_registry_base()?;
     let address = item_address(item, &official_base);
 
     let mut visited = BTreeSet::new();
@@ -302,7 +302,7 @@ mod tests {
     #[tokio::test]
     async fn installs_a_simple_item() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/channel/slack.json"),
             json!({
@@ -353,7 +353,7 @@ mod tests {
     #[tokio::test]
     async fn fails_fast_on_a_file_conflict_without_writing_anything() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/channel/slack.json"),
             json!({
@@ -389,7 +389,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_an_incompatible_adam_version_requirement() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/channel/slack.json"),
             json!({
@@ -422,7 +422,7 @@ mod tests {
     #[tokio::test]
     async fn resolves_transitive_registry_dependencies() {
         let io = FakeIo::new();
-        let official_base = resolve_official_registry_url(None).unwrap();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
         io.seed_json(
             format!("{official_base}/bundle.json"),
             json!({

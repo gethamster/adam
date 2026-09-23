@@ -3,6 +3,9 @@
 app = "{{ app }}"
 primary_region = "{{ region }}"
 
+# The Dockerfile fetches adam's crates from a private GitHub repository and
+# reads a read-only GitHub token from the `github_token` build secret:
+#   flyctl deploy --build-secret github_token="$GITHUB_TOKEN"
 [build]
   dockerfile = "Dockerfile"
 

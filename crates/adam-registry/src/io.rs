@@ -29,7 +29,9 @@ pub trait Io: Send + Sync {
     async fn fetch_json(&self, url: &str) -> Result<serde_json::Value, IoError>;
 }
 
-/// Production [`Io`]: `tokio::fs` for the filesystem, `reqwest` for the network.
+/// Production [`Io`]: `tokio::fs` for the filesystem, `reqwest` for the network, and the
+/// official registry served from this binary ([`crate::embedded`]) or from the local registry
+/// directory [`crate::address::ADAM_DEV_OFFICIAL_REGISTRY_URL_ENV`] names.
 #[derive(Clone, Debug, Default)]
 pub struct RealIo {
     client: reqwest::Client,
@@ -77,6 +79,12 @@ impl Io for RealIo {
     }
 
     async fn fetch_json(&self, url: &str) -> Result<serde_json::Value, IoError> {
+        let local_base = crate::address::official_registry_base()
+            .ok()
+            .filter(|base| base.starts_with(crate::embedded::LOCAL_REGISTRY_SCHEME));
+        if let Some(served) = crate::embedded::serve(url, local_base.as_deref()) {
+            return served;
+        }
         let response = self
             .client
             .get(url)

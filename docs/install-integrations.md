@@ -17,7 +17,7 @@ adam add instrumentation/braintrust
 adam add memory/file
 ```
 
-`adam add` resolves the address (relative addresses use the official adam registry), checks the item's `meta.adam.requires` adam-version range, adds its crate dependencies to `Cargo.toml`, installs its files transactionally (pass `--overwrite` to replace existing files), and lists any setup flows the item declares. Run a declared flow with `adam integration setup <kind>`, adding `--non-interactive` and repeatable `--answer key=value` in CI; `adam integration list` shows the built-in flows. Do not put secrets in command-line answers; use the integration's documented environment variable.
+`adam add` resolves the address (relative addresses use the official adam registry, which is built into the CLI: its index and item files come from `crates/adam-registry/registry/`, so it works offline and always matches the CLI version; set `ADAM_DEV_OFFICIAL_REGISTRY_URL` to an `https://` registry or a local directory in the same layout to override it), checks the item's `meta.adam.requires` adam-version range, adds its crate dependencies to `Cargo.toml`, installs its files transactionally (pass `--overwrite` to replace existing files), and lists any setup flows the item declares. Run a declared flow with `adam integration setup <kind>`, adding `--non-interactive` and repeatable `--answer key=value` in CI; `adam integration list` shows the built-in flows. Do not put secrets in command-line answers; use the integration's documented environment variable.
 
 Browse and search catalogs with `adam registry`:
 

@@ -224,7 +224,7 @@ pub trait AgentTraceStateStore: Send + Sync {
 pub struct InMemoryAgentTraceStateStore {
     action_anchors: Mutex<HashMap<String, AgentActionTraceState>>,
     actions: Mutex<HashMap<String, AgentActionTraceState>>,
-    invocations: Mutex<HashMap<String, AgentInvocationTraceState>>,
+    invocations: Mutex<indexmap::IndexMap<String, AgentInvocationTraceState>>,
     sessions: Mutex<HashMap<String, AgentSessionTraceState>>,
     turns: Mutex<HashMap<String, AgentTurnTraceState>>,
 }
@@ -274,7 +274,7 @@ impl AgentTraceStateStore for InMemoryAgentTraceStateStore {
         self.invocations
             .lock()
             .expect("not poisoned")
-            .remove(idempotency_key);
+            .shift_remove(idempotency_key);
         ready(())
     }
 

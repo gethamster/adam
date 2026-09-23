@@ -2209,14 +2209,26 @@ impl<'a> ModelCallState<'a> {
         };
 
         let mut runtime_context = match &config.instrumentation {
-            Some(instrumentation) => {
-                instrumentation.resolve_runtime_context(&crate::types::RuntimeContextInput {
+            Some(instrumentation) => instrumentation
+                .resolve_runtime_context(&crate::types::RuntimeContextInput {
                     emission_state: self.emission_state.clone(),
                     instructions: instructions.as_ref().map(|i| i.content.clone()),
                     message_count: call_messages.len(),
+                    model_input: instrumentation.captures_model_input().then(|| {
+                        instrumentation_model_input(instructions.as_ref(), &call_messages)
+                    }),
                     session_id: self.session.session_id.clone(),
                 })
-            }
+                .unwrap_or_else(|error| {
+                    // eve's runtime-context resolution is warning-only: a throwing resolver never
+                    // breaks the turn, the model call just runs without its contribution.
+                    tracing::warn!(
+                        error.message = %error,
+                        session_id = %self.session.session_id,
+                        "instrumentation runtime context resolver failed"
+                    );
+                    JsonObject::new()
+                }),
             None => JsonObject::new(),
         };
         if let Some(reason) = opts.retry_reason {
@@ -2682,6 +2694,34 @@ impl<'a> ModelCallState<'a> {
                 }),
         )
     }
+}
+
+/// eve's `modelInput` snapshot: the prepared instructions (a bare string, or a system message
+/// when it carries provider options) and the exact messages sent to the model.
+fn instrumentation_model_input(
+    instructions: Option<&SystemMessage>,
+    messages: &[ModelMessage],
+) -> JsonValue {
+    let instructions = match instructions {
+        None => JsonValue::Null,
+        Some(message) if message.provider_options.is_none() => {
+            JsonValue::String(message.content.clone())
+        }
+        Some(message) => serde_json::json!({
+            "content": message.content,
+            "providerOptions": message.provider_options,
+            "role": "system",
+        }),
+    };
+    let mut input = JsonObject::new();
+    if !instructions.is_null() {
+        input.insert("instructions".into(), instructions);
+    }
+    input.insert(
+        "messages".into(),
+        serde_json::to_value(messages).unwrap_or_else(|_| JsonValue::Array(Vec::new())),
+    );
+    JsonValue::Object(input)
 }
 
 fn with_trailing_user_note(

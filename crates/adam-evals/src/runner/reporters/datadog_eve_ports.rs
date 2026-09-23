@@ -1,9 +1,9 @@
 //! 1:1 ports of eve's `evals/runner/reporters/datadog.test.ts`.
 //!
 //! eve mocks the dd-trace LLM Observability client; adam's reporter takes a
-//! [`DatadogExperimentsClient`], so [`Recording`] captures every call it receives. Not ported:
-//! "uses the dd-trace project environment variable by default" stubs `DD_LLMOBS_PROJECT_NAME`,
-//! a process-env write a parallel test cannot make safely.
+//! [`DatadogExperimentsClient`], so [`Recording`] captures every call it receives.
+//! "uses the dd-trace project environment variable by default" writes the process
+//! environment, so it runs alone in `tests/datadog_project_env.rs`.
 
 use std::sync::{Arc, Mutex};
 
