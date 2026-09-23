@@ -34,8 +34,16 @@ use crate::model_picker::{
     ModelSettingsRequest, ModelSettingsResult, ReasoningEffort, ReasoningSetting,
 };
 use crate::prompt_commands::PromptCommandExtensionName;
+use crate::registry_result_message::{
+    RegistryCatalogItem, RegistrySessionResult, ResultTone as RegistryTone,
+    format_registry_session_result, registry_result_tone,
+};
 use crate::setup_bridge::{SetupBridge, SetupOutcome};
-use crate::setup_flow::{SetupFlowIndicator, SetupFlowRenderer, SetupFlowStatus};
+use crate::setup_flow::{
+    SetupFlowIndicator, SetupFlowInterrupt, SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest,
+    SetupSelectRequestBase, SetupSelectResult, SingleSelectLayout,
+};
+use crate::setup_panel::SetupPanelOption;
 
 /// A boxed future returned by this module's async seams.
 pub type SetupFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -134,10 +142,15 @@ pub type WithExclusiveTerminal = Arc<
         + Sync,
 >;
 
-/// Cooperative cancellation for `default_model_flow` (eve's `AbortSignal`, narrowed to the one
-/// thing this port's flow checks: whether an interrupt already started unwinding it).
+/// Cooperative cancellation (eve's `AbortSignal`): flows poll it or await it.
 #[derive(Clone, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
+pub struct CancelFlag(Arc<CancelInner>);
+
+#[derive(Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
 
 impl CancelFlag {
     /// A flag that starts clear.
@@ -148,13 +161,25 @@ impl CancelFlag {
 
     /// Marks the flag cancelled.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
     }
 
     /// Whether the flag has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once the flag is cancelled.
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.0.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 
@@ -175,6 +200,8 @@ pub enum ProviderSelection {
 pub enum ModelFlowResult {
     /// The user backed out of the picker without completing a selection.
     Cancelled,
+    /// The flow failed (eve's `runModelFlow` throwing).
+    Failed(SetupFlowError),
     /// The flow ran to completion, successfully or not.
     Done {
         /// Whether authored source, auth, or Gateway selection committed.
@@ -282,6 +309,8 @@ pub struct TuiSetupCommandInput<'a> {
     pub model_flow: Option<ModelFlowOverride>,
     /// The `/model` catalog source; `None` reads the live AI Gateway listing.
     pub model_catalog: Option<crate::model_catalog::ModelCatalogFetch>,
+    /// Test seam for the structured `/add`, `/deploy` and Vercel CLI flows (eve's `flows`).
+    pub flows: TuiSetupFlows,
 }
 
 /// eve's `cancelledSetupResult()`.
@@ -299,15 +328,617 @@ fn cancelled_setup_result() -> TuiSetupCommandResult {
 
 /// Runs one TUI setup command (`/login`, `/add`, `/model`, `/deploy`). Never "throws": every
 /// outcome — done, cancelled, failed — folds into the returned result (eve's `runTuiSetupCommand`).
+///
+/// Ctrl-C or Esc on the working indicator (no question open) aborts the active flow, then keeps
+/// command ownership until it has unwound; during `/add`, Esc cancels only the active registry
+/// item and re-arms the trap.
 pub async fn run_tui_setup_command(input: TuiSetupCommandInput<'_>) -> TuiSetupCommandResult {
-    match input.command {
-        TuiSetupCommand::Login => from_login_outcome(input.bridge.login(input.renderer).await),
-        TuiSetupCommand::Add => {
-            let query = input.initial_registry_address.clone().unwrap_or_default();
-            from_add_outcome(input.bridge.add(input.renderer, &query).await)
+    let signal = CancelFlag::new();
+    let items = RunItem {
+        active: Arc::default(),
+        outer: signal.clone(),
+    };
+    // Arm the idle trap before a flow can synchronously open its first question.
+    let mut interrupt = input.renderer.wait_for_interrupt(true);
+    let execution = execute_setup_command(&input, signal.clone(), items.clone());
+    futures::pin_mut!(execution);
+    let settled = loop {
+        match futures::future::select(execution.as_mut(), interrupt).await {
+            futures::future::Either::Left((outcome, _)) => break outcome,
+            futures::future::Either::Right((kind, _)) => {
+                if input.command == TuiSetupCommand::Add
+                    && kind == SetupFlowInterrupt::Escape
+                    && items.cancel_active()
+                {
+                    interrupt = input.renderer.wait_for_interrupt(true);
+                    continue;
+                }
+                signal.cancel();
+                let outcome = execution.as_mut().await;
+                break if outcome.partial {
+                    outcome
+                } else {
+                    TuiSetupCommandResult {
+                        effect: outcome.effect,
+                        ..cancelled_setup_result()
+                    }
+                };
+            }
         }
-        TuiSetupCommand::Deploy => from_deploy_outcome(input.bridge.deploy(input.renderer).await),
-        TuiSetupCommand::Model => run_model_command(input).await,
+    };
+    // A flow that failed or was abandoned mid-wait must not leave the footer spinning.
+    input.renderer.set_status(None);
+    settled
+}
+
+/// eve's `HumanActionRequiredError`: a step that needs the user to do something outside setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanActionRequired {
+    /// The action kind, e.g. `vercel-login`, `vercel-forbidden`, `vercel-cli-missing`,
+    /// `vercel-cli-upgrade`.
+    pub kind: String,
+    /// The command that performs it.
+    pub command: String,
+    /// Why it is needed.
+    pub reason: String,
+}
+
+/// What a structured setup flow can fail with (the errors eve's `executeSetupCommand` catches).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupFlowError {
+    /// eve's `WizardCancelledError`.
+    Cancelled,
+    /// eve's `HumanActionRequiredError`.
+    HumanAction(HumanActionRequired),
+    /// eve's `RegistryFlowFailedError`: a batch failed after some items already completed.
+    RegistryFailed {
+        /// What stopped the batch.
+        cause: Box<SetupFlowError>,
+        /// The items that settled before it stopped.
+        completed: RegistrySessionResult,
+    },
+    /// Any other failure.
+    Failed(String),
+}
+
+impl SetupFlowError {
+    fn message(&self) -> String {
+        match self {
+            Self::Cancelled => "Setup cancelled.".to_string(),
+            Self::HumanAction(action) => action.reason.clone(),
+            Self::RegistryFailed { cause, .. } => cause.message(),
+            Self::Failed(message) => message.clone(),
+        }
+    }
+}
+
+/// eve's `runRegistryFlow` result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryFlowResult {
+    /// The user backed out.
+    Cancelled,
+    /// The batch settled.
+    Done {
+        /// Per-item results.
+        result: RegistrySessionResult,
+        /// eve's `result.deployed === "production"`.
+        deployed_production: bool,
+    },
+}
+
+/// eve's `runItem`: scopes one registry item's installation so an Escape interrupt can cancel
+/// that item alone.
+#[derive(Clone, Default)]
+pub struct RunItem {
+    active: Arc<parking_lot::Mutex<Option<CancelFlag>>>,
+    outer: CancelFlag,
+}
+
+impl RunItem {
+    /// Starts one item; the returned signal fires when the item or the whole command is
+    /// cancelled, and the item stops being cancellable on its own once the signal drops.
+    #[must_use]
+    pub fn begin(&self) -> ItemSignal {
+        let item = CancelFlag::new();
+        *self.active.lock() = Some(item.clone());
+        ItemSignal {
+            item,
+            outer: self.outer.clone(),
+            slot: self.active.clone(),
+        }
+    }
+
+    fn cancel_active(&self) -> bool {
+        match self.active.lock().as_ref() {
+            Some(item) => {
+                item.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// One registry item's cancellation signal (eve's `AbortSignal.any([command, item])`).
+pub struct ItemSignal {
+    item: CancelFlag,
+    outer: CancelFlag,
+    slot: Arc<parking_lot::Mutex<Option<CancelFlag>>>,
+}
+
+impl ItemSignal {
+    /// Whether the item or the whole command was cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.item.is_cancelled() || self.outer.is_cancelled()
+    }
+
+    /// Resolves once the item or the whole command is cancelled.
+    pub async fn cancelled(&self) {
+        let item = self.item.cancelled();
+        let outer = self.outer.cancelled();
+        futures::pin_mut!(item);
+        futures::pin_mut!(outer);
+        futures::future::select(item, outer).await;
+    }
+}
+
+impl Drop for ItemSignal {
+    fn drop(&mut self) {
+        *self.slot.lock() = None;
+    }
+}
+
+/// eve's `onItemStart`: invoked once per registry item as it installs.
+pub type OnItemStart<'a> = &'a (dyn Fn(&RegistryCatalogItem, usize, usize) + Send + Sync);
+
+/// The inputs `/add`'s registry flow runs against (eve's `runRegistryFlow` parameters).
+pub struct RegistryFlowInput<'a> {
+    /// Project root for shared setup.
+    pub app_root: String,
+    /// The selected agent the items install into.
+    pub install_root: Option<String>,
+    /// The surface the flow asks its questions on.
+    pub renderer: &'a dyn SetupFlowRenderer,
+    /// The whole command's cancellation.
+    pub signal: CancelFlag,
+    /// `/add <item>`'s address.
+    pub initial_address: Option<String>,
+    /// Transient per-item progress.
+    pub on_item_start: OnItemStart<'a>,
+    /// Scopes one item's installation.
+    pub run_item: RunItem,
+}
+
+/// eve's `runDeployFlow` result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeployFlowResult {
+    /// The user backed out.
+    Cancelled,
+    /// The directory is not linked.
+    NeedsLink,
+    /// The agent uses a local-only model.
+    LocalModel,
+    /// Deployed.
+    Deployed {
+        /// The production URL, when known.
+        production_url: Option<String>,
+    },
+}
+
+/// The inputs `/deploy` runs against (eve's `runDeployFlow` parameters).
+pub struct DeployFlowInput<'a> {
+    /// Project root.
+    pub app_root: String,
+    /// The surface the flow asks its questions on.
+    pub renderer: &'a dyn SetupFlowRenderer,
+    /// Whether the flow may ask questions.
+    pub interactive: bool,
+    /// The command's cancellation.
+    pub signal: CancelFlag,
+}
+
+/// eve's `runInstallVercelCliFlow` result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallVercelCliResult {
+    /// Installed or upgraded.
+    Installed,
+    /// The native installer failed.
+    Failed {
+        /// Why.
+        reason: Option<String>,
+    },
+    /// The user backed out.
+    Cancelled,
+    /// Nothing to do.
+    Already,
+}
+
+/// The inputs the Vercel CLI installer runs against.
+pub struct InstallVercelCliInput<'a> {
+    /// Project root.
+    pub app_root: String,
+    /// The surface the flow asks its questions on.
+    pub renderer: &'a dyn SetupFlowRenderer,
+    /// The command's cancellation.
+    pub signal: CancelFlag,
+    /// Upgrade an existing install rather than install fresh.
+    pub upgrade: bool,
+}
+
+/// eve's injectable `runRegistryFlow`.
+pub type RegistryFlowOverride = Arc<
+    dyn for<'a> Fn(
+            RegistryFlowInput<'a>,
+        ) -> SetupFuture<'a, Result<RegistryFlowResult, SetupFlowError>>
+        + Send
+        + Sync,
+>;
+/// eve's injectable `runDeployFlow`.
+pub type DeployFlowOverride = Arc<
+    dyn for<'a> Fn(DeployFlowInput<'a>) -> SetupFuture<'a, Result<DeployFlowResult, SetupFlowError>>
+        + Send
+        + Sync,
+>;
+/// eve's injectable `runInstallVercelCliFlow`.
+pub type InstallVercelCliOverride = Arc<
+    dyn for<'a> Fn(
+            InstallVercelCliInput<'a>,
+        ) -> SetupFuture<'a, Result<InstallVercelCliResult, SetupFlowError>>
+        + Send
+        + Sync,
+>;
+
+/// eve's `TuiSetupFlows` test seam for the structured flows. A flow left `None` runs through
+/// [`SetupBridge`] instead, whose coarse [`SetupOutcome`] is mapped the same way.
+#[derive(Clone, Default)]
+pub struct TuiSetupFlows {
+    /// `/add`'s registry flow.
+    pub run_registry_flow: Option<RegistryFlowOverride>,
+    /// `/deploy`'s flow.
+    pub run_deploy_flow: Option<DeployFlowOverride>,
+    /// The Vercel CLI installer the old-CLI recovery runs.
+    pub run_install_vercel_cli_flow: Option<InstallVercelCliOverride>,
+}
+
+/// eve's `registryItemProgress(renderer)`.
+fn registry_item_progress_for(
+    renderer: &dyn SetupFlowRenderer,
+) -> impl Fn(&RegistryCatalogItem, usize, usize) + Send + Sync + '_ {
+    move |item, index, total| {
+        renderer.set_navigation(None);
+        renderer.replace_content(None);
+        let label = item.title.as_deref().unwrap_or(item.name.as_str());
+        renderer.set_status(Some(SetupFlowStatus::Working(format!(
+            "Adding {label} · {} of {total}",
+            index + 1
+        ))));
+    }
+}
+
+fn outcome(
+    message: String,
+    tone: Option<SetupResultTone>,
+    preserve: bool,
+) -> TuiSetupCommandResult {
+    TuiSetupCommandResult {
+        message,
+        cancelled: false,
+        partial: false,
+        tone,
+        preserve_flow_diagnostics: preserve,
+        effect: None,
+    }
+}
+
+/// eve's `case "add"` over a structured registry result.
+fn registry_outcome(result: RegistryFlowResult) -> TuiSetupCommandResult {
+    let RegistryFlowResult::Done {
+        result,
+        deployed_production,
+    } = result
+    else {
+        return cancelled_setup_result();
+    };
+    let tone = registry_result_tone(&result);
+    let report =
+        if !result.items.is_empty() || !result.failures.is_empty() || result.outcomes.is_some() {
+            format_registry_session_result(&result)
+        } else {
+            "No integrations selected.".to_string()
+        };
+    let mut settled = outcome(
+        if tone == Some(RegistryTone::Error) {
+            format!("/add failed — {report}")
+        } else {
+            report
+        },
+        None,
+        true,
+    );
+    if result.cancelled == Some(true) {
+        settled.partial = true;
+        settled.tone = Some(SetupResultTone::Error);
+    } else {
+        settled.tone = tone.map(|tone| match tone {
+            RegistryTone::Success => SetupResultTone::Success,
+            RegistryTone::Error => SetupResultTone::Error,
+        });
+    }
+    if deployed_production {
+        settled.effect = Some(SetupCommandEffect::Deployed);
+    }
+    settled
+}
+
+/// eve's `case "deploy"` over a structured deploy result.
+fn deploy_outcome(result: DeployFlowResult) -> TuiSetupCommandResult {
+    match result {
+        DeployFlowResult::Cancelled => cancelled_setup_result(),
+        DeployFlowResult::NeedsLink => outcome(
+            "Not linked to a Vercel project. Run eve deploy in an interactive terminal to link it."
+                .to_string(),
+            None,
+            true,
+        ),
+        DeployFlowResult::LocalModel => outcome(
+            "ChatGPT subscription models are local-only. Switch to an AI Gateway or server-authenticated model before deploying.".to_string(),
+            None,
+            true,
+        ),
+        DeployFlowResult::Deployed { production_url } => TuiSetupCommandResult {
+            effect: Some(SetupCommandEffect::Deployed),
+            ..outcome(
+                production_url.map_or_else(|| "Deployed.".to_string(), |url| format!("Deployed: {url}")),
+                None,
+                true,
+            )
+        },
+    }
+}
+
+/// eve's `withRegistryResults`: a failed batch keeps its completed items above the fix.
+fn with_registry_results(
+    settled: TuiSetupCommandResult,
+    error: &SetupFlowError,
+) -> TuiSetupCommandResult {
+    let SetupFlowError::RegistryFailed { completed, .. } = error else {
+        return settled;
+    };
+    TuiSetupCommandResult {
+        message: format!(
+            "{}\n\n{}",
+            format_registry_session_result(completed),
+            settled.message
+        ),
+        partial: true,
+        tone: Some(SetupResultTone::Error),
+        preserve_flow_diagnostics: true,
+        ..settled
+    }
+}
+
+/// eve's `errorMessage`: one compact line, at most 240 characters.
+fn compact_error_message(message: &str) -> String {
+    let compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= 240 {
+        compact
+    } else {
+        format!("{}…", compact.chars().take(239).collect::<String>())
+    }
+}
+
+/// eve's `vercelCliUpgradeFailureMessage`.
+fn vercel_cli_upgrade_failure_message(command: &str, reason: Option<&str>) -> String {
+    let detail = match reason {
+        Some(reason) if !reason.is_empty() => format!(" ({reason})"),
+        _ => String::new(),
+    };
+    format!(
+        "Couldn't upgrade the Vercel CLI{detail} — run `vercel upgrade`, then retry /{command}."
+    )
+}
+
+/// eve's `vercelActionMessage`.
+fn vercel_action_message(kind: &str, command: &str) -> Option<String> {
+    Some(match kind {
+        "vercel-login" => format!(
+            "You're not logged in to Vercel — run /deploy to connect your Vercel account, then retry /{command}."
+        ),
+        "vercel-forbidden" => format!(
+            "Vercel denied access to that team — check your team access and SSO, then retry /{command}."
+        ),
+        "vercel-cli-missing" => {
+            format!(
+                "The Vercel CLI isn't installed — run /deploy to install it, then retry /{command}."
+            )
+        }
+        "vercel-cli-upgrade" => {
+            format!("The Vercel CLI needs an update — run `vercel upgrade`, then retry /{command}.")
+        }
+        _ => return None,
+    })
+}
+
+/// eve's `vercelCliUpgradeOutcome`: offers the in-place upgrade for an unsupported Vercel CLI.
+async fn vercel_cli_upgrade_outcome(
+    action: &HumanActionRequired,
+    command: &str,
+    input: &TuiSetupCommandInput<'_>,
+    signal: &CancelFlag,
+) -> Option<TuiSetupCommandResult> {
+    if action.kind != "vercel-cli-upgrade" {
+        return None;
+    }
+    let mut upgrade = SetupPanelOption::new("upgrade", "Upgrade Vercel CLI");
+    upgrade.description = Some("Run the Vercel CLI's native upgrader".to_string());
+    let choice = input
+        .renderer
+        .read_select(SetupSelectRequest::Single {
+            base: SetupSelectRequestBase {
+                message: "Your Vercel CLI needs an update to list your teams. Upgrade now?"
+                    .to_string(),
+                options: vec![upgrade, SetupPanelOption::new("later", "Not now")],
+                ..SetupSelectRequestBase::default()
+            },
+            layout: SingleSelectLayout::Single,
+            initial_value: Some("upgrade".to_string()),
+        })
+        .await;
+    let upgrade_chosen = matches!(&choice, SetupSelectResult::Chosen(values) if values.first().map(String::as_str) == Some("upgrade"));
+    if !upgrade_chosen {
+        return Some(outcome(
+            format!(
+                "The Vercel CLI needs an update — run `vercel upgrade`, then retry /{command}."
+            ),
+            Some(SetupResultTone::Error),
+            true,
+        ));
+    }
+    let Some(install) = &input.flows.run_install_vercel_cli_flow else {
+        return Some(outcome(
+            vercel_cli_upgrade_failure_message(command, None),
+            Some(SetupResultTone::Error),
+            true,
+        ));
+    };
+    let result = install(InstallVercelCliInput {
+        app_root: input.app_root.clone(),
+        renderer: input.renderer,
+        signal: signal.clone(),
+        upgrade: true,
+    })
+    .await;
+    let error = Some(SetupResultTone::Error);
+    Some(match result {
+        Err(error_value) => outcome(
+            vercel_cli_upgrade_failure_message(
+                command,
+                Some(&compact_error_message(&error_value.message())),
+            ),
+            error,
+            true,
+        ),
+        Ok(InstallVercelCliResult::Installed) => outcome(
+            format!("Upgraded the Vercel CLI. Retry /{command}."),
+            error,
+            false,
+        ),
+        Ok(InstallVercelCliResult::Failed { reason }) => outcome(
+            vercel_cli_upgrade_failure_message(command, reason.as_deref()),
+            error,
+            true,
+        ),
+        Ok(InstallVercelCliResult::Cancelled) => outcome(
+            format!("Vercel CLI upgrade cancelled — run `vercel upgrade`, then retry /{command}."),
+            error,
+            true,
+        ),
+        Ok(InstallVercelCliResult::Already) => outcome(
+            format!("The Vercel CLI is already up to date. Retry /{command}."),
+            error,
+            false,
+        ),
+    })
+}
+
+/// eve's `catch` arm of `executeSetupCommand`.
+async fn setup_error_outcome(
+    error: SetupFlowError,
+    input: &TuiSetupCommandInput<'_>,
+    signal: &CancelFlag,
+) -> TuiSetupCommandResult {
+    let command = input.command.as_str();
+    if error == SetupFlowError::Cancelled {
+        return cancelled_setup_result();
+    }
+    let actionable = match &error {
+        SetupFlowError::RegistryFailed { cause, .. } => cause.as_ref(),
+        other => other,
+    };
+    if let SetupFlowError::HumanAction(action) = actionable {
+        if let Some(upgrade) = vercel_cli_upgrade_outcome(action, command, input, signal).await {
+            return with_registry_results(upgrade, &error);
+        }
+        if let Some(message) = vercel_action_message(&action.kind, command) {
+            return with_registry_results(
+                outcome(message, Some(SetupResultTone::Error), true),
+                &error,
+            );
+        }
+    }
+    if let SetupFlowError::RegistryFailed { completed, .. } = &error {
+        return TuiSetupCommandResult {
+            partial: true,
+            ..outcome(
+                format!(
+                    "{}\n\n{}",
+                    format_registry_session_result(completed),
+                    error.message()
+                ),
+                Some(SetupResultTone::Error),
+                true,
+            )
+        };
+    }
+    outcome(
+        format!("/{command} failed: {}", error.message()),
+        Some(SetupResultTone::Error),
+        true,
+    )
+}
+
+/// eve's `executeSetupCommand`: the per-command dispatch; every outcome folds into a result.
+async fn execute_setup_command(
+    input: &TuiSetupCommandInput<'_>,
+    signal: CancelFlag,
+    run_item: RunItem,
+) -> TuiSetupCommandResult {
+    let flow_result: Result<TuiSetupCommandResult, SetupFlowError> = match input.command {
+        TuiSetupCommand::Login => Ok(from_login_outcome(input.bridge.login(input.renderer).await)),
+        TuiSetupCommand::Model => match run_model_flow(input, signal.clone()).await {
+            ModelFlowResult::Failed(error) => Err(error),
+            result => Ok(model_flow_result_to_setup_result(result)),
+        },
+        TuiSetupCommand::Add => match &input.flows.run_registry_flow {
+            Some(run) => {
+                let progress = registry_item_progress_for(input.renderer);
+                run(RegistryFlowInput {
+                    app_root: input.app_root.clone(),
+                    install_root: input.agent_root.clone(),
+                    renderer: input.renderer,
+                    signal: signal.clone(),
+                    initial_address: input.initial_registry_address.clone(),
+                    on_item_start: &progress,
+                    run_item,
+                })
+                .await
+                .map(registry_outcome)
+            }
+            None => {
+                let query = input.initial_registry_address.clone().unwrap_or_default();
+                Ok(from_add_outcome(
+                    input.bridge.add(input.renderer, &query).await,
+                ))
+            }
+        },
+        TuiSetupCommand::Deploy => match &input.flows.run_deploy_flow {
+            Some(run) => run(DeployFlowInput {
+                app_root: input.app_root.clone(),
+                renderer: input.renderer,
+                interactive: true,
+                signal: signal.clone(),
+            })
+            .await
+            .map(deploy_outcome),
+            None => Ok(from_deploy_outcome(
+                input.bridge.deploy(input.renderer).await,
+            )),
+        },
+    };
+    match flow_result {
+        Ok(settled) => settled,
+        Err(error) => setup_error_outcome(error, input, &signal).await,
     }
 }
 
@@ -422,11 +1053,9 @@ fn from_deploy_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
     }
 }
 
-/// eve's `case "model"` branch of `executeSetupCommand`, plus the interrupt race
-/// `runTuiSetupCommand`'s outer loop performs — ported in full here because, unlike
-/// `/login`/`/add`/`/deploy`, this flow's internals are this port's own code, not a bridge call.
-async fn run_model_command(input: TuiSetupCommandInput<'_>) -> TuiSetupCommandResult {
-    let cancel = CancelFlag::new();
+/// eve's `case "model"` branch of `executeSetupCommand`: runs the model flow (injected or
+/// default) with the command's cancellation.
+async fn run_model_flow(input: &TuiSetupCommandInput<'_>, cancel: CancelFlag) -> ModelFlowResult {
     let model_input = ModelFlowInput {
         app_root: input
             .agent_root
@@ -437,44 +1066,15 @@ async fn run_model_command(input: TuiSetupCommandInput<'_>) -> TuiSetupCommandRe
         initial_step_provider: input.initial_model_step,
         on_onboarding_screen: input.on_onboarding_screen.clone(),
         chatgpt_account_label: input.chatgpt_account_label.clone(),
-        cancel: cancel.clone(),
+        cancel,
         fetch_models: input
             .model_catalog
             .clone()
             .unwrap_or_else(crate::model_catalog::live_model_catalog),
     };
-
-    let run_future: SetupFuture<'_, ModelFlowResult> = match &input.model_flow {
-        Some(overridden) => overridden(model_input),
-        None => Box::pin(default_model_flow(model_input)),
-    };
-
-    // Race the flow against the idle-state interrupt trap, exactly as eve's outer loop does; on
-    // interrupt, signal cancellation and still await the flow to its own conclusion so a result
-    // that already committed (e.g. a completed model apply) is not lost, only re-labeled.
-    let interrupt = input.renderer.wait_for_interrupt(true);
-    futures::pin_mut!(run_future);
-    futures::pin_mut!(interrupt);
-    let result = match futures::future::select(run_future, interrupt).await {
-        futures::future::Either::Left((result, _interrupt)) => result,
-        futures::future::Either::Right((_signal, run_future)) => {
-            cancel.cancel();
-            run_future.await
-        }
-    };
-
-    let outcome = model_flow_result_to_setup_result(result);
-    if cancel.is_cancelled() && !outcome.partial {
-        TuiSetupCommandResult {
-            message: String::new(),
-            cancelled: true,
-            partial: false,
-            tone: None,
-            preserve_flow_diagnostics: false,
-            effect: outcome.effect,
-        }
-    } else {
-        outcome
+    match &input.model_flow {
+        Some(overridden) => overridden(model_input).await,
+        None => default_model_flow(model_input).await,
     }
 }
 
@@ -482,6 +1082,11 @@ async fn run_model_command(input: TuiSetupCommandInput<'_>) -> TuiSetupCommandRe
 fn model_flow_result_to_setup_result(result: ModelFlowResult) -> TuiSetupCommandResult {
     match result {
         ModelFlowResult::Cancelled => cancelled_setup_result(),
+        ModelFlowResult::Failed(error) => outcome(
+            format!("/model failed: {}", error.message()),
+            Some(SetupResultTone::Error),
+            true,
+        ),
         ModelFlowResult::Done {
             access_changed,
             model_message,
@@ -879,9 +1484,11 @@ mod tests {
             with_exclusive_terminal: None,
             model_flow: None,
             model_catalog: None,
+            flows: TuiSetupFlows::default(),
         }
     }
 
+    /// eve: "uses the build pulse for every setup command except deploy"
     #[test]
     fn uses_the_build_pulse_for_every_setup_command_except_deploy() {
         let indicators: std::collections::BTreeMap<&str, SetupFlowIndicator> = SETUP_FLOW_CONFIG
@@ -1042,6 +1649,7 @@ mod tests {
         assert!(result.message.contains("Vercel CLI isn't installed"));
     }
 
+    /// eve: "surfaces the model flow's apply line as the outcome"
     #[tokio::test]
     async fn model_surfaces_the_flows_apply_line_as_the_outcome() {
         let bridge = FakeBridge::default();
@@ -1069,6 +1677,7 @@ mod tests {
         assert!(!result.preserve_flow_diagnostics);
     }
 
+    /// eve: "stacks the model and provider selection lines when both menu actions ran"
     #[tokio::test]
     async fn model_stacks_the_model_and_provider_selection_lines() {
         let bridge = FakeBridge::default();
@@ -1088,6 +1697,7 @@ mod tests {
         );
     }
 
+    /// eve: "reports a provider-only model session with the provider selection"
     #[tokio::test]
     async fn model_reports_a_provider_only_session_with_no_model_line() {
         let bridge = FakeBridge::default();
@@ -1102,6 +1712,7 @@ mod tests {
         assert_eq!(result.message, "ChatGPT subscription selected.");
     }
 
+    /// eve: "reports a cancelled model pick"
     #[tokio::test]
     async fn model_reports_a_cancelled_pick() {
         let bridge = FakeBridge::default();
@@ -1112,6 +1723,7 @@ mod tests {
         assert_eq!(result, cancelled_setup_result());
     }
 
+    /// eve: "preserves model access refreshes when provider setup is interrupted"
     #[tokio::test]
     async fn model_preserves_the_access_effect_when_interrupted_mid_flow() {
         let bridge = FakeBridge::default();
@@ -1203,3 +1815,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod eve_tests;
