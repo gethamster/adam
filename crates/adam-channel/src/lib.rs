@@ -37,6 +37,7 @@ pub mod forwarded_principal;
 pub mod http;
 pub mod http_adapter;
 pub mod instrumentation;
+pub mod invocation;
 pub mod ip_allow_list;
 pub mod registry;
 pub mod resolve_text;
