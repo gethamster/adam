@@ -180,12 +180,24 @@ impl SessionRuntime {
             .clone()
             .unwrap_or_else(|| adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.to_string());
         let session_timeout_ms = self.session_timeout_ms(&bundle);
-        let mut ctx = build_run_context(bundle, &input)?;
+        let mut ctx = build_run_context(bundle.clone(), &input)?;
         if let Some(config) = &self.dynamic_subagent_agent_config {
             ctx.set(
                 &adam_context::keys::DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY,
                 config.clone(),
             );
+        }
+        // `initializeSessionInstrumentation({ agentName: effectiveAgent.turnAgent.id, ctx })`:
+        // the session's trace seed is allocated at ingress, before anything is serialized.
+        let agent_name =
+            crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &ctx)
+                .map(|effective| effective.turn_agent.id)
+                .unwrap_or_else(|_| bundle.turn_agent().id);
+        match crate::session::instrumentation::session_instrumentation_installer() {
+            Some(installer) => installer.initialize_session(&agent_name, &mut ctx),
+            None => {
+                ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
+            }
         }
         let collector_run_id = self
             .start_activity_collector(&input, &mut ctx, session_timeout_ms)

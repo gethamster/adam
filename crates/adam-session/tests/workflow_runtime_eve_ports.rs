@@ -15,8 +15,6 @@
 //! - `session owner starts` (2 cases: "rejects non-exact deployment selectors", "starts a
 //!   successor on the accepted deployment with the original stream"): the `session/handoff*`
 //!   family is intentionally absent from adam (see the crate docs).
-//! - `createSession trace seed allocation` (6 cases): adam allocates the session trace seed in
-//!   `adam-instrumentation-runtime`'s session init inside the run, not at ingress.
 //! - "maps missing and terminal targets to 'no_active_turn'" covers adam's
 //!   `HookNotFound`/`RunNotFound`/`RunExpired` mapping through a missing hook and a completed
 //!   owner; `EntityConflictError` has no adam counterpart on the resume path.
@@ -24,7 +22,10 @@
 //! The `waitForCommandHookOwner` cases are ported in `wait_for_command_hook_owner.rs` (adam's
 //! owner lookup runs as a journaled step of the parent). The five activity-collector
 //! `createSession` cases are ported at the end of this file; porting them found that
-//! `createSession` never started the root collector, now fixed.
+//! `createSession` never started the root collector, now fixed. The six `createSession trace seed
+//! allocation` cases need the instrumentation runtime, which sits above this crate; they are
+//! ported in `adam-instrumentation-runtime/tests/create_session_trace_seed_eve_ports.rs`
+//! (porting them found that `createSession` never allocated the session trace seed at ingress).
 //!
 //! Adapted: eve's workflow input carries `kind: "initial"` (the handoff discriminant, absent in
 //! adam) and omits `sessionTimeoutMs` when unset; adam's `WorkflowEntryInput` always materializes
