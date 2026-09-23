@@ -123,7 +123,10 @@ impl<'a> LifecycleDriver<'a> {
     pub async fn start(&mut self, message: &str) -> Result<EvalTurn, EvalAbort> {
         let turn = self
             .t
-            .send_text(message)
+            .send(
+                adam_protocol::UserContent::Text(message.to_string()),
+                crate::task_shared::cohort_options(),
+            )
             .await?
             .expect_ok()
             .map_err(|error| EvalAbort::failed(error.to_string()))?

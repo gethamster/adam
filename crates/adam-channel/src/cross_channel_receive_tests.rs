@@ -83,6 +83,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .send(
             "hello",
             CrossChannelSendOptions {
+                task_delivery_policy: None,
                 auth: Some(auth("u")),
                 turn_policy: None,
             },
@@ -220,6 +221,7 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .send(
             "go",
             CrossChannelSendOptions {
+                task_delivery_policy: None,
                 auth: Some(auth.clone()),
                 turn_policy: None,
             },
@@ -228,4 +230,74 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .unwrap();
 
     assert_eq!(slack.calls.lock()[0].auth, Some(auth));
+}
+
+/// A channel whose `receive` hands the message to `from("alice").send(...)`, like eve's
+/// `channel.receive.mockImplementation((input, { from }) => from("alice").send(...))`.
+fn forwarding_channel(name: &str) -> (CrossChannelTarget, Channel) {
+    let definition = define_channel(
+        ChannelDefinition::<()>::new(vec![post(format!("/{name}"), |_request, _args| async {
+            Ok(ChannelResponse::text(http::StatusCode::OK, "ok"))
+        })])
+        .kind_hint(name)
+        .receive(|input, ctx| async move {
+            ctx.from("alice")?
+                .send(
+                    input.message,
+                    crate::channel_operations::ChannelSendOptions::with_auth(input.auth),
+                )
+                .await
+        }),
+    );
+    (
+        CrossChannelTarget {
+            name: name.to_string(),
+            definition: definition.clone(),
+            receive: definition.receive.clone(),
+            adapter: Some(definition.adapter.clone()),
+            turn_policy: None,
+        },
+        definition,
+    )
+}
+
+/// "defaults to auto when both the sender and receiver omit the task policy". The created run
+/// carries no policy; `build_run_context` resolves that to `auto` (adam-session
+/// `runtime_context_eve_ports.rs` `resolves_an_ordinary_send_policy`).
+#[tokio::test]
+async fn defaults_to_auto_when_both_the_sender_and_receiver_omit_the_task_policy() {
+    let runtime = Arc::new(RecordingRuntime::unowned());
+    let (target, definition) = forwarding_channel("reports");
+    let session =
+        create_cross_channel_to_fn(runtime.clone(), vec![target])(&*definition, json!({}))
+            .unwrap()
+            .send("Prepare reports", CrossChannelSendOptions::default())
+            .await
+            .unwrap();
+    let created = runtime.created.lock();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].task_delivery_policy, None);
+    assert!(created[0].parent.is_none());
+    assert_eq!(session.id, "session-1");
+}
+
+/// "carries a cross-channel send policy through the receiver's local send".
+#[tokio::test]
+async fn carries_a_cross_channel_send_policy_through_the_receivers_local_send() {
+    let runtime = Arc::new(RecordingRuntime::default());
+    let (target, definition) = forwarding_channel("reports");
+    create_cross_channel_to_fn(runtime.clone(), vec![target])(&*definition, json!({}))
+        .unwrap()
+        .send(
+            "Prepare reports",
+            CrossChannelSendOptions {
+                task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let commands = runtime.commands.lock().clone();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].1["taskDeliveryPolicy"], "cohort");
 }

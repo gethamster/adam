@@ -606,6 +606,12 @@ fn create_message_body(input: &SendTurnPayload, require_message: bool) -> Option
                     serde_json::Value::String(policy.as_str().to_string()),
                 );
             }
+            if let Some(policy) = options.task_delivery_policy {
+                body.insert(
+                    "taskDeliveryPolicy".to_string(),
+                    serde_json::to_value(policy).unwrap(),
+                );
+            }
             insert_shared(&mut body, options);
         }
         SendTurnPayload::InputResponses {

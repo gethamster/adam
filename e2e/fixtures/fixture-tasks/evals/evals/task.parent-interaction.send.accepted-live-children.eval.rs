@@ -16,7 +16,7 @@ const FANOUT_SIZE: usize = 10;
 /// `{ transport: "local", parentPhase: "active" }`).
 #[adam::eval(description: "A parent accepts a new tool-free turn while ten background children remain live.")]
 async fn task_parent_interaction_send_accepted_live_children(t: EvalContext) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-FANOUT-PARENT-UPDATES").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-FANOUT-PARENT-UPDATES").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

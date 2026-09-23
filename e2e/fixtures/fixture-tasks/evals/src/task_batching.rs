@@ -47,7 +47,7 @@ pub async fn start_blocked_fanout(
     t: &EvalContext,
     count: usize,
 ) -> Result<FanoutDriver, EvalAbort> {
-    let started = t.send_text("TASK-BATCHING-BENCHMARK").await?;
+    let started = crate::task_shared::send_cohort(t, "TASK-BATCHING-BENCHMARK").await?;
     let session_id = started.session_id.clone();
     let mut session = started.session.clone();
     started

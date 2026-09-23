@@ -26,6 +26,7 @@ mod runtime_context;
 mod steering;
 mod stream_ordering;
 mod subagents;
+mod task_delivery_policy;
 
 type Script =
     dyn Fn(&ModelRequest, usize) -> Result<Vec<ModelStreamPart>, ModelError> + Send + Sync;

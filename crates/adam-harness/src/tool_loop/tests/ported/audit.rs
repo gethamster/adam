@@ -9,13 +9,13 @@
 //! resumes in `approval_resume.rs`, provider `web_search` in `provider_search.rs`, and one
 //! normalizer-level case in `provider_tool_history.rs`. Paths below are relative to `crates/`.
 //!
-//! Not covered (5 of 221): two titles need eve's task-delivery policy, which adam does not have
-//! (a feature gap, not a test gap), and three exercise AI SDK or JavaScript internals with no
-//! adam counterpart. They are marked in the table.
+//! Not covered (3 of 221): three titles exercise AI SDK or JavaScript internals with no adam
+//! counterpart. They are marked in the table. The two task-delivery-policy titles are ported in
+//! `task_delivery_policy.rs`.
 //!
 //! | eve title | adam test |
 //! |---|---|
-//! | keeps a scheduled task session alive across individual results until all tasks settle | **not ported (gap)**: adam has no task-delivery policy (eve's `TaskDeliveryPolicyKey`, the `SessionInputQueue` `cohort`/`auto` take policies, `TASK_DELIVERY_AUTO_INSTRUCTION`). The harness half, parking a scheduled task turn while background work is pending, is `audit.rs` `parks_a_scheduled_task_turn_while_its_launched_background_task_is_pending` |
+//! | keeps a scheduled task session alive across individual results until all tasks settle | `adam-harness/src/tool_loop/tests/ported/task_delivery_policy.rs` `keeps_a_scheduled_task_session_alive_across_individual_results_until_all_tasks_settle` (harness half) and `adam-session/src/session/input_queue.rs` test of the same name (the `cohort`/`auto` queue half) |
 //! | uses one projected history view for step consumers while preserving raw history | `adam-harness/src/tool_loop/tests/ported/audit.rs` `uses_one_projected_history_view_for_step_consumers_while_preserving_raw_history` |
 //! | stops before lifecycle callbacks and the model when history projection fails | adapted: adam's `HistoryViewProjector` cannot fail; the session-level projection failure is `adam-test-runtime/tests/session_turn_step_authored.rs` `fails_history_projection_before_authored_delivery_or_runtime_callbacks_run` |
 //! | parks when model finishes with stop | `adam-harness/src/tool_loop/tests/ported.rs` `parks_when_model_finishes_with_stop` |
@@ -216,7 +216,7 @@
 //! | keeps a scheduled initiating task turn conditionally deliverable | `adam-harness/src/tool_loop/tests/ported.rs` `keeps_a_scheduled_initiating_task_turn_conditionally_deliverable` |
 //! | does not apply session schedule provenance to a later human turn | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_apply_session_schedule_provenance_to_a_later_human_turn` |
 //! | does not inject or retain silence guidance after a pending task wake | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_inject_or_retain_silence_guidance_after_a_pending_task_wake` |
-//! | auto permits a silent %s result turn | **not ported (gap)**: needs eve's `auto` task-delivery policy and its `TASK_DELIVERY_AUTO_INSTRUCTION`, which adam lacks (see the first gap row) |
+//! | auto permits a silent %s result turn | `adam-harness/src/tool_loop/tests/ported/task_delivery_policy.rs` `auto_permits_a_silent_pending_or_settled_result_turn` |
 //! | adds settled task-delivery guidance to a top-level framework wake | `adam-harness/src/tool_loop/tests/ported.rs` `adds_settled_task_delivery_guidance_to_a_top_level_framework_wake` |
 //! | does not add conditional-delivery guidance to a task-owned conversation child | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_add_conditional_delivery_guidance_to_a_task_owned_conversation_child` |
 //! | routes dynamic instruction messages from durable keys into instructions | `adam-harness/src/tool_loop/tests/ported.rs` `routes_dynamic_instruction_messages_from_durable_keys_into_instructions` |

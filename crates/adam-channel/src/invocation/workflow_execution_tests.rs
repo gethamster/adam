@@ -166,6 +166,7 @@ impl Harness {
             }
         });
         let operations = create_channel_operations(ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: http_adapter(),
             channel_name: "mcp".to_string(),
             metadata: None,

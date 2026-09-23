@@ -12,7 +12,7 @@ use crate::task_shared::{approve, require_background_task_id, wait_for_task_inpu
 async fn task_lifecycle_cancel_default_preserves_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-CANCEL-SETUP").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-CANCEL-SETUP").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;
@@ -50,7 +50,12 @@ async fn task_lifecycle_cancel_default_preserves_nonterminal(
         std::slice::from_ref(&answered),
     )
     .await?;
-    let follow_up = session.send_text("TASK-CANCEL-VERIFY-NOOP").await?;
+    let follow_up = session
+        .send(
+            adam_protocol::UserContent::Text("TASK-CANCEL-VERIFY-NOOP".to_string()),
+            crate::task_shared::cohort_options(),
+        )
+        .await?;
     follow_up
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

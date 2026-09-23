@@ -17,7 +17,8 @@ use adam_protocol::{
     EVE_STREAM_CONTROL_VERSION_QUERY, EVE_STREAM_FORMAT_HEADER, EVE_STREAM_LEASE_ENDED_CONTROL,
     EVE_STREAM_TAIL_INDEX_HEADER, EVE_STREAM_VERSION_HEADER, FileData, GetEventStreamOptions,
     InputResponse, JsonObject, JsonValue, RunMode, SessionAuthContext, SessionCallback,
-    SessionCapabilities, StreamEvent, TurnPolicy, UserContent, UserContentPart, is_input_response,
+    SessionCapabilities, StreamEvent, TaskDeliveryPolicy, TurnPolicy, UserContent, UserContentPart,
+    is_input_response,
 };
 use bytes::Bytes;
 use futures::StreamExt;
@@ -76,6 +77,8 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
         return Err(rejection);
     }
     let mode = parse_mode_field(payload.get("mode"))?;
+    let task_delivery_policy =
+        parse_task_delivery_policy_field(payload.get("taskDeliveryPolicy"), message.as_ref())?;
     let output_schema = parse_output_schema_field(payload.get("outputSchema"))?;
     let activity_observer = activity_observer.map(|observer| observer.config);
     if let Some(rejection) = validate_message_free_create(MessageFreeCreateInput {
@@ -99,6 +102,7 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
         }
     };
     Ok(ParsedCreateBody {
+        task_delivery_policy,
         activity_observer,
         callback,
         capabilities,
@@ -120,6 +124,7 @@ pub struct ParsedSessionMessageBody {
     pub context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
     pub turn_policy: Option<TurnPolicy>,
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 /// Parses follow-up message bodies: exactly one of `message` / `inputResponses`.
@@ -137,6 +142,8 @@ pub fn parse_session_message_body(
     }
     let input_responses = parse_input_responses_field(payload.get("inputResponses"))?;
     let context = parse_client_context_field(payload.get("clientContext"))?;
+    let task_delivery_policy =
+        parse_task_delivery_policy_field(payload.get("taskDeliveryPolicy"), message.as_ref())?;
     let output_schema = parse_output_schema_field(payload.get("outputSchema"))?;
     let turn_policy = parse_turn_policy_field(payload.get("turnPolicy"))?;
     if message.is_none() && input_responses.is_none() {
@@ -157,6 +164,7 @@ pub fn parse_session_message_body(
         context,
         output_schema,
         turn_policy,
+        task_delivery_policy,
     })
 }
 
@@ -364,6 +372,31 @@ fn parse_mode_field(value: Option<&JsonValue>) -> Result<Option<RunMode>, Channe
             "Expected 'mode' to be either 'conversation' or 'task'.",
         )),
     }
+}
+
+/// `parseTaskDeliveryPolicyField`: the policy rides a message send only.
+fn parse_task_delivery_policy_field(
+    value: Option<&JsonValue>,
+    message: Option<&UserContent>,
+) -> Result<Option<TaskDeliveryPolicy>, ChannelResponse> {
+    let policy = match value {
+        None => return Ok(None),
+        Some(value) => match value.as_str() {
+            Some("auto") => TaskDeliveryPolicy::Auto,
+            Some("cohort") => TaskDeliveryPolicy::Cohort,
+            _ => {
+                return Err(bad_request(
+                    "Expected 'taskDeliveryPolicy' to be either 'auto' or 'cohort'.",
+                ));
+            }
+        },
+    };
+    if message.is_none() {
+        return Err(bad_request(
+            "'taskDeliveryPolicy' requires a non-empty 'message'.",
+        ));
+    }
+    Ok(Some(policy))
 }
 
 fn parse_turn_policy_field(
@@ -984,5 +1017,42 @@ mod tests {
         assert_eq!(chunks.len(), 7);
         let last = std::str::from_utf8(chunks.last().unwrap()).unwrap();
         assert_eq!(last, "{\"$eve\":\"stream.lease-ended\",\"version\":1}\n");
+    }
+
+    /// eve `eve-channel/request.task-policy.test.ts`: "validates policy at %s" (the create and
+    /// session-message parsers).
+    #[test]
+    fn validates_policy_at_create_and_session_message_bodies() {
+        type Parse = fn(&JsonObject) -> Result<Option<TaskDeliveryPolicy>, ChannelResponse>;
+        let parsers: [Parse; 2] = [
+            |payload| parse_create_body(payload).map(|parsed| parsed.task_delivery_policy),
+            |payload| parse_session_message_body(payload).map(|parsed| parsed.task_delivery_policy),
+        ];
+        for parse in parsers {
+            for (value, policy) in [
+                ("auto", TaskDeliveryPolicy::Auto),
+                ("cohort", TaskDeliveryPolicy::Cohort),
+            ] {
+                assert_eq!(
+                    parse(&body(
+                        json!({ "message": "Prepare reports", "taskDeliveryPolicy": value })
+                    ))
+                    .unwrap(),
+                    Some(policy)
+                );
+            }
+            let (status, _) =
+                error_of(parse(&body(json!({ "taskDeliveryPolicy": "cohort" }))).unwrap_err());
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let (status, message) = error_of(
+                parse(&body(json!({
+                    "message": "Prepare reports",
+                    "taskDeliveryPolicy": "individual",
+                })))
+                .unwrap_err(),
+            );
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(message.contains("taskDeliveryPolicy"), "{message}");
+        }
     }
 }

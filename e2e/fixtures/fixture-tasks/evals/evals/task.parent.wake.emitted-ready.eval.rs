@@ -20,7 +20,7 @@ const FANOUT_SIZE: usize = 3;
     description: "Three completed children wake their parent once with all task notifications and no duplicate or unknown task ids."
 )]
 async fn task_parent_wake_emitted_ready(t: EvalContext) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-PARENT-WAKE-UPDATES").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-PARENT-WAKE-UPDATES").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

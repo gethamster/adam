@@ -7,6 +7,7 @@ use adam_context::keys::{
     SESSION_ID_KEY,
 };
 use adam_context::{ContextReaderExt, SharedContext};
+use adam_protocol::TaskDeliveryPolicy;
 use adam_protocol::continuation_token::to_channel_local_continuation_token;
 use adam_protocol::{
     ActivityObserverConfig, CancelCommand, CancelTurnResult, ClearSessionResult,
@@ -41,6 +42,9 @@ pub struct SessionSendOptions {
     /// Initial workflow title for a prewarmed session.
     pub title: Option<String>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it. New sessions default to `auto`,
+    /// schedules to `cohort`.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 impl SessionSendOptions {
@@ -161,6 +165,7 @@ impl Session {
                     .or(self.metadata.turn_policy)
                     .unwrap_or(DEFAULT_TURN_POLICY),
             ),
+            task_delivery_policy: options.task_delivery_policy,
             title: options.title,
             ..Default::default()
         };

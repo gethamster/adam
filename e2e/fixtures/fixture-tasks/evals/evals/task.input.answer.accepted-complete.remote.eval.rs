@@ -22,7 +22,7 @@ const REMOTE_PRINCIPAL_MARKER: &str = "C8-REMOTE-PRINCIPAL:user:remote-http-chil
 async fn task_input_answer_accepted_complete_remote(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-C8-REMOTE-HITL").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-C8-REMOTE-HITL").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

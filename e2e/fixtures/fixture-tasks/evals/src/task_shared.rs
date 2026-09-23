@@ -14,6 +14,24 @@ use adam_protocol::JsonValue;
 use adam_protocol::RuntimeActionResult;
 use adam_protocol::message::{ActionResultStatus, StreamEventBody};
 
+/// Send options with eve's `{ taskDeliveryPolicy: "cohort" }`: this fixture's parents report a
+/// task cohort once, after every member has settled.
+pub fn cohort_options() -> adam_client::types::SendTurnOptions {
+    adam_client::types::SendTurnOptions {
+        task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
+        ..Default::default()
+    }
+}
+
+/// `t.send(message, { taskDeliveryPolicy: "cohort" })`.
+pub async fn send_cohort(t: &EvalContext, message: &str) -> Result<EvalTurn, EvalAbort> {
+    t.send(
+        adam_protocol::UserContent::Text(message.to_string()),
+        cohort_options(),
+    )
+    .await
+}
+
 /// One background-task admission receipt read off a turn's `action.result` events
 /// (`taskReceipts`).
 #[derive(Clone, Debug)]
@@ -278,7 +296,12 @@ pub async fn send_and_follow_queued_turn(
     allow_failed_actions: bool,
 ) -> Result<FollowedQueuedTurn, EvalAbort> {
     let mut session = initial_session;
-    let mut turn = session.send_text(message).await?;
+    let mut turn = session
+        .send(
+            adam_protocol::UserContent::Text(message.to_string()),
+            cohort_options(),
+        )
+        .await?;
     let mut observed_turns = vec![turn.clone()];
     for attempt in 0..20 {
         if !allow_failed_actions {

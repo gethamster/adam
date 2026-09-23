@@ -200,6 +200,7 @@ async fn fire_request_with(
     let runtime = Arc::new(runtime);
     let collector = WaitUntilCollector::default();
     let operations = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: channel.adapter.clone(),
         channel_name: "telegram".to_string(),
         metadata: None,
@@ -1002,6 +1003,7 @@ async fn fire_receive(
 ) -> Result<Vec<(String, JsonValue)>, BoxError> {
     let runtime = Arc::new(RecordingRuntime::default());
     let operations = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: channel.adapter.clone(),
         channel_name: "telegram".to_string(),
         metadata: None,

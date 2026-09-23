@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_definitions::channel::ChannelExport;
-use adam_protocol::{JsonValue, SessionAuthContext, TurnPolicy, UserContent};
+use adam_protocol::{JsonValue, SessionAuthContext, TaskDeliveryPolicy, TurnPolicy, UserContent};
 
 use crate::BoxError;
 use crate::adapter::ChannelAdapter;
@@ -20,6 +20,9 @@ use crate::session::Session;
 pub struct CrossChannelSendOptions {
     pub auth: Option<SessionAuthContext>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it. New sessions default to `auto`,
+    /// schedules to `cohort`.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 /// Channel record consumed by the receiver; keeps the `definition` reference so callers can
@@ -57,6 +60,7 @@ impl CrossChannelTargetHandle {
                 auth: options.auth,
             },
             turn_policy: options.turn_policy,
+            task_delivery_policy: options.task_delivery_policy,
             describe_missing_receive: Box::new({
                 let name = name.clone();
                 move || {
@@ -121,6 +125,7 @@ pub struct InvokeChannelReceiveInput {
     pub target: CrossChannelTarget,
     pub input: ReceiveInput,
     pub turn_policy: Option<TurnPolicy>,
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     pub describe_missing_receive: Box<dyn Fn() -> String + Send>,
     pub describe_missing_adapter: Box<dyn Fn() -> String + Send>,
 }
@@ -139,6 +144,7 @@ pub async fn invoke_channel_receive(args: InvokeChannelReceiveInput) -> Result<S
         metadata: None,
         runtime: args.runtime.clone(),
         turn_policy: args.turn_policy.or(args.target.turn_policy),
+        task_delivery_policy: args.task_delivery_policy,
     });
     receive(args.input, operations).await
 }

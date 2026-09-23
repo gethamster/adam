@@ -10,8 +10,8 @@ use std::sync::Arc;
 use adam_channel::adapter::default_deliver_result;
 use adam_context::keys::{
     AUTH_KEY, CAPABILITIES_KEY, CHANNEL_DELIVERY_KEY, INITIATOR_AUTH_KEY, MODE_KEY,
-    PARENT_SESSION_KEY, SESSION_TITLE_KEY, STATIC_MODEL_REFERENCE_KEY, TURN_DELIVERY_IDS_KEY,
-    TURN_TASK_DELIVERY_KEY,
+    PARENT_SESSION_KEY, SESSION_TITLE_KEY, STATIC_MODEL_REFERENCE_KEY, TASK_DELIVERY_POLICY_KEY,
+    TURN_DELIVERY_IDS_KEY, TURN_TASK_DELIVERY_KEY,
 };
 use adam_context::{ContextReaderExt, deserialize_context, scoped, serialize_context, share};
 use adam_harness::active_turn_id::active_turn_id;
@@ -19,7 +19,7 @@ use adam_harness::emission_state::is_harness_between_turns;
 use adam_harness::messages::coalesce_turn_inputs;
 use adam_harness::turn_cancellation::throw_if_turn_aborted;
 use adam_harness::types::{HarnessSession, StepInput, StepResult};
-use adam_protocol::{RunMode, UserContent};
+use adam_protocol::{RunMode, TaskDeliveryPolicy, UserContent};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_tasks::{
     CohortPhase, TaskDeliveryPhase, resolve_initiating_task_context, resolve_task_delivery_context,
@@ -161,6 +161,14 @@ pub async fn run_session_step(
         .copied()
         .unwrap_or(RunMode::Conversation);
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
+    // A delivery's explicit policy replaces the session's; the inbox reads the persisted value
+    // when it selects the next input (`TaskDeliveryPolicyKey`).
+    let task_delivery_policy = raw_delivery
+        .as_ref()
+        .and_then(|delivery| delivery.task_delivery_policy)
+        .or_else(|| container.get(&TASK_DELIVERY_POLICY_KEY).copied())
+        .unwrap_or(TaskDeliveryPolicy::Auto);
+    container.set(&TASK_DELIVERY_POLICY_KEY, task_delivery_policy);
 
     // Authorization callbacks are matched out of the delivery before anything else sees it: a
     // callback is an answer to a challenge, never model input.
@@ -423,9 +431,12 @@ pub async fn run_session_step(
     // pending/settled delivery policy (`resolveTaskDeliveryContext`).
     let mut task_root_turn_id: Option<String> = None;
     if let (Some(next), Some(task_delivery_id)) = (resolved.as_mut(), &background_task_delivery_id)
-        && let Some(task_context) =
-            resolve_task_delivery_context(initial_session.state.as_ref(), task_delivery_id)
-                .map_err(|error| SessionError::message(error.to_string()))?
+        && let Some(task_context) = resolve_task_delivery_context(
+            initial_session.state.as_ref(),
+            task_delivery_id,
+            task_delivery_policy,
+        )
+        .map_err(|error| SessionError::message(error.to_string()))?
     {
         task_root_turn_id = Some(task_context.root_turn_id.clone());
         ctx.lock().set(

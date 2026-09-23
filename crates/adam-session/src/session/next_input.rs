@@ -94,6 +94,19 @@ pub async fn next_turn_delivery(
             &cohorts,
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
+                // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
+                task_delivery_policy: Some(
+                    if cursor
+                        .serialized_context()
+                        .get(adam_context::key_names::TASK_DELIVERY_POLICY_CONTEXT_KEY_NAME)
+                        .and_then(adam_protocol::JsonValue::as_str)
+                        == Some("auto")
+                    {
+                        adam_protocol::TaskDeliveryPolicy::Auto
+                    } else {
+                        adam_protocol::TaskDeliveryPolicy::Cohort
+                    },
+                ),
                 expected_attempt_ids: options.expected_attempt_ids.clone(),
                 fresh_sequence: if inbox.has_pending()? {
                     None

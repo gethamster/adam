@@ -19,7 +19,7 @@ const THIRD_CALL_ID: &str = "task-d6-success-third";
 async fn task_dispatch_batch_start_accepted_partial_failure(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-D6-PARTIAL-FANOUT-FAILURE").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-D6-PARTIAL-FANOUT-FAILURE").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

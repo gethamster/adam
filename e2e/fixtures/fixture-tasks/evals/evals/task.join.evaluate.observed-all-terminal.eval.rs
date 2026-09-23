@@ -21,7 +21,7 @@ const FAN_IN_CALLS: [(&str, &str); 2] = [
 /// `{ transport: "local", parentPhase: "active" }`).
 #[adam::eval(description: "A join observes both exact tasks completed before answering COMPLETE.")]
 async fn task_join_evaluate_observed_all_terminal(t: EvalContext) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-FAN-IN").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-FAN-IN").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

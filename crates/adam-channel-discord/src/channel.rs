@@ -1060,6 +1060,7 @@ mod tests {
             runtime.known.lock().insert(format!("discord:{token}"));
         }
         let receive_ctx = create_channel_operations(ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: channel.adapter.clone(),
             channel_name: "discord".to_string(),
             metadata: None,
@@ -1905,6 +1906,7 @@ mod tests {
         let channel = discord_channel(DiscordChannelConfig::default());
         let runtime = Arc::new(FakeRuntime::default());
         let receive_ctx = create_channel_operations(ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: channel.adapter.clone(),
             channel_name: "discord".to_string(),
             metadata: None,

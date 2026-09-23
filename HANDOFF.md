@@ -57,7 +57,7 @@ PRs #1–#105, #107 and #109 are merged. Grouped by area (PR numbers in parenthe
 | Area | What landed |
 |---|---|
 | Session / execution engine | Session bodies never await store I/O outside `ctx.step`; child-session runtime calls, boot, and `settleCancelledTurn` run as journaled steps (#29, #35, #38). Nested steps run inline, which fixed replay-divergence hangs (#77). Session-inbox lifetime pump, latched reader failure, and durable release (#48). eve's terminal `session.failed` (#52). `routeProxiedDeliverStep` with the full envelope, task-controller answers, and metadata reindexing; task settlement (#62). Activity cohort (#70). Run-context and named-mount callback fixes (#83). Session-activity projection, workflow-owner background, and `entry.integration` ports (#90). |
-| Background tasks | Parent layer (`delegate`, `dispatch`, `task_cancel` with eve's settle-then-hard-cancel watchdog, HITL proxy steps), child notify, and eve's task tests (#3, #5, #19, #21, #24). `fixture-tasks` goes 22/24 with 2 eve-equivalent skips (#32, #77). |
+| Background tasks | Parent layer (`delegate`, `dispatch`, `task_cancel` with eve's settle-then-hard-cancel watchdog, HITL proxy steps), child notify, and eve's task tests (#3, #5, #19, #21, #24). `fixture-tasks` goes 22/24 with 2 eve-equivalent skips (#32, #77). eve's task-delivery policy (`claude/task-delivery-policy`): `TaskDeliveryPolicy` (`cohort`/`auto`) and the `eve.runtime.taskDeliveryPolicy` key, `TASK_DELIVERY_AUTO_INSTRUCTION`, the input queue's `auto` selection, the turn step's resolve-and-persist, and `build_run_context`'s default (`cohort` for schedule and child sessions, `auto` otherwise). The policy rides every send surface, and `fixture-tasks` sends `cohort` as eve's evals do. |
 | Harness / tool loop | JSON-Schema tool-input validation with AI SDK wording (#8, #10). Tool-loop ports: steering, compaction accounting, approval resume, recovery, dynamic model, telemetry/trace propagation, resumed tool results (#46, #50, #57, #61, #89). Workflow tool calls serialize as eve's plain tool-call (#89). Fallible `OnCompactionFn` and runtime context (#57, #61). |
 | Workflow tools | `createWebhook` and the public webhook route; `step`; agent-workflow-tools 15/15 (#16). `adam-workflow-program` (QuickJS) for dynamic workflow programs. |
 | Subagents / remote agents | Local and remote dispatch. Dynamic remote agents: runtime credential resolution, callback base URL fallback, and task-event callback forwarding (#66). Remote credentials survive a restart; agent-subagents remote evals (#77). Turn-step and subagent ports through a `harness_step` seam (#56). |
@@ -287,7 +287,7 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
    never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
    equivalent.
 5. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
-    - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
+    - `tool-loop.test.ts`: 218 of 221 titles covered (#115, `claude/task-delivery-policy`); the 3 left exercise AI SDK or JavaScript internals.
     - `workflow-runtime.test.ts` (16, #79; #108 ports part of it).
     - `cli/commands/init.integration` (32, mostly npm/pnpm/yarn specifics) and `cli/run` (21, mostly Vercel/OIDC).
     - `execution/session/turn-step.test.ts`: 3 remaining `turnStep` cases. "keeps one task stream open while
@@ -296,7 +296,11 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
-6. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+6. **Task-delivery policy leftovers (`claude/task-delivery-policy`).** eve's `agent-task-wake-policy` fixture
+    (an `auto` schedule whose results report as they arrive) has no adam port. `channel/schedule.test.ts` "uses the
+    schedule default unless send supplies %s" is ported only at its run-context half; the dispatcher forwards the
+    send's policy but no test drives a `ScheduleDispatcher` into `build_run_context`.
+7. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
     **adapted** (self-host targets; `adam::connections::broker_authorization`).

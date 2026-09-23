@@ -326,6 +326,19 @@ pub enum TurnPolicy {
     Queue,
 }
 
+/// Controls background task wake timing and whether partial results require a report
+/// (`TaskDeliveryPolicy`).
+///
+/// `cohort` holds a task's terminal notification until every task in its cohort has reported, so
+/// the session reports the cohort once. `auto` wakes the session on each result and lets the model
+/// stay silent when a partial result is not worth reporting yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskDeliveryPolicy {
+    Cohort,
+    Auto,
+}
+
 /// Default policy for message sends produced by current channel surfaces.
 pub const DEFAULT_TURN_POLICY: TurnPolicy = TurnPolicy::Steer;
 
@@ -364,6 +377,8 @@ pub struct SendCommand {
     pub task_delivery_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_policy: Option<TurnPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,6 +535,8 @@ pub struct DeliverHookPayload {
     pub payloads: Vec<DeliverPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_policy: Option<TurnPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 impl From<SendCommand> for DeliverHookPayload {
@@ -540,6 +557,7 @@ impl From<SendCommand> for DeliverHookPayload {
             kind: DeliverKind,
             payloads: vec![command.payload],
             turn_policy: command.turn_policy,
+            task_delivery_policy: command.task_delivery_policy,
         }
     }
 }
@@ -762,6 +780,14 @@ pub fn decode_session_inbox_payload(
     let fail = |e: serde_json::Error| {
         SessionInboxPayloadError(format!("Invalid session inbox payload ({kind}): {e}"))
     };
+    if value
+        .get("taskDeliveryPolicy")
+        .is_some_and(|policy| !policy.is_null() && policy != "auto" && policy != "cohort")
+    {
+        return Err(SessionInboxPayloadError(
+            "Task delivery policy must be \"auto\" or \"cohort\".".into(),
+        ));
+    }
     Ok(match kind {
         "send" => {
             DecodedSessionInbox::Deliver(SendCommand::deserialize(value).map_err(fail)?.into())

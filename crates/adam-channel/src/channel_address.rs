@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use adam_protocol::TaskDeliveryPolicy;
 use adam_protocol::inbox::is_reserved_session_command_token;
 use adam_protocol::{
     CancelCommand, CancelTurnResult, ClearSessionResult, CompactSessionResult, DEFAULT_TURN_POLICY,
@@ -31,6 +32,9 @@ pub struct ChannelAddressDeliveryOptions {
     pub mode: Option<RunMode>,
     pub title: Option<String>,
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session policy; omission preserves it. New sessions default to `auto`,
+    /// schedules to `cohort`.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     /// Initial adapter state merged over the channel's declared state when a session is created.
     pub state: Option<JsonObject>,
 }
@@ -55,6 +59,7 @@ pub struct ChannelAddress {
     metadata: Option<ChannelDeliverySource>,
     runtime: SharedRuntime,
     turn_policy: Option<TurnPolicy>,
+    task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 impl std::fmt::Debug for ChannelAddress {
@@ -74,6 +79,7 @@ pub struct ChannelAddressInput {
     pub metadata: Option<ChannelDeliverySource>,
     pub runtime: SharedRuntime,
     pub turn_policy: Option<TurnPolicy>,
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
 /// Namespaces a channel-local continuation token to the channel it belongs to
@@ -106,6 +112,7 @@ pub fn create_channel_address(
         metadata: input.metadata.clone(),
         runtime: input.runtime.clone(),
         turn_policy: input.turn_policy,
+        task_delivery_policy: input.task_delivery_policy,
     })
 }
 
@@ -140,7 +147,9 @@ impl ChannelAddress {
         let payload = normalize_send_input(send_input);
         let caller = session_callback_to_turn_caller(options.callback.clone(), None);
         let message = serialize_url_file_parts_in_optional_message(payload.message.clone());
+        let task_delivery_policy = options.task_delivery_policy.or(self.task_delivery_policy);
         let command = SendCommand {
+            task_delivery_policy,
             auth: Some(options.auth.clone()),
             caller,
             delivery: delivery.clone(),
@@ -220,6 +229,7 @@ impl ChannelAddress {
             },
             options.mode.unwrap_or(RunMode::Conversation),
         );
+        run_input.task_delivery_policy = task_delivery_policy;
         run_input.capabilities = capabilities;
         run_input.callback = options.callback.clone();
         run_input.channel_metadata = channel_metadata;
@@ -391,6 +401,7 @@ mod tests {
         let recorder = Arc::new(RecordingRuntime::default());
         let runtime: SharedRuntime = recorder.clone();
         let input = ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: ChannelAdapter::bare("teams"),
             channel_name: "teams".to_string(),
             metadata: None,
@@ -518,6 +529,7 @@ mod tests {
             Arc::new(WithMetadata),
         );
         let input = ChannelAddressInput {
+            task_delivery_policy: None,
             adapter,
             channel_name: "metadata-provider".to_string(),
             metadata: None,

@@ -1119,6 +1119,7 @@ async fn can_start_multiple_turns_through_ctx_send() {
                 ctx.send(
                     format!("turn {index}"),
                     SlackEventSendOptions {
+                        task_delivery_policy: None,
                         auth: None,
                         target: SlackReceiveTarget {
                             channel_id: "C_MULTI".to_string(),
@@ -1163,6 +1164,7 @@ async fn keeps_detached_send_calls_alive_through_the_handler_wait_until() {
                     .send(
                         "detached",
                         SlackEventSendOptions {
+                            task_delivery_policy: None,
                             auth: None,
                             target: SlackReceiveTarget {
                                 channel_id: "C_DETACHED".to_string(),
@@ -1403,6 +1405,7 @@ async fn receive(
     let runtime = Arc::new(crate::testing::FakeRuntime::default());
     let operations = adam_channel::channel_operations::create_channel_operations(
         adam_channel::channel_address::ChannelAddressInput {
+            task_delivery_policy: None,
             adapter: channel.adapter.clone(),
             channel_name: "slack".to_string(),
             metadata: None,
@@ -2143,7 +2146,7 @@ async fn cancels_a_targeted_slack_thread_from_on_event() {
 }
 
 #[tokio::test]
-async fn binds_slack_session_state_and_title_when_a_generic_event_send_creates() {
+async fn binds_slack_state_title_and_task_policy_on_a_generic_event_send() {
     let server = slack_server().await;
     let channel = slack_channel(SlackChannelConfig {
         on_event: Some(on_event(|ctx, _event| async move {
@@ -2157,6 +2160,7 @@ async fn binds_slack_session_state_and_title_when_a_generic_event_send_creates()
                         ..Default::default()
                     },
                     title: Some("Reaction follow-up".to_string()),
+                    task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
                 },
             )
             .await?;
@@ -2180,6 +2184,10 @@ async fn binds_slack_session_state_and_title_when_a_generic_event_send_creates()
     );
     assert_eq!(created[0].auth, None);
     assert_eq!(created[0].title.as_deref(), Some("Reaction follow-up"));
+    assert_eq!(
+        created[0].task_delivery_policy,
+        Some(adam_protocol::TaskDeliveryPolicy::Cohort)
+    );
     assert_eq!(
         created[0].input.message,
         Some(UserContent::Text("follow up".to_string()))

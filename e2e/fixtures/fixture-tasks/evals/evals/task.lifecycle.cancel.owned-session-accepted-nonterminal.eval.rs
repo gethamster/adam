@@ -17,7 +17,7 @@ use crate::task_shared::{require_background_task_id, require_task_view, wait_for
 async fn task_lifecycle_cancel_owned_session_accepted_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-CANCEL-SETUP").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-CANCEL-SETUP").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

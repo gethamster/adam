@@ -44,6 +44,7 @@ fn resolves_delivery_policies_by_phase() {
     {
         assert_eq!(
             resolve_delivery_policy(ResolveDeliveryPolicyInput {
+                task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
                 has_schedule_provenance,
                 has_output_schema: false,
                 is_child: false,
@@ -58,10 +59,33 @@ fn resolves_delivery_policies_by_phase() {
     }
 }
 
+/// "allows auto to withhold a %s report" (`pending`, `settled`).
+#[test]
+fn allows_auto_to_withhold_a_pending_or_settled_report() {
+    for phase in [TaskDeliveryPhase::Pending, TaskDeliveryPhase::Settled] {
+        assert_eq!(
+            resolve_delivery_policy(ResolveDeliveryPolicyInput {
+                task_delivery_policy: Some(TaskDeliveryPolicy::Auto),
+                task_delivery_phase: Some(phase),
+                has_schedule_provenance: false,
+                has_output_schema: false,
+                is_child: false,
+                is_first_turn: false,
+            }),
+            DeliveryPolicy {
+                allows_empty_delivery: true,
+                instruction: Some(TASK_DELIVERY_AUTO_INSTRUCTION),
+            },
+            "{phase:?}"
+        );
+    }
+}
+
 #[test]
 fn allows_an_empty_pending_wake_without_instructing_the_model_to_stay_silent() {
     assert_eq!(
         resolve_delivery_policy(ResolveDeliveryPolicyInput {
+            task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
             has_schedule_provenance: false,
             has_output_schema: false,
             is_child: false,
@@ -80,6 +104,7 @@ fn keeps_structured_output_and_child_sessions_mandatory() {
     for (has_output_schema, is_child) in [(true, false), (false, true)] {
         assert_eq!(
             resolve_delivery_policy(ResolveDeliveryPolicyInput {
+                task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
                 has_schedule_provenance: true,
                 has_output_schema,
                 is_child,
@@ -98,6 +123,7 @@ fn keeps_structured_output_and_child_sessions_mandatory() {
 fn acknowledges_background_work_launched_on_a_later_turn() {
     assert_eq!(
         resolve_delivery_policy(ResolveDeliveryPolicyInput {
+            task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
             has_output_schema: false,
             has_schedule_provenance: true,
             is_child: false,
@@ -248,6 +274,75 @@ fn recognizes_an_indexed_invocation_without_an_executor_binding() {
     );
 }
 
+/// "auto retains earlier outputs and pending siblings for a later combined report". eve's second
+/// call passes a batch of ids and reads the first; adam's resolver takes that first id directly.
+#[test]
+fn auto_retains_earlier_outputs_and_pending_siblings_for_a_later_combined_report() {
+    let first = TaskView {
+        state: TaskViewState::Completed {
+            last_output: TaskResultOutput {
+                output_type: Default::default(),
+                data: json!("first"),
+            },
+        },
+        ..completed("task_1", json!(null))
+    };
+    let second = TaskView {
+        task_id: "task_2".into(),
+        state: TaskViewState::Completed {
+            last_output: TaskResultOutput {
+                output_type: Default::default(),
+                data: json!("second"),
+            },
+        },
+        ..first.clone()
+    };
+    let state = task_state(vec![
+        task_entry("task_1", "turn_1", Some(&first)),
+        with_cohort(task_entry("task_2", "turn_2", Some(&second)), "task_1"),
+        with_cohort(task_entry("task_3", "turn_3", None), "task_1"),
+    ]);
+    let result = resolve_task_delivery_context(
+        Some(&state),
+        "task_2:ready:completed",
+        TaskDeliveryPolicy::Auto,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.phase, CohortPhase::Pending);
+    assert_eq!(result.root_turn_id, "turn_2");
+    let payload: JsonValue =
+        serde_json::from_str(&result.context[TASK_DELIVERY_CONTEXT_LABEL.len()..]).unwrap();
+    assert_eq!(
+        payload,
+        json!({"tasks": [
+            {"name": "report_probe", "output": {"type": "result", "data": "first"}, "status": "completed", "taskId": "task_1"},
+            {"name": "report_probe", "output": {"type": "result", "data": "second"}, "status": "completed", "taskId": "task_2"},
+            {"name": "report_probe", "status": "pending", "taskId": "task_3"}
+        ]})
+    );
+    assert_eq!(
+        resolve_task_delivery_context(
+            Some(&state),
+            "task_2:ready:completed",
+            TaskDeliveryPolicy::Auto
+        )
+        .unwrap(),
+        Some(result)
+    );
+}
+
+/// "auto keeps an advisory wake pending until the delivered task is terminal".
+#[test]
+fn auto_keeps_an_advisory_wake_pending_until_the_delivered_task_is_terminal() {
+    let state = task_state(vec![task_entry("task_1", "turn_1", None)]);
+    let result =
+        resolve_task_delivery_context(Some(&state), "task_1:message:1", TaskDeliveryPolicy::Auto)
+            .unwrap()
+            .unwrap();
+    assert_eq!(result.phase, CohortPhase::Pending);
+}
+
 #[test]
 fn includes_completed_siblings_while_a_cross_turn_cohort_is_pending() {
     let first = completed("task_1", json!({"result": "first"}));
@@ -257,7 +352,7 @@ fn includes_completed_siblings_while_a_cross_turn_cohort_is_pending() {
         task_entry("task_3", "turn_1", None),
     ]);
     assert_eq!(
-        resolve_task_delivery_context(Some(&state), "task_1:ready:completed").unwrap(),
+        resolve_task_delivery_context(Some(&state), "task_1:ready:completed", TaskDeliveryPolicy::Cohort).unwrap(),
         Some(TaskDeliveryContext {
             context: "[Task state]\n{\"tasks\":[{\"name\":\"report_probe\",\"status\":\"completed\",\"taskId\":\"task_1\"},{\"name\":\"report_probe\",\"status\":\"pending\",\"taskId\":\"task_2\"}]}".into(),
             phase: CohortPhase::Pending,
@@ -275,7 +370,7 @@ fn includes_every_output_once_the_parent_has_received_the_whole_terminal_cohort(
         with_cohort(task_entry("task_2", "turn_2", Some(&second)), "task_1"),
     ]);
     assert_eq!(
-        resolve_task_delivery_context(Some(&state), "task_2:ready:completed").unwrap(),
+        resolve_task_delivery_context(Some(&state), "task_2:ready:completed", TaskDeliveryPolicy::Cohort).unwrap(),
         Some(TaskDeliveryContext {
             context: "[Task state]\n{\"tasks\":[{\"name\":\"report_probe\",\"output\":{\"type\":\"result\",\"data\":{\"result\":\"first\"}},\"status\":\"completed\",\"taskId\":\"task_1\"},{\"name\":\"report_probe\",\"output\":{\"type\":\"result\",\"data\":{\"result\":\"second\"}},\"status\":\"completed\",\"taskId\":\"task_2\"}]}".into(),
             phase: CohortPhase::Settled,
@@ -312,9 +407,13 @@ fn includes_failure_and_cancellation_in_the_terminal_cohort_but_not_an_earlier_s
             "task_failed",
         ),
     ]);
-    let result = resolve_task_delivery_context(Some(&state), "task_cancelled:ready:cancelled")
-        .unwrap()
-        .unwrap();
+    let result = resolve_task_delivery_context(
+        Some(&state),
+        "task_cancelled:ready:cancelled",
+        TaskDeliveryPolicy::Cohort,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(result.phase, CohortPhase::Settled);
     assert_eq!(result.root_turn_id, "turn_2");
     let payload: JsonValue =
@@ -337,7 +436,12 @@ fn includes_failure_and_cancellation_in_the_terminal_cohort_but_not_an_earlier_s
 fn returns_no_context_when_the_delivery_is_not_owned_by_the_session_task_index() {
     let state = task_state(vec![task_entry("task_1", "turn_1", None)]);
     assert_eq!(
-        resolve_task_delivery_context(Some(&state), "task_unknown:ready:completed").unwrap(),
+        resolve_task_delivery_context(
+            Some(&state),
+            "task_unknown:ready:completed",
+            TaskDeliveryPolicy::Cohort,
+        )
+        .unwrap(),
         None
     );
 }
