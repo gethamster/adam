@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use adam_context::SharedContext;
 use adam_definitions::BoxFuture;
-use adam_harness::types::HarnessInstrumentation;
+use adam_harness::types::{HandleEventFn, HarnessInstrumentation};
 use adam_protocol::{JsonObject, JsonValue, TaskView};
 use parking_lot::RwLock;
 
@@ -71,6 +71,29 @@ pub struct PublishBackgroundTaskSettlementsInput<'a> {
     pub views: &'a [TaskView],
 }
 
+/// What an out-of-turn terminal event tells the installer (`emitTerminalSessionEvent`'s
+/// `bindSessionInstrumentation` input plus its `createHandleEvent({ handleEvent, turnId })`).
+pub struct BindTerminalSessionEventInput<'a> {
+    /// The session's restored context; the wrapped handler runs inside it.
+    pub ctx: &'a SharedContext,
+    pub agent_name: &'a str,
+    pub root_session_id: &'a str,
+    pub session_id: &'a str,
+    /// The turn the terminal event settles, when one was running.
+    pub turn_id: Option<&'a str>,
+    /// Delivers the event to the channel adapter and the durable session stream.
+    pub handle_event: HandleEventFn,
+}
+
+/// The installer's wrapper around one terminal event's delivery.
+pub struct BoundTerminalSessionEvent {
+    /// `handle_event` wrapped by the instrumentation lifecycle (or the original handler, when the
+    /// runtime bound but had nothing to wrap it with).
+    pub handle_event: HandleEventFn,
+    /// Flushes the runtime once the event was handled (`instrumentation.flush()`).
+    pub flush: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
+}
+
 /// Binds the process instrumentation runtime to one durable turn step.
 pub trait SessionInstrumentationInstaller: Send + Sync {
     fn bind<'a>(
@@ -90,6 +113,21 @@ pub trait SessionInstrumentationInstaller: Send + Sync {
     ) -> BoxFuture<'a, bool> {
         let _ = input;
         Box::pin(async { false })
+    }
+
+    /// Binds the runtime to an out-of-turn terminal `session.completed`/`session.failed`
+    /// (`bindSessionInstrumentation(...)?.createHandleEvent({ handleEvent, turnId })`), so the
+    /// event passes through the same lifecycle as a turn step's events and the runtime is flushed
+    /// after it.
+    ///
+    /// `None` when there is no runtime to bind to: the caller delivers through its own handler
+    /// and flushes nothing. The default binds nothing.
+    fn bind_terminal_session_event(
+        &self,
+        input: BindTerminalSessionEventInput<'_>,
+    ) -> Option<BoundTerminalSessionEvent> {
+        let _ = input;
+        None
     }
 }
 

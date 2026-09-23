@@ -1,27 +1,36 @@
 //! Out-of-turn terminal events (`execution/terminal-session-event.ts`,
 //! `terminal-session-completion-step.ts`, `terminal-session-failure-step.ts`).
 //!
-//! A terminal event is emitted when no turn is running, so there is no event sink to route it
-//! through: it is written straight to the session stream after the adapter's handler has had a
-//! chance to transform it. Both emitters are durable steps, as in eve: the workflow body never
+//! A terminal event is emitted when no turn is running, so there is no turn event sink to route
+//! it through. Instead it goes through the installed session instrumentation's handle-event path
+//! (the seam turn steps bind through, eve's `bindSessionInstrumentation(...).createHandleEvent`):
+//! the wrapped handler hands the event to the adapter and writes it to the session stream, the
+//! runtime records the terminal transition, and is flushed. Both emitters are durable steps, as
+//! in eve: the workflow body never
 //! awaits store I/O itself (the executor only polls the body while it waits on durable
 //! operations, so a body-level stream write that holds the store's writer permit would deadlock
 //! against the executor's own journal writes).
 
-use adam_channel::adapter::ChannelAdapter;
+use std::sync::Arc;
+
 use adam_channel::adapter::call_adapter_event_handler;
 use adam_channel::adapter_context::build_adapter_context;
-use adam_context::{ContextReaderExt, SharedContext, deserialize_context, share};
+use adam_context::keys::PARENT_SESSION_KEY;
+use adam_context::{ContextReaderExt, SharedContext, deserialize_context, scoped, share};
 use adam_harness::error::create_error_id;
 use adam_harness::semantic_errors::summarize_known_error;
+use adam_harness::types::HandleEventFn;
 use adam_protocol::{
     JsonObject, JsonValue, SessionFailedData, StreamEventBody, encode_message_stream_event,
     stamp_message_stream_event,
 };
-use adam_runtime::runtime_context_keys::CHANNEL_KEY;
+use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
 
 use crate::error::SessionResult;
+use crate::session::instrumentation::{
+    BindTerminalSessionEventInput, BoundTerminalSessionEvent, session_instrumentation_installer,
+};
 use crate::workflow_errors::{format_serialized_error, rebuild_serializable_error};
 
 /// Emits a terminal `session.completed` outside a turn (`emitTerminalSessionCompletionStep`).
@@ -42,9 +51,10 @@ pub async fn emit_terminal_session_completion(
                     &serialized_context,
                     &writable,
                     StreamEventBody::SessionCompleted,
+                    None,
+                    None,
                 )
-                .await
-                .map_err(|error| StepError::failed(error.to_string()))?;
+                .await;
                 Ok(JsonValue::Null)
             }
         },
@@ -155,21 +165,28 @@ async fn emit_terminal_session_failure_event(
     error: &JsonValue,
     turn_id: Option<&str>,
 ) -> SessionResult<()> {
-    // eve passes `turnId` only to the instrumentation lifecycle, never into the event.
-    let _ = turn_id;
     let session_id = read_session_id(serialized_context);
     let error_id = create_error_id();
-    let restored = restore_adapter(serialized_context, Some(&error_id), "session.failed").await;
-    emit_failure(restored, session_writable, error, &session_id, &error_id).await;
+    let ctx = restore_context(serialized_context, Some(&error_id), "session.failed").await;
+    emit_failure(
+        ctx,
+        session_writable,
+        error,
+        &session_id,
+        &error_id,
+        turn_id,
+    )
+    .await;
     Ok(())
 }
 
 async fn emit_failure(
-    restored: Option<(ChannelAdapter, SharedContext)>,
+    ctx: Option<SharedContext>,
     session_writable: &RunWritable,
     error: &JsonValue,
     session_id: &str,
     error_id: &str,
+    turn_id: Option<&str>,
 ) {
     let failure = build_terminal_session_failure(error, session_id, error_id);
     // Only correlation fields reach provider logs: the raw error stays in the private event.
@@ -180,11 +197,12 @@ async fn emit_failure(
         "workflow loop threw — emitting terminal session.failed"
     );
     deliver_terminal_event(
-        restored,
+        ctx,
         session_writable,
         StreamEventBody::SessionFailed(failure.event),
         Some(error_id),
         session_id,
+        turn_id,
     )
     .await;
 }
@@ -197,24 +215,32 @@ fn read_session_id(serialized_context: &JsonObject) -> String {
         .to_string()
 }
 
-async fn emit_terminal_session_event(
+/// Delivers one out-of-turn terminal event through the native instrumentation lifecycle
+/// (`emitTerminalSessionEvent`): the session's context is restored, the event is handed to the
+/// channel adapter and written to the durable stream through the installed session
+/// instrumentation's handler (the seam turn steps bind through), and the runtime is flushed.
+///
+/// Best effort, as in eve: a context that no longer deserializes, a missing bundle, a throwing
+/// adapter handler or instrumentation wrapper, and a failed write are all logged, never raised.
+pub async fn emit_terminal_session_event(
     serialized_context: &JsonObject,
     session_writable: &RunWritable,
     event: StreamEventBody,
-) -> SessionResult<()> {
+    error_id: Option<&str>,
+    turn_id: Option<&str>,
+) {
     let session_id = read_session_id(serialized_context);
-    let restored = restore_adapter(serialized_context, None, event.event_type()).await;
-    deliver_terminal_event(restored, session_writable, event, None, &session_id).await;
-    Ok(())
+    let ctx = restore_context(serialized_context, error_id, event.event_type()).await;
+    deliver_terminal_event(ctx, session_writable, event, error_id, &session_id, turn_id).await;
 }
 
-/// Restores the channel adapter a terminal event is handed to. A context that no longer
-/// deserializes must not stop the terminal event: the stream write is what clients wait on.
-async fn restore_adapter(
+/// Restores the session's context. A context that no longer deserializes must not stop the
+/// terminal event: the stream write is what clients wait on.
+async fn restore_context(
     serialized_context: &JsonObject,
     error_id: Option<&str>,
     event_type: &str,
-) -> Option<(ChannelAdapter, SharedContext)> {
+) -> Option<SharedContext> {
     match deserialize_context(serialized_context.clone()).await {
         Err(error) => {
             tracing::error!(
@@ -225,41 +251,135 @@ async fn restore_adapter(
             );
             None
         }
-        Ok(container) => {
-            let adapter = container.get(&CHANNEL_KEY).cloned()?;
-            Some((adapter, share(container)))
-        }
+        Ok(container) => Some(share(container)),
     }
 }
 
-/// Hands one terminal event to the adapter, then writes it to the durable stream. Best effort,
-/// as in eve: neither a throwing adapter handler nor a failed write escapes the step.
+/// The terminal event's own handler (eve's inner `handleEvent`): the channel adapter first, then
+/// the durable stream. Neither a throwing adapter handler nor a failed write escapes it.
+fn terminal_event_handler(
+    ctx: Option<SharedContext>,
+    session_writable: RunWritable,
+    error_id: Option<String>,
+    session_id: String,
+) -> HandleEventFn {
+    Arc::new(move |event, _messages| {
+        let ctx = ctx.clone();
+        let session_writable = session_writable.clone();
+        let error_id = error_id.clone();
+        let session_id = session_id.clone();
+        Box::pin(async move {
+            let event_type = event.event_type();
+            let adapter = ctx
+                .as_ref()
+                .and_then(|ctx| ctx.lock().get(&CHANNEL_KEY).cloned());
+            let event = match (adapter, ctx) {
+                (Some(adapter), Some(ctx)) => {
+                    let adapter_ctx = build_adapter_context(&adapter, ctx);
+                    call_adapter_event_handler(&adapter, &event, &adapter_ctx).await
+                }
+                _ => event,
+            };
+            let stamped = stamp_message_stream_event(event, None);
+            if let Err(error) = session_writable
+                .write(encode_message_stream_event(&stamped))
+                .await
+            {
+                tracing::error!(
+                    %error,
+                    error_id,
+                    session_id,
+                    "failed to write terminal {event_type} event to durable stream"
+                );
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Binds the installed session instrumentation to the restored context
+/// (`bindSessionInstrumentation({ agentName: bundle.turnAgent.id, ctx, rootSessionId, sessionId })`).
+fn bind_terminal_instrumentation(
+    ctx: &SharedContext,
+    handle_event: &HandleEventFn,
+    event_type: &str,
+    error_id: Option<&str>,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Option<BoundTerminalSessionEvent> {
+    let (bundle, root_session_id) = {
+        let guard = ctx.lock();
+        let root_session_id = guard
+            .get(&PARENT_SESSION_KEY)
+            .map(|parent| parent.root_session_id.clone())
+            .unwrap_or_else(|| session_id.to_string());
+        (guard.get(&BUNDLE_KEY).cloned(), root_session_id)
+    };
+    let Some(bundle) = bundle else {
+        tracing::error!(
+            error_id,
+            session_id,
+            "failed to bind instrumentation for terminal {event_type} event: the context has no bundle"
+        );
+        return None;
+    };
+    let installer = session_instrumentation_installer()?;
+    let agent_name = bundle.turn_agent().id;
+    installer.bind_terminal_session_event(BindTerminalSessionEventInput {
+        ctx,
+        agent_name: &agent_name,
+        root_session_id: &root_session_id,
+        session_id,
+        turn_id,
+        handle_event: handle_event.clone(),
+    })
+}
+
 async fn deliver_terminal_event(
-    restored: Option<(ChannelAdapter, SharedContext)>,
+    ctx: Option<SharedContext>,
     session_writable: &RunWritable,
     event: StreamEventBody,
     error_id: Option<&str>,
     session_id: &str,
+    turn_id: Option<&str>,
 ) {
     let event_type = event.event_type();
-    let event = match restored {
-        None => event,
-        Some((adapter, ctx)) => {
-            let adapter_ctx = build_adapter_context(&adapter, ctx);
-            call_adapter_event_handler(&adapter, &event, &adapter_ctx).await
-        }
+    let handle_event = terminal_event_handler(
+        ctx.clone(),
+        session_writable.clone(),
+        error_id.map(str::to_string),
+        session_id.to_string(),
+    );
+    let bound = ctx.as_ref().and_then(|ctx| {
+        bind_terminal_instrumentation(
+            ctx,
+            &handle_event,
+            event_type,
+            error_id,
+            session_id,
+            turn_id,
+        )
+    });
+    let emit = bound
+        .as_ref()
+        .map(|bound| bound.handle_event.clone())
+        .unwrap_or(handle_event);
+    let result = match ctx {
+        None => emit(event, None).await,
+        // The handler is called inside the scope (`contextStorage.run(ctx, () => emit(event))`),
+        // so a wrapper reading the ambient context on entry sees the session's.
+        Some(ctx) => scoped(ctx, async move { emit(event, None).await }).await,
     };
-    let stamped = stamp_message_stream_event(event, None);
-    if let Err(error) = session_writable
-        .write(encode_message_stream_event(&stamped))
-        .await
-    {
+    if let Err(error) = result {
         tracing::error!(
             %error,
             error_id,
             session_id,
-            "failed to write terminal {event_type} event to durable stream"
+            "instrumentation failed to handle terminal {event_type} event"
         );
+    }
+    if let Some(bound) = bound {
+        (bound.flush)().await;
     }
 }
 
@@ -268,7 +388,7 @@ mod tests {
     //! eve `execution/session/turn-step.test.ts` `describe("emitTerminalSessionFailureStep")`.
     use std::sync::Arc;
 
-    use adam_channel::adapter::AdapterBehavior;
+    use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
     use adam_channel::adapter_context::AdapterContext;
     use adam_definitions::BoxFuture;
     use adam_workflow::memory_store::MemoryStore;
@@ -366,9 +486,11 @@ mod tests {
     }
 
     impl Harness {
-        fn restored(&self) -> Option<(ChannelAdapter, SharedContext)> {
+        fn restored(&self) -> Option<SharedContext> {
             let adapter = ChannelAdapter::new("thread-context", None, self.behavior.clone());
-            Some((adapter, share(adam_context::ContextContainer::new())))
+            let mut container = adam_context::ContextContainer::new();
+            container.set(&CHANNEL_KEY, adapter);
+            Some(share(container))
         }
 
         async fn run(&self, error: JsonValue, session_id: &str) -> CapturedLogs {
@@ -380,6 +502,7 @@ mod tests {
                 &error,
                 session_id,
                 &create_error_id(),
+                None,
             )
             .await;
             logs
