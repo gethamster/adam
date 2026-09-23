@@ -32,6 +32,8 @@ pub struct TuiOptions {
     pub initial_input: Option<String>,
     /// Explicit fresh-agent onboarding handoff from `adam init`.
     pub onboard: bool,
+    /// Onboarding telemetry callback (eve's `onOnboardingStep` / `onOnboardingTerminal`).
+    pub on_onboarding: Option<crate::runner::OnOnboardingEvent>,
     /// Glyphs and colors.
     pub theme: Theme,
     /// Clock, sleeper and environment.
@@ -71,6 +73,7 @@ impl TuiOptions {
             headers: Vec::new(),
             initial_input: None,
             onboard: false,
+            on_onboarding: None,
             theme: Theme::new(),
             ambient: Ambient::system(),
             setup: unavailable_bridge(),
@@ -135,6 +138,7 @@ pub async fn run_tui(options: TuiOptions) -> TuiResult<()> {
     runner_options.headers = options.headers;
     runner_options.initial_input = options.initial_input;
     runner_options.onboard = options.onboard;
+    runner_options.on_onboarding = options.on_onboarding;
     runner_options.theme = options.theme;
     runner_options.ambient = options.ambient;
     runner_options.setup = options.setup;

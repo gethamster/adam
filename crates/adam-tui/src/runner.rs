@@ -666,6 +666,45 @@ pub trait AgentTUIRenderer: Send + Sync {
     }
 }
 
+/// A fresh-agent onboarding stage (the `onboarding` flow's `EveCliSetupStep` values).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingStep {
+    /// The model-provider login wizard started.
+    ModelProvider,
+    /// The wizard finished without error or cancellation.
+    ConnectionReady,
+    /// The agent streamed its first assistant text.
+    FirstResponse,
+}
+
+/// How the onboarding wizard ended (`EveCliSetupTerminalResult`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingResult {
+    /// Completed, including "nothing to change".
+    Completed,
+    /// The user cancelled.
+    Cancelled,
+    /// The wizard failed.
+    Error,
+}
+
+/// eve's `onOnboardingStep` / `onOnboardingTerminal` runner callbacks, folded into one event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingEvent {
+    /// `onOnboardingStep({ flow: "onboarding", step })`.
+    Step(OnboardingStep),
+    /// `onOnboardingTerminal({ flow: "onboarding", step, result })`.
+    Terminal {
+        /// The stage the flow ended on.
+        step: OnboardingStep,
+        /// How it ended.
+        result: OnboardingResult,
+    },
+}
+
+/// Receives onboarding telemetry events. `adam-cli` routes them into its CLI telemetry batch.
+pub type OnOnboardingEvent = Arc<dyn Fn(OnboardingEvent) + Send + Sync>;
+
 /// Everything the runner needs (eve's `EveTUIRunnerOptions`).
 pub struct RunnerOptions {
     /// The local server or remote URL.
@@ -678,6 +717,9 @@ pub struct RunnerOptions {
     pub initial_input: Option<String>,
     /// Fresh-agent onboarding handoff.
     pub onboard: bool,
+    /// Onboarding telemetry (eve's `onOnboardingStep` / `onOnboardingTerminal`); only fires
+    /// when `onboard` is set.
+    pub on_onboarding: Option<OnOnboardingEvent>,
     /// Glyphs and colors.
     pub theme: Theme,
     /// Clock, sleeper and environment.
@@ -735,6 +777,7 @@ impl RunnerOptions {
             headers: Vec::new(),
             initial_input: None,
             onboard: false,
+            on_onboarding: None,
             theme: Theme::new(),
             ambient: Ambient::system(),
             setup: crate::setup_bridge::unavailable_bridge(),

@@ -151,6 +151,10 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
     if options.onboard
         && let Some(setup_flow) = renderer.setup_flow()
     {
+        report_onboarding(
+            &options,
+            crate::runner::OnboardingEvent::Step(crate::runner::OnboardingStep::ModelProvider),
+        );
         let wizard_future = options.setup.run_wizard(setup_flow);
         let pump_future = renderer.pump_setup_input();
         tokio::pin!(wizard_future);
@@ -172,6 +176,35 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         if let Some(summary) = outcome.summary() {
             renderer.render_command_result(summary, tone);
         }
+        // eve's `#runInitialAgentOnboarding`: `connection_ready` unless the login was cancelled
+        // or failed, then the `model_provider` terminal with how it ended.
+        let result = match &outcome {
+            crate::setup_bridge::SetupOutcome::Cancelled => {
+                crate::runner::OnboardingResult::Cancelled
+            }
+            crate::setup_bridge::SetupOutcome::Failed { .. } => {
+                crate::runner::OnboardingResult::Error
+            }
+            crate::setup_bridge::SetupOutcome::Completed { .. }
+            | crate::setup_bridge::SetupOutcome::NoChange { .. } => {
+                crate::runner::OnboardingResult::Completed
+            }
+        };
+        if result == crate::runner::OnboardingResult::Completed {
+            report_onboarding(
+                &options,
+                crate::runner::OnboardingEvent::Step(
+                    crate::runner::OnboardingStep::ConnectionReady,
+                ),
+            );
+        }
+        report_onboarding(
+            &options,
+            crate::runner::OnboardingEvent::Terminal {
+                step: crate::runner::OnboardingStep::ModelProvider,
+                result,
+            },
+        );
     }
 
     let mut session = AgentTUISessionOptions {
@@ -200,6 +233,11 @@ async fn drive(renderer: Arc<dyn AgentTUIRenderer>, options: RunnerOptions) -> T
         turns: turns.clone(),
         hooks: hooks.clone(),
         sleeper: options.ambient.sleeper.clone(),
+        first_response: options
+            .onboard
+            .then(|| options.on_onboarding.clone())
+            .flatten()
+            .map(FirstResponseReporter::new),
     };
 
     // A prompt produced by mid-turn input (eve's `prompt = takeQueuedPrompt()`), submitted
@@ -361,6 +399,57 @@ struct LoopContext {
     turns: Arc<dyn TurnSource>,
     hooks: Arc<SessionHooks>,
     sleeper: Arc<dyn crate::env::Sleeper>,
+    /// Reports the onboarding `first_response` stage once (`--onboard` sessions only).
+    first_response: Option<Arc<FirstResponseReporter>>,
+}
+
+/// eve's `onAssistantResponse` + `#reportedFirstResponse`: fires the onboarding `first_response`
+/// stage on the first non-empty assistant text of the session.
+struct FirstResponseReporter {
+    reported: std::sync::atomic::AtomicBool,
+    report: crate::runner::OnOnboardingEvent,
+}
+
+impl FirstResponseReporter {
+    fn new(report: crate::runner::OnOnboardingEvent) -> Arc<Self> {
+        Arc::new(Self {
+            reported: std::sync::atomic::AtomicBool::new(false),
+            report,
+        })
+    }
+
+    fn observe(&self, event: &AgentTUIStreamEvent) {
+        let text = match event {
+            AgentTUIStreamEvent::AssistantDelta { delta, .. } => delta.as_str(),
+            AgentTUIStreamEvent::AssistantComplete {
+                text: Some(text), ..
+            } => text.as_str(),
+            _ => return,
+        };
+        if !text.is_empty()
+            && !self
+                .reported
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            (self.report)(crate::runner::OnboardingEvent::Step(
+                crate::runner::OnboardingStep::FirstResponse,
+            ));
+        }
+    }
+
+    /// Wraps a turn's events so each passes through [`Self::observe`].
+    fn wrap(self: &Arc<Self>, mut result: AgentTUIStreamResult) -> AgentTUIStreamResult {
+        let reporter = self.clone();
+        result.events = Box::pin(result.events.inspect(move |event| reporter.observe(event)));
+        result
+    }
+}
+
+/// Hands an onboarding event to the caller's telemetry hook, if any.
+fn report_onboarding(options: &RunnerOptions, event: crate::runner::OnboardingEvent) {
+    if let Some(report) = &options.on_onboarding {
+        report(event);
+    }
 }
 
 /// Races a dispatched command against the renderer's setup-input pump.
@@ -564,7 +653,13 @@ async fn run_turn(
             }
             options.continue_session = true;
             let outcome = renderer
-                .render_stream_result(open_turn(turns, request), options)
+                .render_stream_result(
+                    match &context.first_response {
+                        Some(reporter) => reporter.wrap(open_turn(turns, request)),
+                        None => open_turn(turns, request),
+                    },
+                    options,
+                )
                 .await;
             if let Some(session_id) = turns.session_id() {
                 renderer.set_session_id(&session_id);

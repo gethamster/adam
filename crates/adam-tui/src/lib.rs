@@ -97,8 +97,9 @@ pub use mock::{MockScreen, MockUserInput};
 pub use runner::{
     AgentTUIAgentHeader, AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer,
     AgentTUISessionOptions, AgentTUIStreamEvent, AgentTUIStreamUsage, AgentTUIToolApprovalRequest,
-    AgentTUIToolApprovalResponse, ConnectionAuthState, ConnectionAuthUpdate, Runner, RunnerOptions,
-    ScriptedTurnSource, TurnSource,
+    AgentTUIToolApprovalResponse, ConnectionAuthState, ConnectionAuthUpdate, OnOnboardingEvent,
+    OnboardingEvent, OnboardingResult, OnboardingStep, Runner, RunnerOptions, ScriptedTurnSource,
+    TurnSource,
 };
 pub use screen::{Cell, Screen, ScreenGrid};
 pub use setup_bridge::SetupBridge;

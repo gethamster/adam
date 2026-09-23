@@ -653,6 +653,11 @@ fn main() {
         cli_telemetry.notify(&mut |message| eprintln!("{message}"));
     }
     let _ = TELEMETRY.set(parking_lot::Mutex::new(cli_telemetry));
+    // eve hands `trackSetupStep` / `trackSetupTerminal` to `init`, `extension init` and the
+    // `dev --onboard` TUI; adam routes those flows' stages into this run's batch.
+    telemetry::install_setup_sink(Some(std::sync::Arc::new(|event| {
+        with_telemetry(|telemetry| telemetry.track_setup(event));
+    })));
 
     let cli = parse_cli();
     let root = cli.cwd.clone().unwrap_or_else(|| {
