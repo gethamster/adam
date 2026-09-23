@@ -46,10 +46,10 @@ use adam_model::model_auth::chatgpt::{
     installed_default_codex_token_broker,
 };
 use adam_oauth::vault::{TokenVault, VaultKey};
+use adam_setup::cli::{ChannelSetupAwaitChoice, ChannelSetupChoice, ChannelSetupChoiceOptions};
 use adam_setup::flows::chatgpt_auth::ChatGptBrokerAuth;
 use adam_setup::flows::login::{LoginFlowInput, LoginFlowResult, run_login_flow};
 use adam_setup::model_auth_store::vault_chatgpt_session_storage;
-use adam_setup::cli::{ChannelSetupAwaitChoice, ChannelSetupChoice, ChannelSetupChoiceOptions};
 use adam_setup::prompter::{
     AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, HintLayout,
     MultiSelectOptions, NoteTone, NoticeTone, PasswordOptions, PlannerDirection,
@@ -70,10 +70,10 @@ use adam_tui::setup_flow::{
     ChannelSetupAction as FlowChannelSetupAction,
     ChannelSetupChoiceOptions as FlowChannelSetupChoiceOptions, FlowFuture, LineTone,
     NavigationDirection as FlowNavigationDirection, PlannerNavigation as FlowPlannerNavigation,
-    SearchActionOption, SetupFlowStatus,
-    SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice, SetupEditableField,
-    SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator, SetupFlowRenderer,
-    SetupSelectRequest, SetupSelectRequestBase, SetupSelectResult, SingleSelectLayout,
+    SearchActionOption, SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice,
+    SetupEditableField, SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator,
+    SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest, SetupSelectRequestBase,
+    SetupSelectResult, SingleSelectLayout,
 };
 use adam_tui::setup_issues::{
     BootDetectionContext, SetupIssue, default_boot_detections, detect_setup_issues,
@@ -262,10 +262,7 @@ struct TuiStatusSpinner {
 
 impl RailSpinner for TuiStatusSpinner {
     fn stop(&self) {
-        if self
-            .stopped
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         self.channel.effect(|renderer| renderer.set_status(None));

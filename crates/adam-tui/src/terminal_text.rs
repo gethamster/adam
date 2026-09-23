@@ -1,8 +1,9 @@
 //! Port of eve's `cli/ui/terminal-text.ts`: terminal-cell measurement, clipping and wrapping.
 //!
 //! eve measures strings that already contain ANSI, so it must tokenize escape sequences out of
-//! the way first. adam carries style structurally on [`Span`]s, so there are no escapes inside
-//! the text and measurement is a pure grapheme walk — but the *geometry* is eve's, character for
+//! the way first. adam carries style structurally on [`Span`]s, so escapes inside the text are
+//! rare, but any complete CSI or OSC sequence (a renderer-owned OSC-8 link, say) is still a
+//! zero-width unit exactly as in eve's `terminalTextUnits` — and the *geometry* is eve's, character for
 //! character: tabs are four cells, C0/C1 controls are zero, the same zero-width and wide ranges
 //! apply, emoji-presentation clusters are at least two cells, and wrapping breaks on the last
 //! space that fits with a hard cut for unbreakable runs.
@@ -306,8 +307,7 @@ fn terminal_control_prefix(input: &str) -> Option<&str> {
             while index < bytes.len() && (0x20..=0x2f).contains(&bytes[index]) {
                 index += 1;
             }
-            (index < bytes.len() && (0x40..=0x7e).contains(&bytes[index]))
-                .then(|| &input[..=index])
+            (index < bytes.len() && (0x40..=0x7e).contains(&bytes[index])).then(|| &input[..=index])
         }
         b']' => {
             let mut index = 2;
@@ -315,8 +315,7 @@ fn terminal_control_prefix(input: &str) -> Option<&str> {
                 match bytes[index] {
                     0x07 => return Some(&input[..=index]),
                     0x1b => {
-                        return (bytes.get(index + 1) == Some(&b'\\'))
-                            .then(|| &input[..index + 2]);
+                        return (bytes.get(index + 1) == Some(&b'\\')).then(|| &input[..index + 2]);
                     }
                     _ => index += 1,
                 }
@@ -929,7 +928,10 @@ mod tests {
         #[test]
         fn renders_tabs_with_the_same_fixed_width_used_by_input_geometry() {
             assert_eq!(render_input_text("a\tb"), "a    b");
-            assert_eq!(visible_length(&render_input_text("a\tb")), input_text_width("a\tb"));
+            assert_eq!(
+                visible_length(&render_input_text("a\tb")),
+                input_text_width("a\tb")
+            );
         }
     }
 }

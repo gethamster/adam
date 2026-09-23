@@ -402,7 +402,10 @@ mod tests {
     }
 
     /// eve's `infoWithRouting`.
-    fn info_with_routing(routing: ModelRouting, endpoint: Option<ModelEndpoint>) -> AgentModelSnapshot {
+    fn info_with_routing(
+        routing: ModelRouting,
+        endpoint: Option<ModelEndpoint>,
+    ) -> AgentModelSnapshot {
         AgentModelSnapshot {
             model_id: (routing != ModelRouting::Dynamic).then(|| "m".to_string()),
             routing,
@@ -450,14 +453,21 @@ mod tests {
         };
         assert_eq!(
             detect_setup_issues(&default_boot_detections(), &context).await,
-            vec![SetupIssue::attention("AI Gateway credentials missing", "/login")]
+            vec![SetupIssue::attention(
+                "AI Gateway credentials missing",
+                "/login"
+            )]
         );
     }
 
     /// "treats a newly loaded gateway credential as configured while runtime info catches up"
     #[tokio::test]
-    async fn treats_a_newly_loaded_gateway_credential_as_configured_while_runtime_info_catches_up() {
-        for (key, value) in [("AI_GATEWAY_API_KEY", "key"), ("VERCEL_OIDC_TOKEN", "token")] {
+    async fn treats_a_newly_loaded_gateway_credential_as_configured_while_runtime_info_catches_up()
+    {
+        for (key, value) in [
+            ("AI_GATEWAY_API_KEY", "key"),
+            ("VERCEL_OIDC_TOKEN", "token"),
+        ] {
             let info = disconnected_gateway();
             let env = MapEnv::empty().with(key, value);
             assert!(detect(&env, Some(&info)).await.is_empty(), "{key}");
@@ -482,10 +492,16 @@ mod tests {
     /// "does not infer AI Gateway routing from a local credential alone"
     #[tokio::test]
     async fn does_not_infer_ai_gateway_routing_from_a_local_credential_alone() {
-        for (key, value) in [("AI_GATEWAY_API_KEY", "key"), ("VERCEL_OIDC_TOKEN", "token")] {
+        for (key, value) in [
+            ("AI_GATEWAY_API_KEY", "key"),
+            ("VERCEL_OIDC_TOKEN", "token"),
+        ] {
             let env = MapEnv::empty().with(key, value);
             assert!(detect(&env, None).await.is_empty(), "{key}");
-            assert_eq!(model_provider_access(&env, None), ModelProviderAccess::Unknown);
+            assert_eq!(
+                model_provider_access(&env, None),
+                ModelProviderAccess::Unknown
+            );
         }
     }
 
@@ -610,7 +626,10 @@ mod tests {
             vec![cli_missing_setup_issue(), model_issue.clone()]
         );
         assert_eq!(
-            ordered_setup_issues(std::slice::from_ref(&model_issue), Some(&login_setup_issue())),
+            ordered_setup_issues(
+                std::slice::from_ref(&model_issue),
+                Some(&login_setup_issue())
+            ),
             vec![login_setup_issue(), model_issue]
         );
     }
@@ -618,7 +637,10 @@ mod tests {
     /// "returns the boot issues unchanged when no auth prerequisite is unmet"
     #[test]
     fn returns_the_boot_issues_unchanged_when_no_auth_prerequisite_is_unmet() {
-        let boot = vec![SetupIssue::attention("AI Gateway credentials missing", "/login")];
+        let boot = vec![SetupIssue::attention(
+            "AI Gateway credentials missing",
+            "/login",
+        )];
         assert_eq!(ordered_setup_issues(&boot, None), boot);
     }
 
