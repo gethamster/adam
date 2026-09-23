@@ -257,6 +257,7 @@ pub async fn run(
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
         }
         println!("[dev] server listening at {server_url}");
+        let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
         loop {
             tokio::select! {
                 biased;
@@ -264,6 +265,9 @@ pub async fn run(
                 batch = batches.recv() => {
                     let Some(batch) = batch else { break };
                     supervisor.handle_batch(&batch).await;
+                }
+                _ = crash_poll.tick() => {
+                    supervisor.restart_if_crashed().await;
                 }
             }
         }
@@ -301,6 +305,7 @@ pub async fn run(
     let attach = tui.attach(&attach_options);
     tokio::pin!(attach);
 
+    let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
     let outcome = loop {
         tokio::select! {
             biased;
@@ -309,6 +314,9 @@ pub async fn run(
             batch = batches.recv() => {
                 let Some(batch) = batch else { break Ok(()) };
                 supervisor.handle_batch(&batch).await;
+            }
+            _ = crash_poll.tick() => {
+                supervisor.restart_if_crashed().await;
             }
         }
     };

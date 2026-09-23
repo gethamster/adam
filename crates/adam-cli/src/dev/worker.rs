@@ -172,6 +172,11 @@ impl Worker {
         self.child.id()
     }
 
+    /// The worker's exit status once it has exited on its own (a crash), `None` while it runs.
+    pub fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
     /// Polls `GET /eve/v1/health` on this worker until it answers 2xx or `timeout` elapses.
     pub async fn wait_healthy(&mut self, timeout: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;

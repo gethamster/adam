@@ -141,11 +141,33 @@ async fn handle(
 
     match state.client.request(outbound).await {
         Ok(response) => {
-            let (parts, body) = response.into_parts();
+            let (mut parts, body) = response.into_parts();
+            strip_connection_headers(&mut parts.headers);
             Ok(Response::from_parts(parts, body.boxed()))
         }
         Err(error) => Ok(bad_gateway(&format!("upstream request failed: {error}"))),
     }
+}
+
+/// Drops the upstream hop's connection-management headers (RFC 9110 §7.6.1): the client's
+/// connection to this proxy is its own hop. Forwarding a worker's `Connection: close` would close
+/// a client's kept-alive connection, which must instead stay open across a worker replacement
+/// (each request on it resolves the current upstream).
+fn strip_connection_headers(headers: &mut hyper::HeaderMap) {
+    let listed: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in listed {
+        headers.remove(name.as_str());
+    }
+    headers.remove(CONNECTION);
+    headers.remove("keep-alive");
+    headers.remove("proxy-connection");
 }
 
 fn rewrite_uri(original: &hyper::Uri, upstream: SocketAddr) -> hyper::Uri {

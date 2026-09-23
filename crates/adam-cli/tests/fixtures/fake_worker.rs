@@ -3,13 +3,15 @@
 //!
 //! It is a hand-rolled HTTP/1.1 server (no hyper/axum) so the test binary itself builds in well
 //! under a second, which matters because the dev-supervisor tests spawn several generations of
-//! it per test. It understands three fixed routes:
+//! it per test. It understands these fixed routes:
 //!
 //! - `GET /eve/v1/health` -> `200 ok` (what the coordinator's readiness probe polls).
 //! - `GET /whoami` -> `200 <ADAM_GENERATION>` (lets a test tell which generation answered).
 //! - `GET /slow` -> a chunked response that emits a few chunks with a delay between each,
 //!   standing in for an in-flight NDJSON session stream that must keep draining from the *old*
 //!   worker across a swap.
+//! - `GET /stream` -> a chunked response that never ends on its own.
+//! - `GET /crash` -> `200 crashing`, then the process exits with status 7.
 //!
 //! On `SIGTERM` it stops accepting new connections but lets in-flight ones finish (an
 //! `active` counter gates the actual `exit`), mirroring the graceful drain
@@ -125,6 +127,29 @@ async fn serve_one(stream: TcpStream) -> std::io::Result<()> {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
             write_half.write_all(b"0\r\n\r\n").await?;
+        }
+        "/stream" => {
+            // An open-ended stream (eve's `/drain/slow-stream`): a chunk every 50ms until the
+            // client walks away or the process is killed.
+            write_half
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+            loop {
+                write_half.write_all(b"6\r\nchunk\n\r\n").await?;
+                write_half.flush().await?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        "/crash" => {
+            // eve's `/drain/crash`: answer, then die unexpectedly.
+            write_response(&mut write_half, 200, "crashing").await?;
+            write_half.flush().await?;
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                std::process::exit(7);
+            });
         }
         _ => {
             write_response(&mut write_half, 404, "not found").await?;

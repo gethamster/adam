@@ -28,6 +28,8 @@ use crate::dev::worker::{Worker, append_log_line, ephemeral_port, supervisor_log
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the run loop checks whether the served worker crashed.
+pub const CRASH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a shutting-down supervisor waits for its worker's graceful exit before killing it.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -299,6 +301,21 @@ impl DevSupervisor {
         let outgoing = std::mem::replace(&mut self.current, candidate);
         outgoing.drain(DRAIN_TIMEOUT).await;
         self.log(&format!("generation {} drained", next_generation - 1));
+    }
+
+    /// eve's dev host restarts a worker that exits unexpectedly: when the served generation has
+    /// died, rebuild and promote a replacement so the public port keeps serving. Returns whether
+    /// a crash was found. The run loop polls this on [`CRASH_POLL_INTERVAL`].
+    pub async fn restart_if_crashed(&mut self) -> bool {
+        let Some(status) = self.current.exit_status() else {
+            return false;
+        };
+        self.log(&format!(
+            "generation {} exited unexpectedly ({status}); restarting",
+            self.generation
+        ));
+        self.structural_rebuild().await;
+        true
     }
 
     /// Stops the supervisor: drains the current worker (its whole process group) and closes the
