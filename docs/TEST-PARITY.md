@@ -1175,7 +1175,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/discover-diagnostics.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/discover-filesystem.test.ts` | 6 | `adam-discover/tests/discover_filesystem.rs` | 6 | ported | this branch: all 6 cases ported by name under eve's module grammar |
 | `eve/test/discover-manifest.test.ts` | 7 | `adam-discover/tests/discover_manifest.rs` | 7 | ported | this branch: all 7 cases ported by name; the empty manifest also carries adam's first-class `instrumentation` array |
-| `eve/test/eve-run-stream-channel.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
+| `eve/test/eve-run-stream-channel.test.ts` | 6 | `adam-channel-eve/tests/eve_channel/run_stream_channel.rs` | 6 | ported | this branch: all 6 cases ported by name over the real attach-session fn and the eve_channel test `MockRuntime` (now recording stream session ids); the bad-`startIndex` case asserts no stream opened, since adam's attach is a lazy handle |
 | `eve/test/file-tool-compaction.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/glob-tool.test.ts` | 20 | `adam-tools/src/tools/glob.rs`, `adam-tools/tests/glob_tool.rs` | 20 | ported | this branch: 20/20 on the shared fake sandbox |
 | `eve/test/grep-tool.test.ts` | 29 | `adam-tools/tests/grep_tool.rs` | 29 | ported | this branch: all 29 cases ported by name against `execute_grep_on_sandbox` with the shared fake sandbox |
