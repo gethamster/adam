@@ -118,7 +118,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 | eve test | cases | adam location | matched | status | notes |
 |---|---:|---|---:|---|---|
-| `eve-catalog/src/index.test.ts` | 27 | — | 0 | missing | no adam module cites this source |
+| `eve-catalog/src/index.test.ts` | 27 | `adam-catalog/src/index_eve_tests.rs` | 27 | ported | this branch: all 27 cases ported by name against the embedded `catalog.toml` |
 
 ### eve/acp
 
