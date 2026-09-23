@@ -105,10 +105,14 @@ For a per-crate change, run `cargo fmt -p <c> -- --check`, `cargo clippy -p <c> 
 - Once a PR is open, never rebase or force-push it. To resolve a conflict, `git fetch origin main && git merge
   origin/main`, keep both sides' intent, and re-run the gates.
 - A PR edits only the per-file rows of `docs/TEST-PARITY.md`. Never commit `docs/TEST-PARITY-SUMMARY.md`: the
-  `parity-summary` workflow regenerates it after each push to `main` and commits it with `[skip ci]`. The lint job
+  `parity-summary` workflow regenerates it after each push to `main` and commits it (a GITHUB_TOKEN push, which starts no CI run). The lint job
   runs `cargo xtask parity-summary --check`, which validates the rows (six columns, `matched` <= `cases`, a known
   status) but not the summary. Remove rows from "Cheapest next ports" once they are ported; the check rejects
   stale ones.
+- Never put GitHub's skip-CI markers ("skip ci", "ci skip", "no ci" in square brackets, or a
+  `skip-checks: true` trailer) in a commit message or PR body, not even quoted. Squash merges copy the PR's
+  commits into the merge message, and GitHub then skips every push workflow on `main` for that commit (#105 did
+  this).
 - A fixture eval that starts failing on main goes into `.github/e2e-known-failures.txt` with a gap below, never a
   silent skip.
 - Agents: one worker per crate and **no nested fan-out**. Run fixture evals one at a time, since concurrent runs

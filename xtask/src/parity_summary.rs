@@ -13,7 +13,7 @@
 //!   `matched`, `matched <= cases`, a known `status`, and every `## Cheapest next ports` row still
 //!   `missing`. It does not require the summary file to be current.
 //! - Without flags it rewrites `docs/TEST-PARITY-SUMMARY.md`. The `parity-summary` workflow runs
-//!   this after every push to `main` and commits the result with `[skip ci]`; PRs do not commit it.
+//!   this after every push to `main` and commits the result; PRs do not commit it.
 
 use std::path::Path;
 
