@@ -372,7 +372,15 @@ fn deserialize_action(value: &Value) -> Option<AgentActionTraceState> {
 }
 
 fn deserialize_invocation(value: &Value) -> Option<AgentInvocationTraceState> {
-    let action = deserialize_action(value)?;
+    // An invocation carries no `name` of its own (`serialize_invocation` never writes one), so
+    // read the shared action fields without requiring it.
+    let mut shared = value.clone();
+    if let Some(object) = shared.as_object_mut() {
+        object
+            .entry("name")
+            .or_insert_with(|| Value::String(String::new()));
+    }
+    let action = deserialize_action(&shared)?;
     let kind = match action.kind {
         InstrumentationActionKind::RemoteAgentCall => AgentInvocationKind::RemoteAgentCall,
         InstrumentationActionKind::SubagentCall => AgentInvocationKind::SubagentCall,

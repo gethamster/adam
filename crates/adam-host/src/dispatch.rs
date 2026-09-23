@@ -377,13 +377,10 @@ fn build_agent_info_extension(state: Arc<AppState>) -> AgentInfoRouteResponse {
     AgentInfoRouteResponse::new(move || {
         let state = state.clone();
         async move {
-            Ok(
-                ChannelResponse::ok_json(&agent_info::build_agent_info_response(
-                    &state.manifest,
-                    state.config.mode,
-                ))
-                .with_header("cache-control", "no-store"),
+            Ok(ChannelResponse::ok_json(
+                &agent_info::build_agent_info_response(&state.manifest, state.config.mode).await,
             )
+            .with_header("cache-control", "no-store"))
         }
     })
 }

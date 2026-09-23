@@ -27,6 +27,11 @@ hex.workspace = true
 toml.workspace = true
 futures-core = "0.3"
 base64 = "0.22"
+url.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+wiremock.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true

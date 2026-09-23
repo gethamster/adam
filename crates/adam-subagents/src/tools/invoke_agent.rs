@@ -119,7 +119,7 @@ async fn run_invocation(
     .await?;
 
     loop {
-        let raw = replies.next().await.map_err(|error| error.to_string())?;
+        let raw = next_agent_reply(replies, call.abort).await?;
         let Some(reply) = parse_agent_invocation_reply(&raw) else {
             continue;
         };
@@ -154,7 +154,7 @@ async fn run_invocation(
                     )
                     .await?;
                     loop {
-                        let raw = replies.next().await.map_err(|error| error.to_string())?;
+                        let raw = next_agent_reply(replies, call.abort).await?;
                         match parse_agent_invocation_reply(&raw) {
                             Some(AgentInvocationReply::AgentSettled { call_id })
                                 if call_id == invocation_id =>
@@ -217,6 +217,30 @@ async fn run_invocation(
         }
     }
 }
+
+/// `nextAgentReply`: the next reply, or the abort reason once the body is cancelled.
+async fn next_agent_reply(
+    replies: &adam_workflow::HookHandle,
+    abort: &adam_definitions::context::CancelToken,
+) -> Result<JsonValue, InvokeAgentError> {
+    if abort.is_cancelled() {
+        return Err(InvokeAgentError::Message(AGENT_INVOCATION_ABORTED.into()));
+    }
+    let next = replies.next();
+    let cancelled = abort.cancelled();
+    futures::pin_mut!(next, cancelled);
+    match futures::future::select(next, cancelled).await {
+        futures::future::Either::Left((reply, _)) => {
+            reply.map_err(|error| InvokeAgentError::Message(error.to_string()))
+        }
+        futures::future::Either::Right(((), _)) => {
+            Err(InvokeAgentError::Message(AGENT_INVOCATION_ABORTED.into()))
+        }
+    }
+}
+
+/// The error an aborted `agent()` wait rejects with (`signal.reason`).
+const AGENT_INVOCATION_ABORTED: &str = "The workflow tool run was cancelled.";
 
 async fn send_request(
     ctx: &WorkflowCtx,

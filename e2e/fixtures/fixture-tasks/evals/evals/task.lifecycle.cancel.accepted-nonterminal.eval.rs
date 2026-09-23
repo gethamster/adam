@@ -10,13 +10,9 @@ use crate::task_shared::{require_background_task_id, require_task_view, send_and
 /// Primary transition: `task.lifecycle.cancel.accepted-nonterminal` (dimensions:
 /// `{ transport: "local", parentPhase: "active" }`).
 #[adam::eval(description: "task_cancel commits a final cancelled state on a nonterminal task.")]
-#[allow(unreachable_code)]
 async fn task_lifecycle_cancel_accepted_nonterminal(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    return Err(t.skip(
-        "Background child tasks never reach a terminal state inside this eval harness: the dispatched worker task the eval polls for never transitions to its expected terminal status (`completed`/`failed`/`cancelled`), so the eval times out or observes a stale intermediate state. This is HANDOFF.md gap #2 (`execution/tasks/parent/*.test.ts` not ported -- needs a fake `WorkflowCtx`/engine harness in adam-session) surfacing as an end-to-end timeout/stall rather than a missing unit test.",
-    ));
     let started = t.send_text("TASK-CANCEL-SETUP").await?;
     started
         .expect_ok()

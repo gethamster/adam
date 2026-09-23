@@ -172,13 +172,44 @@ pub fn release_all_instrumentation_attempt_state(attempt_id: &str) {
     });
 }
 
+/// Releases every slot owned by one session or turn. A turn's cleanup keeps the state of any
+/// action an admitted background task still owns, so that task's terminal can read and release it
+/// later (eve's `backgroundActionKeys`).
 pub fn release_all_instrumentation_turn_state(session_id: &str, turn_id: Option<&str>) {
+    let protected_actions = match turn_id {
+        None => std::collections::HashSet::new(),
+        Some(turn_id) => background_action_keys(session_id, turn_id),
+    };
     let session_id = session_id.to_string();
     let turn_id = turn_id.map(str::to_string);
-    release_matching_instrumentation_state(move |_, record| {
+    release_matching_instrumentation_state(move |key, record| {
         record.session_id.as_deref() == Some(session_id.as_str())
             && (turn_id.is_none() || record.turn_id.as_deref() == turn_id.as_deref())
+            && !protected_actions.contains(instrumentation_state_operation_id(key))
     });
+}
+
+fn instrumentation_state_operation_id(key: &str) -> &str {
+    key.split_once('\0').map_or(key, |(_, operation)| operation)
+}
+
+fn background_action_keys(session_id: &str, turn_id: &str) -> std::collections::HashSet<String> {
+    let Some(ctx) = current_context() else {
+        return std::collections::HashSet::new();
+    };
+    let guard = ctx.lock();
+    let Some(actions) = guard.get(&INSTRUMENTATION_ACTION_STATE_KEY) else {
+        return std::collections::HashSet::new();
+    };
+    actions
+        .iter()
+        .filter(|(_, action)| {
+            action.task_id.is_some()
+                && action.scope.session_id == session_id
+                && action.scope.turn_id == turn_id
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn release_matching_instrumentation_state(
@@ -338,10 +369,39 @@ mod tests {
 use crate::lifecycle::InstrumentationAttemptScope;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "InstrumentationActionStateWire")]
 struct InstrumentationActionState {
     scope: InstrumentationAttemptScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_id: Option<String>,
+}
+
+/// The durable form, plus the previous scope-only record eve still reads
+/// (`deserializeActionStates`).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InstrumentationActionStateWire {
+    #[serde(rename_all = "camelCase")]
+    Current {
+        scope: InstrumentationAttemptScope,
+        #[serde(default)]
+        task_id: Option<String>,
+    },
+    ScopeOnly(InstrumentationAttemptScope),
+}
+
+impl From<InstrumentationActionStateWire> for InstrumentationActionState {
+    fn from(wire: InstrumentationActionStateWire) -> Self {
+        match wire {
+            InstrumentationActionStateWire::Current { scope, task_id } => {
+                InstrumentationActionState { scope, task_id }
+            }
+            InstrumentationActionStateWire::ScopeOnly(scope) => InstrumentationActionState {
+                scope,
+                task_id: None,
+            },
+        }
+    }
 }
 
 type InstrumentationActionStateMap = HashMap<String, InstrumentationActionState>;

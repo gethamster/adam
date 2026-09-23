@@ -207,22 +207,6 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         )
     }
 
-    fn cancel_indexed_session_tasks<'a>(
-        &'a self,
-        serialized_context: &'a JsonObject,
-        session_state: &'a DurableSessionState,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        let (context, state) = (serialized_context.clone(), session_state.clone());
-        Box::pin(self.step(
-            "cancelAllIndexedSessionTasks",
-            JsonValue::Null,
-            move |inner| {
-                let (context, state) = (context.clone(), state.clone());
-                async move { inner.cancel_indexed_session_tasks(&context, &state).await }
-            },
-        ))
-    }
-
     fn resolve_initial_turn_caller<'a>(
         &'a self,
         serialized_context: &'a JsonObject,

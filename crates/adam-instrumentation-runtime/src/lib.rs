@@ -68,3 +68,5 @@ pub use runtime_global::*;
 pub use session_context::*;
 pub use session_init::*;
 pub use session_sink::*;
+#[cfg(test)]
+mod runtime_context_eve_ports;

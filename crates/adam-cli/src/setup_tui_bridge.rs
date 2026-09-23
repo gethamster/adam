@@ -502,16 +502,24 @@ impl AdamSetupTuiBridge {
     /// `crates/adam/src/connections.rs`'s `open_oauth_store` (a deployed agent and this wizard
     /// share one vault when they share `ADAM_OAUTH_SECRET`).
     async fn open_vault(&self) -> anyhow::Result<TokenVault> {
-        let dir = self.app_root.join(".adam");
-        tokio::fs::create_dir_all(&dir).await?;
-        let db_path = dir.join("oauth.db");
-        let pool = adam_oauth::open_database(&db_path.to_string_lossy())
-            .await
-            .map_err(|error| anyhow::anyhow!("cannot open the credential vault: {error}"))?;
-        let secret = Self::resolve_oauth_secret(&dir)?;
-        Ok(TokenVault::new(pool, VaultKey::derive(&secret)))
+        open_credential_vault(&self.app_root).await
     }
+}
 
+/// Opens (or creates) the encrypted credential vault at `<app_root>/.adam/oauth.db` — the one
+/// `/login` writes the ChatGPT sign-in to and the `adam dev` model-auth broker reads it from.
+pub(crate) async fn open_credential_vault(app_root: &Path) -> anyhow::Result<TokenVault> {
+    let dir = app_root.join(".adam");
+    tokio::fs::create_dir_all(&dir).await?;
+    let db_path = dir.join("oauth.db");
+    let pool = adam_oauth::open_database(&db_path.to_string_lossy())
+        .await
+        .map_err(|error| anyhow::anyhow!("cannot open the credential vault: {error}"))?;
+    let secret = AdamSetupTuiBridge::resolve_oauth_secret(&dir)?;
+    Ok(TokenVault::new(pool, VaultKey::derive(&secret)))
+}
+
+impl AdamSetupTuiBridge {
     fn resolve_oauth_secret(adam_dir: &Path) -> anyhow::Result<String> {
         if let Ok(secret) = std::env::var(OAUTH_SECRET_ENV) {
             let trimmed = secret.trim();
