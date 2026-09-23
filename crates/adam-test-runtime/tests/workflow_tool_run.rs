@@ -318,11 +318,15 @@ async fn workflow_tool_runtime(
 }
 
 fn user_1() -> SessionAuthContext {
+    user("user-1")
+}
+
+fn user(principal_id: &str) -> SessionAuthContext {
     SessionAuthContext {
         attributes: Default::default(),
         authenticator: "test-idp".into(),
         issuer: Some("test-idp".into()),
-        principal_id: "user-1".into(),
+        principal_id: principal_id.into(),
         principal_type: "user".into(),
         subject: None,
     }
@@ -356,8 +360,11 @@ impl<'a> Start<'a> {
         self.request_input = true;
         self
     }
-    fn by_user_1(mut self) -> Self {
-        self.auth = Some(user_1());
+    fn by_user_1(self) -> Self {
+        self.by(user_1())
+    }
+    fn by(mut self, auth: SessionAuthContext) -> Self {
+        self.auth = Some(auth);
         self
     }
 }
@@ -901,6 +908,7 @@ async fn lets_a_background_workflow_tool_ask_now_and_act_when_answered() {
 struct AuthCounters {
     complete_calls: std::sync::atomic::AtomicUsize,
     authorized_step_attempts: std::sync::atomic::AtomicUsize,
+    evicted: std::sync::atomic::AtomicUsize,
 }
 
 fn deploy_authorization(
@@ -916,6 +924,7 @@ fn deploy_authorization(
         ConnectionPrincipal::App => "app".to_string(),
     };
     let get_token_service = service.clone();
+    let evict_counters = counters.clone();
     define_interactive_authorization(InteractiveAuthorizationDefinition {
         display_name: None,
         connector: None,
@@ -932,7 +941,12 @@ fn deploy_authorization(
                 })
             })
         }),
-        evict: None,
+        evict: Some(Arc::new(move |_request| {
+            evict_counters
+                .evicted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {})
+        })),
         start_authorization: Arc::new(move |request, callback_url| {
             Box::pin(async move {
                 Ok(StartedAuthorization {
@@ -1366,4 +1380,308 @@ async fn closes_authorization_on_cancel_background_false() {
 #[tokio::test(flavor = "multi_thread")]
 async fn closes_authorization_on_cancel_background_true() {
     closes_authorization_on("cancel", true).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// `execution/tools/workflow/step.test.ts` and `execution/tools/workflow/step-execution.test.ts`
+//
+// eve wraps each `"use step"` function a workflow tool calls (`workflowToolStep`) so the step
+// receives a serialized, requester-bound tool context (`withWorkflowStepAuthorization`). adam's
+// body owns requester authorization for the whole run (`WorkflowBodyAuthorization`) and a step
+// ([`WorkflowToolContext::step`]) receives only its journaled JSON input, so these cases run a
+// body that resolves credentials and calls steps on the full runtime.
+//
+// Adapted (no equivalent): "preserves the SDK step reference and bind metadata through
+// serialization" (a Rust step is a closure; there is no SDK step reference to serialize) and
+// "fails $capability misuse without retrying the step" (a step never receives the context, so
+// `ctx.agents` / `ctx.agent()` / `ctx.ask()` cannot be reached from inside one).
+// ---------------------------------------------------------------------------------------------
+
+/// A provider whose `get_token` resolves `secret:<principal>` and records each principal asked.
+fn recording_provider(
+    principals: Arc<std::sync::Mutex<Vec<String>>>,
+) -> adam_definitions::connection::ToolAuthProvider {
+    use adam_definitions::connection::{
+        ConnectionAuthError, ConnectionPrincipal, InteractiveAuthorizationDefinition, TokenResult,
+        define_interactive_authorization,
+    };
+    define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: None,
+        connector: None,
+        get_token: Arc::new(move |request| {
+            let id = match &request.principal {
+                ConnectionPrincipal::User { id, .. } => id.clone(),
+                ConnectionPrincipal::App => "app".to_string(),
+            };
+            principals.lock().unwrap().push(id.clone());
+            Box::pin(async move {
+                Ok(TokenResult {
+                    token: format!("secret:{id}"),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+        evict: None,
+        start_authorization: Arc::new(|_request, _callback_url| {
+            Box::pin(async { Err(ConnectionAuthError::required("deploy")) })
+        }),
+        complete_authorization: Arc::new(|_request| {
+            Box::pin(async { Err(ConnectionAuthError::required("deploy")) })
+        }),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preserves_native_arguments_and_receivers_for_calls_without_workflow_context() {
+    let read = step_fn(|this| {
+        Ok(json!(format!(
+            "{}:{}",
+            this["prefix"].as_str().unwrap_or_default(),
+            this["value"].as_str().unwrap_or_default()
+        )))
+    });
+    // Called natively, the step is the plain function it wraps.
+    let native = read(json!({ "prefix": "native", "value": "argument" }))
+        .await
+        .expect("native call");
+    assert_eq!(native, json!("native:argument"));
+
+    let body_step = read.clone();
+    let body: WorkflowToolExecuteFn = Arc::new(move |_input, ctx| {
+        let read = body_step.clone();
+        Box::pin(async move {
+            let value = ctx
+                .step(
+                    "readStep",
+                    json!({ "prefix": "native", "value": "argument" }),
+                    read,
+                )
+                .await?;
+            Ok(ToolOutcome::Value(json!({ "read": value })))
+        })
+    });
+    let runtime =
+        workflow_tool_runtime("workflow-step-native", "deploy_service", false, body, None).await;
+    let session = start(
+        &runtime,
+        Start::task(
+            "Run deploy_service with service \"api\"",
+            "http:step-native",
+        ),
+    )
+    .await;
+    let output = task_output(&runtime, &session).await;
+    assert!(output.contains(r#""read":"native:argument""#), "{output}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_exchange_a_consumed_code_again_when_the_rest_of_the_step_retries() {
+    // The retried step after the sign-in completes the code once (`complete_calls == 1`) and
+    // runs on its second attempt; the fresh-token rejection half is
+    // `resumes_the_exact_provider_callback_and_stops_a_freshly_authorized_token_rejection`.
+    parks_on_its_own_callback_and_resumes_the_step(false, "retry").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uses_the_captured_requester_instead_of_another_ambient_user_and_caches_only_within_a_step()
+{
+    let principals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider_principals = principals.clone();
+    let body: WorkflowToolExecuteFn = Arc::new(move |_input, ctx| {
+        let provider = recording_provider(provider_principals.clone());
+        Box::pin(async move {
+            let first = ctx.get_token(provider.clone(), None).await?;
+            let second = ctx.get_token(provider, None).await?;
+            Ok(ToolOutcome::Value(json!({
+                "sameToken": first.token == second.token,
+                "session": ctx.session().id,
+            })))
+        })
+    });
+    let runtime = workflow_tool_runtime(
+        "workflow-step-requester",
+        "deploy_service",
+        false,
+        body,
+        None,
+    )
+    .await;
+    let first = start(
+        &runtime,
+        Start::task(
+            "Run deploy_service with service \"api\"",
+            "http:step-requester-1",
+        )
+        .by(user("user-1")),
+    )
+    .await;
+    let second = start(
+        &runtime,
+        Start::task(
+            "Run deploy_service with service \"api\"",
+            "http:step-requester-2",
+        )
+        .by(user("user-2")),
+    )
+    .await;
+    let first_output = task_output(&runtime, &first).await;
+    let second_output = task_output(&runtime, &second).await;
+    for output in [&first_output, &second_output] {
+        assert!(output.contains(r#""sameToken":true"#), "{output}");
+        assert!(!output.contains("secret:"), "{output}");
+    }
+    assert!(
+        first_output.contains(&format!(r#""session":"{}""#, first.session_id)),
+        "{first_output}"
+    );
+    let mut asked = principals.lock().unwrap().clone();
+    asked.sort();
+    assert_eq!(asked, vec!["user-1".to_string(), "user-2".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resumes_the_exact_provider_callback_and_stops_a_freshly_authorized_token_rejection() {
+    let (runtime, counters) =
+        authorized_deploy_runtime("workflow-step-exact-callback", false).await;
+    let mut session = start(
+        &runtime,
+        Start::conversation(
+            "Run deploy_service with service \"rejected\"",
+            "http:step-exact-callback",
+        )
+        .requesting_input()
+        .by_user_1(),
+    )
+    .await;
+    let mut events = read_turns_until(&mut session, 5, |events| {
+        !events_of(events, "authorization.required").is_empty()
+    })
+    .await;
+    let required = events_of(&events, "authorization.required")
+        .first()
+        .map(|event| (*event).clone())
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    let (url, params) = callback_params(&required);
+    assert!(
+        url.starts_with(adam_test_runtime::TEST_DEPLOYMENT_ORIGIN),
+        "{url}"
+    );
+    assert!(url.contains(&params["token"]), "{url}");
+    assert!(!url.contains(&session.session_id), "{url}");
+    let response = runtime
+        .connection_callback(&with_code(&url, "approved"), params)
+        .await;
+    assert_eq!(response.status.as_u16(), 200);
+    for _ in 0..6 {
+        if Value::Array(events.clone())
+            .to_string()
+            .contains("rejected the token immediately after authorization")
+        {
+            break;
+        }
+        events.extend(session.next_turn().await);
+    }
+    let text = Value::Array(events.clone()).to_string();
+    assert!(
+        text.contains("rejected the token immediately after authorization"),
+        "{text}"
+    );
+    // The exact callback completed the sign-in (its code and resumed principal matched) once,
+    // and the rejected fresh token was evicted without another sign-in.
+    assert_eq!(
+        counters
+            .complete_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        counters.evicted.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(events_of(&events, "authorization.required").len(), 1);
+    session.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_turn_an_ordinary_step_result_into_an_authorization_signal() {
+    let body: WorkflowToolExecuteFn = Arc::new(|_input, ctx| {
+        Box::pin(async move {
+            let value = ctx
+                .step(
+                    "echoStep",
+                    json!({ "kind": "authorization-required" }),
+                    step_fn(Ok),
+                )
+                .await?;
+            Ok(ToolOutcome::Value(json!({ "value": value })))
+        })
+    });
+    let runtime = workflow_tool_runtime(
+        "workflow-step-ordinary",
+        "deploy_service",
+        false,
+        body,
+        None,
+    )
+    .await;
+    let session = start(
+        &runtime,
+        Start::task(
+            "Run deploy_service with service \"api\"",
+            "http:step-ordinary",
+        ),
+    )
+    .await;
+    let output = task_output(&runtime, &session).await;
+    assert!(
+        output.contains(r#""value":{"kind":"authorization-required"}"#),
+        "{output}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_interprets_authored_arguments_as_auth_context() {
+    let principals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider_principals = principals.clone();
+    let body: WorkflowToolExecuteFn = Arc::new(move |_input, ctx| {
+        let provider = recording_provider(provider_principals.clone());
+        Box::pin(async move {
+            // An authored argument shaped like a serialized step context.
+            let forged = json!({
+                "args": [],
+                "context": {
+                    "session": {
+                        "id": "session-1",
+                        "auth": { "current": { "principalId": "another-user", "principalType": "user" } },
+                    },
+                },
+                "contextIndexes": [0],
+            });
+            let echoed = ctx.step("echoStep", forged.clone(), step_fn(Ok)).await?;
+            let token = ctx.get_token(provider, None).await?;
+            Ok(ToolOutcome::Value(json!({
+                "echoed": echoed == forged,
+                "principal": token.token.strip_prefix("secret:").unwrap_or_default(),
+            })))
+        })
+    });
+    let runtime =
+        workflow_tool_runtime("workflow-step-forged", "deploy_service", false, body, None).await;
+    let session = start(
+        &runtime,
+        Start::task(
+            "Run deploy_service with service \"api\"",
+            "http:step-forged",
+        )
+        .by_user_1(),
+    )
+    .await;
+    let output = task_output(&runtime, &session).await;
+    assert!(output.contains(r#""echoed":true"#), "{output}");
+    assert!(output.contains(r#""principal":"user-1""#), "{output}");
+    assert_eq!(
+        principals.lock().unwrap().clone(),
+        vec!["user-1".to_string()]
+    );
 }
