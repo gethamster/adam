@@ -28,6 +28,35 @@ use crate::tools::workflow::body::{create_workflow_body_ref, execute_workflow_bo
 use crate::tools::workflow::owner_inbox::workflow_tool_run_input_requests;
 use crate::tools::workflow::types::WorkflowToolRunInput;
 
+/// eve's `cleanupDeadline`: once a run is cancelled, its body gets
+/// [`WORKFLOW_CANCELLATION_CLEANUP_MS`](crate::tools::workflow::cancel::WORKFLOW_CANCELLATION_CLEANUP_MS)
+/// of durable time to finish its cleanup before the run stops waiting and settles as cancelled.
+/// Without it a body parked on a long sleep kept its run alive until the sleep ended.
+#[derive(Default)]
+struct CleanupDeadline(Option<std::pin::Pin<Box<adam_workflow::SleepFuture>>>);
+
+impl CleanupDeadline {
+    /// Starts the cleanup window the first time the run is seen cancelled.
+    fn arm_if_cancelled(&mut self, ctx: &WorkflowCtx, abort: &CancelToken) {
+        if self.0.is_none() && abort.is_cancelled() {
+            self.0 = Some(Box::pin(ctx.sleep(chrono::Duration::milliseconds(
+                crate::tools::workflow::cancel::WORKFLOW_CANCELLATION_CLEANUP_MS,
+            ))));
+        }
+    }
+
+    /// Resolves when the cleanup window has elapsed; never, before the run is cancelled. A sleep
+    /// that fails (the run is being torn down) counts as elapsed.
+    async fn elapsed(&mut self) {
+        match self.0.as_mut() {
+            Some(sleep) => {
+                let _ = sleep.await;
+            }
+            None => futures::future::pending::<()>().await,
+        }
+    }
+}
+
 /// Owns one authored workflow-tool call for its whole lifetime.
 pub async fn workflow_tool_run_workflow(
     ctx: WorkflowCtx,
@@ -59,10 +88,14 @@ pub async fn workflow_tool_run_workflow(
     // own result wins otherwise.
     let body = execute_workflow_body(&ctx, &input, abort.clone()).fuse();
     let mut body = std::pin::pin!(body);
+    let mut cleanup_deadline = CleanupDeadline::default();
     let result = loop {
+        cleanup_deadline.arm_if_cancelled(&ctx, &abort);
         let mut next = control.next().fuse();
+        let mut deadline = std::pin::pin!(cleanup_deadline.elapsed().fuse());
         futures::select_biased! {
-            outcome = body => break outcome,
+            outcome = body => break Some(outcome),
+            () = deadline => break None,
             payload = next => {
                 match payload {
                     Ok(payload) if is_workflow_tool_run_control_message(&payload) => {
@@ -78,12 +111,12 @@ pub async fn workflow_tool_run_workflow(
     };
     control.dispose();
 
-    let outcome = if abort.is_cancelled() {
-        WorkflowToolRunOutcome::Cancelled {
+    // Cleanup cannot undo cancellation, even when the body returns success.
+    let outcome = match result {
+        Some(result) if !abort.is_cancelled() => result.outcome,
+        _ => WorkflowToolRunOutcome::Cancelled {
             reason: Some("The workflow tool run was cancelled.".into()),
-        }
-    } else {
-        result.outcome
+        },
     };
     let from = create_workflow_body_ref(&input, &ctx.run_id());
     send_owner_message(
@@ -229,15 +262,18 @@ async fn run_background_owner(
     let mut body_result: Option<crate::tools::workflow::body::WorkflowBodyResult> = None;
     // The body's outcome settles the task only once every report it persisted has been delivered
     // (`consumedReports >= bodyResult.reportCount`).
+    let mut cleanup_deadline = CleanupDeadline::default();
     let result = loop {
         if body_result
             .as_ref()
             .is_some_and(|result| owner.consumed_reports >= result.report_count)
         {
-            break body_result.take().expect("checked above");
+            break body_result.take();
         }
+        cleanup_deadline.arm_if_cancelled(&ctx, &abort);
         let mut next_command = commands.next().fuse();
         let mut next_owner = owner_channel.next().fuse();
+        let mut deadline = std::pin::pin!(cleanup_deadline.elapsed().fuse());
         let mut body_next = if body_result.is_none() {
             futures::future::Either::Left(&mut body)
         } else {
@@ -245,6 +281,7 @@ async fn run_background_owner(
         };
         futures::select_biased! {
             outcome = body_next => body_result = Some(outcome),
+            () = deadline => break None,
             payload = next_command => {
                 if let Ok(payload) = payload {
                     owner.handle_command(&payload, &abort, true).await?;
@@ -267,12 +304,12 @@ async fn run_background_owner(
     commands.dispose();
     owner_channel.dispose();
 
-    let outcome = if abort.is_cancelled() {
-        WorkflowToolRunOutcome::Cancelled {
+    // Cleanup cannot undo cancellation, even when the body returns success.
+    let outcome = match result {
+        Some(result) if !abort.is_cancelled() => result.outcome,
+        _ => WorkflowToolRunOutcome::Cancelled {
             reason: Some("The workflow tool run was cancelled.".into()),
-        }
-    } else {
-        result.outcome
+        },
     };
     let transitioned = owner.apply_transition(TaskTransitionCommand::Outcome(
         WorkflowToolRunOutcomeMessage {

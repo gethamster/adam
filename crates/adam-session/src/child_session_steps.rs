@@ -38,6 +38,7 @@ use adam_protocol::{
     TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TokenUsage,
     TurnCaller, WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
+use adam_tasks::workflow_tool_runs::WorkflowToolRunAddress;
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -150,6 +151,24 @@ fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
     }
 }
 
+/// The blocking workflow tool runs of the turn being cancelled: the pending coordination batch's
+/// turn, else the emission state's (`cancel-descendant-turns-step.ts`).
+fn cancelled_turn_workflow_tool_runs(
+    session_state: &DurableSessionState,
+) -> SessionResult<Vec<WorkflowToolRunAddress>> {
+    let session = crate::durable_session_store::read_durable_session(session_state)?;
+    let turn_id =
+        adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref())
+            .map(|batch| batch.event.turn_id)
+            .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
+        session.state.as_ref(),
+        Some(&turn_id),
+    )
+    .map_err(|error| SessionError::message(error.to_string()))?;
+    Ok(runs.into_iter().map(|run| run.address).collect())
+}
+
 fn to_json<T: Serialize>(value: &T) -> JsonValue {
     serde_json::to_value(value).unwrap_or(JsonValue::Null)
 }
@@ -185,12 +204,42 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         let (context, state) = (serialized_context.clone(), session_state.clone());
-        Box::pin(
+        Box::pin(async move {
+            // eve's `cancelDescendantTurnsStep` also cancels the workflow tool runs the cancelled
+            // turn was waiting on (`cancelWorkflowToolRun`); without it the run kept executing
+            // after its caller was gone.
+            let runs = cancelled_turn_workflow_tool_runs(&state)?;
+            if !runs.is_empty() {
+                self.ctx
+                    .step(
+                        "cancelWorkflowToolRuns",
+                        serde_json::to_value(&runs)?,
+                        |step, input| async move {
+                            let runs: Vec<WorkflowToolRunAddress> =
+                                serde_json::from_value(input)
+                                    .map_err(|error| StepError::fatal(error.to_string()))?;
+                            let runtime = crate::tools::workflow::cancel::EngineCancelRuntime(
+                                Arc::clone(step.engine()),
+                            );
+                            futures::future::join_all(runs.iter().map(|run| {
+                                crate::tools::workflow::cancel::cancel_workflow_tool_run(
+                                    &runtime,
+                                    run,
+                                    "The turn that called the tool was cancelled.",
+                                )
+                            }))
+                            .await;
+                            Ok(JsonValue::Null)
+                        },
+                    )
+                    .await?;
+            }
             self.step("cancelDescendantTurns", JsonValue::Null, move |inner| {
                 let (context, state) = (context.clone(), state.clone());
                 async move { inner.cancel_descendant_turns(&context, &state).await }
-            }),
-        )
+            })
+            .await
+        })
     }
 
     fn terminate_child_sessions<'a>(
