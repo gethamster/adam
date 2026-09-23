@@ -22,7 +22,7 @@ use crate::codegen::{
 };
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_value_expr, store_channel_credentials, stored_credentials_note,
+    credential_secret_expr, store_channel_credentials, stored_credentials_note,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
@@ -151,12 +151,7 @@ pub fn github_webhook_secret_question() -> Question {
 /// Renders `agent/channels/github.rs` (eve `connectTemplate`): the channel reads the App
 /// credentials the setup stored (eve `connectGitHubCredentials(uid)`).
 pub fn render_github_channel(bot_name: &str, events: &[GitHubWebhookEvent]) -> SetupResult<String> {
-    let read = |env: &str| {
-        format!(
-            "{}.map(Into::into)",
-            credential_value_expr(GITHUB_CREDENTIAL_PROVIDER, env)
-        )
-    };
+    let read = |env: &str| credential_secret_expr(GITHUB_CREDENTIAL_PROVIDER, env);
     let mut fields = vec![
         ChannelField::new("bot_name", format!("Some({bot_name:?}.into())")),
         ChannelField::new(
@@ -395,7 +390,7 @@ mod tests {
             GITHUB_APP_SLUG_ENV,
         ] {
             assert!(rendered.contains(&format!(
-                "adam::channels::credential(\"github\").value(\"{variable}\")"
+                "adam::channels::credential(\"github\").secret(\"{variable}\").map(Into::into)"
             )));
         }
         assert!(rendered.contains("bot_name: Some(\"my-agent\".into()),"));

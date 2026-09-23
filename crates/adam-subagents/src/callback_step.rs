@@ -127,7 +127,11 @@ pub async fn send_session_callback_request(
     body: &JsonValue,
     log_failures: bool,
 ) -> HttpResult<HttpResponse> {
-    let request = HttpRequest::post(url).with_json_body(body)?;
+    // eve's `redirect: "error"`: a validated callback host must not 3xx-bounce the framework to
+    // an internal or metadata address after the URL check already passed.
+    let request = HttpRequest::post(url)
+        .refusing_redirects()
+        .with_json_body(body)?;
     let fields = || callback_log_fields(url, body);
     match http.send(request).await {
         Err(error) => {

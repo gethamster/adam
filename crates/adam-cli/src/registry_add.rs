@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adam_registry::metadata::{RegistrySetupCommand, adam_metadata_from_registry_item};
-use adam_registry::{AddOutcome, RegistryItem};
+use adam_registry::presentation::{SearchSection, format_search_results};
+use adam_registry::{AddOutcome, RegistryError, RegistryItem};
 use adam_setup::prompter::{PromptOption, Prompter, SelectCommon, SingleSelectOptions};
 use adam_setup::registry_setup::{
     RegistrySetupCompletion, RegistrySetupOutcome, merge_registry_setup_completions,
@@ -67,8 +68,14 @@ impl AddLogger for StdioLogger {
 pub trait AddCommandDependencies {
     /// The official registry base URL items are resolved against.
     fn official_registry_base(&self) -> Result<String, String>;
-    /// Resolves one item's manifest without installing it (`getRegistryItems`).
-    async fn show(&self, item: &str) -> Result<RegistryItem, String>;
+    /// Resolves one item's manifest without installing it (`getRegistryItems`). A
+    /// [`RegistryError::NotFound`] makes `adam add` print suggestions instead of failing outright.
+    async fn show(&self, item: &str) -> Result<RegistryItem, RegistryError>;
+    /// Catalog sections matching a not-found item (`printAddSuggestions`' search).
+    async fn suggestions(&self, item: &str) -> Vec<SearchSection>;
+    /// The adam version `meta.adam.requires` is checked against (eve
+    /// `resolveInstalledPackageInfo().version`).
+    fn installed_adam_version(&self) -> String;
     /// Installs one item's files and dependencies (`addRegistryItems`).
     async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String>;
     /// Runs one declared setup with its effective arguments (`runRegistrySetupCommand`).
@@ -176,9 +183,38 @@ async fn add(
                     .to_string(),
             );
         }
-        let manifest = deps.show(fetch).await?;
-        let Some(setups) = adam_metadata_from_registry_item(&manifest).and_then(|meta| meta.setup)
-        else {
+    }
+
+    // eve resolves the item before anything else (`resolveRegistryItemForAdd`): a not-found item
+    // prints its error, then "Did you mean?" suggestions, and exits 1.
+    let manifest = match deps.show(fetch).await {
+        Ok(manifest) => manifest,
+        Err(error @ RegistryError::NotFound { .. }) => {
+            logger.error(&error.to_string());
+            print_add_suggestions(logger, item, deps).await;
+            return Ok(1);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    // Setup metadata is read only from official items: a URL or namespaced item never runs setup
+    // commands. `meta.adam.requires` is checked before `--skip-install` setup and before
+    // installing alike.
+    let metadata = if official {
+        adam_metadata_from_registry_item(&manifest)
+    } else {
+        None
+    };
+    adam_registry::assert_compatible_adam_version(
+        metadata
+            .as_ref()
+            .and_then(|metadata| metadata.requires.as_deref()),
+        &deps.installed_adam_version(),
+    )
+    .map_err(|error| error.to_string())?;
+    let declared_setups = metadata.and_then(|metadata| metadata.setup);
+
+    if options.skip_install {
+        let Some(setups) = declared_setups else {
             return Err(format!(
                 "Registry item \"{item}\" does not declare a setup flow."
             ));
@@ -192,16 +228,7 @@ async fn add(
         return Ok(code);
     }
 
-    // eve resolves the item and reads its setup metadata before installing, and only from
-    // official items: a URL or namespaced item never runs setup commands.
-    let declared_setups = if official {
-        let manifest = deps.show(fetch).await?;
-        adam_metadata_from_registry_item(&manifest)
-            .and_then(|metadata| metadata.setup)
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let declared_setups = declared_setups.unwrap_or_default();
     let outcome = deps.install(fetch, options.overwrite).await?;
     if !options.non_interactive {
         logger.log(&format!(
@@ -277,6 +304,24 @@ async fn add(
             DeclaredSetups::Stopped(code) => code,
         };
     Ok(code)
+}
+
+/// eve `printAddSuggestions`: "Did you mean?" and the matching catalog sections, or nothing when
+/// no source has a match (or the catalog search failed).
+async fn print_add_suggestions(
+    logger: &dyn AddLogger,
+    item: &str,
+    deps: &dyn AddCommandDependencies,
+) {
+    let sections = deps.suggestions(item).await;
+    if sections.iter().all(|section| section.items.is_empty()) {
+        return;
+    }
+    logger.log("Did you mean?");
+    logger.log(&format_search_results(
+        Some(adam_registry::add_suggestion_query(item)),
+        &sections,
+    ));
 }
 
 /// eve `reportRegistryCompletion`: the `completed` event under `--non-interactive`.
@@ -416,10 +461,18 @@ impl AddCommandDependencies for DefaultAddDependencies {
         .map_err(|error| error.to_string())
     }
 
-    async fn show(&self, item: &str) -> Result<RegistryItem, String> {
-        adam_registry::show(&self.io, &self.config, item)
-            .await
-            .map_err(|error| error.to_string())
+    async fn show(&self, item: &str) -> Result<RegistryItem, RegistryError> {
+        adam_registry::show(&self.io, &self.config, item).await
+    }
+
+    async fn suggestions(&self, item: &str) -> Vec<SearchSection> {
+        let result = adam_registry::add_suggestions(&self.io, &self.config, item).await;
+        let official_base = adam_registry::address::official_registry_base().unwrap_or_default();
+        crate::registry_cmd::search_sections(&result, &official_base)
+    }
+
+    fn installed_adam_version(&self) -> String {
+        env!("CARGO_PKG_VERSION").to_string()
     }
 
     async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String> {
@@ -431,7 +484,7 @@ impl AddCommandDependencies for DefaultAddDependencies {
             item,
             adam_registry::AddOptions {
                 overwrite,
-                host_adam_version: env!("CARGO_PKG_VERSION").to_string(),
+                host_adam_version: self.installed_adam_version(),
             },
         )
         .await

@@ -676,6 +676,8 @@ impl AdamTuiBridge {
         tui_options.headers = options.headers.clone();
         tui_options.initial_input = options.initial_input.clone();
         tui_options.onboard = options.onboard;
+        // eve's `onOnboardingStep: telemetry.trackSetupStep` / `onOnboardingTerminal`.
+        tui_options.on_onboarding = Some(crate::telemetry::onboarding_reporter());
         tui_options.ambient = ambient;
         tui_options.turns = Some(turns);
         tui_options.dev_host = options.dev_host.clone();
