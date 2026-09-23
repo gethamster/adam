@@ -120,7 +120,9 @@ pub async fn post_session_callback_request(
     body: &JsonValue,
     label: &str,
 ) -> Result<(), String> {
+    // eve's `redirect: "error"`: a callback host must not 3xx-bounce the framework elsewhere.
     let request = HttpRequest::post(url)
+        .refusing_redirects()
         .with_json_body(body)
         .map_err(|error| error.to_string())?;
     let response = http
