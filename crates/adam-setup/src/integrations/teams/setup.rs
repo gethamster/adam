@@ -21,7 +21,7 @@ use crate::codegen::{
 };
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_value_expr, store_channel_credentials, stored_credentials_note,
+    credential_secret_expr, store_channel_credentials, stored_credentials_note,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
@@ -84,12 +84,7 @@ pub fn teams_tenant_id_question() -> Question {
 /// Renders `agent/channels/teams.rs` (eve `connectTemplate`): the channel reads the credentials
 /// the setup stored (eve `connectTeamsCredentials(uid)`).
 pub fn render_teams_channel() -> SetupResult<String> {
-    let read = |env: &str| {
-        format!(
-            "{}.map(Into::into)",
-            credential_value_expr(TEAMS_CREDENTIAL_PROVIDER, env)
-        )
-    };
+    let read = |env: &str| credential_secret_expr(TEAMS_CREDENTIAL_PROVIDER, env);
     render_channel(&ChannelCodegen {
         slug: "teams".to_string(),
         provider_path: "adam::channels::teams".to_string(),
@@ -255,7 +250,7 @@ mod tests {
             TEAMS_TENANT_ID_ENV,
         ] {
             assert!(rendered.contains(&format!(
-                "adam::channels::credential(\"teams\").value(\"{variable}\")"
+                "adam::channels::credential(\"teams\").secret(\"{variable}\").map(Into::into)"
             )));
         }
         assert!(!rendered.contains("import "));

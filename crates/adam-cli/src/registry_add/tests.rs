@@ -1,6 +1,8 @@
 //! Ports the `runAddCommand` / `installRegistryItem` cases of eve `cli/commands/registry.test.ts`
-//! (setup, headless events, flag refusals). eve's install-transaction rollback, pnpm build
-//! policy and suggestion cases are covered where adam implements them (`adam-registry`).
+//! (setup, headless events, flag refusals, not-found suggestions, the `requires` check). eve's
+//! install-transaction rollback and pnpm build policy cases are covered where adam implements
+//! them (`adam-registry`). eve's fake `resolveInstalledPackageInfo` reports eve 0.27.8; the fake
+//! here reports the same adam version.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -100,8 +102,16 @@ fn cancelled() -> SetupResult<RegistrySetupOutcome> {
     Ok(RegistrySetupOutcome::Cancelled)
 }
 
+enum ShowFailure {
+    NotFound,
+    Other(&'static str),
+}
+
 struct FakeDeps {
     manifest: Value,
+    show_failure: Option<ShowFailure>,
+    suggestions: Vec<(&'static str, Vec<adam_registry::RegistryCatalogItem>)>,
+    suggestion_queries: Mutex<Vec<String>>,
     setup_response: SetupResponse,
     interactive: bool,
     prompter: Arc<FakePrompter>,
@@ -115,6 +125,9 @@ impl FakeDeps {
     fn new(manifest: Value) -> Self {
         Self {
             manifest,
+            show_failure: None,
+            suggestions: Vec::new(),
+            suggestion_queries: Mutex::new(Vec::new()),
             setup_response: completed,
             interactive: false,
             prompter: Arc::new(FakePrompter {
@@ -163,9 +176,34 @@ impl AddCommandDependencies for FakeDeps {
         Ok(OFFICIAL.to_string())
     }
 
-    async fn show(&self, item: &str) -> Result<RegistryItem, String> {
+    async fn show(&self, item: &str) -> Result<RegistryItem, RegistryError> {
         self.shows.lock().unwrap().push(item.to_string());
-        Ok(self.item())
+        match &self.show_failure {
+            Some(ShowFailure::NotFound) => Err(RegistryError::NotFound {
+                item: item.to_string(),
+            }),
+            Some(ShowFailure::Other(message)) => Err(RegistryError::message(*message)),
+            None => Ok(self.item()),
+        }
+    }
+
+    async fn suggestions(&self, item: &str) -> Vec<SearchSection> {
+        self.suggestion_queries
+            .lock()
+            .unwrap()
+            .push(item.to_string());
+        self.suggestions
+            .iter()
+            .map(|(label, items)| SearchSection {
+                label: (*label).to_string(),
+                items: items.clone(),
+                total: items.len(),
+            })
+            .collect()
+    }
+
+    fn installed_adam_version(&self) -> String {
+        "0.27.8".to_string()
     }
 
     async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String> {
@@ -873,4 +911,122 @@ fn parses_adams_own_integration_setup_arguments() {
     );
     let error = parse_adam_setup_args(&["deploy".to_string()]).unwrap_err();
     assert!(error.to_string().contains("Unsupported adam setup command"));
+}
+
+#[tokio::test]
+async fn suggests_matching_registry_items_when_an_item_is_not_found() {
+    let mut deps = FakeDeps::new(json!({"name": "unused", "type": "registry:item"}));
+    deps.show_failure = Some(ShowFailure::NotFound);
+    deps.suggestions = vec![(
+        "adam",
+        vec![adam_registry::RegistryCatalogItem {
+            address: "channel/slack".to_string(),
+            name: "channel/slack".to_string(),
+            title: None,
+            item_type: Some("registry:channel".to_string()),
+            description: Some("Connect an adam agent to Slack.".to_string()),
+            source: OFFICIAL.to_string(),
+        }],
+    )];
+
+    let (logger, code) = run("channels/slack", options(), &deps).await;
+
+    assert_eq!(
+        logger.errors(),
+        vec![format!(
+            "registry item \"{OFFICIAL}/channels/slack.json\" was not found"
+        )]
+    );
+    assert_eq!(
+        *deps.suggestion_queries.lock().unwrap(),
+        vec!["channels/slack".to_string()]
+    );
+    assert_eq!(
+        logger.logs(),
+        vec![
+            "Did you mean?".to_string(),
+            [
+                "adam (1 result)",
+                "  slack",
+                "    channel/slack",
+                "    Connect an adam agent to Slack."
+            ]
+            .join("\n"),
+        ]
+    );
+    assert_eq!(deps.installs(), 0);
+    assert_eq!(code, 1);
+}
+
+#[tokio::test]
+async fn prints_only_the_not_found_error_when_nothing_matches() {
+    let mut deps = FakeDeps::new(json!({"name": "unused", "type": "registry:item"}));
+    deps.show_failure = Some(ShowFailure::NotFound);
+
+    let (logger, code) = run("channel/nothing", options(), &deps).await;
+
+    assert_eq!(logger.errors().len(), 1);
+    assert!(logger.logs().is_empty());
+    assert_eq!(code, 1);
+}
+
+#[tokio::test]
+async fn does_not_search_for_suggestions_after_other_registry_failures() {
+    let mut deps = FakeDeps::new(json!({"name": "unused", "type": "registry:item"}));
+    deps.show_failure = Some(ShowFailure::Other("Registry unavailable."));
+
+    let (logger, code) = run("channel/slack", options(), &deps).await;
+
+    assert_eq!(logger.errors(), vec!["Registry unavailable."]);
+    assert!(deps.suggestion_queries.lock().unwrap().is_empty());
+    assert_eq!(code, 1);
+}
+
+fn requires_newer_adam() -> Value {
+    json!({
+        "name": "channel/photon-imessage",
+        "type": "registry:item",
+        "meta": {
+            "adam": {
+                "requires": ">=0.30.0",
+                "setup": [{"package": "adam-cli", "bin": "adam", "args": ["integration", "setup", "web"]}],
+            },
+        },
+    })
+}
+
+const REQUIRES_NEWER_ADAM: &str = "This registry item requires adam >=0.30.0, but this project is using adam 0.27.8. Upgrade adam and run the command again.";
+
+#[tokio::test]
+async fn rejects_an_item_that_requires_a_newer_adam_before_installation() {
+    let deps = FakeDeps::new(requires_newer_adam());
+
+    let (logger, code) = run("channel/photon-imessage", options(), &deps).await;
+
+    assert_eq!(logger.errors(), vec![REQUIRES_NEWER_ADAM]);
+    assert_eq!(deps.installs(), 0);
+    assert_eq!(code, 1);
+}
+
+/// eve checks `requires` before its `--skip-install` branch, so a setup-only run of an item that
+/// needs a newer adam is refused before any setup command starts.
+#[tokio::test]
+async fn rejects_an_item_that_requires_a_newer_adam_before_skip_install_setup() {
+    let deps = FakeDeps::new(requires_newer_adam());
+
+    let (logger, code) = run(
+        "channel/photon-imessage",
+        AddCommandOptions {
+            skip_install: true,
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+
+    assert_eq!(logger.errors(), vec![REQUIRES_NEWER_ADAM]);
+    assert!(deps.setup_calls().is_empty());
+    assert_eq!(deps.installs(), 0);
+    assert_eq!(code, 1);
 }

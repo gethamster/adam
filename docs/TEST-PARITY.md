@@ -49,49 +49,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 ## Summary
 
-Generated from the per-file map by `cargo xtask parity-summary`; the `lint` CI job fails when it is stale
-(`cargo xtask parity-summary --check`), so edit the per-file rows and re-run the command rather than editing
-this table.
-
-| Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| eve-buzz-acp-adapter | 10 | 8 | 1 | 1 | 0 | 39 | 34 |
-| eve-catalog | 1 | 1 | 0 | 0 | 0 | 27 | 27 |
-| eve/acp | 3 | 1 | 2 | 0 | 0 | 20 | 6 |
-| eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
-| eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
-| eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
-| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 917 |
-| eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
-| eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
-| eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
-| eve/context | 19 | 7 | 9 | 3 | 0 | 193 | 162 |
-| eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
-| eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
-| eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 55 | 42 | 37 | 10 | 1086 | 612 |
-| eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
-| eve/instrumentation | 22 | 13 | 1 | 6 | 2 | 191 | 137 |
-| eve/internal | 142 | 26 | 12 | 43 | 61 | 1107 | 487 |
-| eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
-| eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 105 | 76 | 10 | 6 | 13 | 1282 | 1107 |
-| eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 24 | 7 | 5 | 0 | 320 | 277 |
-| eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
-| eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
-| eve/setup | 101 | 24 | 66 | 6 | 5 | 785 | 380 |
-| eve/shared | 31 | 11 | 8 | 10 | 2 | 184 | 101 |
-| eve/source-change | 3 | 0 | 2 | 1 | 0 | 28 | 0 |
-| eve/subagents | 19 | 12 | 6 | 1 | 0 | 179 | 155 |
-| eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
-| eve/tasks | 7 | 6 | 1 | 0 | 0 | 27 | 26 |
-| eve/test (package-level) | 81 | 6 | 1 | 62 | 12 | 443 | 133 |
-| eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
-| eve/tracing | 26 | 17 | 2 | 4 | 3 | 250 | 184 |
-| eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 477 | 220 | 241 | 118 | 9523 | 6493 |
-
+The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map
+below by `cargo xtask parity-summary`. A workflow regenerates it after every push to `main`, so PRs edit only
+the per-file rows and never the summary. The `lint` CI job runs `cargo xtask parity-summary --check`, which
+validates the rows (six columns, `matched` <= `cases`, a known status, no stale "Cheapest next ports" entry).
 
 ## Cheapest next ports
 
@@ -201,7 +162,7 @@ this table.
 | `cli/commands/registry-project.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/registry-project.test.ts` | 3 | `adam-registry/src/config.rs` | 0 | partial | no case maps by name; cited adam files hold 6 tests of their own. missing: "adds the shadcn import alias while preserving JSONC"; "does not duplicate an existing compatible alias"; "rejects an incompatible existing alias" |
 | `cli/commands/registry-setup-command.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
-| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 39 | partial | hand-checked: 19 add/setup cases in `registry_add/tests.rs`, 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the two not-found suggestion cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member", "rejects an item that requires a newer eve before installation". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
+| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 42 | partial | hand-checked: 22 add/setup cases in `registry_add/tests.rs` (the two not-found suggestion cases and the `requires` case ported by claude/handoff-small-gaps, with adam-only cases for no matches and `requires` before `--skip-install`), 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
 | `cli/commands/set.test.ts` | 7 | `adam-cli/src/set.rs` | 0 | missing | source ported, tests not |
 | `cli/commands/setup-answers.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/trace-detail.test.ts` | 11 | — | 0 | missing | no adam module cites this source |

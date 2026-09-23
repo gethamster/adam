@@ -30,7 +30,7 @@ use crate::env::SystemEnv;
 use crate::env_file::{AppendEnvOptions, append_env};
 use crate::integrations::shared::channel_credentials::{
     ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
-    credential_value_expr, skip_credential_validation, store_channel_credentials,
+    credential_secret_expr, skip_credential_validation, store_channel_credentials,
     stored_credentials_note, warn_validation_skipped,
 };
 use crate::integrations::shared::environment::IntegrationSetupEnvironment;
@@ -163,12 +163,7 @@ pub fn linq_signing_secret_question() -> Question {
 /// Renders the managed `agent/channels/linq.rs` (eve `connectTemplate`): the channel reads the
 /// API key and signing secret the setup stored (eve `connectLinqCredentials(uid)`).
 pub fn render_linq_managed_channel() -> SetupResult<String> {
-    let read = |env: &str| {
-        format!(
-            "{}.map(Into::into)",
-            credential_value_expr(LINQ_CREDENTIAL_PROVIDER, env)
-        )
-    };
+    let read = |env: &str| credential_secret_expr(LINQ_CREDENTIAL_PROVIDER, env);
     render_linq_channel(
         vec![stored_credentials_note(LINQ_CREDENTIAL_PROVIDER)],
         read(LINQ_API_KEY_ENV),
@@ -498,7 +493,7 @@ mod tests {
         assert!(rendered.contains("adam::export!"));
         for variable in [LINQ_API_KEY_ENV, LINQ_WEBHOOK_SECRET_ENV] {
             assert!(rendered.contains(&format!(
-                "adam::channels::credential(\"linq\").value(\"{variable}\")"
+                "adam::channels::credential(\"linq\").secret(\"{variable}\").map(Into::into)"
             )));
         }
         assert!(!rendered.contains("import "));
