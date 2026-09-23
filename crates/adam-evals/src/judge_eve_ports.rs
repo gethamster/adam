@@ -376,3 +376,170 @@ async fn rejects_empty_batches() {
     assert!(assertion.message.as_deref().unwrap().contains("non-empty"));
     assert!(setup.requests().is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// evals/judge.integration.test.ts
+//
+// eve drives these through `executeTask`; the judge runner they exercise is the same
+// `build_judge_context` + collector finalization used above. Not ported: "uses evaluate's
+// default model and leaves deterministic evals model-free" (adam's default judge model comes from
+// `evals.config.rs`, not an ambient AI SDK provider). "bounds finalization when a provider
+// ignores the eval deadline" is `does_not_hang_when_a_provider_ignores_cancellation` above.
+// ---------------------------------------------------------------------------------------------
+
+fn counting_model() -> (EvaluationModel, Requests) {
+    let requests: Requests = Arc::default();
+    let recorded = Arc::clone(&requests);
+    let model = mock_evaluation_model("counting", move |request| {
+        recorded.lock().unwrap().push(request.clone());
+        let answers: IndexMap<String, EvaluationAnswer> = request
+            .questions
+            .keys()
+            .map(|id| (id.clone(), boolean(true)))
+            .collect();
+        MockEvaluationResponse {
+            answers,
+            usage: None,
+        }
+    });
+    (model, requests)
+}
+
+#[tokio::test]
+async fn supports_model_instances_overrides_and_one_sdk_call_for_a_batch() {
+    let (inherited, inherited_requests) = counting_model();
+    let (overridden, overridden_requests) = counting_model();
+    let setup = setup_with(inherited, Arc::clone(&inherited_requests));
+    setup.judge.criteria("One");
+    let handles = setup.judge.batch(
+        JudgeBatch {
+            state: Some(json!({ "response": "Hello Alice" })),
+            questions: IndexMap::from([
+                ("first".to_string(), JudgeQuestion::boolean("Greets Alice")),
+                ("second".to_string(), JudgeQuestion::boolean("Is polite")),
+            ]),
+        },
+        EvalJudgeConfig {
+            model: Some(overridden),
+            model_options: None,
+        },
+    );
+    handles["first"].gate(None);
+    handles["second"].gate(None);
+    let assertions = setup.finalize().await;
+
+    assert_eq!(inherited_requests.lock().unwrap().len(), 1);
+    let overridden_requests = overridden_requests.lock().unwrap();
+    assert_eq!(overridden_requests.len(), 1);
+    assert_eq!(
+        overridden_requests[0].state,
+        json!({ "response": "Hello Alice" })
+    );
+    assert_eq!(
+        assertions.iter().map(|a| a.score).collect::<Vec<_>>(),
+        vec![1.0, 1.0, 1.0]
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_undersized_score_rubric_before_provider_io() {
+    for (criteria, batch) in [
+        (Vec::new(), false),
+        (vec![Some(json!("Only level"))], false),
+        (Vec::new(), true),
+        (vec![Some(json!("Only level"))], true),
+    ] {
+        let (model, requests) = counting_model();
+        let setup = setup_with(model, Arc::clone(&requests));
+        let question = JudgeQuestion::Score {
+            instructions: json!("Grade clarity."),
+            criteria,
+        };
+        if batch {
+            let handles = setup.judge.batch(
+                JudgeBatch {
+                    state: None,
+                    questions: IndexMap::from([
+                        ("clarity".to_string(), question),
+                        (
+                            "accurate".to_string(),
+                            JudgeQuestion::boolean("Is the response accurate?"),
+                        ),
+                    ]),
+                },
+                EvalJudgeConfig::default(),
+            );
+            handles["clarity"].at_least(0.0);
+        } else {
+            setup
+                .judge
+                .question(question, JudgeOpts::default())
+                .at_least(0.0);
+        }
+        let assertions = setup.finalize().await;
+
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(assertions.len(), if batch { 2 } else { 1 });
+        for assertion in &assertions {
+            assert_eq!(assertion.score, 0.0);
+            assert_eq!(assertion.severity, AssertionSeverity::Gate);
+            assert!(!assertion.passed);
+            assert!(
+                assertion
+                    .message
+                    .as_deref()
+                    .unwrap()
+                    .contains("score criteria must contain at least two ordered levels"),
+                "{:?}",
+                assertion.message
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn fails_the_whole_batch_for_failure_answers_or_capability() {
+    // "unsupported" (a provider declaring it cannot answer boolean questions) has no analogue:
+    // adam's evaluation models do not advertise supported question types.
+    let missing = mock_evaluation_model("missing", |_| IndexMap::<String, EvaluationAnswer>::new());
+    let invalid = mock_evaluation_model("invalid", |_| {
+        IndexMap::from([
+            (
+                "a".to_string(),
+                EvaluationAnswer::Score {
+                    score: 2.0,
+                    reasoning: None,
+                },
+            ),
+            ("b".to_string(), boolean(true)),
+        ])
+    });
+    let provider = EvaluationModel::Model(Arc::new(MockModel::respond_async(|_| {
+        Box::pin(async { Err("Evaluation credentials unavailable".to_string().into()) })
+    })));
+    for (failure, model) in [
+        ("missing", missing),
+        ("invalid", invalid),
+        ("provider", provider),
+    ] {
+        let setup = setup_with(model, Arc::default());
+        setup.judge.batch(
+            JudgeBatch {
+                state: None,
+                questions: IndexMap::from([
+                    ("a".to_string(), JudgeQuestion::boolean("A")),
+                    ("b".to_string(), JudgeQuestion::boolean("B")),
+                ]),
+            },
+            EvalJudgeConfig::default(),
+        );
+        let assertions = setup.finalize().await;
+        assert_eq!(assertions.len(), 2, "{failure}");
+        assert!(
+            assertions
+                .iter()
+                .all(|a| !a.passed && a.severity == AssertionSeverity::Gate),
+            "{failure}: {assertions:?}"
+        );
+    }
+}
