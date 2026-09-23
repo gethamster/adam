@@ -108,7 +108,7 @@ pub async fn run_prepared_session(
         }
         Err(error) => {
             if !progress.terminal_emitted {
-                let payload = terminal_error_payload(&error);
+                let payload = crate::workflow_errors::normalize_serializable_session_error(&error);
                 finalize_session(
                     &SessionTerminalOutcome::Failed {
                         error: payload,

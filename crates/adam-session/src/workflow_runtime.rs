@@ -20,7 +20,8 @@ use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions};
 
 use crate::error::{SessionError, SessionResult};
 use crate::eve_workflow_attributes::{
-    build_session_attributes, build_subagent_root_attributes, read_parent_lineage,
+    SessionIdentitySummary, SubagentRootAttributesInput, build_session_attributes,
+    build_subagent_root_attributes, read_parent_lineage,
 };
 use crate::ndjson_stream::parse_ndjson_event_stream;
 use crate::runtime_context::build_run_context;
@@ -124,6 +125,10 @@ impl SessionRuntime {
         )
         .await
         .map_err(SessionError::from_box)?;
+        let node_id = bundle
+            .node_id
+            .clone()
+            .unwrap_or_else(|| adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.to_string());
         let mut ctx = build_run_context(bundle, &input)?;
         if let Some(config) = &self.dynamic_subagent_agent_config {
             ctx.set(
@@ -134,11 +139,23 @@ impl SessionRuntime {
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = adam_workflow::create_run_id();
-        let attributes = if lineage.session_id.is_none() {
-            build_session_attributes(&run_id, &serialized_context)
-        } else {
-            build_subagent_root_attributes(&run_id, &lineage, &serialized_context)
+        let attributes = match &lineage.session_id {
+            None => build_session_attributes(&serialized_context),
+            Some(parent_session_id) => {
+                build_subagent_root_attributes(SubagentRootAttributesInput {
+                    identity: SessionIdentitySummary { node_id },
+                    parent_call_id: lineage.call_id.clone(),
+                    parent_session_id: parent_session_id.clone(),
+                    parent_turn_id: lineage.turn_id.clone(),
+                    root_session_id: lineage
+                        .root_session_id
+                        .clone()
+                        .unwrap_or_else(|| parent_session_id.clone()),
+                    serialized_context: &serialized_context,
+                })
+            }
         };
+        let attributes = adam_runtime::attributes::normalize_eve_attributes(&attributes);
         let task_id = input
             .task_id
             .clone()

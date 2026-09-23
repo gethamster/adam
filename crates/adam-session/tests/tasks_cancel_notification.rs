@@ -130,10 +130,12 @@ async fn start_slow_cancelled_task(
         call_id: task_id.clone(),
         tool_name: "slow-cancel".to_string(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: "turn_0".to_string(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: task_inbox_token,
             run_id,
         },

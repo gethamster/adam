@@ -7,7 +7,7 @@ use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CompiledBundle};
 
 use crate::channel_context::set_channel_context;
 use crate::error::SessionResult;
-use crate::eve_workflow_attributes::derive_session_title;
+use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 
 /// Builds the bootstrap [`ContextContainer`] for one run.
 ///
@@ -24,10 +24,11 @@ pub fn build_run_context(
         ctx.set(&CONVERSATION_ID_KEY, conversation_id.clone());
     }
     if run.parent.is_none() {
-        let title = run
-            .title
-            .clone()
-            .or_else(|| run.input.message.as_ref().and_then(derive_session_title));
+        // eve: `deriveSessionTitle(run.title ?? run.input.message)`.
+        let title = match &run.title {
+            Some(title) => derive_session_title_from_text(title),
+            None => run.input.message.as_ref().and_then(derive_session_title),
+        };
         if let Some(title) = title {
             ctx.set(&SESSION_TITLE_KEY, title);
         }

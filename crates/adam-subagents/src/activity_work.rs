@@ -44,6 +44,7 @@ pub fn derive_child_work_identity(
     parent_work: &ActivityWorkIdentityV1,
 ) -> ActivityWorkIdentityV1 {
     ActivityWorkIdentityV1 {
+        extra: Default::default(),
         call_id: Some(call_id.to_string()),
         id: derive_child_activity_work_id(call_id, parent_session_id, parent_turn_id),
         kind,
@@ -89,6 +90,7 @@ mod tests {
 
     fn parent_work() -> ActivityWorkIdentityV1 {
         ActivityWorkIdentityV1 {
+            extra: Default::default(),
             call_id: None,
             id: "root:abc".into(),
             kind: ActivityWorkKind::RootTurn,

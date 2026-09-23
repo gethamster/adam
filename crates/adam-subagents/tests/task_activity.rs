@@ -68,6 +68,7 @@ const SINK_URL: &str = "https://parent.example/eve/v1/activity/abcdefghijklmnopq
 
 fn root_identity() -> ActivityWorkIdentityV1 {
     ActivityWorkIdentityV1 {
+        extra: Default::default(),
         call_id: None,
         id: adam_subagents::activity_work::derive_root_turn_activity_work_id(
             PARENT_SESSION_ID,
@@ -99,6 +100,7 @@ fn parent_observer() -> ActivityObserverConfig {
 /// `taskObserver(callId, label)`: the parent observer bound to the task's derived identity.
 fn task_observer(call_id: &str, label: Option<&str>) -> ActivityObserverConfig {
     observer(ActivityWorkIdentityV1 {
+        extra: Default::default(),
         call_id: Some(call_id.into()),
         id: format!(
             "work:{}",
@@ -271,10 +273,12 @@ fn task_entry(
         call_id: task_id.into(),
         tool_name: "research".into(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: PARENT_TURN_ID.into(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: format!("{task_id}-inbox"),
             run_id: format!("{task_id}-run"),
         },
