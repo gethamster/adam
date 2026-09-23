@@ -67,7 +67,6 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "managed",
             GITHUB_CHANNEL_RELATIVE_PATH,
             render_github_channel(
-                UID,
                 "adam-bot",
                 &[
                     GitHubWebhookEvent::IssueComment,
