@@ -24,6 +24,7 @@ pub mod activity_renderer;
 pub mod activity_sink;
 pub mod adapter;
 pub mod adapter_context;
+pub mod attachment_error;
 pub mod audience;
 pub mod channel_address;
 pub mod channel_operations;

@@ -10,6 +10,7 @@ use adam_model::{
 };
 
 mod approval_resume;
+mod attachment_staging_integration;
 mod compaction_accounting;
 mod dynamic_model;
 mod logging;
