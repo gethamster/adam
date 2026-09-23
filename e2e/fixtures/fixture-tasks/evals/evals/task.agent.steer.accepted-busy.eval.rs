@@ -14,7 +14,7 @@ use crate::task_shared::{approve, require_background_task_id, require_task_view,
     description: "One same-batch continuation is admitted; later steering preserves its task and pending approval."
 )]
 async fn task_agent_steer_accepted_busy(t: adam_evals::EvalContext) -> Result<(), EvalAbort> {
-    let setup = t.send_text("CHILD-TASK-EXCLUSIVITY-SETUP").await?;
+    let setup = crate::task_shared::send_cohort(&t, "CHILD-TASK-EXCLUSIVITY-SETUP").await?;
     setup
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

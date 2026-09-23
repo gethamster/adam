@@ -408,6 +408,7 @@ async fn create_session_route(
         }),
     });
     let run_input = RouteSessionInput {
+        task_delivery_policy: body.task_delivery_policy,
         activity_observer: body.activity_observer.clone(),
         audience_auth: Some(Some(auth_result.clone())),
         auth: message_result.auth.clone(),
@@ -505,6 +506,7 @@ async fn session_message_route(
                         delivery,
                         title,
                         turn_policy: body.turn_policy,
+                        task_delivery_policy: body.task_delivery_policy,
                     },
                 )
                 .await

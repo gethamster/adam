@@ -13,7 +13,7 @@ use adam_protocol::inbox::{SESSION_INBOX_CONTEXT_KEY, SessionInboxAddress};
 use adam_protocol::{
     ActivityObserverConfig, ChannelAudience, ChannelDeliveryMetadata, ConversationContext,
     JsonObject, JsonValue, ModelMessage, RunMode, SessionAuth, SessionAuthContext, SessionCallback,
-    SessionCapabilities, SessionParent, SessionTraceContext, SessionTurn,
+    SessionCapabilities, SessionParent, SessionTraceContext, SessionTurn, TaskDeliveryPolicy,
 };
 use adam_tasks::TaskDeliveryPhase;
 use indexmap::IndexMap;
@@ -22,7 +22,10 @@ use serde::{Deserialize, Serialize};
 use crate::context_key;
 use crate::dynamic_tool_metadata::PersistedDynamicToolMetadata;
 use crate::key::ContextKeyCodec;
-use crate::key_names::{CHANNEL_CONTEXT_KEY_NAME, SESSION_CALLBACK_CONTEXT_KEY_NAME};
+use crate::key_names::{
+    CHANNEL_CONTEXT_KEY_NAME, SESSION_CALLBACK_CONTEXT_KEY_NAME,
+    TASK_DELIVERY_POLICY_CONTEXT_KEY_NAME,
+};
 use crate::sandbox_access::SandboxAccess;
 
 // ---------------------------------------------------------------------------------------------
@@ -81,6 +84,10 @@ context_key!(pub static CHANNEL_DELIVERY_KEY: ChannelDeliveryMetadata = "eve.cha
 context_key!(
     /// Accepted messages whose response owns the current turn's durable stream events.
     pub static TURN_DELIVERY_IDS_KEY: Vec<String> = "eve.turnDeliveryIds"
+);
+context_key!(
+    /// Resolved task delivery policy, also read by the workflow inbox (`TaskDeliveryPolicyKey`).
+    pub static TASK_DELIVERY_POLICY_KEY: TaskDeliveryPolicy = TASK_DELIVERY_POLICY_CONTEXT_KEY_NAME
 );
 context_key!(
     /// Task-reporting phase for the active root turn.

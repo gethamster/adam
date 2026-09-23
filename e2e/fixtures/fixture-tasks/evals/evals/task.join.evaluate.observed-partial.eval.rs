@@ -23,8 +23,7 @@ const MARKERS: [&str; 2] = ["TASK-FAN-IN-1", "TASK-FAN-IN-2"];
     description: "An independent user turn observes an incomplete join after one child completes while its sibling still awaits input; only the settled cohort triggers a completion turn."
 )]
 async fn task_join_evaluate_observed_partial(t: EvalContext) -> Result<(), EvalAbort> {
-    let started = t
-        .send_text("TASK-FAN-IN")
+    let started = crate::task_shared::send_cohort(&t, "TASK-FAN-IN")
         .await?
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?

@@ -17,8 +17,7 @@ use crate::task_shared::{require_background_task_id, wait_for_task_notification}
 async fn task_lifecycle_complete_accepted_nonterminal_child_tool_surface(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t
-        .send_text("Alice asks Bob to summarize the available tools for a background task.")
+    let started = crate::task_shared::send_cohort(&t, "Alice asks Bob to summarize the available tools for a background task.")
         .await?;
     started
         .expect_ok()

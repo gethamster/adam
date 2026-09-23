@@ -258,6 +258,7 @@ pub async fn fire_post_with(
         runtime.resolved.lock().insert(format!("slack:{token}"));
     }
     let receive_ctx = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: channel.adapter.clone(),
         channel_name: "slack".to_string(),
         metadata: None,

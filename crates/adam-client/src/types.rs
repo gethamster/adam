@@ -113,6 +113,8 @@ pub type ClientContext = adam_protocol::message::ClientContext;
 #[derive(Clone, Default)]
 pub struct SendTurnOptions {
     pub turn_policy: Option<TurnPolicy>,
+    /// Updates the session's background task delivery policy; sent only with a message.
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
     pub client_context: Option<ClientContext>,
     pub output_schema: Option<JsonObject>,
     pub stream_reconnect_policy: Option<StreamReconnectPolicy>,

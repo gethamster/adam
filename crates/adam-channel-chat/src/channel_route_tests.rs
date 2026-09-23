@@ -176,6 +176,7 @@ async fn hands_chat_sdk_mentions_to_eve_through_bridge_send() {
                         thread: thread.to_json(),
                         title: Some("mention".to_string()),
                         turn_policy: None,
+                        task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
                     },
                 )
                 .await?;
@@ -208,6 +209,11 @@ async fn hands_chat_sdk_mentions_to_eve_through_bridge_send() {
         "{send}"
     );
     assert_eq!(runtime.created.lock()[0].title.as_deref(), Some("mention"));
+    assert_eq!(send["taskDeliveryPolicy"], "cohort");
+    assert_eq!(
+        runtime.created.lock()[0].task_delivery_policy,
+        Some(adam_protocol::TaskDeliveryPolicy::Cohort)
+    );
     let thread = &send["payload"]["state"]["thread"];
     assert_eq!(thread["_type"], "chat:Thread");
     assert_eq!(thread["adapterName"], "test");
@@ -226,6 +232,7 @@ async fn carries_a_steering_send_on_the_shared_delivery() {
                 .send(
                     message.text.clone(),
                     ChatSdkSendOptions {
+                        task_delivery_policy: None,
                         auth: Some(auth()),
                         callback: None,
                         context: None,
@@ -282,6 +289,7 @@ async fn does_not_cancel_for_a_steering_response_without_a_message() {
                         text: None,
                     }],
                     ChatSdkSendOptions {
+                        task_delivery_policy: None,
                         auth: None,
                         callback: None,
                         context: None,
@@ -324,6 +332,7 @@ async fn fails_loudly_when_bridge_send_is_called_outside_a_chat_sdk_webhook() {
         .send(
             "hello",
             ChatSdkSendOptions {
+                task_delivery_policy: None,
                 auth: None,
                 callback: None,
                 context: None,

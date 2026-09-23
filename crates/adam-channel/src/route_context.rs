@@ -103,6 +103,7 @@ pub struct HomeRouteMetadata {
 /// (`adapter`, `channelName`, `requestId`).
 #[derive(Clone, Debug)]
 pub struct RouteSessionInput {
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
     pub task_id: Option<String>,
     pub delivery: Option<ChannelDeliveryMetadata>,
     pub auth: Option<SessionAuthContext>,
@@ -127,6 +128,7 @@ pub struct RouteSessionInput {
 impl Default for RouteSessionInput {
     fn default() -> Self {
         Self {
+            task_delivery_policy: None,
             task_id: None,
             delivery: None,
             auth: None,
@@ -183,6 +185,7 @@ impl RouteSessionInput {
             ),
         );
         RunInput {
+            task_delivery_policy: self.task_delivery_policy,
             adapter,
             task_id: self.task_id,
             channel_name,

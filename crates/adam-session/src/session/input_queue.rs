@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use adam_harness::messages::coalesce_deliveries;
-use adam_protocol::{DeliverHookPayload, DeliverPayload, JsonValue, TurnPolicy};
+use adam_protocol::{
+    DeliverHookPayload, DeliverPayload, JsonValue, TaskDeliveryPolicy, TurnPolicy,
+};
 
 use crate::error::SessionResult;
 
@@ -85,6 +87,9 @@ pub enum SessionInputSelection {
 #[derive(Clone, Debug, Default)]
 pub struct TakeNextOptions {
     pub defer_deliveries: bool,
+    /// The session's task-delivery policy; absent means `cohort`. Under `auto` a task result
+    /// starts a turn without waiting for the rest of its cohort.
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     /// Attempt ids of the open authorization challenge.
     pub expected_attempt_ids: BTreeSet<String>,
     /// Sequence of a delivery admitted while nothing else was pending.
@@ -296,7 +301,13 @@ impl SessionInputQueue {
                 }));
             }
         }
-        let Some(index) = self.next_actionable_index(cohorts, options.defer_deliveries) else {
+        let Some(index) = self.next_actionable_index(
+            cohorts,
+            options.defer_deliveries,
+            options
+                .task_delivery_policy
+                .unwrap_or(TaskDeliveryPolicy::Cohort),
+        ) else {
             return Ok(None);
         };
         self.take_selection_at(index, cohorts, options.fresh_sequence)
@@ -307,6 +318,7 @@ impl SessionInputQueue {
         &self,
         cohorts: &TaskCohorts,
         defer_deliveries: bool,
+        task_delivery_policy: TaskDeliveryPolicy,
     ) -> Option<usize> {
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
         for (task_id, cohort_id) in cohorts {
@@ -327,10 +339,11 @@ impl SessionInputQueue {
                 if defer_deliveries {
                     return false;
                 }
-                match terminal_cohort(delivery, cohorts) {
-                    None => true,
-                    Some(cohort) => !pending_cohorts.contains(cohort.as_str()),
-                }
+                task_delivery_policy == TaskDeliveryPolicy::Auto
+                    || match terminal_cohort(delivery, cohorts) {
+                        None => true,
+                        Some(cohort) => !pending_cohorts.contains(cohort.as_str()),
+                    }
             }
         })
     }
@@ -787,6 +800,145 @@ mod tests {
             SessionInputSelection::Turn(turn) => assert_eq!(turn.sequences, vec![0, 1]),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// eve `harness/tool-loop.test.ts`: "keeps a scheduled task session alive across individual
+    /// results until all tasks settle" (input-queue half; the harness half is
+    /// `adam-harness/src/tool_loop/tests/ported/task_delivery_policy.rs`). A result whose
+    /// sibling is still pending is held under `cohort` and starts a turn under `auto`.
+    #[test]
+    fn keeps_a_scheduled_task_session_alive_across_individual_results_until_all_tasks_settle() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts: TaskCohorts = [
+            ("A".to_string(), "A".to_string()),
+            ("B".to_string(), "A".to_string()),
+        ]
+        .into();
+        queue.enqueue_delivery(DeliverHookPayload {
+            task_delivery_id: Some("A:ready:completed".into()),
+            ..message("A completed")
+        });
+        let policy = |policy| TakeNextOptions {
+            task_delivery_policy: Some(policy),
+            ..Default::default()
+        };
+        assert_eq!(
+            queue
+                .take_next(&cohorts, &policy(TaskDeliveryPolicy::Cohort))
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            queue
+                .take_next(&cohorts, &policy(TaskDeliveryPolicy::Auto))
+                .unwrap(),
+            Some(SessionInputSelection::Turn(_))
+        ));
+    }
+
+    fn auto() -> TakeNextOptions {
+        TakeNextOptions {
+            task_delivery_policy: Some(TaskDeliveryPolicy::Auto),
+            ..Default::default()
+        }
+    }
+
+    fn terminal(task_id: &str, status: &str) -> DeliverHookPayload {
+        DeliverHookPayload {
+            task_delivery_id: Some(format!("{task_id}:ready:{status}")),
+            ..message(&format!("{task_id} {status}"))
+        }
+    }
+
+    fn cohort_of(task_ids: &[&str]) -> TaskCohorts {
+        task_ids
+            .iter()
+            .map(|task_id| (task_id.to_string(), task_ids[0].to_string()))
+            .collect()
+    }
+
+    fn turn_payloads(selection: Option<SessionInputSelection>) -> Vec<DeliverPayload> {
+        match selection {
+            Some(SessionInputSelection::Turn(turn)) => turn.delivery.payloads,
+            other => panic!("expected a turn, got {other:?}"),
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "auto wakes for a %s outcome while its
+    /// cross-turn sibling remains unfinished" (`completed`, `failed`, `cancelled`), at the queue
+    /// selection `nextTurnDelivery` delegates to.
+    #[test]
+    fn auto_wakes_for_an_outcome_while_its_cross_turn_sibling_remains_unfinished() {
+        for status in ["completed", "failed", "cancelled"] {
+            let mut queue = SessionInputQueue::new();
+            let first = terminal("task_0", status);
+            queue.enqueue_delivery(first.clone());
+            assert_eq!(
+                turn_payloads(
+                    queue
+                        .take_next(&cohort_of(&["task_0", "task_1"]), &auto())
+                        .unwrap()
+                ),
+                first.payloads,
+                "{status}"
+            );
+            assert_eq!(queue.pending_count(), 0, "{status}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "auto combines ready siblings without waiting
+    /// for the remaining task".
+    #[test]
+    fn auto_combines_ready_siblings_without_waiting_for_the_remaining_task() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1", "task_2"]);
+        let first = terminal("task_0", "completed");
+        let second = terminal("task_1", "completed");
+        queue.enqueue_delivery(first.clone());
+        queue.enqueue_delivery(first.clone());
+        queue.enqueue_delivery(second.clone());
+        assert_eq!(
+            turn_payloads(queue.take_next(&cohorts, &auto()).unwrap()),
+            [first.payloads.clone(), second.payloads].concat()
+        );
+        assert_eq!(queue.pending_count(), 0);
+        queue.enqueue_delivery(first);
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "auto preserves intervening user input and
+    /// deferred delivery boundaries".
+    #[test]
+    fn auto_preserves_intervening_user_input_and_deferred_delivery_boundaries() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1", "task_2"]);
+        let question = message("Alice checks the status.");
+        let first = terminal("task_0", "completed");
+        let second = terminal("task_1", "completed");
+        queue.enqueue_delivery(first.clone());
+        queue.enqueue_delivery(question.clone());
+        queue.enqueue_delivery(second.clone());
+        assert_eq!(
+            turn_payloads(queue.take_next(&cohorts, &auto()).unwrap()),
+            question.payloads
+        );
+        assert_eq!(
+            queue
+                .take_next(
+                    &TaskCohorts::new(),
+                    &TakeNextOptions {
+                        defer_deliveries: true,
+                        ..auto()
+                    },
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(queue.pending_count(), 2);
+        assert_eq!(
+            turn_payloads(queue.take_next(&cohorts, &auto()).unwrap()),
+            [first.payloads, second.payloads].concat()
+        );
     }
 
     #[test]

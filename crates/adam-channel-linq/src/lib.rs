@@ -304,6 +304,7 @@ async fn dispatch_message(
         .send(
             content,
             adam_channel_chat::channel::ChatSdkSendOptions {
+                task_delivery_policy: None,
                 auth: result.auth,
                 callback: None,
                 context: Some(result.context),

@@ -763,6 +763,26 @@ async fn serializes_turn_policy_with_a_fixed_session_message() {
 }
 
 #[tokio::test]
+async fn serializes_task_delivery_policy_with_a_fixed_session_message() {
+    let transport = TestTransport::new(|_, _| accepted());
+    let session = create_session(transport.clone(), 0);
+    session
+        .send(
+            "Wait your turn".into(),
+            SendTurnOptions {
+                task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        body_json(&transport.requests()[0]),
+        json!({ "message": "Wait your turn", "taskDeliveryPolicy": "cohort" })
+    );
+}
+
+#[tokio::test]
 async fn serializes_client_context_when_continuing_a_session() {
     let transport = TestTransport::new(|_, _| accepted());
     let session = create_session(transport.clone(), 0);

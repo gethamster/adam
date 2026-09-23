@@ -126,6 +126,7 @@ fn route_args(
     Arc<Mutex<Vec<futures::future::BoxFuture<'static, ()>>>>,
 ) {
     let receive_ctx = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: channel.adapter.clone(),
         channel_name: "linear".to_string(),
         metadata: None,
@@ -403,6 +404,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
 
     let runtime = Arc::new(MockRuntime::default());
     let receive_ctx = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: compiled.adapter.clone(),
         channel_name: "linear".to_string(),
         metadata: None,
@@ -475,6 +477,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
         .expect("linear channel implements receive()");
     let runtime = Arc::new(MockRuntime::default());
     let receive_ctx = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: compiled.adapter.clone(),
         channel_name: "linear".to_string(),
         metadata: None,

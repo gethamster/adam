@@ -9,6 +9,7 @@ use http::StatusCode;
 /// Parsed `POST /eve/v1/session` body.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParsedCreateBody {
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
     pub activity_observer: Option<ActivityObserverConfig>,
     pub callback: Option<SessionCallback>,
     pub capabilities: Option<SessionCapabilities>,

@@ -403,6 +403,7 @@ fn build_route_handler_args(
         request_trace_context,
     };
     let ops = create_channel_operations(ChannelAddressInput {
+        task_delivery_policy: None,
         adapter: adapter.clone(),
         channel_name: channel.name.clone(),
         metadata: Some(delivery_source.clone()),

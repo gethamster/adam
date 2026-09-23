@@ -1589,6 +1589,92 @@ async fn sets_initiating_task_phase_initiating() {
     sets_initiating_task_phase("initiating").await;
 }
 
+/// eve: "updates stored policy %s from explicit send policy %s to %s" (all nine rows). A
+/// delivery's explicit policy replaces the stored one, an omitted one keeps it, and a session
+/// with neither resolves to `auto`; the cohort's phase is `pending` either way.
+#[tokio::test]
+async fn updates_stored_policy_from_explicit_send_policy() {
+    let rows = [
+        (None, None, "auto"),
+        (Some("cohort"), None, "cohort"),
+        (Some("auto"), None, "auto"),
+        (None, Some("cohort"), "cohort"),
+        (Some("auto"), Some("cohort"), "cohort"),
+        (Some("cohort"), Some("cohort"), "cohort"),
+        (None, Some("auto"), "auto"),
+        (Some("auto"), Some("auto"), "auto"),
+        (Some("cohort"), Some("auto"), "auto"),
+    ];
+    for (stored_policy, send_policy, expected) in rows {
+        let runs: Vec<JsonValue> = ["A", "B"]
+            .into_iter()
+            .map(|task_id| {
+                let mut task = json!({
+                    "taskId": task_id,
+                    "cohortId": "A",
+                    "dispatchContext": { "auth": { "current": null, "initiator": null } },
+                    "metadata": { "kind": "report-probe", "name": "report_probe" },
+                });
+                if task_id == "A" {
+                    task["outcome"] = json!({
+                        "status": "completed",
+                        "lastOutput": { "type": "result", "data": "Report A" },
+                    });
+                }
+                json!({
+                    "callId": task_id,
+                    "toolName": "report_probe",
+                    "lifetime": "session",
+                    "origin": { "turnId": "turn-parent", "stepIndex": 0 },
+                    "address": { "runId": format!("run-{task_id}"), "hookToken": format!("inbox-{task_id}") },
+                    "task": task,
+                })
+            })
+            .collect();
+        let session = with_state(
+            stub_session(),
+            "eve.workflowTool",
+            json!({ "version": 3, "runs": runs }),
+        );
+        let phases: Arc<Mutex<Vec<Option<JsonValue>>>> = Arc::default();
+        let seen = phases.clone();
+        let mut context = serialized_context(RunMode::Conversation).await;
+        if let Some(stored_policy) = stored_policy {
+            context.insert(
+                "eve.runtime.taskDeliveryPolicy".into(),
+                json!(stored_policy),
+            );
+        }
+        let mut step = Step::new(
+            context,
+            durable_state(&session),
+            script(move |session, _input| {
+                seen.lock().push(task_phase());
+                Ok(StepResult::new(
+                    StepNext::Done(StepDone::output("ok")),
+                    session,
+                ))
+            }),
+        );
+        let mut delivery = json!({
+            "taskDeliveryId": "A:ready:completed",
+            "payloads": [{ "message": "A completed." }],
+        });
+        if let Some(send_policy) = send_policy {
+            delivery["taskDeliveryPolicy"] = json!(send_policy);
+        }
+        step.input = Some(deliver(delivery));
+        let result = turn_step(step).await.expect("turn step");
+        let row = format!("{stored_policy:?} + {send_policy:?}");
+        assert_eq!(
+            result.fields.serialized_context["eve.runtime.taskDeliveryPolicy"],
+            json!(expected),
+            "{row}"
+        );
+        assert_eq!(phases.lock().clone(), vec![Some(json!("pending"))], "{row}");
+    }
+}
+
 /// eve: "persists onDeliver context into the next durable step".
 #[tokio::test]
 async fn persists_ondeliver_context_into_the_next_durable_step() {

@@ -18,7 +18,7 @@ const CALL_ID: &str = "task-a3-unstartable-worker";
 async fn task_dispatch_start_rejected_unreachable(
     t: adam_evals::EvalContext,
 ) -> Result<(), adam_evals::EvalAbort> {
-    let started = t.send_text("TASK-A3-DISPATCH-START-FAILURE").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-A3-DISPATCH-START-FAILURE").await?;
     started
         .expect_ok()
         .map_err(|error| adam_evals::EvalAbort::failed(error.to_string()))?;

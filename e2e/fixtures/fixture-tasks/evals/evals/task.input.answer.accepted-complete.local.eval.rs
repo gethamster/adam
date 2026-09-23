@@ -15,7 +15,7 @@ use crate::task_shared::{approve, require_background_task_id, wait_for_completed
 async fn task_input_answer_accepted_complete_local(
     t: adam_evals::EvalContext,
 ) -> Result<(), EvalAbort> {
-    let started = t.send_text("TASK-HITL-ROUTING").await?;
+    let started = crate::task_shared::send_cohort(&t, "TASK-HITL-ROUTING").await?;
     started
         .expect_ok()
         .map_err(|error| EvalAbort::failed(error.to_string()))?;

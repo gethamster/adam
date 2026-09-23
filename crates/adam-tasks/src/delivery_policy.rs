@@ -1,7 +1,10 @@
 //! `tasks/delivery-policy.ts`.
 
+pub use adam_protocol::TaskDeliveryPolicy;
+
 use crate::delivery_context::{
-    TASK_DELIVERY_INITIATING_INSTRUCTION, TASK_DELIVERY_SETTLED_INSTRUCTION,
+    TASK_DELIVERY_AUTO_INSTRUCTION, TASK_DELIVERY_INITIATING_INSTRUCTION,
+    TASK_DELIVERY_SETTLED_INSTRUCTION,
 };
 use crate::empty_delivery::CONDITIONAL_DELIVERY_INSTRUCTION;
 
@@ -27,9 +30,15 @@ pub struct ResolveDeliveryPolicyInput {
     pub is_child: bool,
     pub is_first_turn: bool,
     pub has_schedule_provenance: bool,
+    /// The session's resolved task-delivery policy (`TaskDeliveryPolicyKey`).
+    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
     pub task_delivery_phase: Option<TaskDeliveryPhase>,
 }
 
+const AUTO: DeliveryPolicy = DeliveryPolicy {
+    allows_empty_delivery: true,
+    instruction: Some(TASK_DELIVERY_AUTO_INSTRUCTION),
+};
 const CONDITIONAL: DeliveryPolicy = DeliveryPolicy {
     allows_empty_delivery: true,
     instruction: Some(CONDITIONAL_DELIVERY_INSTRUCTION),
@@ -57,10 +66,18 @@ pub fn resolve_delivery_policy(input: ResolveDeliveryPolicyInput) -> DeliveryPol
     if input.has_output_schema || input.is_child {
         return NORMAL;
     }
+    if input.task_delivery_policy == Some(TaskDeliveryPolicy::Auto)
+        && matches!(
+            input.task_delivery_phase,
+            Some(TaskDeliveryPhase::Pending | TaskDeliveryPhase::Settled)
+        )
+    {
+        return AUTO;
+    }
     if input.task_delivery_phase == Some(TaskDeliveryPhase::Pending) {
         return PENDING;
     }
-    // A complete cohort owes its caller the consolidated result and must not disappear silently.
+    // Delivered terminal results must not disappear silently.
     if input.task_delivery_phase == Some(TaskDeliveryPhase::Settled) {
         return SETTLED;
     }
