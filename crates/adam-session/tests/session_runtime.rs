@@ -1149,9 +1149,6 @@ mod entry_integration {
     }
 
     #[tokio::test]
-    #[ignore = "parity gap: eve_workflow_attributes.rs predates eve's buildSessionAttributes \
-                ($eve.type, $eve.trigger and $eve.is_trace_content_visible are never emitted); \
-                needs a full port of execution/eve-workflow-attributes.ts"]
     async fn emits_eve_session_attributes_onto_the_parent_workflow_run() {
         install_bundle().await;
         let harness = harness(MockModel::respond(|_| "tagged".to_string()));
@@ -1159,6 +1156,17 @@ mod entry_integration {
         input.continuation_token = Some("http:workflow-entry-tags".into());
         input.title = Some("session tag round-trip".into());
         input.audience_auth = Some(None);
+        // eve's `buildSerializedContext({ audience: "public", channelKind: "http", ... })`.
+        input.inherited_conversation = Some(adam_protocol::ConversationContext {
+            channel: adam_protocol::ConversationChannel {
+                kind: adam_protocol::InstrumentationChannelKind::normalize(Some("http")),
+                name: None,
+            },
+            audience: adam_protocol::ChannelAudience::Public,
+            mode: RunMode::Conversation,
+            environment: adam_protocol::ConversationEnvironment::Production,
+            principal_type: "anonymous".into(),
+        });
         let handle = harness
             .runtime
             .create_session(input)
