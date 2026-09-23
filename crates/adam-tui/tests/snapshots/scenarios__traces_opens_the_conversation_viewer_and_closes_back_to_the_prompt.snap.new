@@ -1,0 +1,144 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 1196
+expression: without_wall_clock(&screen.transcript_snapshot())
+---
+=== /traces opens on the conversation cards ===
+
+ ▲ traces · smoke-agent · conversation session-smoke · HH:MM:SS.mmm · 11 spans · 8.1s             ● live [1/2]
+
+ ▌
+ ▌  ▸ system                                                                                   ~187 tokens
+ ▌
+ ▌
+ ▌  smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system
+ ▌  prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt
+ ▌  guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance.
+ ▌  …
+ ▌
+ ▌  Click to expand
+ ▌
+
+ │
+ │  user
+ │
+ │
+ │  smoke prompt
+ │
+
+ │
+ │  assistant · smoke-model-v1                                                                          3s
+ │
+ │
+ │  smoke reply
+ │
+
+ │
+ │  get_weather                                                                                      300ms
+ │
+ │
+ │
+ │  Input:
+ │
+ │  {
+
+ ↑↓ select · ←→ expand · enter attrs · tab focus · [ ] traces · q close
+ item 1/7
+
+=== → expands the system card ===
+
+ ▲ traces · smoke-agent · conversation session-smoke · HH:MM:SS.mmm · 11 spans · 8.1s             ● live [1/2]
+
+ ▌
+ ▌  ▾ system                                                                                   ~187 tokens
+ ▌
+ ▌
+ ▌  smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system
+ ▌  prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt
+ ▌  guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance.
+ ▌  smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system
+ ▌  prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt
+ ▌  guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance.
+ ▌  smoke system prompt guidance. smoke system prompt guidance. smoke system prompt guidance. smoke system
+ ▌  prompt guidance. END-OF-SYSTEM-PROMPT-MARKER
+ ▌
+ ▌  Click to collapse
+ ▌
+
+ │
+ │  user
+ │
+ │
+ │  smoke prompt
+ │
+
+ │
+ │  assistant · smoke-model-v1                                                                          3s
+ │
+ │
+ │  smoke reply
+ │
+
+ │
+ │  get_weather                                                                                      300ms
+ │
+ │
+
+ ↑↓ select · ←→ expand · enter attrs · tab focus · [ ] traces · q close
+ item 1/7
+
+=== [ cycles to the older trace ===
+
+ ▲ traces · conversation older-session · HH:MM:SS.mmm · 1 span · 400ms                            ● live [2/2]
+
+  No conversation content in this trace; its export policy may have redacted it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ select · ←→ expand · enter attrs · tab focus · [ ] traces · q close
+
+
+=== Escape returns to the prompt ===
+
+│ /traces
+
+❯ Send a message…
+
+
+=== final ===
+
+│ /traces
+
+│ /exit
+☰eve  v0.1.0

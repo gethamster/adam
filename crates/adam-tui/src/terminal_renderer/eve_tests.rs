@@ -22,6 +22,7 @@ use crate::runner::{AgentTUIRenderer, AgentTUIStreamEvent};
 use crate::stream_format::{TerminalKey, TextFraming};
 use crate::subagent_pump::{SubagentStepUpdate, SubagentToolStatus, SubagentToolUpdate};
 
+mod commands;
 mod questions;
 mod turns;
 

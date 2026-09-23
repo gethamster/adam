@@ -1,0 +1,30 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+assertion_line: 2259
+expression: screen.transcript_snapshot()
+---
+=== catalog listed ===
+
+│ /model
+
+? Select model
+› openai/gpt-5  Current model
+  Claude Opus 4.8  Anthropic
+  Grok 5  xAI
+  GLM 4.6  Z.AI
+
+
+
+=== model switched ===
+
+│ /model
+   ⎿  Model changed to anthropic/claude-opus-4.8. Live on your next prompt.
+
+❯ Send a message…
+
+
+=== final ===
+
+│ /model
+   ⎿  Model changed to anthropic/claude-opus-4.8. Live on your next prompt.
+☰eve  v0.1.0

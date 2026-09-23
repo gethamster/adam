@@ -2048,13 +2048,13 @@ impl RendererState {
             && is_typeahead_open(&typeahead)
         {
             match key {
-                TerminalKey::Up => {
+                TerminalKey::Up | TerminalKey::CtrlP => {
                     self.typeahead = Some(crate::command_typeahead::move_typeahead_selection(
                         &typeahead, -1,
                     ));
                     return PromptKeyOutcome::Consumed;
                 }
-                TerminalKey::Down => {
+                TerminalKey::Down | TerminalKey::CtrlN => {
                     self.typeahead = Some(crate::command_typeahead::move_typeahead_selection(
                         &typeahead, 1,
                     ));
@@ -2080,7 +2080,25 @@ impl RendererState {
 
         match key {
             TerminalKey::Enter => {
-                let draft = self.editor.text().to_string();
+                // eve completes only genuine prefixes: a draft that already parses (exact name,
+                // alias, or argument form) submits verbatim, so `/quit` echoes as typed; a prefix
+                // submits the highlighted suggestion.
+                let highlighted = self
+                    .typeahead
+                    .as_ref()
+                    .filter(|typeahead| is_typeahead_open(typeahead))
+                    .and_then(crate::command_typeahead::selected_typeahead_command);
+                let draft = match highlighted {
+                    Some(spec)
+                        if crate::prompt_commands::parse_prompt_command(self.editor.text())
+                            .is_none() =>
+                    {
+                        crate::command_typeahead::typeahead_completion(&spec)
+                            .trim_end()
+                            .to_string()
+                    }
+                    _ => self.editor.text().to_string(),
+                };
                 if draft.trim().is_empty() {
                     return PromptKeyOutcome::Consumed;
                 }
@@ -2088,7 +2106,9 @@ impl RendererState {
                 self.editor = LineState::default();
                 self.typeahead = None;
                 self.exit_armed = false;
-                self.has_user_message = true;
+                if !is_prompt_control_command(&draft) {
+                    self.has_user_message = true;
+                }
                 PromptKeyOutcome::Submitted(draft)
             }
             TerminalKey::CtrlC => {
@@ -3287,7 +3307,17 @@ impl AgentTUIRenderer for TerminalRenderer {
         request: AgentTUIToolApprovalRequest,
         _options: AgentTUISessionOptions,
     ) -> RendererFuture<'a, AgentTUIToolApprovalResponse> {
-        Box::pin(self.read_approval_keys(request))
+        Box::pin(async move {
+            let response = self.read_approval_keys(request).await;
+            // Answering resumes the turn: the live turn bar shows until the resumed stream
+            // arrives (eve's `#startWorking` on either answer).
+            let mut state = self.state.lock();
+            if !state.exit_requested {
+                state.start_working();
+                state.paint();
+            }
+            response
+        })
     }
 
     fn read_input_question<'a>(
@@ -3464,6 +3494,9 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.turn = None;
         state.streaming = false;
         state.has_user_message = false;
+        // eve's `reset` wipes the committed transcript from the screen too: the cleared history
+        // is replayed (empty) over a cleared terminal.
+        state.replay_transcript();
         // `/reset` resets the conversation, not the workspace: the status line's project and
         // deployment segments outlive it, as does the sticky session id.
         state.paint();

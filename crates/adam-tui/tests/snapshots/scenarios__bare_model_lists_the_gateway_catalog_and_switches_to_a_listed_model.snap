@@ -19,7 +19,7 @@ expression: screen.transcript_snapshot()
 │ /model
    ⎿  Model changed to anthropic/claude-opus-4.8. Live on your next prompt.
 
-❯
+❯ Send a message…
 
 
 === final ===
