@@ -203,6 +203,16 @@ async fn handle(
     }
 
     let (parts, body) = req.into_parts();
+    // A bodyless GET/HEAD that raced a worker replacement (routed to the retired worker just as
+    // its drain stopped accepting connections) is replayed once against the new generation, so
+    // the public port answers continuously through a swap.
+    let replay = matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD).then(|| {
+        (
+            parts.method.clone(),
+            parts.uri.clone(),
+            parts.headers.clone(),
+        )
+    });
     let mut builder = Request::builder()
         .method(parts.method)
         .uri(rewrite_uri(&parts.uri, upstream));
@@ -211,7 +221,20 @@ async fn handle(
         return Ok(bad_gateway("could not build the upstream request"));
     };
 
-    match state.client.request(outbound).await {
+    let mut result = state.client.request(outbound).await;
+    if result.is_err()
+        && let Some((method, uri, headers)) = replay
+        && state.upstream.get() != upstream
+    {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(rewrite_uri(&uri, state.upstream.get()));
+        *builder.headers_mut().unwrap() = headers;
+        if let Ok(outbound) = builder.body(empty_body()) {
+            result = state.client.request(outbound).await;
+        }
+    }
+    match result {
         Ok(response) => {
             let (mut parts, body) = response.into_parts();
             strip_connection_headers(&mut parts.headers);
