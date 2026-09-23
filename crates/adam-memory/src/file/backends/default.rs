@@ -112,6 +112,7 @@ impl MemoryDocumentBackend for SharedBackend {
 mod tests {
     use super::*;
     use crate::file::backend::{MemoryDocumentReadInput, MemoryDocumentWriteInput};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct FakeProbes {
         dev: bool,
@@ -176,6 +177,96 @@ mod tests {
             .await
             .unwrap();
         assert!(dir.path().read_dir().unwrap().next().is_some());
+    }
+
+    /// Probes whose answers can change after the provider is built.
+    #[derive(Default)]
+    struct SwitchableProbes {
+        dev: AtomicBool,
+        data_dir: std::sync::Mutex<Option<PathBuf>>,
+        calls: AtomicUsize,
+    }
+    impl DefaultFileMemoryBackendProbes for SwitchableProbes {
+        fn is_adam_dev_environment(&self) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.dev.load(Ordering::SeqCst)
+        }
+        fn data_dir(&self) -> Option<PathBuf> {
+            self.data_dir.lock().unwrap().clone()
+        }
+    }
+
+    fn switchable_backend(
+        probes: Arc<SwitchableProbes>,
+    ) -> LazyBackend<impl Fn() -> MemoryBackendResult<Box<dyn MemoryDocumentBackend>>> {
+        lazy_backend(move || select_default_file_memory_backend(&*probes, None))
+    }
+
+    fn read_input(key: &str) -> MemoryDocumentReadInput {
+        MemoryDocumentReadInput {
+            key: key.into(),
+            signal: signal(),
+        }
+    }
+
+    // eve: "caches the lazily selected backend for one provider"
+    #[tokio::test]
+    async fn caches_the_lazily_selected_backend_for_one_provider() {
+        let probes = Arc::new(SwitchableProbes::default());
+        probes.dev.store(true, Ordering::SeqCst);
+        let backend = switchable_backend(probes.clone());
+        let key = format!("mem_{}", uuid::Uuid::new_v4());
+        backend
+            .write(MemoryDocumentWriteInput {
+                key: key.clone(),
+                signal: signal(),
+                content: "local".into(),
+                expected_version: None,
+            })
+            .await
+            .unwrap();
+        // The environment changes after selection; the provider keeps its first backend.
+        let dir = tempfile::tempdir().unwrap();
+        probes.dev.store(false, Ordering::SeqCst);
+        *probes.data_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+        let document = backend.read(read_input(&key)).await.unwrap();
+        assert_eq!(document.unwrap().content, "local");
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+    }
+
+    // eve: "defers Vercel Blob selection until the first operation". adam has no Vercel target;
+    // selection is deferred the same way, with the filesystem backend in Blob's place.
+    #[tokio::test]
+    async fn defers_backend_selection_until_the_first_operation() {
+        let probes = Arc::new(SwitchableProbes::default());
+        let backend = switchable_backend(probes.clone());
+        assert_eq!(probes.calls.load(Ordering::SeqCst), 0);
+        let dir = tempfile::tempdir().unwrap();
+        *probes.data_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+        assert!(backend.read(read_input("mem_a")).await.unwrap().is_none());
+        assert_eq!(probes.calls.load(Ordering::SeqCst), 1);
+        backend
+            .write(MemoryDocumentWriteInput {
+                key: "mem_a".into(),
+                signal: signal(),
+                content: "on disk".into(),
+                expected_version: None,
+            })
+            .await
+            .unwrap();
+        assert!(dir.path().read_dir().unwrap().next().is_some());
+    }
+
+    // eve: "requires an explicit backend outside Vercel and eve dev with NODE_ENV=%s". adam reads
+    // no NODE_ENV, so one case covers every value.
+    #[tokio::test]
+    async fn requires_an_explicit_backend_outside_vercel_and_eve_dev() {
+        let backend = switchable_backend(Arc::new(SwitchableProbes::default()));
+        let error = match backend.read(read_input("mem_a")).await {
+            Err(error) => error,
+            Ok(_) => panic!("expected an error"),
+        };
+        assert!(format!("{error}").contains("requires an explicit backend outside adam dev"));
     }
 
     #[tokio::test]

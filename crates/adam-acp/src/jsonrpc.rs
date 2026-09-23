@@ -265,10 +265,12 @@ pub struct ToolCallUpdate {
 pub enum SessionUpdate {
     AgentMessageChunk {
         content: ContentBlock,
+        #[serde(rename = "messageId")]
         message_id: String,
     },
     AgentThoughtChunk {
         content: ContentBlock,
+        #[serde(rename = "messageId")]
         message_id: String,
     },
     ToolCall {

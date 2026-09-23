@@ -289,8 +289,9 @@ mod tests {
         }
     }
 
+    // eve: "requires a non-empty positional agent name" (plus the empty-message half).
     #[test]
-    fn rejects_an_empty_target_or_message() {
+    fn requires_a_non_empty_positional_agent_name() {
         assert_eq!(
             validate_agent_input(&input("  ", "go")),
             Err("agent() requires a non-empty agent name as its first argument.".into())

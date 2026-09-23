@@ -34,6 +34,22 @@ use crate::session_inbox::resume::{
     wait_for_run_settled,
 };
 
+/// How long a root session's activity collector lives when the session itself has no deadline
+/// (`DEFAULT_ACTIVITY_COLLECTOR_RETENTION_MS`).
+pub const DEFAULT_ACTIVITY_COLLECTOR_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
+
+/// The origin the activity sink falls back to outside a served deployment with no public URL
+/// configured (eve's `http://localhost:3000`).
+const DEFAULT_ACTIVITY_SINK_ORIGIN: &str = "http://localhost:3000";
+
+/// The opaque, unguessable token an activity sink URL addresses its collector by: 32 random
+/// bytes, base64url without padding (43 characters).
+fn random_activity_token() -> String {
+    use base64::Engine as _;
+    let bytes: [u8; 32] = rand::random();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// How a [`SessionRuntime`] finds the compiled artifacts of the agent it runs.
 #[derive(Clone, Debug)]
 pub struct SessionRuntimeConfig {
@@ -164,13 +180,28 @@ impl SessionRuntime {
             .clone()
             .unwrap_or_else(|| adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.to_string());
         let session_timeout_ms = self.session_timeout_ms(&bundle);
-        let mut ctx = build_run_context(bundle, &input)?;
+        let mut ctx = build_run_context(bundle.clone(), &input)?;
         if let Some(config) = &self.dynamic_subagent_agent_config {
             ctx.set(
                 &adam_context::keys::DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY,
                 config.clone(),
             );
         }
+        // `initializeSessionInstrumentation({ agentName: effectiveAgent.turnAgent.id, ctx })`:
+        // the session's trace seed is allocated at ingress, before anything is serialized.
+        let agent_name =
+            crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &ctx)
+                .map(|effective| effective.turn_agent.id)
+                .unwrap_or_else(|_| bundle.turn_agent().id);
+        match crate::session::instrumentation::session_instrumentation_installer() {
+            Some(installer) => installer.initialize_session(&agent_name, &mut ctx),
+            None => {
+                ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
+            }
+        }
+        let collector_run_id = self
+            .start_activity_collector(&input, &mut ctx, session_timeout_ms)
+            .await?;
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = adam_workflow::create_run_id();
@@ -205,7 +236,7 @@ impl SessionRuntime {
             .clone()
             .or_else(|| input.callback.as_ref().and_then(|c| c.task_id.clone()));
         let entry_input = WorkflowEntryInput {
-            activity_collector_run_id: None,
+            activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
             input: WorkflowEntryMessage {
                 message: input.input.message.clone(),
@@ -219,7 +250,7 @@ impl SessionRuntime {
             serialized_context,
             task_id,
         };
-        let handle = self
+        let started = self
             .engine
             .start(
                 &workflow_entry_workflow_id(),
@@ -231,8 +262,88 @@ impl SessionRuntime {
                     ..Default::default()
                 },
             )
-            .await?;
-        Ok(handle.run_id().to_string())
+            .await;
+        match started {
+            Ok(handle) => Ok(handle.run_id().to_string()),
+            Err(error) => {
+                self.cancel_activity_collector(collector_run_id.as_deref())
+                    .await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Starts the activity collector of a root session whose channel renders activity, and
+    /// points the session's activity observer at it (`createSession`'s collector launch). A
+    /// collector that fails to start leaves the session without activity rather than failing it.
+    async fn start_activity_collector(
+        &self,
+        input: &RunInput,
+        ctx: &mut adam_context::ContextContainer,
+        session_timeout_ms: Option<i64>,
+    ) -> SessionResult<Option<String>> {
+        let renders_activity = input
+            .adapter
+            .activity_presentation
+            .as_ref()
+            .is_some_and(|presentation| !presentation.renderers.is_empty());
+        if input.parent.is_some() || input.activity_observer.is_some() || !renders_activity {
+            return Ok(None);
+        }
+        let token = random_activity_token();
+        let retention_ms = session_timeout_ms.unwrap_or(DEFAULT_ACTIVITY_COLLECTOR_RETENTION_MS);
+        let collector_input = crate::activity_collector::ActivityCollectorInput {
+            expires_at: self.engine.now() + chrono::Duration::milliseconds(retention_ms),
+            serialized_context: serialize_context(ctx)?,
+            token: token.clone(),
+        };
+        let started = self
+            .engine
+            .start(
+                &adam_protocol::stable_workflow_names::activity_collector_workflow_id(),
+                serde_json::to_value(collector_input)?,
+                StartOptions::default(),
+            )
+            .await;
+        let collector_run_id = match started {
+            Ok(handle) => handle.run_id().to_string(),
+            Err(error) => {
+                tracing::warn!(%error, "failed to start activity collector");
+                return Ok(None);
+            }
+        };
+        let base_url = crate::workflow_callback_url::callback_base_url().unwrap_or_else(|| {
+            crate::workflow_callback_url::resolve_workflow_callback_base_url(
+                DEFAULT_ACTIVITY_SINK_ORIGIN,
+            )
+        });
+        let observer: adam_protocol::ActivityObserverConfig =
+            serde_json::from_value(serde_json::json!({
+                "sink": {
+                    "url": crate::workflow_callback_url::create_workflow_callback_url(
+                        &base_url,
+                        &adam_protocol::routes::create_eve_activity_route_path(&token),
+                    ),
+                    "version": 1,
+                },
+            }))?;
+        ctx.set(&adam_context::keys::ACTIVITY_OBSERVER_KEY, observer);
+        Ok(Some(collector_run_id))
+    }
+
+    /// Cancels a collector whose root session never started (`cancelActivityCollector`).
+    async fn cancel_activity_collector(&self, run_id: Option<&str>) {
+        let Some(run_id) = run_id else { return };
+        if let Err(error) = self
+            .engine
+            .cancel_run(
+                run_id,
+                Some("Root session creation did not complete".to_string()),
+            )
+            .await
+        {
+            tracing::warn!(%error, "failed to cancel unowned activity collector");
+        }
     }
 
     async fn dispatch(
