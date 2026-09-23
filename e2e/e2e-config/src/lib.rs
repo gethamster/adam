@@ -134,7 +134,6 @@ pub fn e2e_agent_config(name: &str) -> E2eAgentConfig {
             world: Some(world),
             ..WorkflowConfig::default()
         }),
-        ..Experimental::default()
     });
     E2eAgentConfig {
         model: base.model,

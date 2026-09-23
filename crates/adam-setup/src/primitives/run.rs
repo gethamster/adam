@@ -414,7 +414,8 @@ mod tests {
         let result = spawn_package_manager(
             PackageManagerKind::Cargo,
             dir.path(),
-            &["--version".to_string()],
+            // Not `--version`: GNU coreutils' `echo --version` prints its own banner instead.
+            &["echoed-arg".to_string()],
             &RunPackageManagerOptions {
                 capture_stdout: true,
                 non_interactive: true,
@@ -432,7 +433,7 @@ mod tests {
             result.termination,
             PackageManagerProcessTermination::Exit { code: 0 }
         );
-        assert!(result.stdout.contains("--version"));
+        assert!(result.stdout.contains("echoed-arg"));
         assert!(!lines.lock().expect("lock").is_empty());
     }
 

@@ -24,6 +24,9 @@ use adam_workflow::RunWritable;
 
 use crate::channel_context::set_channel_context;
 use crate::error::SessionResult;
+use crate::scheduled_launch_delivery::{
+    ScheduledLaunchDeliveryInput, scheduled_launch_delivery_event,
+};
 
 /// Optional per-event extensions installed by the host (instrumentation, dynamic resolvers,
 /// activity observation). Each hook runs after the event is durably written.
@@ -64,6 +67,10 @@ pub struct SessionEventSinkInput {
     pub session_writable: RunWritable,
     pub session_id: String,
     pub extensions: Arc<dyn SessionEventSinkExtensions>,
+    /// Whether this step belongs to the session's first turn (emission sequence 0); a scheduled
+    /// root's first-turn background launch is withheld from delivery
+    /// ([`crate::scheduled_launch_delivery`]).
+    pub is_first_turn: bool,
 }
 
 /// Builds the event sink for one durable step.
@@ -76,6 +83,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let hook_registry = input.hook_registry.clone();
     let extensions = input.extensions.clone();
     let stream = writable.clone();
+    let is_first_turn = input.is_first_turn;
 
     let handle_event: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
         let adapter = adapter.clone();
@@ -93,15 +101,33 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 crate::task_event_callback::forward_task_event_to_session_callback(&ctx, &event)
                     .await
                     .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
-            let stamped = if forwarded {
-                let delivery_ids = adam_context::ContextReaderExt::get(
-                    &*ctx.lock(),
-                    &adam_context::keys::TURN_DELIVERY_IDS_KEY,
-                )
-                .cloned();
-                stamp_message_stream_event(event, delivery_ids.as_deref())
+            let deliverable = if forwarded {
+                None
             } else {
-                let to_emit = call_adapter_event_handler(&adapter, &event, &adapter_ctx).await;
+                let guard = ctx.lock();
+                scheduled_launch_delivery_event(
+                    event.clone(),
+                    ScheduledLaunchDeliveryInput {
+                        is_first_turn,
+                        is_scheduled: adam_context::ContextReaderExt::get(
+                            &*guard,
+                            &adam_context::keys::SCHEDULE_ID_KEY,
+                        )
+                        .is_some(),
+                        task_phase: adam_context::ContextReaderExt::get(
+                            &*guard,
+                            &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+                        )
+                        .copied(),
+                    },
+                )
+            };
+            // A forwarded task event, or a scheduled launch event withheld from delivery, is
+            // stamped for the lifecycle observers but never written to this session's stream.
+            let suppressed = !forwarded && deliverable.is_none();
+            let stamped = if let Some(deliverable) = deliverable {
+                let to_emit =
+                    call_adapter_event_handler(&adapter, &deliverable, &adapter_ctx).await;
                 let state = adapter_ctx.state_snapshot();
                 let delivery_ids = {
                     let mut guard = ctx.lock();
@@ -118,6 +144,13 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     .await
                     .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
                 stamped
+            } else {
+                let delivery_ids = adam_context::ContextReaderExt::get(
+                    &*ctx.lock(),
+                    &adam_context::keys::TURN_DELIVERY_IDS_KEY,
+                )
+                .cloned();
+                stamp_message_stream_event(event, delivery_ids.as_deref())
             };
             // Lifecycle dispatch failures propagate exactly like eve's event sink (no catch
             // around `dispatchDynamicModelEvent` and friends): a `session.started` model
@@ -132,6 +165,9 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     }
                     other => adam_harness::HarnessError::message(other.to_string()),
                 })?;
+            if suppressed {
+                return Ok(());
+            }
             // Authored hook failures propagate (eve's `hook-lifecycle.ts`): the harness turns a
             // `turn.started` / `step.started` failure into the recoverable boundary-hook cascade
             // and any other failure into the turn's own error path.

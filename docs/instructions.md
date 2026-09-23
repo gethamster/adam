@@ -13,7 +13,7 @@ At minimum, instructions are a markdown file at the agent root. Whatever you wri
 You are a concise assistant. Use tools when they are available.
 ```
 
-Keep this file to stable behavior such as identity, tone, and standing rules. This is what both real example projects in this repo use — see [`e2e/fixtures/hello/agent/instructions.md`](https://github.com/andrewsomervell/adam/blob/main/e2e/fixtures/hello/agent/instructions.md) and [`examples/weather-agent/agent/instructions.md`](https://github.com/andrewsomervell/adam/blob/main/examples/weather-agent/agent/instructions.md).
+Keep this file to stable behavior such as identity, tone, and standing rules. This is what both real example projects in this repo use — see [`e2e/fixtures/hello/agent/instructions.md`](https://github.com/gethamster/adam/blob/main/e2e/fixtures/hello/agent/instructions.md) and [`examples/weather-agent/agent/instructions.md`](https://github.com/gethamster/adam/blob/main/examples/weather-agent/agent/instructions.md).
 
 ## Markdown vs the `instructions!` macro
 

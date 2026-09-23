@@ -237,3 +237,7 @@ pub fn eval_config(input: TokenStream) -> TokenStream {
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
+
+#[cfg(test)]
+#[path = "authored_definition_tests.rs"]
+mod authored_definition_tests;

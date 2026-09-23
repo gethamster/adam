@@ -55,6 +55,7 @@ pub mod report_dropped_wire_payload_step;
 pub mod run_session_limits;
 pub mod runtime_context;
 pub mod sandbox_provider;
+pub mod scheduled_launch_delivery;
 pub mod session;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;

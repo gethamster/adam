@@ -11,7 +11,7 @@ expression: screen.transcript_snapshot()
 
   ⏺ Cancelling turn… · Ctrl+C to stop waiting, then again to exit
 
-⠋ Thinking
+• Thinking (0s)
 
 ❯
 
@@ -34,3 +34,4 @@ Press Ctrl+C again to exit
 
 │ /cancel
    ⎿  Turn cancellation requested.
+☰eve  v0.1.0

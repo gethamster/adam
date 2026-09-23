@@ -153,6 +153,7 @@ pub async fn settle_cancelled_turn(
             hook_registry: Arc::new(bundle.hook_registry().clone()),
             session_writable: session_writable.clone(),
             session_id: session.session_id.clone(),
+            is_first_turn: false,
             extensions: Arc::new(NoSessionEventSinkExtensions),
         });
         emission_state = emit_cancelled_turn(

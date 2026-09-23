@@ -1,6 +1,5 @@
 ---
 source: crates/adam-tui/tests/scenarios.rs
-assertion_line: 1034
 expression: screen.transcript_snapshot()
 ---
 === cheap turn ===
@@ -9,8 +8,7 @@ expression: screen.transcript_snapshot()
 
 ▲ Hello.
 
-⠋ Generating
-
+· Ready
 
 === final ===
 
@@ -18,4 +16,4 @@ expression: screen.transcript_snapshot()
 
 ▲ Hello.
 
-⠋ Generating
+· Ready

@@ -63,6 +63,22 @@ pub struct PhotonIMessageChannelConfig {
     pub base_url: Option<String>,
 }
 
+/// A credential provider over fixed Photon project credentials (eve's plain
+/// `{ projectId, projectSecret }` credentials object).
+pub fn photon_static_credentials(
+    project_id: impl Into<String>,
+    project_secret: impl Into<String>,
+) -> IMessageCredentialProvider {
+    let credentials = adam_chat_adapter_imessage::client::IMessageCredentials {
+        project_id: project_id.into(),
+        project_secret: project_secret.into(),
+    };
+    Arc::new(move || {
+        let credentials = credentials.clone();
+        Box::pin(async move { Ok(credentials) })
+    })
+}
+
 /// `defaultPhotonAuth(message)`.
 pub fn default_photon_auth(message: &Message) -> SessionAuthContext {
     let mut attributes = BTreeMap::new();

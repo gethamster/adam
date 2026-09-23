@@ -45,6 +45,7 @@ use crate::env_file::{AppendEnvOptions, append_env};
 use crate::path_exists::path_exists;
 use crate::scaffold::create::project::resolve_adam_version;
 use crate::scaffold::create::web_template::web_app_template_files;
+use crate::scaffold::distribution::manifest_adam_checkout;
 use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::workspace_root::{
     apply_workspace_configuration, patch_workspace_root_manifest,
@@ -395,7 +396,22 @@ async fn ensure_adam_channel(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let adam_version = resolve_adam_version(options.adam_version)?;
-        for (relative_path, content) in web_app_template_files(&app_name, &adam_version, None)? {
+        // A project scaffolded against a local checkout (`--adam-path` / `ADAM_LOCAL_PATH`)
+        // keeps the web client on that checkout too; a release tag would not resolve.
+        let adam_checkout = tokio::fs::read_to_string(options.project_root.join("Cargo.toml"))
+            .await
+            .ok()
+            .and_then(|manifest| manifest_adam_checkout(&manifest))
+            .map(|checkout| {
+                options
+                    .project_root
+                    .join(checkout)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        for (relative_path, content) in
+            web_app_template_files(&app_name, &adam_version, adam_checkout.as_deref())?
+        {
             let file_path = options.project_root.join(&relative_path);
             let existed = path_exists(&file_path).await;
             write_text_file(&file_path, &content, WriteFileOptions { force: true }).await?;
@@ -578,6 +594,25 @@ mod tests {
         let root_manifest = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read");
         assert!(root_manifest.contains("[workspace]"));
         assert!(root_manifest.contains("\"web\""));
+    }
+
+    #[tokio::test]
+    async fn the_web_chat_client_follows_a_local_checkout_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"my-agent\"\n\n[dependencies]\nadam = { path = \"/checkout/crates/adam\" }\n",
+        )
+        .expect("seed");
+        ensure_channel(options(dir.path(), ChannelKind::Adam))
+            .await
+            .expect("ensure");
+        let web_manifest =
+            std::fs::read_to_string(dir.path().join("web/Cargo.toml")).expect("read");
+        assert!(
+            web_manifest.contains("adam-client = { path = \"/checkout/crates/adam-client\" }"),
+            "{web_manifest}"
+        );
     }
 
     #[tokio::test]

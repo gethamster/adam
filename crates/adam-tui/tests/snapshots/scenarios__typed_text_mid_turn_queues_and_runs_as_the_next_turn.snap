@@ -6,7 +6,7 @@ expression: screen.transcript_snapshot()
 
 │ long task
 
-⠋ Thinking
+• Thinking (0s)
 
 ❯ follow-up question
 
@@ -18,7 +18,7 @@ expression: screen.transcript_snapshot()
   ↑ Queue 1/5 · esc or ctrl+c steers with the next message
   └ follow-up question
 
-⠋ Thinking
+• Thinking (0s)
 
 ❯
 
@@ -45,3 +45,4 @@ expression: screen.transcript_snapshot()
 │ follow-up question
 
 ▲ Follow-up answer.
+☰eve  v0.1.0

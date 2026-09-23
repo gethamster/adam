@@ -3,6 +3,13 @@ source: crates/adam-tui/tests/scenarios.rs
 expression: screen.transcript_snapshot()
 ---
 === final ===
+  ⨯ Run idle-current
+   input
+     {
+       "command": "idle-current"
+     }
+   error
+     interrupted
 
   ※ subagent(researcher) background
   │  ▪ Run background-child
@@ -10,10 +17,5 @@ expression: screen.transcript_snapshot()
   │     {
   │       "command": "background-child"
   └     }
-  ⨯ Run idle-current
-   input
-     {
-       "command": "idle-current"
-     }
 
-⠋ Thinking
+· Thinking

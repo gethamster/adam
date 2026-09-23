@@ -505,10 +505,13 @@ async fn sleeps_durably_and_resumes_after_the_deadline() {
         let registry = WorkflowRegistry::new();
         registry.register_fn(workflow_id("adam", "sleeper"), |ctx, _input| {
             Box::pin(async move {
+                // The fixtures run on the system clock and the test asserts the wait is *not*
+                // due right after parking, so the sleep must outlast a slow (CI Postgres)
+                // park + list_waits round trip; 120ms did not.
                 let before = ctx.now();
-                ctx.sleep(chrono::Duration::milliseconds(120)).await?;
+                ctx.sleep(chrono::Duration::milliseconds(1_000)).await?;
                 let after = ctx.now();
-                Ok(json!({"advanced": after >= before + chrono::Duration::milliseconds(120)}))
+                Ok(json!({"advanced": after >= before + chrono::Duration::milliseconds(1_000)}))
             })
         });
         let engine = engine(fixture.store.clone(), registry);
@@ -1908,5 +1911,97 @@ async fn nested_resume_from_within_a_resumed_step_does_not_deadlock() {
                 fixture.name
             );
         }
+    }
+}
+
+/// A step composed inside another step's body (eve's `"use step"` composition: the step bundle
+/// strips the directive, so the nested call is a plain function call) runs inline and is never
+/// journaled. Journaling it registered ops the replayed body never re-registers, so a parent
+/// that parked mid-flight failed on replay with "Replay could not consume event: step_created".
+#[tokio::test]
+async fn a_step_composed_inside_a_step_runs_inline_and_replays_after_parking() {
+    for fixture in fixtures().await {
+        let inner_runs = Arc::new(AtomicUsize::new(0));
+        let registry = WorkflowRegistry::new();
+        let counter = inner_runs.clone();
+        registry.register_fn(workflow_id("adam", "composed"), move |ctx, _input| {
+            let counter = counter.clone();
+            Box::pin(async move {
+                let nested_ctx = ctx.clone();
+                let outer = ctx
+                    .step("outer", json!({}), move |_step, _input| {
+                        let nested_ctx = nested_ctx.clone();
+                        let counter = counter.clone();
+                        async move {
+                            nested_ctx
+                                .sleep(chrono::Duration::milliseconds(1))
+                                .await
+                                .map_err(|error| StepError::failed(error.to_string()))?;
+                            let inner = nested_ctx
+                                .step("inner", json!({"n": 1}), move |step, input| {
+                                    let counter = counter.clone();
+                                    async move {
+                                        counter.fetch_add(1, Ordering::SeqCst);
+                                        Ok(json!({"n": input["n"], "enclosing": step.step_name}))
+                                    }
+                                })
+                                .await
+                                .map_err(|error| StepError::failed(error.to_string()))?;
+                            Ok(json!({"inner": inner}))
+                        }
+                    })
+                    .await?;
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some("composed-token".into()),
+                    ..Default::default()
+                });
+                let payload = hook.next().await?;
+                Ok(json!({"outer": outer, "payload": payload}))
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+        let run = engine
+            .start(
+                &workflow_id("adam", "composed"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        let outcome = engine.execute_once(run.run_id()).await.unwrap();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Parked { wake_at: None },
+            "{}",
+            fixture.name
+        );
+        engine
+            .resume_hook("composed-token", json!("resumed"))
+            .await
+            .unwrap();
+        // The parked parent replays from its log: `outer`'s result is memoized, and no journaled
+        // op for the nested step or sleep is waiting to be consumed.
+        let outcome = engine.execute_once(run.run_id()).await.unwrap();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Terminal(RunStatus::Completed),
+            "{}",
+            fixture.name
+        );
+        assert_eq!(inner_runs.load(Ordering::SeqCst), 1);
+        // The inline step inherits the enclosing step's identity.
+        assert_eq!(
+            run.return_value().await.unwrap(),
+            json!({"outer": {"inner": {"n": 1, "enclosing": "outer"}}, "payload": "resumed"})
+        );
+        let events = load_all_events(fixture.store.as_ref(), run.run_id())
+            .await
+            .unwrap();
+        let created: Vec<&'static str> = events
+            .iter()
+            .map(|e| e.event_type().as_str())
+            .filter(|kind| kind.ends_with("_created"))
+            .collect();
+        assert_eq!(created, vec!["run_created", "step_created", "hook_created"]);
     }
 }

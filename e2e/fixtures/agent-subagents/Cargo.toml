@@ -9,8 +9,14 @@ publish = false
 
 [dependencies]
 adam.workspace = true
+adam-definitions.workspace = true
+adam-protocol.workspace = true
+adam-channel.workspace = true
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
 e2e-config.workspace = true
 anyhow = "1"
+http.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

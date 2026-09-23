@@ -142,14 +142,12 @@ impl LinqWebhookVerifier for VercelOidcWebhookVerifier {
     }
 }
 
-/// Resolves credentials eagerly (once, at channel construction) into a [`LinqCredentialProvider`]
-/// and picks a webhook verifier. eve resolves Linq credentials lazily per call so rotating
-/// tokens work; adam keeps that for the API key (the provider closure re-resolves it on every
-/// outbound call) but resolves a `signing_secret` eagerly to build the HMAC verifier, since
-/// verification must run synchronously with the inbound request rather than awaiting a fresh
-/// resolution — a narrow, documented simplification for a credential eve does not expect to
-/// rotate as often as bearer tokens.
-async fn normalize_credentials(
+/// Turns the configured credentials into a [`LinqCredentialProvider`] and picks a webhook
+/// verifier (eve `normalizeCredentials`). Like eve, nothing is resolved at construction: the
+/// provider re-resolves the API key and signing secret on every outbound call, and the HMAC
+/// verifier resolves the signing secret on every inbound request, so rotating values work and
+/// the channel can be built synchronously.
+fn normalize_credentials(
     credentials: Option<LinqChannelCredentials>,
 ) -> (Option<LinqCredentialProvider>, Arc<dyn LinqWebhookVerifier>) {
     let Some(credentials) = credentials else {
@@ -161,17 +159,16 @@ async fn normalize_credentials(
         webhook_verifier,
     } = credentials;
 
-    let resolved_signing_secret = match &signing_secret {
-        Some(value) => Some(value.resolve().await),
-        None => None,
-    };
-
     let provider: Option<LinqCredentialProvider> = api_key.map(|api_key| {
-        let signing_secret = resolved_signing_secret.clone();
+        let signing_secret = signing_secret.clone();
         Arc::new(move || {
             let api_key = api_key.clone();
             let signing_secret = signing_secret.clone();
             Box::pin(async move {
+                let signing_secret = match signing_secret {
+                    Some(value) => Some(value.resolve().await),
+                    None => None,
+                };
                 Ok(LinqCredentials {
                     api_key: api_key.resolve().await,
                     signing_secret,
@@ -183,8 +180,8 @@ async fn normalize_credentials(
 
     let verifier: Arc<dyn LinqWebhookVerifier> = match webhook_verifier {
         Some(verifier) => verifier,
-        None => match resolved_signing_secret {
-            Some(signing_secret) => Arc::new(HmacWebhookVerifier { signing_secret }),
+        None => match signing_secret {
+            Some(signing_secret) => Arc::new(LazyHmacWebhookVerifier { signing_secret }),
             None => {
                 // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for
                 // webhooks relayed by Vercel Connect.
@@ -196,9 +193,28 @@ async fn normalize_credentials(
     (provider, verifier)
 }
 
+/// [`HmacWebhookVerifier`] over a signing secret resolved per request.
+struct LazyHmacWebhookVerifier {
+    signing_secret: LinqCredentialValue,
+}
+
+#[async_trait]
+impl LinqWebhookVerifier for LazyHmacWebhookVerifier {
+    async fn verify(
+        &self,
+        request: &adam_channel::http::ChannelRequest,
+    ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
+        HmacWebhookVerifier {
+            signing_secret: self.signing_secret.resolve().await,
+        }
+        .verify(request)
+        .await
+    }
+}
+
 /// Creates an eve channel for Linq-powered iMessage and SMS conversations.
-pub async fn linq_channel(config: LinqChannelConfig) -> Channel {
-    let (credentials, webhook_verifier) = normalize_credentials(config.credentials).await;
+pub fn linq_channel(config: LinqChannelConfig) -> Channel {
+    let (credentials, webhook_verifier) = normalize_credentials(config.credentials);
     let adapter = create_linq_adapter(LinqAdapterConfig {
         credentials,
         webhook_verifier: Some(webhook_verifier),
@@ -374,8 +390,7 @@ mod tests {
             api_key: Some("key".into()),
             signing_secret: Some("secret".into()),
             webhook_verifier: Some(Arc::new(Marker)),
-        }))
-        .await;
+        }));
         assert!(provider.is_some());
         let request = adam_channel::http::ChannelRequest::new(
             http::Method::POST,
@@ -400,8 +415,7 @@ mod tests {
             api_key: Some("rotating-token".into()),
             signing_secret: None,
             webhook_verifier: Some(Arc::new(AlwaysTrue)),
-        }))
-        .await;
+        }));
         let provider = provider.expect("api key configured");
         let credentials = provider().await.unwrap();
         assert_eq!(credentials.api_key, "rotating-token");
@@ -415,8 +429,7 @@ mod tests {
             api_key: None,
             signing_secret: None,
             webhook_verifier: None,
-        }))
-        .await;
+        }));
         assert!(provider.is_none());
         let unsigned_request = adam_channel::http::ChannelRequest::new(
             http::Method::POST,
@@ -427,7 +440,7 @@ mod tests {
 
     #[tokio::test]
     async fn normalize_credentials_defaults_to_vercel_oidc_when_credentials_are_absent() {
-        let (provider, verifier) = normalize_credentials(None).await;
+        let (provider, verifier) = normalize_credentials(None);
         assert!(provider.is_none());
         let unsigned_request = adam_channel::http::ChannelRequest::new(
             http::Method::POST,

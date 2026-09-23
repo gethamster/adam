@@ -1158,9 +1158,11 @@ impl TurnSource for ClientTurnSource {
         let session = self.state.lock().session.clone();
         Box::pin(async move {
             if let Some(session) = session {
-                session.reset(None).await.map_err(|error| {
-                    TuiError::Connection(format!("Couldn't reset the session: {error}"))
-                })?;
+                // The run loop words the failure (eve's `Couldn't reset the session: …`).
+                session
+                    .reset(None)
+                    .await
+                    .map_err(|error| TuiError::Connection(error.to_string()))?;
             }
             let mut state = self.state.lock();
             state.session = None;

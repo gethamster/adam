@@ -8,7 +8,7 @@ expression: screen.transcript_snapshot()
 
   ⏺ Cancelling turn… · Ctrl+C to stop waiting, then again to exit
 
-⠋ Thinking
+• Thinking (0s)
 
 ❯
 
@@ -19,7 +19,7 @@ expression: screen.transcript_snapshot()
 
 ▲ Partial answer
 
-└ Cancelled 1s ↑ 25K ↓ 700
+└ Done in 1s ── ↑ 25K ↓ 700
 
 ❯
 
@@ -30,4 +30,5 @@ expression: screen.transcript_snapshot()
 
 ▲ Partial answer
 
-└ Cancelled 1s ↑ 25K ↓ 700
+└ Done in 1s ── ↑ 25K ↓ 700
+☰eve  v0.1.0
