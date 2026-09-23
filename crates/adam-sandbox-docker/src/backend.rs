@@ -468,7 +468,7 @@ async fn remove_container_quietly(docker: &Docker, container: &str) {
 
 /// `docker stop -t 0`: PID 1 is a keepalive shell that ignores SIGTERM, so any grace period is
 /// pure waiting.
-async fn stop_container_now(docker: &Docker, container: &str) -> Result<(), BoxError> {
+pub(crate) async fn stop_container_now(docker: &Docker, container: &str) -> Result<(), BoxError> {
     match docker
         .stop_container(
             container,
@@ -2419,14 +2419,73 @@ mod tests {
             .unwrap();
     }
 
+    /// Dev cleanup stops exactly the containers tagged with its run id, leaving another run's
+    /// containers running (`stopDevelopmentSandboxResources`).
+    #[tokio::test]
+    async fn development_cleanup_stops_only_the_run_s_containers() {
+        let Some(backend) = require_docker().await else {
+            return;
+        };
+        let with_run = |run: &str| {
+            DockerBackend::from_client(
+                (*backend.docker).clone(),
+                DockerSandboxCreateOptions::default(),
+            )
+            .with_env(Arc::new(TestEnv(HashMap::from([(
+                adam_sandbox::development::DEVELOPMENT_SANDBOX_RUN_ID_ENV.to_string(),
+                run.to_string(),
+            )]))))
+        };
+        let suffix = uuid_like();
+        let (run_a, run_b) = (format!("run-a-{suffix}"), format!("run-b-{suffix}"));
+        let (key_a, key_b) = (format!("test-a-{suffix}"), format!("test-b-{suffix}"));
+        let handle_a = with_run(&run_a)
+            .create(create_input(&key_a, None))
+            .await
+            .unwrap();
+        let handle_b = with_run(&run_b)
+            .create(create_input(&key_b, None))
+            .await
+            .unwrap();
+
+        let stopped =
+            crate::development::stop_development_docker_resources(backend.docker.as_ref(), &run_a)
+                .await
+                .unwrap();
+        assert_eq!(stopped.len(), 1, "{stopped:?}");
+        let name_a = DockerBackend::container_name(&key_a);
+        let name_b = DockerBackend::container_name(&key_b);
+        assert_eq!(
+            backend.container_running(&name_a).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            backend.container_running(&name_b).await.unwrap(),
+            Some(true)
+        );
+
+        for handle in [handle_a, handle_b] {
+            handle
+                .delete(SandboxDeleteOptions::default())
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A name suffix unique across parallel tests and concurrent test processes sharing one
+    /// daemon: the clock alone collides (macOS resolves it to microseconds).
     fn uuid_like() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         format!(
-            "{}",
+            "{}-{}-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         )
     }
 }

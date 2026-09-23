@@ -13,7 +13,9 @@
 //!   generation's stdout/stderr,
 //! - `ADAM_GENERATION` handoff so `dev:<generation>` deployment ids advance across swaps,
 //! - the development model-auth broker ([`model_auth::DevModelAuthBroker`]): the supervisor owns
-//!   model credentials and every worker reads the current one over the loopback control plane.
+//!   model credentials and every worker reads the current one over the loopback control plane,
+//! - dev-run sandbox cleanup ([`sandbox_cleanup::DevSandboxRun`]): a per-run id tags every
+//!   worker's sandbox containers, which are stopped on exit (or by the next run after a crash).
 
 pub mod classify;
 pub mod clock;
@@ -23,6 +25,7 @@ pub mod diagnostics;
 pub mod model_auth;
 pub mod output;
 pub mod proxy;
+pub mod sandbox_cleanup;
 pub mod watcher;
 pub mod worker;
 
@@ -217,16 +220,25 @@ pub async fn run(
     // eve's dev host owns model credentials and serves them to its workers; the broker lives as
     // long as this supervisor.
     let model_auth = model_auth::DevModelAuthBroker::start(&app_root).await?;
+    let mut sandbox_run = sandbox_cleanup::DevSandboxRun::mint(&app_root);
     let mut worker_env = model_auth.worker_env();
+    worker_env.push(sandbox_run.worker_env());
     worker_env.extend(options.worker_env.clone());
 
-    let mut supervisor =
-        DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
-            let mut launch = WorkerLaunch::serve_dev();
-            launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
-            launch
-        })
-        .await?;
+    let started = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
+        let mut launch = WorkerLaunch::serve_dev();
+        launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
+        launch
+    })
+    .await;
+    let mut supervisor = match started {
+        Ok(supervisor) => supervisor,
+        Err(error) => {
+            sandbox_run.finish().await;
+            return Err(error);
+        }
+    };
+    sandbox_run.record_intent();
 
     let package_root = package_root(&app_root);
     let watch_set = watcher::resolve_watch_set(
@@ -256,6 +268,7 @@ pub async fn run(
             }
         }
         supervisor.shutdown().await;
+        sandbox_run.finish().await;
         return Ok(0);
     }
 
@@ -263,6 +276,7 @@ pub async fn run(
     // supervisor forwards its workers' stdout/stderr and its rebuild lifecycle lines into the
     // TUI from here on, and the recorder backs the transcript's `details:` pointers.
     let (output_sender, output_feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+    sandbox_run.attach_output(output_sender.clone());
     supervisor.attach_output(output_sender);
     let dev_host = adam_tui::dev_host::DevHost {
         output: Some(output_feed),
@@ -299,6 +313,7 @@ pub async fn run(
         }
     };
     supervisor.shutdown().await;
+    sandbox_run.finish().await;
     outcome?;
     Ok(0)
 }
