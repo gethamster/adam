@@ -15,10 +15,11 @@ use crate::error::RegistryError;
 use crate::io::Io;
 use crate::item::{RegistryItem, RegistryItemFile};
 use crate::metadata::{RegistrySetupCommand, adam_metadata_from_registry_item};
-use crate::search::{RegistryCatalogItem, search};
+use crate::search::{RegistryCatalogResult, search};
 use crate::transaction::install_registry_item_transaction;
 
-const ADD_SUGGESTION_LIMIT: usize = 5;
+/// How many suggestions per source a not-found `adam add` prints (`ADD_SUGGESTION_LIMIT`).
+pub const ADD_SUGGESTION_LIMIT: usize = 5;
 
 /// Options for [`add_item`].
 #[derive(Clone, Debug, Default)]
@@ -46,8 +47,10 @@ fn is_official_item_address(address: &str, official_base: &str) -> bool {
 }
 
 /// Checks a registry item's `meta.adam.requires` semver range against the host adam version
-/// (`assertCompatibleEveVersion`).
-fn assert_compatible_adam_version(
+/// (`assertCompatibleEveVersion`). `adam add` calls it on the resolved official item before
+/// installing and before a `--skip-install` setup; [`add_item`] checks it again for library
+/// callers.
+pub fn assert_compatible_adam_version(
     required_version: Option<&str>,
     host_adam_version: &str,
 ) -> Result<(), RegistryError> {
@@ -285,20 +288,33 @@ async fn read_dependency_names(
         .unwrap_or_default())
 }
 
-/// Suggestions for a not-found item (`printAddSuggestions`'s search half; the caller decides how
-/// to print "Did you mean?").
+/// The catalog query a not-found item is searched by: its last path segment, or the whole item
+/// when that segment is empty (`printAddSuggestions`' `item.split("/").at(-1) || item`).
+pub fn add_suggestion_query(item: &str) -> &str {
+    match item.rsplit('/').next() {
+        Some(segment) if !segment.is_empty() => segment,
+        _ => item,
+    }
+}
+
+/// Suggestions for a not-found item (`printAddSuggestions`'s search half, at most
+/// [`ADD_SUGGESTION_LIMIT`] per source; the caller prints "Did you mean?" and the sections). A
+/// failed catalog search yields no suggestions: the original not-found error stays actionable.
 pub async fn add_suggestions(
     io: &dyn Io,
     config: &RegistryConfig,
     item: &str,
-) -> Vec<RegistryCatalogItem> {
-    let query = item.rsplit('/').next().unwrap_or(item);
-    search(io, config, Some(query), None, Some(ADD_SUGGESTION_LIMIT))
-        .await
-        .map(|result| result.items)
-        .unwrap_or_default()
+) -> RegistryCatalogResult {
+    search(
+        io,
+        config,
+        Some(add_suggestion_query(item)),
+        None,
+        Some(ADD_SUGGESTION_LIMIT),
+    )
+    .await
+    .unwrap_or_default()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +443,41 @@ mod tests {
         )
         .await;
         assert!(result.is_err());
+    }
+
+    /// eve "suggests matching registry items when an item is not found": the query is the item's
+    /// last path segment and each source is searched with a limit of 5.
+    #[tokio::test]
+    async fn suggests_matching_registry_items_for_a_not_found_item() {
+        let io = FakeIo::new();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
+        let catalog: Vec<serde_json::Value> = std::iter::once(json!({
+            "name": "channel/slack",
+            "type": "registry:channel",
+            "description": "Connect an adam agent to Slack.",
+        }))
+        .chain((0..7).map(|index| json!({ "name": format!("tool/slack-{index}") })))
+        .chain(std::iter::once(json!({ "name": "channel/teams" })))
+        .collect();
+        io.seed_json(
+            format!("{official_base}/registry.json"),
+            json!({ "items": catalog }),
+        );
+
+        assert_eq!(add_suggestion_query("channels/slack"), "slack");
+        assert_eq!(add_suggestion_query("channels/"), "channels/");
+        let result = add_suggestions(&io, &RegistryConfig::default(), "channels/slack").await;
+        assert_eq!(result.items.len(), ADD_SUGGESTION_LIMIT);
+        assert_eq!(result.items[0].name, "channel/slack");
+        assert_eq!(result.source_totals, vec![(official_base, 8)]);
+    }
+
+    /// eve's `printAddSuggestions` swallows catalog failures: the not-found error stays the answer.
+    #[tokio::test]
+    async fn yields_no_suggestions_when_the_catalog_is_unavailable() {
+        let io = FakeIo::new();
+        let result = add_suggestions(&io, &RegistryConfig::default(), "channel/slack").await;
+        assert!(result.items.is_empty());
     }
 
     #[tokio::test]
