@@ -15,7 +15,7 @@ use adam_channel::adapter::ChannelAdapter;
 use adam_channel::channel_address::ChannelAddressInput;
 use adam_channel::channel_operations::create_channel_operations;
 use adam_channel::delivery_metadata::ChannelDeliverySource;
-use adam_channel::http::{ChannelResponse, json_error};
+use adam_channel::http::{ChannelResponse, json_error, json_error_with_id};
 use adam_channel::http_adapter::http_adapter;
 use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::route_context::TypeMap;
@@ -282,8 +282,21 @@ async fn dispatch_group(
     let response = match handler(channel_request.clone(), args).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(%error, path = %channel_request.path(), "channel route handler failed");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error.")
+            // eve's `logError(log, "channel handler threw", …)`: the details stay in the log,
+            // the client only gets an opaque error id to correlate with it.
+            let error_id = adam_protocol::ulid::create_ulid();
+            tracing::error!(
+                %error,
+                error_id,
+                channel = %entry.name,
+                route_key = %format!("{} {}", entry.method.as_str(), entry.url_path),
+                "channel handler threw"
+            );
+            json_error_with_id(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Channel handler failed.",
+                error_id,
+            )
         }
     };
     let response = match &cors {
