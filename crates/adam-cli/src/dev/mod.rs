@@ -11,12 +11,15 @@
 //!   worker, health-checks it, swaps the proxy (commit), and drains the old one,
 //! - a `.adam/logs` sink for both the supervisor's own transaction log and every worker
 //!   generation's stdout/stderr,
-//! - `ADAM_GENERATION` handoff so `dev:<generation>` deployment ids advance across swaps.
+//! - `ADAM_GENERATION` handoff so `dev:<generation>` deployment ids advance across swaps,
+//! - the development model-auth broker ([`model_auth::DevModelAuthBroker`]): the supervisor owns
+//!   model credentials and every worker reads the current one over the loopback control plane.
 
 pub mod classify;
 pub mod clock;
 pub mod coordinator;
 pub mod debounce;
+pub mod model_auth;
 pub mod proxy;
 pub mod watcher;
 pub mod worker;
@@ -137,10 +140,15 @@ pub async fn run(
     let builder: Box<dyn CandidateBuilder> =
         Box::new(move || cargo_build_package(&builder_root, &builder_name, "adam-dev", true));
 
+    // eve's dev host owns model credentials and serves them to its workers; the broker lives as
+    // long as this supervisor.
+    let model_auth = model_auth::DevModelAuthBroker::start(&app_root).await?;
+    let mut worker_env = model_auth.worker_env();
+    worker_env.extend(options.worker_env.clone());
+
     let mut supervisor =
         DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
             let mut launch = WorkerLaunch::serve_dev();
-            let worker_env = options.worker_env.clone();
             launch.extra_env_fn = Box::new(move |_addr| worker_env.clone());
             launch
         })

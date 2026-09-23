@@ -29,7 +29,7 @@ impl GatewayModel {
     /// `base_url` is the OpenAI-compatible root (`.../v1`).
     pub fn new(
         model_id: impl Into<String>,
-        api_key: impl Into<String>,
+        api_key: impl Into<crate::model_auth::transport::ModelAuth>,
         base_url: impl Into<String>,
     ) -> Self {
         let inner = OpenAiChatModel::new(model_id, api_key)
@@ -38,7 +38,10 @@ impl GatewayModel {
             .with_header("user-agent", USER_AGENT);
         Self { inner }
     }
-    pub fn vercel(model_id: impl Into<String>, api_key: impl Into<String>) -> Self {
+    pub fn vercel(
+        model_id: impl Into<String>,
+        api_key: impl Into<crate::model_auth::transport::ModelAuth>,
+    ) -> Self {
         Self::new(model_id, api_key, AI_GATEWAY_OPENAI_COMPAT_URL)
     }
     pub fn with_headers(mut self, headers: BTreeMap<String, String>) -> Self {

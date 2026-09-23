@@ -57,10 +57,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/execution | 144 | 30 | 54 | 50 | 10 | 1086 | 215 |
 | eve/harness | 56 | 45 | 2 | 9 | 0 | 871 | 685 |
 | eve/instrumentation | 22 | 10 | 4 | 6 | 2 | 191 | 104 |
-| eve/internal | 142 | 2 | 25 | 52 | 63 | 1107 | 38 |
+| eve/internal | 142 | 7 | 24 | 50 | 61 | 1107 | 71 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 105 | 58 | 16 | 19 | 12 | 1282 | 864 |
+| eve/public | 105 | 62 | 19 | 12 | 12 | 1282 | 890 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
 | eve/runtime | 36 | 19 | 11 | 6 | 0 | 320 | 207 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
@@ -75,7 +75,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 15 | 3 | 5 | 3 | 250 | 112 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 363 | 280 | 296 | 117 | 9523 | 4078 |
+| **all** | 1056 | 372 | 282 | 287 | 115 | 9523 | 4137 |
 
 
 ## Cheapest next ports
@@ -685,13 +685,13 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/mcp/streamable-http-server.test.ts` | 16 | `adam-channel-mcp/src/server.rs`, `adam-connections/src/mcp/mod.rs` | 0 | missing | source ported, tests not |
 | `internal/model-auth/available-models.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/model-auth/development-broker-session.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `internal/model-auth/development-broker.integration.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
+| `internal/model-auth/development-broker.integration.test.ts` | 10 | `adam-model/tests/model_auth_development_broker.rs`, `adam-model/src/model_auth/broker_server.rs` | 9 | partial | this branch. missing: "evaluates through the Gateway connection selected by /login" (adam has no Gateway evaluation-model endpoint client) |
 | `internal/model-auth/providers.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `internal/model-auth/store.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `internal/model-auth/transport.test.ts` | 6 | `adam-model/src/resolve.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "injects %s credentials only into request headers"; "uses explicit server keys without reading the machine secret store"; "never falls back to machine credentials in production"; "does not place a credential in a model's serializable identity"; "honors a project key chosen in /login over a different shell key"; +1 more |
-| `internal/model-auth/vercel-cli.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
+| `internal/model-auth/store.test.ts` | 4 | `adam-model/src/model_auth/store.rs` | 4 | ported | |
+| `internal/model-auth/transport.test.ts` | 6 | `adam-model/src/model_auth/api_key.rs`, `adam-model/tests/model_auth_development_broker.rs` | 6 | ported | hand-checked: "injects %s credentials only into request headers" is `uses_host_owned_keys_only_in_provider_headers` |
+| `internal/model-auth/vercel-cli.test.ts` | 4 | `adam-model/src/model_auth/vercel_cli.rs` | 4 | ported | keychain reads go through an injected reader (adam-setup supplies the OS keychain) |
 | `internal/model-auth/vercel-team.test.ts` | 4 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `internal/model-auth/vercel.test.ts` | 6 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
+| `internal/model-auth/vercel.test.ts` | 6 | `adam-model/src/model_auth/vercel.rs` | 6 | ported | |
 | `internal/model-catalog.test.ts` | 7 | `adam-compiler/src/model_catalog.rs` | 7 | ported |  |
 | `internal/nitro/dev-client-address.test.ts` | 7 | `adam-runtime/src/local_dev_capability.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "round-trips a stamped address through signature verification"; "strips forged public copies before stamping"; "stamps Node request headers used by WebSocket upgrades"; "drops the metadata entirely when no secret or address is available"; "rejects a tampered address or signature"; +2 more |
 | `internal/nitro/dev-generation-artifacts.scenario.test.ts` | 12 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
@@ -746,7 +746,7 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `internal/nitro/routes/runtime-artifacts.test.ts` | 3 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/node-esm-compat-banner.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/node-esm-compat-banner.test.ts` | 15 | — | 0 | missing | no adam module cites this source |
-| `internal/resolve-model-endpoint-status.test.ts` | 9 | `adam-host/src/agent_info.rs` | 5 | partial | this branch: the 5 `resolveModelEndpointStatus` cases. missing: the 4 `resolveGatewayCredential` cases (adam-host only needs presence, not the env-file ranking) |
+| `internal/resolve-model-endpoint-status.test.ts` | 9 | `adam-host/src/agent_info.rs`, `adam-model/src/model_auth/ranking.rs` | 9 | ported | this branch: the 4 `resolveGatewayCredential` ranking cases |
 | `internal/runtime-model.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `internal/structural-tests/file-length.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `internal/structural-tests/runtime-boundary.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
@@ -890,14 +890,14 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 | `public/memory/file/backends/vercel-blob.test.ts` | 4 | `adam-memory/src/file/backends/object_store_backend.rs` | 1 | partial | missing: "reads private uncached Markdown by stable pathname"; "creates and conditionally replaces deterministic private objects"; "normalizes conditional and duplicate-create failures" |
 | `public/memory/file/provider.test.ts` | 13 | `adam-memory/src/file/provider.rs` | 8 | partial | missing: "returns an identical keyed item for an unchanged document"; "defaults to a 4,000-character recalled message"; "counts characters instead of UTF-8 bytes"; "enforces UTF-8 entry and document byte limits"; "rejects invalid backend documents and exhausted indexes" |
 | `public/memory/index.test.ts` | 6 | `adam-definitions/src/memory.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "derives stable local namespaces without persisting the raw application root"; "separates production and preview namespaces by stable deployment coordinates"; "separates workspace agents mounted within the same Vercel project"; "preserves standalone Vercel namespaces when a public route prefix is configured"; "disables anonymous and runtime principals and normalizes local development"; +1 more |
-| `public/models/openai/chatgpt/auth.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/codex-app-server.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/credential-store.scenario.test.ts` | 17 | — | 0 | missing | no adam module cites this source |
+| `public/models/openai/chatgpt/auth.test.ts` | 3 | `adam-model/src/model_auth/chatgpt/auth.rs` | 3 | ported | |
+| `public/models/openai/chatgpt/codex-app-server.test.ts` | 5 | `adam-model/src/model_auth/chatgpt/app_server.rs` | 5 | ported | |
+| `public/models/openai/chatgpt/credential-store.scenario.test.ts` | 17 | `adam-model/src/model_auth/chatgpt/credential_store.rs`, `adam-setup/src/model_auth_store.rs` | 0 | partial | cited adam files hold 8 tests of their own (sign-in states, rotation, revoked refresh, malformed session, vault storage); eve's file-lock and legacy-file cases have no adam counterpart |
 | `public/models/openai/chatgpt/model.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/model.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/oauth.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/token-broker.test.ts` | 9 | — | 0 | missing | no adam module cites this source |
-| `public/models/openai/chatgpt/transport.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
+| `public/models/openai/chatgpt/model.test.ts` | 5 | `adam-model/src/model_auth/chatgpt/model.rs` | 0 | partial | cited adam file holds 4 tests of its own (instruction hoisting, `max_output_tokens`/`store`, item-id stripping) |
+| `public/models/openai/chatgpt/oauth.test.ts` | 6 | `adam-model/src/model_auth/chatgpt/oauth.rs` | 6 | ported | |
+| `public/models/openai/chatgpt/token-broker.test.ts` | 9 | `adam-model/src/model_auth/chatgpt/token_broker.rs` | 9 | ported | |
+| `public/models/openai/chatgpt/transport.test.ts` | 4 | `adam-model/src/model_auth/chatgpt/model.rs` | 3 | partial | this branch: "does not replay a Request body after 401" is unrepresentable (adam request bodies are always owned bytes and replayable) |
 | `public/models/openai/index.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `public/next/index.integration.test.ts` | 12 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `public/next/index.test.ts` | 19 | `adam-axum/src/lib.rs`, `adam-axum/src/nest.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |

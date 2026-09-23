@@ -82,6 +82,25 @@ has no keychain. It records the project's selected connection as nonsecret metad
 `.adam/provider.json`. Subscription logins keep their OAuth tokens in adam's encrypted token
 vault. Newly entered keys are never written into tracked project files.
 
+Under `adam dev`, the supervisor process owns these credentials and the agent never holds them
+at rest. Each worker generation reads the current credential from the supervisor over a
+loopback-only control route (`/eve/v1/dev/internal/model-credential`), authenticated with a
+per-session secret, once per model request. That is why a `/login`, a new key in `.env.local`, or
+a team switch takes effect on the next message without restarting the server. A token the
+provider rejects is sent back only as its SHA-256 hash, and the supervisor refreshes it before the
+request is retried once. Credentials are never written to logs, URLs, or request bodies.
+
+- **AI Gateway models** (bare `provider/model` IDs) use the selected connection: a Vercel account
+  or the Vercel CLI login if one is selected. Otherwise they use `AI_GATEWAY_API_KEY` from the
+  shell or the app's `.env*` files, then the gateway key `/login` saved, then a Vercel OIDC token.
+  A key always ranks above OIDC.
+- **Direct OpenAI and Anthropic models** use `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. If the key
+  is not set, they fall back to the key `/login` saved for the project.
+- **ChatGPT subscription models** (`codex` routing) use the `codex` CLI's own login when `codex`
+  is installed. Otherwise they use adam's ChatGPT sign-in from the token vault, refreshing it when
+  it expires. `adam info` and `/eve/v1/info` report the sign-in state as the model's `chatgpt`
+  endpoint: `ready` (with the account email), `signed-out`, `reauth-required`, or `unavailable`.
+
 Local discovery runs only in development. A deployment needs explicitly provisioned credentials,
 such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or a gateway key; subscription connections are
 local-only. `/login` does not configure a deployment; `/deploy` handles linking a target.
