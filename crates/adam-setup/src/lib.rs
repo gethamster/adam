@@ -55,6 +55,7 @@ pub mod provider_settings;
 pub mod registry_setup;
 pub mod runner;
 pub mod scaffold;
+pub mod setup_answers;
 pub mod slack;
 pub mod state;
 pub mod step;

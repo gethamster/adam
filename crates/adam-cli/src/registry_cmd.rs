@@ -39,7 +39,7 @@ pub struct AddCliOptions {
     pub skip_setup: bool,
     pub non_interactive: bool,
     pub yes: bool,
-    pub answers: Vec<(String, String)>,
+    pub answers: Vec<(String, serde_json::Value)>,
 }
 
 /// Maximum `registry search --limit` (`MAX_SEARCH_LIMIT`).

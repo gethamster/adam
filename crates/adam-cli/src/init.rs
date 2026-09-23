@@ -43,7 +43,16 @@ pub struct InitOptions {
     /// `--yes`: skip every interactive prompt (`adam init`'s directory-conflict prompt is the
     /// only one today) and refuse instead, matching eve's non-interactive/`--yes` behavior.
     pub non_interactive: bool,
+    /// `--channel-web` (eve `--channel-web-nextjs`): also scaffold the Web Chat client.
+    pub with_web_chat: bool,
+    /// `--answer key=<JSON value>` for init's own questions ([`INIT_ANSWER_KEYS`]); requires
+    /// `non_interactive`. An adam extension: eve's `init` has no `--answer`, so its
+    /// non-empty-directory prompt can only be answered from a terminal.
+    pub answers: Vec<(String, serde_json::Value)>,
 }
+
+/// The question keys `adam init` asks, and so the only keys `--answer` accepts.
+pub const INIT_ANSWER_KEYS: &[&str] = &["init-target", "init-target-name"];
 
 /// Directory entries eve ignores when deciding whether a directory is "non-empty"
 /// (`ENVIRONMENT_ONLY_ENTRIES`, `cli/commands/init-target.ts`).
@@ -212,8 +221,9 @@ fn confirm_init_in_non_empty_directory(
             adam_setup::SelectOption::id_valued("current-directory", "Use the current directory")
                 .hint("Overwrite files at generated paths"),
         ],
-    );
-    let choice = block_on(asker.ask(&choice_question)).map_err(|error| anyhow!("{error}"))?;
+    )
+    .required(true);
+    let choice = block_on(asker.ask(&choice_question)).map_err(anyhow::Error::from)?;
     if choice.as_str() == Some("current-directory") {
         return Ok(None);
     }
@@ -223,7 +233,8 @@ fn confirm_init_in_non_empty_directory(
     if let adam_setup::QuestionKind::Text { validate, .. } = &mut name_question.kind {
         *validate = Some(Arc::new(adam_setup::project_name::validate_project_name));
     }
-    let name = block_on(asker.ask(&name_question)).map_err(|error| anyhow!("{error}"))?;
+    name_question.required = true;
+    let name = block_on(asker.ask(&name_question)).map_err(anyhow::Error::from)?;
     let name = name.as_str().unwrap_or("my-agent");
     let name =
         adam_setup::project_name::parse_project_name(name).map_err(|error| anyhow!("{error}"))?;
@@ -273,7 +284,43 @@ fn sanitize_package_name(raw: &str) -> String {
     }
 }
 
+/// Runs `adam init`. A non-interactive run whose `--answer` values leave a required question
+/// unanswered, or fail its validation, reports eve's headless `blocked` NDJSON event on stderr
+/// and exits 2, exactly like `adam integration setup --non-interactive`.
 pub fn run(options: InitOptions) -> anyhow::Result<i32> {
+    let non_interactive = options.non_interactive;
+    if !options.answers.is_empty() && !non_interactive {
+        eprintln!("--answer requires --non-interactive.");
+        return Ok(1);
+    }
+    let answers = adam_setup::setup_answers::collect_setup_answers(options.answers.iter().cloned());
+    if let Err(error) = adam_setup::setup_answers::reject_unknown_answer_keys(
+        &answers,
+        INIT_ANSWER_KEYS,
+        "adam init",
+    ) {
+        eprintln!("{error}");
+        return Ok(1);
+    }
+    match run_init(options, answers) {
+        Err(error) if non_interactive => match error
+            .downcast_ref::<adam_setup::SetupError>()
+            .and_then(adam_setup::setup_answers::blocked_event_for)
+        {
+            Some(event) => {
+                eprintln!("{}", event.to_line());
+                Ok(adam_setup::setup_answers::BLOCKED_EXIT_CODE)
+            }
+            None => Err(error),
+        },
+        other => other,
+    }
+}
+
+fn run_init(
+    options: InitOptions,
+    answers: adam_setup::setup_answers::SetupAnswerMap,
+) -> anyhow::Result<i32> {
     let theme = Theme::detect();
     let mut target = match &options.target {
         Some(target) => Path::new(&options.root).join(target),
@@ -288,10 +335,25 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
         if !entries.is_empty() && !is_environment_only(&entries) {
-            let interactive = !options.non_interactive && has_interactive_terminal();
-            let asker = adam_setup::interactive_asker(Arc::new(adam_setup::PlainPrompter::stdio()));
+            // `--answer` values answer the prompt without a terminal (headless base, so a
+            // missing required answer blocks instead of guessing); otherwise eve's own gate.
+            let (can_ask, asker) = if answers.is_empty() {
+                (
+                    !options.non_interactive && has_interactive_terminal(),
+                    adam_setup::interactive_asker(Arc::new(adam_setup::PlainPrompter::stdio())),
+                )
+            } else {
+                (
+                    true,
+                    adam_setup::with_answers(
+                        adam_setup::headless_asker(),
+                        answers.clone(),
+                        adam_setup::env::system_env(),
+                    ),
+                )
+            };
             if let Some(name) =
-                confirm_init_in_non_empty_directory(&entries, interactive, asker.as_ref())?
+                confirm_init_in_non_empty_directory(&entries, can_ask, asker.as_ref())?
             {
                 target = target.join(name);
                 create_in_place = false;
@@ -318,6 +380,13 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
     // whichever directory the scaffold will actually use.
     reject_existing_adam_project(&target)?;
     let existing_project = target.join("Cargo.toml").exists();
+
+    if existing_project && options.with_web_chat {
+        // eve `addToExistingProject`: `--channel-web-nextjs` is refused for an existing project.
+        return Err(anyhow!(
+            "`--channel-web` is not supported when adding an agent to an existing project. Run `adam integration setup web` from the project afterwards instead."
+        ));
+    }
 
     if existing_project {
         // eve's `kind: "existing"` path: `addAgentToProject`, `reportExistingProjectChanges`,
@@ -418,7 +487,7 @@ pub fn run(options: InitOptions) -> anyhow::Result<i32> {
             workspace_probe_directory: None,
             workspace_root_mutations: None,
             byok_provider: false,
-            with_web_chat: false,
+            with_web_chat: options.with_web_chat,
         },
     ));
     let target = match scaffold_result {
