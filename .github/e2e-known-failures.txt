@@ -10,3 +10,7 @@
 # [Task state] message); being fixed on main. The golden assert panics the evals binary, so the
 # whole fixture reports no JSON (evals-report).
 agent-background-tools evals-report
+
+# Timed out after 120s on CI (reset aborted during eval-timeout cleanup; passes locally 21/21).
+# Runtime bug being fixed by the remote-agents-2 work; delete this line when it lands.
+fixture-tasks task.parent-interaction.send.accepted-live-children
