@@ -168,7 +168,7 @@ pub enum HeadlessIntegrationSetupEvent {
     Blocked {
         version: u8,
         #[serde(flatten)]
-        blocker: HeadlessBlocker,
+        blocker: Box<HeadlessBlocker>,
     },
 }
 
@@ -233,7 +233,7 @@ pub fn blocked_event_for(error: &SetupError) -> Option<HeadlessIntegrationSetupE
     };
     Some(HeadlessIntegrationSetupEvent::Blocked {
         version: 1,
-        blocker,
+        blocker: Box::new(blocker),
     })
 }
 
