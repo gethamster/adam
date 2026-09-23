@@ -38,6 +38,7 @@ use adam_protocol::{
     TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TokenUsage,
     TurnCaller, WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
+use adam_tasks::workflow_tool_runs::WorkflowToolRunAddress;
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -132,11 +133,11 @@ fn decode_error(value: &JsonValue) -> SessionError {
     }
 }
 
-/// `(runId, hookToken)` of every blocking workflow tool run the cancelled turn waits on. An
+/// The address of every blocking workflow tool run the cancelled turn waits on. An
 /// unreadable session reads as none, as eve's step logs and skips.
 fn blocking_workflow_tool_runs_to_cancel(
     session_state: &DurableSessionState,
-) -> Vec<(String, String)> {
+) -> Vec<WorkflowToolRunAddress> {
     let Ok(session) = crate::durable_session_store::read_durable_session(session_state) else {
         return Vec::new();
     };
@@ -150,7 +151,7 @@ fn blocking_workflow_tool_runs_to_cancel(
     )
     .unwrap_or_default()
     .into_iter()
-    .map(|run| (run.address.run_id, run.address.hook_token))
+    .map(|run| run.address)
     .collect()
 }
 
@@ -226,16 +227,16 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                             runs.clone(),
                         );
                         async move {
-                            let engine = step.engine.clone();
-                            let cancel_runs =
-                                futures::future::join_all(runs.iter().map(|(run_id, token)| {
-                                    crate::tools::workflow::cancel::cancel_workflow_tool_run_and_settle(
-                                        &engine,
-                                        run_id,
-                                        token,
-                                        "The turn that called the tool was cancelled.",
-                                    )
-                                }));
+                            let runtime = crate::tools::workflow::cancel::EngineCancelRuntime(
+                                step.engine.clone(),
+                            );
+                            let cancel_runs = futures::future::join_all(runs.iter().map(|run| {
+                                crate::tools::workflow::cancel::cancel_workflow_tool_run(
+                                    &runtime,
+                                    run,
+                                    "The turn that called the tool was cancelled.",
+                                )
+                            }));
                             let (_, result) = futures::join!(
                                 cancel_runs,
                                 inner.cancel_descendant_turns(&context, &state)

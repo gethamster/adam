@@ -63,6 +63,23 @@ impl World {
     /// the clock jumps straight to the earliest parked run's timer. Bounded by `max_sweeps`, and
     /// returns `primary`'s last outcome if the world goes quiet with no timer left to fire.
     pub async fn drive(&self, primary: &str, max_sweeps: usize) -> ExecutionOutcome {
+        self.drive_with(primary, max_sweeps, true).await
+    }
+
+    /// [`Self::drive`] with the clock frozen: returns once the world goes quiet instead of
+    /// firing the next timer, so a durable sleep never elapses (eve's tests that mock `sleep` to
+    /// a promise that never settles).
+    #[allow(dead_code)]
+    pub async fn drive_frozen(&self, primary: &str, max_sweeps: usize) -> ExecutionOutcome {
+        self.drive_with(primary, max_sweeps, false).await
+    }
+
+    async fn drive_with(
+        &self,
+        primary: &str,
+        max_sweeps: usize,
+        advance_clock: bool,
+    ) -> ExecutionOutcome {
         let mut last = ExecutionOutcome::LeaseLost;
         for _ in 0..max_sweeps {
             let before = self.total_events().await;
@@ -85,6 +102,7 @@ impl World {
                 continue;
             }
             match next_wake {
+                Some(at) if at > self.clock.now() && !advance_clock => return last,
                 Some(at) if at > self.clock.now() => self.clock.set(at),
                 Some(_) => {}
                 None => return last,

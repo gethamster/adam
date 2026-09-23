@@ -162,3 +162,64 @@ async fn invalidates_metadata_less_compiled_artifact_replacements() {
     })
     .await;
 }
+
+/// adam-only: a bundled source's session keys are scoped by the app identity (root agent name +
+/// hash of the compiled manifest's app root), not a host-wide `hash("bundled")`, so two adam
+/// binaries on one host with coinciding session ids never share a session container. Template
+/// keys keep eve's content-addressed scope, shared across deploy roots.
+#[test]
+fn bundled_sandbox_session_keys_are_scoped_by_the_app_identity() {
+    use adam_runtime::sandbox_keys::{
+        CreateRuntimeSandboxKeysInput, RuntimeSandboxKeys, RuntimeSandboxTemplatePlan,
+        bundled_sandbox_app_identity, create_runtime_sandbox_keys,
+        resolve_bundled_sandbox_app_identity,
+    };
+
+    let plan = RuntimeSandboxTemplatePlan::WorkspaceContent {
+        content_hash: Some("abc".into()),
+    };
+    let keys_for = |session: &RuntimeSession| -> RuntimeSandboxKeys {
+        create_runtime_sandbox_keys(
+            session,
+            CreateRuntimeSandboxKeysInput {
+                backend_name: "docker",
+                compiled_artifacts_source: &RuntimeCompiledArtifactsSource::bundled(),
+                node_id: "__root__",
+                session_id: "session_1",
+                source_id: "eve:default-sandbox",
+                template_plan: &plan,
+            },
+        )
+    };
+    let session_with = |app_root: &str, name: &str| {
+        let mut compiled = compile(vec![]);
+        compiled.manifest.node.resources.app_root = app_root.to_string();
+        compiled.manifest.node.config.name = name.to_string();
+        let session = RuntimeSession::new(format!("{name}@{app_root}"));
+        set_runtime_session_compiled_artifacts(&session, snapshot(&compiled, None));
+        session
+    };
+
+    let unscoped = keys_for(&RuntimeSession::new("no-bundle"));
+    let app_a = session_with("/srv/app-a", "agent");
+    let app_b = session_with("/srv/app-b", "agent");
+    let app_a_renamed = session_with("/srv/app-a", "other-agent");
+
+    assert_eq!(
+        resolve_bundled_sandbox_app_identity(&app_a, &RuntimeCompiledArtifactsSource::bundled()),
+        Some(bundled_sandbox_app_identity("agent", "/srv/app-a")),
+    );
+    assert_eq!(
+        resolve_bundled_sandbox_app_identity(&app_a, &RuntimeCompiledArtifactsSource::disk("/x")),
+        None,
+        "a disk source is scoped by its realpath instead"
+    );
+    let a = keys_for(&app_a);
+    assert_eq!(a, keys_for(&app_a), "the scope is stable per app");
+    assert_ne!(a.session_key, unscoped.session_key);
+    assert_ne!(a.session_key, keys_for(&app_b).session_key);
+    assert_ne!(a.session_key, keys_for(&app_a_renamed).session_key);
+    // Templates are content-addressed as in eve: identical content shares one template.
+    assert_eq!(a.template_key, unscoped.template_key);
+    assert_eq!(a.template_key, keys_for(&app_b).template_key);
+}
