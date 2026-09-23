@@ -6,9 +6,10 @@
 //! last user message, and answer a `final_output` tool (a turn output schema) with
 //! `{ count: 1, title: "structured-output" }` — so these cases can assert on content.
 //!
-//! Not ported here: "returns agent-declared structured output in task mode" (the compiled
-//! bundle is process-global, and an agent-level output schema would apply to every test of the
-//! binary).
+//! Ported on `adam-test-runtime` instead (`crates/adam-test-runtime/tests/session_entry.rs`):
+//! "returns agent-declared structured output in task mode" (the compiled bundle is
+//! process-global here, and an agent-level output schema would apply to every test of the
+//! binary) and the subagent run's `$eve.trigger` (the `subagent` adapter is `adam-subagents`').
 
 use std::sync::Arc;
 
@@ -580,6 +581,6 @@ async fn emits_parent_lineage_onto_a_subagent_workflow_run() {
     assert_eq!(attribute("$eve.root"), Some("root-session"));
     // `$eve.trigger` is the run's adapter kind; eve's run uses the `subagent` adapter, which
     // `adam-subagents` registers (and this crate cannot depend on), so this run triggers as
-    // `http`.
+    // `http`; `adam-test-runtime/tests/session_entry.rs` asserts the `subagent` trigger.
     assert_eq!(attribute("$eve.trigger"), Some("http"));
 }

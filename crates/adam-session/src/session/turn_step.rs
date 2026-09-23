@@ -583,11 +583,34 @@ pub async fn run_session_step(
                     } else {
                         batch.session
                     };
+                    let mut session = session;
                     if batch.first_call && !completed_auths.is_empty() {
+                        // A callback that lands after the authorization park closed its turn
+                        // opens the next turn (`turn.started`), and the completion belongs to it
+                        // (eve's `turnStep`: `emitTurnPreamble` when `isHarnessBetweenTurns`).
+                        let mut emission_state =
+                            adam_harness::emission_state::get_harness_emission_state(
+                                session.state.as_ref(),
+                            );
+                        if adam_harness::emission_state::is_harness_between_turns(&session) {
+                            emission_state = adam_harness::emission::emit_turn_preamble(
+                                &emit,
+                                &Default::default(),
+                                &emission_state,
+                                session.history.clone(),
+                                None,
+                                None,
+                            )
+                            .await?;
+                            session = adam_harness::emission_state::set_harness_emission_state(
+                                &session,
+                                &emission_state,
+                            );
+                        }
                         crate::authorization_callback_match::emit_authorization_completions(
                             &emit,
                             &completed_auths,
-                            &input.session_state.emission_state,
+                            &emission_state,
                         )
                         .await?;
                     }

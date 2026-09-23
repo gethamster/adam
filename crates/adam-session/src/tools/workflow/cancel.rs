@@ -26,6 +26,40 @@ pub async fn cancel_workflow_tool_run(
     Ok(())
 }
 
+/// Asks one run to cancel itself, then bounds its cooperative cleanup (`cancelWorkflowToolRun`,
+/// the form `cancelDescendantTurnsStep` runs inside a step): the run gets
+/// [`WORKFLOW_CANCELLATION_SETTLE_MS`] to settle on its own before it is cancelled outright. A run
+/// that already ended (or never registered its control hook) is left as it is.
+pub async fn cancel_workflow_tool_run_and_settle(
+    engine: &Engine,
+    run_id: &str,
+    hook_token: &str,
+    reason: &str,
+) {
+    let payload = match serde_json::to_value(WorkflowToolRunControlMessage::Cancel {
+        reason: reason.to_string(),
+    }) {
+        Ok(payload) => payload,
+        Err(_) => return,
+    };
+    let signalled = engine.resume_hook(hook_token, payload).await.is_ok();
+    if signalled {
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(WORKFLOW_CANCELLATION_SETTLE_MS as u64);
+        while tokio::time::Instant::now() < deadline {
+            match engine.store().get_run(run_id).await {
+                Ok(run) if !run.status.is_terminal() => {}
+                // Terminal, or no longer readable: nothing left to stop.
+                _ => return,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    if let Err(error) = engine.cancel_run(run_id, Some(reason.to_string())).await {
+        tracing::debug!(%run_id, %error, "workflow tool run was already settled");
+    }
+}
+
 /// Allows cooperative cleanup, then forcibly stops a still-live run
 /// (`settleWorkflowToolRunCancellation`).
 ///

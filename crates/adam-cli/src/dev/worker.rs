@@ -78,6 +78,28 @@ impl Worker {
         args: &[String],
         extra_env: &[(String, String)],
     ) -> anyhow::Result<Self> {
+        Self::spawn_with_tap(
+            executable,
+            app_root,
+            generation,
+            addr,
+            args,
+            extra_env,
+            &crate::dev::output::OutputTap::default(),
+        )
+    }
+
+    /// [`Worker::spawn`], also forwarding the worker's output lines into `tap` (the TUI's
+    /// captured output, once `adam dev` attaches one).
+    pub fn spawn_with_tap(
+        executable: &Path,
+        app_root: &Path,
+        generation: u64,
+        addr: SocketAddr,
+        args: &[String],
+        extra_env: &[(String, String)],
+        tap: &crate::dev::output::OutputTap,
+    ) -> anyhow::Result<Self> {
         let log_path = worker_log_path(app_root, generation);
         if let Some(parent) = log_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -128,7 +150,12 @@ impl Worker {
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        let log_task = Some(tokio::spawn(pipe_logs(log_path, stdout, stderr)));
+        let log_task = Some(tokio::spawn(pipe_logs(
+            log_path,
+            stdout,
+            stderr,
+            tap.clone(),
+        )));
 
         Ok(Self {
             generation,
@@ -218,25 +245,49 @@ async fn pipe_logs(
     log_path: PathBuf,
     stdout: Option<tokio::process::ChildStdout>,
     stderr: Option<tokio::process::ChildStderr>,
+    tap: crate::dev::output::OutputTap,
 ) {
+    use adam_tui::terminal_renderer::CapturedOutputSource;
     let mut tasks = Vec::new();
     if let Some(stdout) = stdout {
         let path = log_path.clone();
-        tasks.push(tokio::spawn(pipe_stream(path, stdout, "out")));
+        let tap = tap.clone();
+        tasks.push(tokio::spawn(pipe_stream(
+            path,
+            stdout,
+            "out",
+            tap,
+            CapturedOutputSource::Stdout,
+        )));
     }
     if let Some(stderr) = stderr {
         let path = log_path.clone();
-        tasks.push(tokio::spawn(pipe_stream(path, stderr, "err")));
+        tasks.push(tokio::spawn(pipe_stream(
+            path,
+            stderr,
+            "err",
+            tap,
+            CapturedOutputSource::Stderr,
+        )));
     }
     for task in tasks {
         let _ = task.await;
     }
 }
 
-async fn pipe_stream<R: tokio::io::AsyncRead + Unpin>(log_path: PathBuf, reader: R, tag: &str) {
+/// Appends each line to the worker's log and, while the TUI is attached, forwards it as the
+/// agent process's own output (eve's captured `process.stdout`/`process.stderr`).
+async fn pipe_stream<R: tokio::io::AsyncRead + Unpin>(
+    log_path: PathBuf,
+    reader: R,
+    tag: &str,
+    tap: crate::dev::output::OutputTap,
+    source: adam_tui::terminal_renderer::CapturedOutputSource,
+) {
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         append_log_line(&log_path, &format!("[{tag}] {line}"));
+        tap.line(source, &line);
     }
 }
 

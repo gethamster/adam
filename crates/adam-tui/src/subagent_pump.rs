@@ -560,7 +560,9 @@ impl SubagentPump {
             signal
         };
         let pump = self.clone();
-        tokio::spawn(async move {
+        // eve's `#startPump` opens the child stream synchronously from `begin`: a runner that
+        // exits right after the parent turn must still have a stream to abort.
+        crate::run_loop::spawn_eager(async move {
             pump.run_pump_loop(call_id, signal).await;
         });
     }

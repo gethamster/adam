@@ -1510,6 +1510,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-test-runtime"
+version = "0.1.0"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-connections",
+ "adam-context",
+ "adam-definitions",
+ "adam-discover",
+ "adam-model",
+ "adam-protocol",
+ "adam-runtime",
+ "adam-sandbox",
+ "adam-session",
+ "adam-subagents",
+ "adam-tools",
+ "adam-workflow",
+ "async-stream",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "parking_lot",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "adam-tools"
 version = "0.1.0"
 dependencies = [
@@ -1586,6 +1615,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "bytes",
  "chrono",
  "crossterm",
  "futures",

@@ -57,6 +57,10 @@ impl Server {
             .lock()
             .push((request.method, request.url.clone(), body));
         let path = request.url.split('?').next().unwrap_or_default();
+        if !path.contains("/eve/v1/session") {
+            // `/eve/v1/info` and the rest: this server only speaks sessions.
+            return ScriptedResponse::text(404, "not found");
+        }
         let rest = path
             .split("/eve/v1/session")
             .nth(1)
@@ -331,6 +335,10 @@ impl AgentTUIRenderer for Recording {
 
     fn subagents(&self) -> Option<&dyn SubagentView> {
         Some(self.view.as_ref())
+    }
+
+    fn renders_idle_streams(&self) -> bool {
+        true
     }
 
     fn subagent_view(&self) -> Option<Arc<dyn SubagentView>> {
@@ -982,54 +990,4 @@ async fn routes_a_proxied_child_approval_through_the_parent_session() {
         "{:?}",
         log.subagent
     );
-}
-
-/// eve's "suspends the idle prompt before opening a subagent registry handoff": a
-/// `registry_add` handoff completed inside the `self-modification__agent` child suspends the
-/// idle prompt and opens `/add` for its address.
-#[tokio::test]
-async fn opens_registry_setup_from_a_self_modification_child_handoff() {
-    let mut called = subagent_called("call-selfmod", "turn-parent");
-    called["data"]["name"] = json!("self-modification__agent");
-    let server = Server::new(
-        &["sess_1"],
-        vec![
-            (("sess_1", 0, 1), vec![called, waiting()]),
-            (
-                ("child-session", 0, 0),
-                vec![
-                    json!({"type": "actions.requested", "data": {"actions": [{
-                        "callId": "registry-add", "input": {"address": "channel/slack"},
-                        "kind": "tool-call", "toolName": "registry_add",
-                    }], "sequence": 1, "stepIndex": 0, "turnId": "child-turn"}}),
-                    json!({"type": "action.result", "data": {"result": {
-                        "callId": "registry-add", "kind": "tool-result", "toolName": "registry_add",
-                        "output": {"status": "needs-terminal", "address": "channel/slack"},
-                    }, "sequence": 1, "status": "completed", "stepIndex": 0, "turnId": "child-turn"}}),
-                    waiting(),
-                ],
-            ),
-        ],
-    );
-    let renderer = Recording::new(vec![
-        Step::Submit("add slack"),
-        Step::Hold(Box::new(|_: &Log| false), None),
-        Step::Close,
-    ]);
-    let bridge = Arc::new(AddRecorder::default());
-    let mut options = RunnerOptions::new(local_target());
-    options.renderer = Some(renderer.clone());
-    options.turns = Some(source(server));
-    options.setup = bridge.clone();
-    options.ambient = crate::env::Ambient::fake(0, std::collections::BTreeMap::new());
-    #[allow(clippy::disallowed_methods)]
-    tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        crate::runner::Runner::new(options).run(),
-    )
-    .await
-    .expect("the runner finishes")
-    .expect("run");
-    assert_eq!(renderer.log.lock().suspends, 1);
-    assert_eq!(*bridge.0.lock(), vec!["channel/slack".to_string()]);
 }

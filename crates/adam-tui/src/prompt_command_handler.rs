@@ -252,7 +252,7 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 with_exclusive_terminal: context.with_exclusive_terminal.clone(),
                 model_flow: self.options.model_flow.clone(),
                 model_catalog: self.options.model_catalog.clone(),
-                flows: crate::setup_commands::TuiSetupFlows::default(),
+                flows: self.options.bridge.setup_flows(),
             };
             // `/add <item>` confirms and installs that address; bare `/add` opens the planner.
             if command.name == PromptCommandExtensionName::Add && !command.argument.is_empty() {
@@ -704,6 +704,91 @@ mod tests {
     struct FakeBridge {
         login: fn() -> SetupOutcome,
     }
+
+    /// A bridge whose host supplies eve's structured `/deploy` flow.
+    struct StructuredBridge(FakeBridge);
+    impl SetupBridge for StructuredBridge {
+        fn login<'a>(
+            &'a self,
+            renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            self.0.login(renderer)
+        }
+        fn add<'a>(
+            &'a self,
+            renderer: &'a dyn SetupFlowRenderer,
+            query: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            self.0.add(renderer, query)
+        }
+        fn deploy<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            panic!("the structured flow replaces the coarse deploy")
+        }
+        fn run_wizard<'a>(
+            &'a self,
+            renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            self.0.run_wizard(renderer)
+        }
+        fn refresh_credentials<'a>(
+            &'a self,
+            renderer: &'a dyn SetupFlowRenderer,
+            provider: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            self.0.refresh_credentials(renderer, provider)
+        }
+        fn setup_issues(&self) -> BridgeFuture<'_, Vec<crate::setup_issues::SetupIssue>> {
+            self.0.setup_issues()
+        }
+        fn registry_entries<'a>(&'a self, query: &'a str) -> BridgeFuture<'a, Vec<RegistryEntry>> {
+            self.0.registry_entries(query)
+        }
+        fn setup_flows(&self) -> crate::setup_commands::TuiSetupFlows {
+            crate::setup_commands::TuiSetupFlows {
+                run_deploy_flow: Some(Arc::new(|_input| {
+                    Box::pin(std::future::ready(Ok(
+                        crate::setup_commands::DeployFlowResult::Deployed {
+                            production_url: Some("https://agent.example.com".into()),
+                        },
+                    )))
+                })),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_the_hosts_structured_deploy_flow_instead_of_the_coarse_bridge() {
+        let root = app_root();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: local_target(root.path().to_str().unwrap()),
+            bridge: Arc::new(StructuredBridge(FakeBridge {
+                login: || SetupOutcome::Cancelled,
+            })),
+            apply_model: None,
+            model_change_refusal: None,
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = FakeFlowContext {
+            flow: FakeFlowRenderer,
+        };
+        let outcome = handler
+            .handle(
+                extension(PromptCommandExtensionName::Deploy, ""),
+                context(&renderer),
+            )
+            .await;
+        assert_eq!(
+            outcome.message.as_deref(),
+            Some("Deployed: https://agent.example.com")
+        );
+        assert_eq!(outcome.effect, Some(SetupCommandEffect::Deployed));
+    }
+
     impl SetupBridge for FakeBridge {
         fn login<'a>(
             &'a self,

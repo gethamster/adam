@@ -114,6 +114,13 @@ pub trait SetupBridge: Send + Sync + 'static {
 
     /// The registry entries `/add` offers for `query` (empty lists everything).
     fn registry_entries<'a>(&'a self, query: &'a str) -> BridgeFuture<'a, Vec<RegistryEntry>>;
+
+    /// The structured flows `/add`, `/deploy` and the CLI installer run through (eve's
+    /// `flows`), when the host has them. A flow left `None` falls back to this bridge's coarse
+    /// [`SetupOutcome`] methods.
+    fn setup_flows(&self) -> crate::setup_commands::TuiSetupFlows {
+        crate::setup_commands::TuiSetupFlows::default()
+    }
 }
 
 /// A bridge that declines every flow, used when `adam-cli` did not supply one (a remote target,
