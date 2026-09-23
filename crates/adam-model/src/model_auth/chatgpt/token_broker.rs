@@ -14,11 +14,12 @@ use parking_lot::{Mutex, RwLock};
 
 use super::app_server::{CodexAppServer, CodexAppServerClient};
 use super::credential_store::{
-    ChatGptCredentialStore, SecretChatGptSessionStorage, SessionChatGptCredentialStore,
+    ChatGptCredentialStore, ChatGptSessionStorage, SecretChatGptSessionStorage,
+    SessionChatGptCredentialStore,
 };
 use super::token::{ChatGptToken, NowFn, is_chatgpt_token_fresh, system_now};
 use crate::model_auth::store::model_secrets;
-use crate::model_auth::{ModelAuthError, ModelAuthResult};
+use crate::model_auth::{ModelAuthEnv, ModelAuthError, ModelAuthResult};
 
 /// The reportable ChatGPT sign-in state (`ChatGptAuthState`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +113,13 @@ impl CodexTokenBroker {
                 }),
             }),
         }
+    }
+
+    /// The adam-owned store this broker falls back to when `codex` is missing (eve passes the same
+    /// store to both the broker and `ensureChatGptAuth`); a completed adam-owned sign-in replaces
+    /// its session.
+    pub fn credential_store(&self) -> Arc<dyn ChatGptCredentialStore> {
+        self.inner.store.clone()
     }
 
     /// The current owner, once a resolution has decided it.
@@ -308,15 +316,26 @@ pub fn default_codex_token_broker() -> CodexTokenBroker {
     }
     let mut slot = DEFAULT_BROKER.write();
     slot.get_or_insert_with(|| {
-        CodexTokenBroker::new(
-            Arc::new(CodexAppServerClient::default()),
-            Arc::new(SessionChatGptCredentialStore::new(Arc::new(
-                SecretChatGptSessionStorage::new(model_secrets()),
-            ))),
-            system_now(),
-        )
+        codex_token_broker_over(Arc::new(SecretChatGptSessionStorage::new(model_secrets())))
     })
     .clone()
+}
+
+/// The broker a host process installed, if any (the `adam dev` supervisor and `adam serve`
+/// install one over adam's credential vault).
+pub fn installed_default_codex_token_broker() -> Option<CodexTokenBroker> {
+    DEFAULT_BROKER.read().clone()
+}
+
+/// A production broker: Codex app-server first, else the adam-owned session in `storage`,
+/// refreshed under the cross-process credential lock in this user's adam home directory.
+pub fn codex_token_broker_over(storage: Arc<dyn ChatGptSessionStorage>) -> CodexTokenBroker {
+    let home = ModelAuthEnv::process().home_dir();
+    CodexTokenBroker::new(
+        Arc::new(CodexAppServerClient::default()),
+        Arc::new(SessionChatGptCredentialStore::new(storage).with_home_lock(home.as_deref())),
+        system_now(),
+    )
 }
 
 #[cfg(test)]

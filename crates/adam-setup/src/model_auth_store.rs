@@ -7,9 +7,10 @@
 //!   ([`crate::credentials::KEYRING_SERVICE`] / [`crate::credentials::keyring_account`]); every
 //!   other name (`openai-key`, `anthropic-key`, `vercel`, ...) is its own entry under that service,
 //!   suffixed onto the same project account.
-//! - [`VaultChatGptSessionStorage`] reads and writes the ChatGPT session where
-//!   [`crate::flows::chatgpt_auth`] stores it: the encrypted OAuth vault, scope
-//!   [`CHATGPT_VAULT_SCOPE`].
+//! - [`TokenVaultChatGptSession`] adapts the encrypted OAuth vault (scope [`CHATGPT_VAULT_SCOPE`],
+//!   where [`crate::flows::chatgpt_auth`] stores the ChatGPT session) to `adam_model`'s
+//!   [`ChatGptSessionVault`] seam; [`vault_chatgpt_session_storage`] wraps it in the
+//!   [`VaultChatGptSessionStorage`] the token broker's credential store reads.
 //!
 //! Neither ever puts a credential value in an error.
 
@@ -17,20 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adam_definitions::BoxFuture;
-use adam_model::model_auth::chatgpt::auth::{
-    extract_codex_account_id_from_token, extract_codex_account_label_from_token,
-};
+pub use adam_model::model_auth::chatgpt::credential_store::VaultChatGptSessionStorage;
 use adam_model::model_auth::chatgpt::credential_store::{
-    ChatGptSessionStorage, StoredChatGptSession,
+    CHATGPT_VAULT_PRINCIPAL, CHATGPT_VAULT_SCOPE, ChatGptSessionVault, SealedChatGptSession,
 };
-use adam_model::model_auth::chatgpt::oauth::{ChatGptCredentials, ChatGptRefreshCredentials};
 use adam_model::model_auth::store::ModelSecretStore;
 use adam_model::model_auth::vercel_cli::CliKeyringReader;
-use adam_model::model_auth::{ModelAuthError, ModelAuthResult, token_sha256_hex};
 use adam_oauth::vault::{StoredToken, TokenVault};
 
 use crate::credentials::{CredentialKeyring, KEYRING_SERVICE, keyring_account};
-use crate::flows::chatgpt_auth::{CHATGPT_VAULT_PRINCIPAL, CHATGPT_VAULT_SCOPE};
 
 /// The keychain account a named model secret is stored under for `project_root`.
 pub fn model_secret_account(project_root: &Path, name: &str) -> String {
@@ -94,79 +90,42 @@ pub fn vercel_cli_keyring_reader(keyring: Arc<dyn CredentialKeyring>) -> CliKeyr
     Arc::new(move |service, account| keyring.get_password(service, account).map_err(|_| ()))
 }
 
-fn vault_error() -> ModelAuthError {
-    ModelAuthError::message(
-        "Could not access the ChatGPT session in adam's credential vault. Retry from /login.",
-    )
-}
-
-/// The ChatGPT session in the encrypted OAuth vault. The vault persists the access token too
-/// (sealed), so the session id is derived from the refresh token: a rotation by another process
-/// yields a new id and invalidates this process's cached access token, as eve's session id does.
-pub struct VaultChatGptSessionStorage {
+/// The ChatGPT sign-in slot of adam's encrypted OAuth vault.
+pub struct TokenVaultChatGptSession {
     vault: Arc<TokenVault>,
 }
 
-impl VaultChatGptSessionStorage {
+impl TokenVaultChatGptSession {
     pub fn new(vault: Arc<TokenVault>) -> Self {
         Self { vault }
     }
 }
 
-fn now_ms() -> u64 {
-    adam_model::model_auth::vercel::now_ms()
-}
-
-impl ChatGptSessionStorage for VaultChatGptSessionStorage {
-    fn load(&self) -> BoxFuture<'_, ModelAuthResult<Option<StoredChatGptSession>>> {
+impl ChatGptSessionVault for TokenVaultChatGptSession {
+    fn get(&self) -> BoxFuture<'_, Result<Option<SealedChatGptSession>, ()>> {
         Box::pin(async move {
-            let Some(token) = self
+            let token = self
                 .vault
                 .get(CHATGPT_VAULT_SCOPE, CHATGPT_VAULT_PRINCIPAL)
                 .await
-                .map_err(|_| vault_error())?
-            else {
-                return Ok(None);
-            };
-            let Some(refresh_token) = token.refresh_token.filter(|token| !token.is_empty()) else {
-                return Err(ModelAuthError::message(
-                    "The ChatGPT session in adam's credential vault is invalid. Sign in again from /login to replace it.",
-                ));
-            };
-            let access = Some(token.access_token.as_str()).filter(|token| !token.is_empty());
-            let account_id = token
-                .provider_subject
-                .clone()
-                .or_else(|| extract_codex_account_id_from_token(access));
-            let account_label = extract_codex_account_label_from_token(access);
-            let live = match (access, token.expires_at) {
-                (Some(access), Some(expires_at)) => Some((access.to_string(), expires_at)),
-                _ => None,
-            };
-            Ok(Some(StoredChatGptSession {
-                session_id: token_sha256_hex(&refresh_token),
-                refresh: ChatGptRefreshCredentials {
-                    refresh_token,
-                    account_id,
-                    account_label,
-                },
-                live,
+                .map_err(|_| ())?;
+            Ok(token.map(|token| SealedChatGptSession {
+                access_token: token.access_token,
+                refresh_token: token.refresh_token,
+                expires_at: token.expires_at,
+                account_id: token.provider_subject,
             }))
         })
     }
 
-    fn save<'a>(
-        &'a self,
-        _session_id: &'a str,
-        credentials: &'a ChatGptCredentials,
-    ) -> BoxFuture<'a, ModelAuthResult<()>> {
+    fn put<'a>(&'a self, session: &'a SealedChatGptSession) -> BoxFuture<'a, Result<(), ()>> {
         Box::pin(async move {
             let token = StoredToken {
-                access_token: credentials.access_token.clone(),
-                refresh_token: Some(credentials.refresh_token.clone()),
-                expires_at: Some(credentials.expires_at),
+                access_token: session.access_token.clone(),
+                refresh_token: session.refresh_token.clone(),
+                expires_at: session.expires_at,
                 scope: None,
-                provider_subject: credentials.account_id.clone(),
+                provider_subject: session.account_id.clone(),
                 token_type: Some("Bearer".to_string()),
             };
             self.vault
@@ -174,20 +133,27 @@ impl ChatGptSessionStorage for VaultChatGptSessionStorage {
                     CHATGPT_VAULT_SCOPE,
                     CHATGPT_VAULT_PRINCIPAL,
                     &token,
-                    now_ms(),
+                    adam_model::model_auth::vercel::now_ms(),
                 )
                 .await
-                .map_err(|_| vault_error())
+                .map_err(|_| ())
         })
     }
 }
 
+/// The ChatGPT session storage over `vault`, where `/login` records the sign-in.
+pub fn vault_chatgpt_session_storage(vault: Arc<TokenVault>) -> VaultChatGptSessionStorage {
+    VaultChatGptSessionStorage::new(Arc::new(TokenVaultChatGptSession::new(vault)))
+}
+
 #[cfg(test)]
 mod tests {
+    use adam_model::model_auth::ModelAuthError;
     use adam_model::model_auth::chatgpt::credential_store::{
         ChatGptCredentialStore, SessionChatGptCredentialStore,
     };
     use adam_model::model_auth::store::ModelSecrets;
+    use adam_model::model_auth::vercel::now_ms;
     use adam_oauth::vault::VaultKey;
 
     use super::*;
@@ -252,7 +218,7 @@ mod tests {
             .await
             .unwrap();
         let store =
-            SessionChatGptCredentialStore::new(Arc::new(VaultChatGptSessionStorage::new(vault)));
+            SessionChatGptCredentialStore::new(Arc::new(vault_chatgpt_session_storage(vault)));
         let token = store.resolve_token(false, now_ms()).await.unwrap();
         assert_eq!(token.token, access);
         assert_eq!(token.account_id.as_deref(), Some("acct-1"));
@@ -261,7 +227,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_signed_out_without_a_vaulted_session() {
-        let store = SessionChatGptCredentialStore::new(Arc::new(VaultChatGptSessionStorage::new(
+        let store = SessionChatGptCredentialStore::new(Arc::new(vault_chatgpt_session_storage(
             vault().await,
         )));
         assert!(matches!(

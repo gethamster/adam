@@ -72,10 +72,10 @@ this table.
 | eve/execution | 144 | 51 | 44 | 39 | 10 | 1086 | 590 |
 | eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
 | eve/instrumentation | 22 | 12 | 2 | 6 | 2 | 191 | 136 |
-| eve/internal | 142 | 21 | 14 | 46 | 61 | 1107 | 421 |
+| eve/internal | 142 | 21 | 14 | 46 | 61 | 1107 | 422 |
 | eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 105 | 74 | 11 | 7 | 13 | 1282 | 1076 |
+| eve/public | 105 | 74 | 11 | 7 | 13 | 1282 | 1084 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
 | eve/runtime | 36 | 20 | 10 | 6 | 0 | 320 | 233 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
@@ -90,7 +90,7 @@ this table.
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 17 | 2 | 4 | 3 | 250 | 184 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 458 | 230 | 250 | 118 | 9523 | 6296 |
+| **all** | 1056 | 458 | 230 | 250 | 118 | 9523 | 6305 |
 
 
 ## Cheapest next ports
@@ -697,7 +697,7 @@ this table.
 | `internal/mcp/streamable-http-server.test.ts` | 16 | `adam-channel-mcp/src/streamable_http_server.rs`, `adam-channel-mcp/src/streamable_http_server_tests.rs` | 16 | ported | this branch: generic `define_mcp_tool` / `create_mcp_streamable_http_server` layer; the four-tool agent server is built on it. The echo tool's zod schema is the equivalent JSON Schema (validated with `jsonschema`) |
 | `internal/model-auth/available-models.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/model-auth/development-broker-session.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `internal/model-auth/development-broker.integration.test.ts` | 10 | `adam-model/tests/model_auth_development_broker.rs`, `adam-model/src/model_auth/broker_server.rs` | 9 | ported | this branch. missing: "evaluates through the Gateway connection selected by /login" (adam has no Gateway evaluation-model endpoint client) |
+| `internal/model-auth/development-broker.integration.test.ts` | 10 | `adam-model/tests/model_auth_development_broker.rs`, `adam-model/src/model_auth/broker_server.rs`, `adam-model/src/providers/gateway_evaluation.rs` | 10 | ported | "evaluates through the Gateway connection selected by /login" runs through `GatewayEvaluationModel` |
 | `internal/model-auth/providers.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/model-auth/store.test.ts` | 4 | `adam-model/src/model_auth/store.rs` | 4 | ported | |
 | `internal/model-auth/transport.test.ts` | 6 | `adam-model/src/model_auth/api_key.rs`, `adam-model/tests/model_auth_development_broker.rs` | 6 | ported | hand-checked: "injects %s credentials only into request headers" is `uses_host_owned_keys_only_in_provider_headers` |
@@ -904,7 +904,7 @@ this table.
 | `public/memory/index.test.ts` | 6 | `adam-definitions/src/memory.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "derives stable local namespaces without persisting the raw application root"; "separates production and preview namespaces by stable deployment coordinates"; "separates workspace agents mounted within the same Vercel project"; "preserves standalone Vercel namespaces when a public route prefix is configured"; "disables anonymous and runtime principals and normalizes local development"; +1 more |
 | `public/models/openai/chatgpt/auth.test.ts` | 3 | `adam-model/src/model_auth/chatgpt/auth.rs` | 3 | ported | |
 | `public/models/openai/chatgpt/codex-app-server.test.ts` | 5 | `adam-model/src/model_auth/chatgpt/app_server.rs` | 5 | ported | |
-| `public/models/openai/chatgpt/credential-store.scenario.test.ts` | 17 | `adam-model/src/model_auth/chatgpt/credential_store.rs`, `adam-setup/src/model_auth_store.rs` | 0 | partial | cited adam files hold 8 tests of their own (sign-in states, rotation, revoked refresh, malformed session, vault storage); eve's file-lock and legacy-file cases have no adam counterpart |
+| `public/models/openai/chatgpt/credential-store.scenario.test.ts` | 17 | `adam-model/src/model_auth/chatgpt/credential_store.rs`, `adam-setup/src/model_auth_store.rs` | 8 | partial | hand-checked: the cross-process lock cases ("serializes independent stores...", "uses the latest refresh token after waiting for the credential lock", "keeps the prior session and releases the lock if refresh fails", "does not steal a pending native write's lock...") plus cold-start refresh, persisted-refresh-only, revoked refresh and missing-credential reasons. Not ported: eve's legacy plaintext-file cleanup (adam never wrote one), native get/set failure sanitization and the invalid-record `.each` rows (adam's `update(callback)` API has no counterpart) |
 | `public/models/openai/chatgpt/model.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `public/models/openai/chatgpt/model.test.ts` | 5 | `adam-model/src/model_auth/chatgpt/model.rs` | 0 | partial | cited adam file holds 4 tests of its own (instruction hoisting, `max_output_tokens`/`store`, item-id stripping) |
 | `public/models/openai/chatgpt/oauth.test.ts` | 6 | `adam-model/src/model_auth/chatgpt/oauth.rs` | 6 | ported | |

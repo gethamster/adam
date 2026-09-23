@@ -42,11 +42,13 @@ pub const CHATGPT_ISSUER: &str = "https://auth.openai.com";
 /// OpenAI's public OAuth client, also used by `codex` and `opencode`; no
 /// client secret (eve `CHATGPT_CLIENT_ID`).
 pub const CHATGPT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-/// The scope under which adam's [`TokenVault`] stores the ChatGPT credential.
-pub const CHATGPT_VAULT_SCOPE: &str = "chatgpt-subscription";
-/// Single-user local machine: the setup wizard has no session principal of
-/// its own to key the vault by.
-pub const CHATGPT_VAULT_PRINCIPAL: &str = "local";
+/// The scope under which adam's [`TokenVault`] stores the ChatGPT credential,
+/// and its principal: single-user local machine, so the setup wizard has no
+/// session principal of its own to key the vault by. Shared with the token
+/// broker's vault storage in `adam_model`.
+pub use adam_model::model_auth::chatgpt::credential_store::{
+    CHATGPT_VAULT_PRINCIPAL, CHATGPT_VAULT_SCOPE,
+};
 
 const REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 const REDIRECT_PORT: u16 = 1455;
