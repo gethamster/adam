@@ -24,6 +24,9 @@ use serde_json::Value;
 
 const ENDPOINT: &str = "https://telemetry.example.test/events";
 
+/// One recorded flush spawn: arguments and environment overrides.
+type SpawnCall = (Vec<String>, Vec<(String, String)>);
+
 struct FakeHost {
     env: BTreeMap<String, String>,
     preference: TelemetryPreference,
@@ -37,7 +40,7 @@ struct FakeHost {
     mark_notified_calls: AtomicUsize,
     project_id_identities: Mutex<Vec<TelemetryIdentity>>,
     stderr: Mutex<Vec<String>>,
-    spawns: Mutex<Vec<(Vec<String>, Vec<(String, String)>)>>,
+    spawns: Mutex<Vec<SpawnCall>>,
     ids: AtomicUsize,
 }
 

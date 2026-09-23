@@ -44,7 +44,7 @@ fn callback() -> JsonValue {
 fn create_request(body: &JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest {
     headers.iter().fold(
         json_request(CREATE_URL, &body.to_string()),
-        |request, (name, value)| request.with_header(*name, *value),
+        |request, (name, value)| request.with_header(name, value),
     )
 }
 
