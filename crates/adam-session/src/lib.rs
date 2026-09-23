@@ -57,6 +57,8 @@ pub mod runtime_context;
 pub mod sandbox_provider;
 pub mod scheduled_launch_delivery;
 pub mod session;
+pub mod session_activity;
+pub mod session_activity_projection;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
