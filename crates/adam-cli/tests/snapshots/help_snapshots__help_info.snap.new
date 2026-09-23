@@ -1,0 +1,15 @@
+---
+source: crates/adam-cli/tests/help_snapshots.rs
+assertion_line: 48
+expression: "help_for(& [\"info\"])"
+---
+Print resolved application information
+
+Usage: adam info [OPTIONS]
+
+Options:
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --json          Output as JSON
+      --no-build      Skip `cargo build` and use the existing binary and artifacts
+  -h, --help          Print help

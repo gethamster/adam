@@ -7,6 +7,7 @@ List user-authored channels in the current project
 Usage: adam channels list [OPTIONS]
 
 Options:
-      --cwd <CWD>  Project directory (defaults to the current directory)
-      --json       
-  -h, --help       Print help
+      --agent <name>  Select an agent from an agents/ workspace
+      --cwd <CWD>     Project directory (defaults to the current directory)
+      --json          
+  -h, --help          Print help

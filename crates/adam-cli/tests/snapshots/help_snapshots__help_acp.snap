@@ -10,6 +10,7 @@ Arguments:
   [URL]  Connect to an existing server URL
 
 Options:
+      --agent <name>     Select an agent from an agents/ workspace
       --cwd <CWD>        Project directory (defaults to the current directory)
   -H, --header <HEADER>  Request header for a URL target, in "Name: value" form (repeatable)
   -h, --help             Print help

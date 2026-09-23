@@ -243,6 +243,7 @@ pub fn run_workspace(
     if compiles && args.len() == 1 {
         args.push(agent.app_root.to_string());
     }
+    crate::link::register_workspace_peers(agents.iter().map(|peer| peer.manifest).collect());
     run(agent.manifest, &args)
 }
 
