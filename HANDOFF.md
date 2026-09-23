@@ -176,13 +176,16 @@ no network at all).
 3. **Managed channel credentials (#82, #75).** Credentials are resolved once, when the channel module is
    constructed, so rotating a stored credential takes a restart. Photon's `IMESSAGE_WEBHOOK_SECRET` is left as a
    manual next step. The Photon validation skip covers only adopting an existing project.
-4. **Terminal-event instrumentation (#52).** Terminal session events (`adam-session/src/terminal_session_event.rs`)
-   bypass `bindSessionInstrumentation(...).createHandleEvent`, so they get no terminal span or flush. The installer
-   seam that turn steps use is the way in. (#88 closed the other half of #52's note: runs now carry
-   `$eve.invocation_owner`/`$eve.invocation_token`.)
-5. **Task/step leftovers.** `adam_session::tasks::child::emit_task_activity_step` has no production caller.
-   `create_hook`/`set_attributes` called inside a step still journal (#77). `shared/serialized-observability-state`
-   (`preserveSerializedBackgroundTaskObservabilityState`) is not ported (#72).
+4. **Terminal-event instrumentation (#52) — closed (#102).** Terminal `session.completed`/`session.failed` now go
+   through `SessionInstrumentationInstaller::bind_terminal_session_event` (eve's
+   `bindSessionInstrumentation(...).createHandleEvent({ handleEvent, turnId })`), so they get the terminal span and a
+   flush. (#88 closed the other half of #52's note: runs now carry `$eve.invocation_owner`/`$eve.invocation_token`.)
+5. **Task/step leftovers — closed (#102).** `emit_task_activity_step` already had its production caller
+   (`run_background_owner` → `emit_task_activity`, eve's `createBackgroundWorkflowOwner` call site); the note was
+   stale. `create_hook`/`set_attributes` inside a step now get step-mode semantics (the hook's reads fail with the
+   SDK error; attributes are a direct, unjournaled run write). `shared/serialized-observability-state` is ported in
+   `adam-protocol` and used by the turn-step result and the cancelled-batch epilogue; the #72 whole-context reload
+   in `agent_otel_provider_eve_ports.rs` is gone.
 6. **Sandbox housekeeping (#51, #71).** eve's `stopDevelopmentSandboxResources` (dev-run container cleanup and crash
    reconciliation) is not ported, and `adam dev` mints no run id. Stopped session containers accumulate. A bundled
    artifacts source scopes sandbox keys by `hash("bundled")` (`adam-runtime/src/artifacts_source.rs`), so every adam

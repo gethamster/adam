@@ -4,6 +4,7 @@
 use adam_harness::pending_input_batches::has_pending_input_batch;
 use adam_harness::turn_tag_state::{get_turn_usage_state, take_session_usage_delta, to_usage};
 use adam_harness::types::{SettledTurn, StepNext, StepResult};
+use adam_protocol::serialized_observability_state::preserve_serialized_background_task_observability_state;
 use adam_protocol::{JsonObject, RunMode};
 
 use crate::durable_session_store::create_durable_session_state;
@@ -41,9 +42,10 @@ pub fn resolve_session_step_result(
         &step_result.background_task_session,
     ) {
         (Some(tasks), Some(session)) => (
-            Some(preserve_background_task_context(
+            Some(preserve_serialized_background_task_observability_state(
                 before_step_context,
                 &next_serialized_context,
+                tasks.iter().map(|task| task.task_id.as_str()),
             )),
             Some(create_durable_session_state(session)),
             Some(tasks.clone()),
@@ -137,35 +139,6 @@ pub fn resolve_session_step_result(
     }
 }
 
-/// The pre-step context plus the observability state owned by the committed background tasks
-/// (`shared/serialized-observability-state.ts`).
-///
-/// Background tasks are committed ahead of the turn they were started in, so their context must
-/// carry forward the trace and instrumentation slots the step produced without adopting the rest
-/// of the post-step context.
-fn preserve_background_task_context(before: &JsonObject, after: &JsonObject) -> JsonObject {
-    const OBSERVABILITY_SLOTS: [&str; 4] = [
-        // `adam_tracing::agent_trace_context_codec::AGENT_TRACE_CONTEXT_KEY` (eve's `AgentTraceContextKey`).
-        "eve.harness.agentTrace",
-        // adam-instrumentation's `INSTRUMENTATION_STATE_KEY` (`SERIALIZED_INSTRUMENTATION_STATE_KEYS.providerState`).
-        "eve.harness.instrumentationState",
-        "eve.activityRootTurnId",
-        "eve.activityPendingBlockers",
-    ];
-    let mut preserved = before.clone();
-    for slot in OBSERVABILITY_SLOTS {
-        match after.get(slot) {
-            Some(value) => {
-                preserved.insert(slot.to_string(), value.clone());
-            }
-            None => {
-                preserved.remove(slot);
-            }
-        }
-    }
-    preserved
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,32 +229,46 @@ mod tests {
         assert!(outcome.is_err() || outcome.is_ok());
     }
 
+    /// eve's `resolveSessionStepResult` commits background tasks with
+    /// `preserveSerializedBackgroundTaskObservabilityState`: the pre-step context plus only the
+    /// observability state the committed tasks own.
     #[test]
-    fn the_background_task_context_keeps_the_steps_observability_slots() {
-        let mut before = JsonObject::new();
-        before.insert("eve.sessionId".into(), serde_json::json!("sess_1"));
-        before.insert("eve.harness.agentTrace".into(), serde_json::json!("old"));
-        before.insert(
-            "eve.harness.instrumentationState".into(),
-            serde_json::json!("old"),
-        );
-        let mut after = JsonObject::new();
-        after.insert("eve.sessionId".into(), serde_json::json!("sess_2"));
-        after.insert("eve.harness.agentTrace".into(), serde_json::json!("new"));
-        after.insert(
-            "eve.harness.instrumentationState".into(),
-            serde_json::json!("new"),
-        );
-        let preserved = preserve_background_task_context(&before, &after);
-        assert_eq!(preserved["eve.sessionId"], serde_json::json!("sess_1"));
-        // The real slot names (`AgentTraceContextKey`, the instrumentation provider state).
+    fn the_background_task_context_keeps_only_task_owned_observability_state() {
+        use adam_harness::types::StartedBackgroundTask;
+        let before = serde_json::json!({ "eve.sessionId": "sess_1" })
+            .as_object()
+            .cloned()
+            .unwrap();
+        let after = serde_json::json!({
+            "eve.sessionId": "sess_2",
+            "eve.harness.instrumentationActionScopes": {
+                "action:sess_1:turn-1:call-1": { "scope": { "turnId": "turn-1" }, "taskId": "task-1" },
+                "action:sess_1:turn-1:call-2": { "scope": { "turnId": "turn-1" } },
+            },
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let mut result = StepResult::new(StepNext::Continue, session());
+        result.background_tasks = Some(vec![StartedBackgroundTask {
+            call_id: Some("call-1".into()),
+            task_inbox_token: "inbox".into(),
+            task_id: "task-1".into(),
+            task_run_id: "run-1".into(),
+        }]);
+        result.background_task_session = Some(session());
+        let durable =
+            resolve_session_step_result(&result, after, RunMode::Conversation, &before).unwrap();
         assert_eq!(
-            preserved["eve.harness.agentTrace"],
-            serde_json::json!("new")
-        );
-        assert_eq!(
-            preserved["eve.harness.instrumentationState"],
-            serde_json::json!("new")
+            durable.fields.background_task_context,
+            serde_json::json!({
+                "eve.sessionId": "sess_1",
+                "eve.harness.instrumentationActionScopes": {
+                    "action:sess_1:turn-1:call-1": { "scope": { "turnId": "turn-1" }, "taskId": "task-1" },
+                },
+            })
+            .as_object()
+            .cloned()
         );
     }
 }
