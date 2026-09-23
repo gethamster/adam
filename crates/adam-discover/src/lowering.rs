@@ -640,3 +640,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "markdown_eve_tests.rs"]
+mod markdown_eve_tests;
