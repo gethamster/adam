@@ -86,6 +86,9 @@ pub struct DevSupervisor {
     launch: WorkerLaunch,
     /// The TUI's captured-output feed, once attached ([`DevSupervisor::attach_output`]).
     tap: OutputTap,
+    /// The crashed generation a restart was already attempted for: a replacement that fails to
+    /// build is retried on the next watched change, not on every crash poll.
+    crash_restart_attempted: Option<u64>,
 }
 
 /// Appends a supervisor line to `.adam/logs/dev.log` and shows it: through the TUI's captured
@@ -149,6 +152,7 @@ impl DevSupervisor {
             builder,
             launch,
             tap,
+            crash_restart_attempted: None,
         })
     }
 
@@ -322,6 +326,10 @@ impl DevSupervisor {
         let Some(status) = self.current.exit_status() else {
             return false;
         };
+        if self.crash_restart_attempted == Some(self.generation) {
+            return false;
+        }
+        self.crash_restart_attempted = Some(self.generation);
         self.log(&format!(
             "generation {} exited unexpectedly ({status}); restarting",
             self.generation
