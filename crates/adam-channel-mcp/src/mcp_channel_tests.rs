@@ -23,7 +23,7 @@ use serde_json::{Value as JsonValue, json};
 use url::Url;
 
 use super::*;
-use crate::server::{MCP_LEGACY_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION};
+use crate::streamable_http_server::{MCP_LEGACY_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION};
 
 fn principal() -> SessionAuthContext {
     SessionAuthContext {
