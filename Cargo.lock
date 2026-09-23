@@ -653,6 +653,7 @@ dependencies = [
  "clap",
  "crossterm",
  "futures",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -660,14 +661,17 @@ dependencies = [
  "libc",
  "notify",
  "parking_lot",
+ "reqwest 0.12.28",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -812,6 +816,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 2.0.20",
  "toml 0.8.23",
 ]
@@ -1506,6 +1511,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-test-runtime"
+version = "0.1.0"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-connections",
+ "adam-context",
+ "adam-definitions",
+ "adam-discover",
+ "adam-model",
+ "adam-protocol",
+ "adam-runtime",
+ "adam-sandbox",
+ "adam-session",
+ "adam-subagents",
+ "adam-tools",
+ "adam-workflow",
+ "async-stream",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "parking_lot",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "adam-tools"
 version = "0.1.0"
 dependencies = [
@@ -1582,6 +1616,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "bytes",
  "chrono",
  "crossterm",
  "futures",
@@ -1811,8 +1846,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-client",
  "adam-protocol",
  "anyhow",
@@ -2031,8 +2064,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "e2e-config",
@@ -2271,8 +2302,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "schemars 1.2.2",
@@ -2300,8 +2329,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-definitions",
  "adam-protocol",
  "anyhow",
@@ -2416,8 +2443,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-protocol",
  "anyhow",
  "e2e-config",
@@ -2529,8 +2554,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-connections",
  "adam-definitions",
  "adam-protocol",
@@ -4948,8 +4971,6 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-channel",
- "adam-channel-auth",
- "adam-channel-eve",
  "adam-connections",
  "adam-definitions",
  "adam-protocol",

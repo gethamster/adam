@@ -22,3 +22,4 @@ icu_collator = "2"
 [dev-dependencies]
 pretty_assertions.workspace = true
 insta.workspace = true
+tempfile.workspace = true

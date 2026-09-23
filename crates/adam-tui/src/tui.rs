@@ -48,6 +48,8 @@ pub struct TuiOptions {
     /// A terminal event source to read keys from in place of the host terminal's. `None` puts
     /// the host terminal in raw mode and reads its own events.
     pub events: Option<TerminalEventStream>,
+    /// The local dev host's captured output and diagnostic recorder.
+    pub dev_host: crate::dev_host::DevHost,
 }
 
 impl std::fmt::Debug for TuiOptions {
@@ -78,6 +80,7 @@ impl TuiOptions {
             turns: None,
             screen: None,
             events: None,
+            dev_host: crate::dev_host::DevHost::default(),
         }
     }
 
@@ -139,6 +142,7 @@ pub async fn run_tui(options: TuiOptions) -> TuiResult<()> {
     runner_options.ambient = options.ambient;
     runner_options.setup = options.setup;
     runner_options.traces = options.traces;
+    runner_options.dev_host = options.dev_host;
     runner_options.available_prompt_commands =
         crate::prompt_commands::prompt_commands_for(command_target);
     crate::runner::Runner::new(runner_options).run().await

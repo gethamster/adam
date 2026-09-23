@@ -9,15 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::html::{convert_html_to_markdown, extract_text_from_html};
 use crate::truncate_output::truncate_head;
-use crate::web_fetch::request::{PublicUrlRequestOptions, request_public_url};
+use crate::web_fetch::request::{PublicUrlRequestOptions, PublicUrlResponse, request_public_url};
 
 const MAX_RESPONSE_SIZE: usize = 5 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
 /// Browser-like User-Agent used for the initial request so servers return full-fidelity content.
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
-/// The honest User-Agent used when Cloudflare challenges the browser-like one.
-const PACKAGE_USER_AGENT: &str = "adam";
+/// The honest User-Agent used when Cloudflare challenges the browser-like one (eve's
+/// `EVE_PACKAGE_NAME`).
+pub const PACKAGE_USER_AGENT: &str = "eve";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +53,23 @@ pub async fn execute_web_fetch_tool(
     input: &WebFetchInput,
     abort: Option<CancelToken>,
 ) -> Result<WebFetchResult, ToolError> {
+    execute_web_fetch_tool_with(input, abort, |url, options| async move {
+        request_public_url(&url, &options).await
+    })
+    .await
+}
+
+/// [`execute_web_fetch_tool`] over an injected request function (the seam eve's tests mock
+/// `requestPublicUrl` through). `request` receives the URL and the per-attempt options.
+pub async fn execute_web_fetch_tool_with<F, Fut>(
+    input: &WebFetchInput,
+    abort: Option<CancelToken>,
+    request: F,
+) -> Result<WebFetchResult, ToolError>
+where
+    F: Fn(String, PublicUrlRequestOptions) -> Fut,
+    Fut: Future<Output = Result<PublicUrlResponse, ToolError>>,
+{
     let format = input.format.unwrap_or_default();
     let timeout_ms = input
         .timeout
@@ -65,13 +83,13 @@ pub async fn execute_web_fetch_tool(
         timeout: Duration::from_millis(timeout_ms),
         abort,
     };
-    let initial = request_public_url(&input.url, &options).await?;
+    let initial = request(input.url.clone(), options.clone()).await?;
     let response = if initial.status == 403 && initial.header("cf-mitigated") == Some("challenge") {
         let mut retry_headers = headers;
         retry_headers.insert("User-Agent".into(), PACKAGE_USER_AGENT.into());
-        request_public_url(
-            &input.url,
-            &PublicUrlRequestOptions {
+        request(
+            input.url.clone(),
+            PublicUrlRequestOptions {
                 headers: retry_headers,
                 ..options
             },

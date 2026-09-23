@@ -13,6 +13,8 @@ use adam_definitions::sandbox::{
     SandboxOnSessionFn, SandboxParentFn, SandboxRevalidationKeyFn,
 };
 
+use crate::lazy_backend::lazy_backend;
+
 /// Input to [`define_sandbox`]. `backend: None` defers to
 /// [`crate::backend_registry::default_backend`] at runtime, matching eve substituting
 /// `defaultSandbox()` when the authored `backend` field is omitted.
@@ -29,9 +31,27 @@ pub struct DefineSandboxInput {
 /// Builds an independent sandbox definition (`agent/sandbox.rs`, or `agent/sandbox/sandbox.rs`
 /// paired with an authored `sandbox/workspace/` subtree). Each agent, and each subagent, owns
 /// exactly one sandbox unless it opts into a parent's via [`define_inherited_sandbox`].
+///
+/// A `backend` factory is wrapped in [`lazy_backend`] (eve's `normalizeSandboxDefinition` does
+/// the same), so downstream consumers see one memoized backend: the factory runs once, on first
+/// access, and every caller shares its backend-internal state.
 pub fn define_sandbox(input: DefineSandboxInput) -> Result<SandboxDefinition, String> {
+    // Only a backend value is checked eagerly; a factory stays unresolved until first use.
+    if let Some(SandboxBackendSource::Value(backend)) = &input.backend
+        && backend.name().is_empty()
+    {
+        return Err(
+            "The \"backend\" value must expose a non-empty string \"name\" identifier.".into(),
+        );
+    }
+    let backend = input.backend.map(|backend| match backend {
+        SandboxBackendSource::Factory(factory) => {
+            SandboxBackendSource::Value(lazy_backend(move || factory()))
+        }
+        value @ SandboxBackendSource::Value(_) => value,
+    });
     let definition = SandboxDefinition::Own(OwnSandboxDefinition {
-        backend: input.backend,
+        backend,
         description: input.description,
         on_session: input.on_session,
         bootstrap: input.bootstrap,

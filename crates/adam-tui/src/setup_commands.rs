@@ -258,11 +258,23 @@ pub enum SetupCommandEffect {
     ModelAccessChanged {
         /// Whether the dev server must restart to pick the change up.
         reload: bool,
-        /// The model now in effect, when the command named one directly.
-        model: Option<String>,
+        /// The model now in effect, when the command settled it directly.
+        model: Option<ModelAccessModel>,
     },
     /// The agent was deployed to production.
     Deployed,
+}
+
+/// The agent-model fields a model-access change settled (eve's `ModelAccessChange.model`, a
+/// partial `/eve/v1/info` model the runner merges over its cached inspection).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelAccessModel {
+    /// The model id.
+    pub id: Option<String>,
+    /// The routing, in `/eve/v1/info`'s wire shape (`{ "kind": "gateway", "target": ... }`).
+    pub routing: Option<serde_json::Value>,
+    /// The endpoint, in `/eve/v1/info`'s wire shape (`{ "kind": "gateway", "connected": ... }`).
+    pub endpoint: Option<serde_json::Value>,
 }
 
 /// What one `/login`, `/add`, `/model` or `/deploy` invocation leaves behind (eve's

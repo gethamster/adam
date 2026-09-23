@@ -19,7 +19,7 @@ use adam_tasks::workflow_tool_runs::{
 use adam_workflow::{WorkflowCtx, WorkflowError};
 
 use crate::tasks::parent::run_parent::{
-    RetryUnreachable, send_task_command, send_task_command_to_owner,
+    DELEGATED_TASK_COMMAND_RETRY, send_task_command, send_task_command_to_owner,
 };
 
 /// The dispatch identity a task carries into every child it later starts
@@ -96,7 +96,7 @@ pub async fn acknowledge_delegated_tasks_step(
             ctx,
             &task.task_inbox_token,
             &TaskCommand::Ready,
-            Some(RetryUnreachable::default()),
+            Some(DELEGATED_TASK_COMMAND_RETRY),
         )
         .await?;
         if owner.is_delivered() {
@@ -127,7 +127,7 @@ pub async fn reject_delegated_dispatch(
         ctx,
         &task.address.hook_token,
         &TaskCommand::RejectDispatch { data: error },
-        Some(RetryUnreachable::default()),
+        Some(DELEGATED_TASK_COMMAND_RETRY),
     )
     .await?;
     Ok(())

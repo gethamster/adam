@@ -273,7 +273,7 @@ fn is_retryable_agent_info_failure(error: &InfoError) -> bool {
 /// eve's `services/dev-client/agent-info-probe.ts` `probeAgentInfo`: reads best-effort inspection
 /// data from a server whose lifecycle belongs to another process, retrying once after a
 /// transient transport/server failure and bounding the whole attempt by `timeout`.
-async fn probe_agent_info(
+pub(crate) async fn probe_agent_info(
     client: &Client,
     cancel: CancelSignal,
     sleeper: &Arc<dyn Sleeper>,

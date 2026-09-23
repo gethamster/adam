@@ -193,12 +193,7 @@ impl WorkflowBodyAuthorization {
         self.context
             .lock()
             .set(&AUTHORIZATION_HOOK_KEY, hook.token().to_string());
-        let auth = self.auth.lock().clone();
-        let signal = scoped(
-            self.context.clone(),
-            auth.execution().handle_error(error, None),
-        )
-        .await;
+        let signal = self.start_challenges(error).await;
         let outcome = match signal {
             Err(error) => {
                 // The loop guard: a scope authorized this body that still reports `Required`
@@ -210,6 +205,57 @@ impl WorkflowBodyAuthorization {
         };
         hook.dispose();
         outcome
+    }
+
+    /// Mints the challenges for one `Required` error (`start_authorization`) as a journaled step,
+    /// as eve's `"use step"` authorization attempt does: a challenge's attempt id is a fresh ULID
+    /// and the provider call is I/O, so a replayed body must read both back from the journal.
+    /// Minting them again would report one attempt id and wait for another, and a sign-in
+    /// callback arriving after the run parked could never match.
+    async fn start_challenges(
+        &self,
+        error: ConnectionAuthError,
+    ) -> Result<adam_definitions::authorization::AuthorizationSignal, ConnectionAuthError> {
+        let auth = self.auth.lock().clone();
+        let context = self.context.clone();
+        // A live failure keeps its exact error; a replayed one is rebuilt from its message.
+        let live_error: Arc<Mutex<Option<ConnectionAuthError>>> = Arc::new(Mutex::new(None));
+        let slot = live_error.clone();
+        let recorded = self
+            .ctx
+            .step(
+                "startWorkflowAuthorization",
+                JsonValue::Null,
+                move |_step, _input| {
+                    let (auth, context, error, slot) =
+                        (auth.clone(), context.clone(), error.clone(), slot.clone());
+                    async move {
+                        match scoped(context, auth.execution().handle_error(error, None)).await {
+                            Ok(signal) => Ok(serde_json::json!({ "signal": signal })),
+                            Err(error) => {
+                                let message = error.to_string();
+                                *slot.lock() = Some(error);
+                                Ok(serde_json::json!({ "error": message }))
+                            }
+                        }
+                    }
+                },
+            )
+            .await
+            .map_err(|error| ConnectionAuthError::Other(error.to_string()))?;
+        if let Some(signal) = recorded.get("signal") {
+            return serde_json::from_value(signal.clone())
+                .map_err(|error| ConnectionAuthError::Other(error.to_string()));
+        }
+        let message = recorded
+            .get("error")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Err(live_error
+            .lock()
+            .take()
+            .unwrap_or(ConnectionAuthError::Other(message)))
     }
 
     /// `collectAuthorizationCallbacks`: reports each challenge and waits for its callback.
