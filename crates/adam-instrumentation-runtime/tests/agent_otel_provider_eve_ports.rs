@@ -7,19 +7,17 @@
 //! spans through the OTLP JSON serializer and `parseLocalTraceSegment` before asserting; these
 //! ports assert the same attributes on the exported `SpanData`.
 //!
-//! Not portable: the `projectEvent` cases ("uses the stored session decision…", "preserves a
-//! private decision…", "applies a fail-closed forwarded ceiling…", "caps forwarded content…",
-//! "reconstructs a sampled public session decision…", "reconstructs an unsampled session…",
-//! "fails closed when no trace decision source exists"): adam's dispatcher has no per-provider
-//! `projectEvent` hook, so the projection runs inside each handler and returns nothing
-//! observable; and "normalizes an event-carried drop…", whose malformed `recordInputs: "yes"`
-//! seed is not representable in the typed `SESSION_TRACE_SEED_KEY`.
+//! The `projectEvent` cases call the provider's projection hook
+//! (`InstrumentationProviderDefinition::project_event`) directly, as eve's do. eve's
+//! `context.with` spies become reads of the parent context `run_in_context` hands an operation.
 
 #![allow(clippy::disallowed_methods)]
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use adam_context::container::{ContextContainer, SharedContext, scoped, share};
+use adam_context::keys::SESSION_TRACE_SEED_KEY;
 use adam_definitions::BoxFuture;
 use adam_instrumentation::dispatch::{
     CreateInstrumentationHooksOptions, InstrumentationHooks, create_instrumentation_hooks,
@@ -31,18 +29,22 @@ use adam_instrumentation::trace_policy::{
     TraceCaptureContext, TraceCapturePolicy, TracePolicyDecision,
 };
 use adam_instrumentation_runtime::{
-    AgentOtelInstrumentation, AgentOtelInstrumentationInput, create_agent_otel_instrumentation,
+    AgentOtelInstrumentation, AgentOtelInstrumentationInput, InstrumentationOperation,
+    create_agent_otel_instrumentation,
 };
 use adam_protocol::conversation::{
     ConversationChannel, ConversationEnvironment, InstrumentationChannelKind,
 };
+use adam_protocol::instrumentation::InstrumentationDecision;
 use adam_protocol::{ChannelAudience, RunMode};
+use adam_tracing::agent_otel_content::CONTENT_ATTRIBUTE_LIMIT;
 use adam_tracing::agent_span_contract::{AgentSamplingOperation, SamplesTraceFn};
 use adam_tracing::agent_span_id_generator::AgentSpanIdGenerator;
 use adam_tracing::agent_trace_state::{
     AgentActionTraceState, AgentInvocationTraceState, AgentSessionTraceState, AgentTraceStateStore,
     AgentTurnTraceState, InMemoryAgentTraceStateStore,
 };
+use adam_tracing::channel_audience_context::channel_audience_from_context;
 use adam_tracing::content_span_processor::content_filtering_processor;
 use adam_tracing::span_export_policy::{SpanExportDecision, SpanExportPolicy};
 use opentelemetry::trace::{SpanId, Status, TraceContextExt, TraceId, TracerProvider as _};
@@ -2362,4 +2364,630 @@ fn nests_inside_with_span_id_to_prime_both_ids() {
     });
     assert_eq!(trace_id, "f".repeat(32));
     assert_eq!(span_id, "a".repeat(16));
+}
+
+// --- projectEvent -----------------------------------------------------------------------------
+
+impl TestRuntime {
+    /// `agentOtel.hook.projectEvent`.
+    async fn project_event(&self, event: Value) -> Value {
+        let event: InstrumentationEvent = serde_json::from_value(event).expect("eve event");
+        let project = self
+            .otel
+            .hook
+            .project_event
+            .clone()
+            .expect("eve.otel projects events");
+        serde_json::to_value(project(event).await).expect("event serializes")
+    }
+
+    /// `runtime.runInContext(operation, execute)`: the parent context the provider hands the
+    /// operation, if any (eve spies on `context.with` being called once).
+    async fn operation_context(
+        &self,
+        operation: InstrumentationOperation,
+    ) -> Option<opentelemetry::Context> {
+        self.otel.run_in_context.operation_context(&operation).await
+    }
+}
+
+/// `spanContext(traceId, spanId)`.
+fn span_context_parts(
+    trace: char,
+    span: char,
+    trace_flags: u32,
+) -> opentelemetry::trace::SpanContext {
+    adam_instrumentation_runtime::span_context_from_parts(
+        &trace.to_string().repeat(32),
+        &span.to_string().repeat(16),
+        trace_flags,
+    )
+}
+
+fn stored_session(
+    session_id: &str,
+    audience: ChannelAudience,
+    trace_flags: u32,
+    decision: Option<InstrumentationDecision>,
+) -> AgentSessionTraceState {
+    AgentSessionTraceState {
+        channel_audience: Some(audience),
+        agent_name: None,
+        channel_kind: None,
+        channel_type: None,
+        context: span_context_parts('1', '2', trace_flags),
+        decision,
+        parent_lineage: None,
+        root_session_id: session_id.into(),
+        schedule_id: None,
+        title: None,
+    }
+}
+
+fn record_decision(record_inputs: bool, record_outputs: bool) -> InstrumentationDecision {
+    InstrumentationDecision::Record {
+        record_inputs,
+        record_outputs,
+    }
+}
+
+/// `modelStartedEvent(sessionId)`.
+fn model_started_event(session_id: &str) -> Value {
+    json!({
+        "idempotencyKey": format!("model:{session_id}:turn-1:0:0:0"),
+        "input": { "instructions": "private prompt", "messages": [] },
+        "model": { "modelId": "test-model", "provider": "test-provider" },
+        "scope": {
+            "attemptId": format!("{session_id}:turn-1:0:0"),
+            "attemptIndex": 0,
+            "channelAudience": "public",
+            "sessionId": session_id,
+            "stepIndex": 0,
+            "turnId": "turn-1",
+        },
+        "type": "model.call.started",
+    })
+}
+
+fn seed_context(seed: Value) -> SharedContext {
+    let mut ctx = ContextContainer::new();
+    ctx.set(
+        &SESSION_TRACE_SEED_KEY,
+        serde_json::from_value(seed).expect("session trace seed"),
+    );
+    share(ctx)
+}
+
+fn content_absent(event: &Value) -> bool {
+    event.get("input").is_none_or(Value::is_null)
+}
+
+async fn runtime_with_session(state: AgentSessionTraceState, session_id: &str) -> TestRuntime {
+    let store: Arc<dyn AgentTraceStateStore> = Arc::new(InMemoryAgentTraceStateStore::new());
+    store.set_session(session_id, state).await;
+    create_runtime(Options {
+        state_store: store,
+        trace_policy: Policy::None,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn uses_the_stored_session_decision_when_no_event_or_context_seed_exists() {
+    let runtime = runtime_with_session(
+        stored_session(
+            "session-policy",
+            ChannelAudience::Public,
+            1,
+            Some(record_decision(false, true)),
+        ),
+        "session-policy",
+    )
+    .await;
+    let projected = runtime
+        .project_event(model_started_event("session-policy"))
+        .await;
+    assert!(content_absent(&projected), "{projected}");
+}
+
+#[tokio::test]
+async fn preserves_a_private_decision_already_intersected_with_a_forwarded_ceiling() {
+    let runtime = runtime_with_session(
+        stored_session(
+            "session-forwarded-private",
+            ChannelAudience::Private,
+            1,
+            Some(record_decision(true, false)),
+        ),
+        "session-forwarded-private",
+    )
+    .await;
+    let ctx = seed_context(json!({
+        "spanId": "2".repeat(16),
+        "traceFlags": 1,
+        "traceId": "1".repeat(32),
+        "decision": { "action": "record", "recordInputs": true, "recordOutputs": false },
+        "forwardedTracePolicy": {
+            "ceiling": { "recordInputs": true, "recordOutputs": false },
+            "originAudience": "private",
+        },
+    }));
+    let projected = scoped(
+        ctx,
+        runtime.project_event(model_started_event("session-forwarded-private")),
+    )
+    .await;
+    assert_eq!(projected["input"]["instructions"], json!("private prompt"));
+}
+
+#[tokio::test]
+async fn applies_a_fail_closed_forwarded_ceiling_to_event_carried_trace_seeds() {
+    let runtime = create_runtime(Options {
+        trace_policy: Policy::None,
+        ..Default::default()
+    });
+    let trace_seed = json!({
+        "spanId": "2".repeat(16),
+        "traceFlags": 1,
+        "traceId": "1".repeat(32),
+        "decision": { "action": "record", "recordInputs": true, "recordOutputs": true },
+        "forwardedTracePolicy": { "originAudience": "public" },
+    });
+    let ctx = seed_context(trace_seed.clone());
+    let event = json!({
+        "delivery": {
+            "channelAudience": "public",
+            "channelKind": "channel:slack",
+            "channelName": "slack",
+            "deliveryId": "delivery-malformed-seed",
+        },
+        "idempotencyKey": "channel-delivery:session-1:delivery-malformed-seed",
+        "input": { "message": "private" },
+        "rootSessionId": "session-1",
+        "sessionId": "session-1",
+        "traceSeed": trace_seed,
+        "type": "channel.delivery.started",
+    });
+    let projected = scoped(ctx, runtime.project_event(event)).await;
+    assert!(content_absent(&projected), "{projected}");
+}
+
+#[tokio::test]
+async fn caps_forwarded_content_for_an_explicitly_private_delivery() {
+    let runtime = create_runtime(Options {
+        trace_policy: Policy::None,
+        ..Default::default()
+    });
+    let trace_seed = json!({
+        "spanId": "2".repeat(16),
+        "traceFlags": 1,
+        "traceId": "1".repeat(32),
+        "decision": { "action": "record", "recordInputs": true, "recordOutputs": true },
+        "forwardedTracePolicy": {
+            "ceiling": { "recordInputs": true, "recordOutputs": true },
+            "originAudience": "public",
+        },
+    });
+    let ctx = seed_context(trace_seed.clone());
+    let event = json!({
+        "delivery": {
+            "channelAudience": "private",
+            "channelKind": "channel:slack",
+            "channelName": "slack",
+            "deliveryId": "delivery-private",
+        },
+        "idempotencyKey": "channel-delivery:session-1:delivery-private",
+        "input": { "message": "private" },
+        "rootSessionId": "session-1",
+        "sessionId": "session-1",
+        "traceSeed": trace_seed,
+        "type": "channel.delivery.started",
+    });
+    let projected = scoped(ctx, runtime.project_event(event)).await;
+    assert!(content_absent(&projected), "{projected}");
+}
+
+#[tokio::test]
+async fn normalizes_an_event_carried_drop_before_preparing_its_activation_trace() {
+    let runtime = create_runtime(Options {
+        trace_policy: Policy::None,
+        ..Default::default()
+    });
+    let trace_seed = json!({
+        "spanId": "2".repeat(16),
+        "traceFlags": 1,
+        "traceId": "1".repeat(32),
+        "decision": { "action": "record", "recordInputs": "yes", "recordOutputs": true },
+        "forwardedTracePolicy": {
+            "ceiling": { "recordInputs": true, "recordOutputs": true },
+            "originAudience": "public",
+        },
+    });
+    let ctx = seed_context(trace_seed.clone());
+    scoped(
+        ctx,
+        publish(
+            &runtime.hooks,
+            json!({
+                "delivery": {
+                    "channelAudience": "public",
+                    "channelKind": "channel:slack",
+                    "channelName": "slack",
+                    "deliveryId": "delivery-malformed-decision",
+                },
+                "idempotencyKey": "channel-delivery:session-1:delivery-malformed-decision",
+                "input": { "message": "private" },
+                "rootSessionId": "session-1",
+                "sessionId": "session-1",
+                "traceSeed": trace_seed,
+                "type": "channel.delivery.started",
+            }),
+        ),
+    )
+    .await;
+    assert!(runtime.spans().is_empty());
+}
+
+#[tokio::test]
+async fn reconstructs_a_sampled_public_session_decision_when_persisted_policy_is_absent() {
+    let runtime = runtime_with_session(
+        stored_session("session-sampled", ChannelAudience::Public, 1, None),
+        "session-sampled",
+    )
+    .await;
+    let projected = runtime
+        .project_event(model_started_event("session-sampled"))
+        .await;
+    assert_eq!(projected["input"]["instructions"], json!("private prompt"));
+}
+
+#[tokio::test]
+async fn reconstructs_an_unsampled_session_as_content_redacted() {
+    let runtime = runtime_with_session(
+        stored_session("session-unsampled", ChannelAudience::Public, 0, None),
+        "session-unsampled",
+    )
+    .await;
+    let projected = runtime
+        .project_event(model_started_event("session-unsampled"))
+        .await;
+    assert!(content_absent(&projected), "{projected}");
+}
+
+#[tokio::test]
+async fn fails_closed_when_no_trace_decision_source_exists() {
+    let runtime = create_runtime(Options {
+        trace_policy: Policy::None,
+        ..Default::default()
+    });
+    let projected = runtime
+        .project_event(model_started_event("session-missing"))
+        .await;
+    assert!(content_absent(&projected), "{projected}");
+}
+
+// --- tool/action parenting, input requests, SDK span ending ------------------------------------
+
+fn scope_json(session_id: &str, turn_id: &str, audience: Option<&str>, function: bool) -> Value {
+    let mut scope = json!({
+        "attemptId": format!("{session_id}:{turn_id}:0:0"),
+        "attemptIndex": 0,
+        "sessionId": session_id,
+        "stepIndex": 0,
+        "turnId": turn_id,
+    });
+    if function {
+        scope["functionId"] = json!("weather");
+    }
+    if let Some(audience) = audience {
+        scope["channelAudience"] = json!(audience);
+    }
+    scope
+}
+
+fn attempt_key_of(scope: &Value) -> String {
+    format!("attempt:{}", scope["attemptId"].as_str().unwrap())
+}
+
+fn action_key(session_id: &str, turn_id: &str, call_id: &str) -> String {
+    adam_instrumentation::lifecycle::action_idempotency_key(session_id, turn_id, call_id)
+}
+
+fn input_key(session_id: &str, turn_id: &str, request_id: &str) -> String {
+    adam_instrumentation::lifecycle::input_idempotency_key(session_id, turn_id, request_id)
+}
+
+async fn start_attempt(hooks: &InstrumentationHooks, scope: &Value) {
+    publish(
+        hooks,
+        json!({
+            "idempotencyKey": attempt_key_of(scope),
+            "operation": { "modelId": "model", "operationId": "ai.streamText", "provider": "test" },
+            "scope": scope,
+            "type": "step.attempt.started",
+        }),
+    )
+    .await;
+}
+
+async fn complete_attempt(hooks: &InstrumentationHooks, scope: &Value) {
+    publish(
+        hooks,
+        json!({ "idempotencyKey": attempt_key_of(scope), "scope": scope, "type": "step.attempt.completed" }),
+    )
+    .await;
+}
+
+fn span_id_of(span: &SpanData) -> SpanId {
+    span.span_context.span_id()
+}
+
+#[tokio::test]
+async fn parents_a_tool_to_its_action_when_sdk_telemetry_arrives_first() {
+    let runtime = create_runtime(Options::default());
+    let scope = scope_json("session-1", "turn-1", Some("public"), false);
+    let action = action_key("session-1", "turn-1", "tool-1");
+    let tool = "tool:session-1:turn-1:0:0:tool-1:0";
+    let uncorrelated = "tool:session-1:turn-1:0:0:tool-2:0";
+    publish_turn_started(
+        &runtime.hooks,
+        "session-1",
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    start_attempt(&runtime.hooks, &scope).await;
+    for event in [
+        json!({ "callId": "tool-1", "idempotencyKey": tool, "input": { "secret": "value" }, "scope": scope, "toolName": "weather", "type": "tool.call.started" }),
+        json!({ "idempotencyKey": tool, "output": { "output": "sunny", "type": "result" }, "scope": scope, "type": "tool.call.completed" }),
+        json!({ "callId": "tool-1", "idempotencyKey": action, "input": { "secret": "value" }, "kind": "tool-call", "name": "weather", "scope": scope, "type": "action.started" }),
+        json!({ "idempotencyKey": action, "outcome": "completed", "output": { "output": "sunny", "type": "result" }, "scope": scope, "type": "action.completed" }),
+        json!({ "callId": "tool-2", "idempotencyKey": uncorrelated, "input": {}, "scope": scope, "toolName": "final_output", "type": "tool.call.started" }),
+        json!({ "idempotencyKey": uncorrelated, "output": { "output": "done", "type": "result" }, "scope": scope, "type": "tool.call.completed" }),
+    ] {
+        publish(&runtime.hooks, event).await;
+    }
+    complete_attempt(&runtime.hooks, &scope).await;
+    let spans = runtime.spans();
+    let action = by_name(&spans, "agent.action")[0];
+    let tool = by_name(&spans, "execute_tool weather")[0];
+    let uncorrelated = by_name(&spans, "execute_tool final_output")[0];
+    assert_eq!(tool.parent_span_id, span_id_of(action));
+    assert_eq!(
+        uncorrelated.parent_span_id,
+        span_id_of(by_name(&spans, "agent.step")[0])
+    );
+}
+
+#[tokio::test]
+async fn carries_the_channel_audience_on_the_tool_execution_context() {
+    let runtime = create_runtime(Options::default());
+    let scope = scope_json("session-1", "turn-1", Some("private"), true);
+    publish_turn_started(
+        &runtime.hooks,
+        "session-1",
+        "turn-1",
+        0,
+        TurnStart {
+            channel_audience: Some("private"),
+            ..Default::default()
+        },
+    )
+    .await;
+    start_attempt(&runtime.hooks, &scope).await;
+    publish(
+        &runtime.hooks,
+        json!({ "callId": "tool-1", "idempotencyKey": "tool:session-1:turn-1:tool-1", "input": { "city": "SF" }, "scope": scope, "toolName": "weather", "type": "tool.call.started" }),
+    )
+    .await;
+    let context = runtime
+        .operation_context(InstrumentationOperation::ToolCall {
+            scope: serde_json::from_value(scope).unwrap(),
+            idempotency_key: "tool:session-1:turn-1:tool-1".into(),
+        })
+        .await
+        .expect("the tool runs inside its span's context");
+    assert_eq!(
+        channel_audience_from_context(&context),
+        ChannelAudience::Private
+    );
+}
+
+#[tokio::test]
+async fn does_not_create_approval_spans_for_other_input_requests() {
+    let runtime = create_runtime(Options::default());
+    let scope = scope_json("session-1", "turn-1", None, false);
+    let key = input_key("session-1", "turn-1", "question-1");
+    publish(
+        &runtime.hooks,
+        json!({
+            "action": { "callId": "question-1", "name": "ask_question" },
+            "idempotencyKey": key,
+            "kind": "question",
+            "request": { "prompt": "Which region?" },
+            "requestId": "question-1",
+            "scope": scope,
+            "type": "input.requested",
+        }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "idempotencyKey": key,
+            "kind": "question",
+            "outcome": "answered",
+            "requestId": "question-1",
+            "response": { "text": "west" },
+            "scope": scope,
+            "type": "input.resolved",
+        }),
+    )
+    .await;
+    assert!(by_name(&runtime.spans(), "agent.approval").is_empty());
+}
+
+#[tokio::test]
+async fn ends_sdk_spans_but_leaves_durable_actions_for_their_own_terminal() {
+    let runtime = create_runtime(Options::default());
+    emit_attempt(
+        &runtime,
+        "session-1",
+        "turn-1",
+        0,
+        Attempt {
+            skip_model_terminal: true,
+            skip_tool_terminal: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let spans = runtime.spans();
+    assert_eq!(by_name(&spans, "chat claude-test").len(), 1);
+    assert_eq!(by_name(&spans, "agent.action").len(), 0);
+    assert_eq!(by_name(&spans, "execute_tool weather").len(), 1);
+    assert_eq!(by_name(&spans, "agent.step").len(), 1);
+}
+
+async fn run_failed_task_action(
+    runtime: &TestRuntime,
+    session_id: &str,
+    task_error: &Value,
+) -> SpanData {
+    let scope = scope_json(session_id, "turn-1", None, false);
+    publish_turn_started(
+        &runtime.hooks,
+        session_id,
+        "turn-1",
+        0,
+        TurnStart::default(),
+    )
+    .await;
+    let key = action_key(session_id, "turn-1", "tool-1");
+    publish(
+        &runtime.hooks,
+        json!({ "callId": "tool-1", "idempotencyKey": key, "input": {}, "kind": "tool-call", "name": "publish", "scope": scope, "type": "action.started" }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({
+            "error": task_error,
+            "errorCode": "BACKGROUND_TASK_FAILED",
+            "idempotencyKey": key,
+            "outcome": "failed",
+            "scope": scope,
+            "type": "action.failed",
+        }),
+    )
+    .await;
+    by_name(&runtime.spans(), "agent.action")[0].clone()
+}
+
+#[tokio::test]
+async fn records_serialized_task_error_detail_only_when_output_content_is_admitted() {
+    let task_error = json!({
+        "code": "PUBLISH_FAILED",
+        "detail": "x".repeat(CONTENT_ATTRIBUTE_LIMIT * 2),
+        "message": "private publish failure",
+    });
+
+    let recorded =
+        run_failed_task_action(&create_runtime(Options::default()), "recorded", &task_error).await;
+    for (key, value) in [
+        ("agent.action.error.code", "BACKGROUND_TASK_FAILED"),
+        ("agent.action.outcome", "failed"),
+        ("error.type", "BACKGROUND_TASK_FAILED"),
+    ] {
+        assert_eq!(attr(&recorded, key), Some(json!(value)), "{key}");
+    }
+    let message = status_error(&recorded).expect("error status");
+    assert!(message.contains("private publish failure"), "{message}");
+    assert!(message.contains("... [truncated]"), "{message}");
+    assert!(message.len() < CONTENT_ATTRIBUTE_LIMIT + 32);
+    let exception = recorded
+        .events
+        .iter()
+        .find(|event| event.name == "exception")
+        .expect("exception event");
+    let event_attr = |key: &str| {
+        exception
+            .attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.to_string())
+    };
+    assert_eq!(event_attr("exception.message"), Some(message.clone()));
+    assert_eq!(
+        event_attr("exception.type").as_deref(),
+        Some("BACKGROUND_TASK_FAILED")
+    );
+
+    let redacted = run_failed_task_action(
+        &create_runtime(Options {
+            trace_policy: Policy::Custom(policy(TracePolicyDecision::Emit {
+                record_inputs: true,
+                record_outputs: false,
+            })),
+            ..Default::default()
+        }),
+        "redacted",
+        &task_error,
+    )
+    .await;
+    for (key, value) in [
+        ("agent.action.error.code", "BACKGROUND_TASK_FAILED"),
+        ("agent.action.outcome", "failed"),
+        ("error.type", "BACKGROUND_TASK_FAILED"),
+    ] {
+        assert_eq!(attr(&redacted, key), Some(json!(value)), "{key}");
+    }
+    assert_eq!(status_error(&redacted).as_deref(), Some(""));
+    assert!(
+        redacted
+            .events
+            .iter()
+            .all(|event| event.name != "exception")
+    );
+    let rendered = format!(
+        "{:?}{:?}{:?}",
+        redacted.attributes,
+        redacted.events.iter().collect::<Vec<_>>(),
+        redacted.status
+    );
+    assert!(!rendered.contains("private publish failure"));
+}
+
+#[tokio::test]
+async fn resolves_execution_context_by_attempt_identity_across_a_scope_snapshot() {
+    let runtime = create_runtime(Options::default());
+    let scope = scope_json("session-1", "turn-1", None, true);
+    publish(
+        &runtime.hooks,
+        json!({ "agentName": "weather", "idempotencyKey": session_key("session-1"), "rootSessionId": "session-1", "sessionId": "session-1", "type": "session.started" }),
+    )
+    .await;
+    publish(
+        &runtime.hooks,
+        json!({ "idempotencyKey": turn_key("session-1", "turn-1"), "rootSessionId": "session-1", "sequence": 0, "sessionId": "session-1", "turnId": "turn-1", "type": "turn.started" }),
+    )
+    .await;
+    start_attempt(&runtime.hooks, &scope).await;
+    let key = "model:session-1:turn-1:0:0:0";
+    publish(
+        &runtime.hooks,
+        json!({ "idempotencyKey": key, "input": { "messages": [] }, "model": { "modelId": "model", "provider": "test" }, "scope": scope, "type": "model.call.started" }),
+    )
+    .await;
+    let snapshot = serde_json::from_value(scope.clone()).unwrap();
+    assert!(
+        runtime
+            .operation_context(InstrumentationOperation::ModelCall {
+                scope: snapshot,
+                idempotency_key: key.into(),
+            })
+            .await
+            .is_some()
+    );
 }

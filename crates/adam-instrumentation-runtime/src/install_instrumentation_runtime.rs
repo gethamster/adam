@@ -243,6 +243,7 @@ fn session_release_provider(
     InstrumentationProviderDefinition {
         name: "eve.conversation-release".to_string(),
         state_namespace: Some("internal:conversation-release".to_string()),
+        project_event: None,
         trace_policy: None,
         events,
         flush: None,

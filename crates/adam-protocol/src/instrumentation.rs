@@ -141,6 +141,30 @@ pub fn format_trace_content_ceiling(ceiling: TraceContentCeiling) -> String {
     )
 }
 
+/// Serde `deserialize_with` for a durable `decision` field: [`read_instrumentation_decision`]
+/// over whatever JSON is present, so a malformed value reads as a drop rather than an error.
+pub fn deserialize_durable_decision<'de, D>(
+    deserializer: D,
+) -> Result<Option<InstrumentationDecision>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(read_instrumentation_decision(Some(&value)))
+}
+
+/// Serde `deserialize_with` for a durable `forwardedTracePolicy` field:
+/// [`read_forwarded_trace_assertion`], so a malformed value reads as the fail-closed assertion.
+pub fn deserialize_durable_forwarded_policy<'de, D>(
+    deserializer: D,
+) -> Result<Option<ForwardedTraceAssertion>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(read_forwarded_trace_assertion(Some(&value)))
+}
+
 pub fn read_forwarded_trace_assertion(
     value: Option<&serde_json::Value>,
 ) -> Option<ForwardedTraceAssertion> {

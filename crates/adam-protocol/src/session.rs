@@ -156,42 +156,18 @@ pub struct SessionTraceContext {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_durable_decision"
+        deserialize_with = "crate::instrumentation::deserialize_durable_decision"
     )]
     pub decision: Option<InstrumentationDecision>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_durable_forwarded_policy"
+        deserialize_with = "crate::instrumentation::deserialize_durable_forwarded_policy"
     )]
     pub forwarded_trace_policy: Option<ForwardedTraceAssertion>,
     pub span_id: String,
     pub trace_flags: u32,
     pub trace_id: String,
-}
-
-fn deserialize_durable_decision<'de, D>(
-    deserializer: D,
-) -> Result<Option<InstrumentationDecision>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(crate::instrumentation::read_instrumentation_decision(Some(
-        &value,
-    )))
-}
-
-fn deserialize_durable_forwarded_policy<'de, D>(
-    deserializer: D,
-) -> Result<Option<ForwardedTraceAssertion>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(crate::instrumentation::read_forwarded_trace_assertion(
-        Some(&value),
-    ))
 }
 
 /// Framework-owned identity for one inbound channel operation.
