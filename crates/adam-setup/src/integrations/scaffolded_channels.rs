@@ -59,7 +59,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "discord",
             "managed",
             DISCORD_CHANNEL_RELATIVE_PATH,
-            render_discord_channel(UID)?,
+            render_discord_channel()?,
             Some(super::discord::setup::DISCORD_PROVIDER_CRATE),
         ),
         entry(

@@ -1393,6 +1393,7 @@ dependencies = [
  "adam-protocol",
  "adam-registry",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "crossterm",
  "futures",
