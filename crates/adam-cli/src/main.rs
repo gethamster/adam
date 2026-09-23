@@ -679,7 +679,12 @@ fn main() {
         Some(Command::Deploy {
             non_interactive,
             yes,
-        }) => match adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes) {
+        }) => match adam_cli::deploy::validate_deploy_project(std::path::Path::new(&root))
+            .err()
+            .or_else(|| {
+                adam_cli::deploy::non_interactive_confirmation_error(non_interactive, yes)
+                    .map(str::to_string)
+            }) {
             Some(message) => {
                 eprintln!("{message}");
                 Ok(1)

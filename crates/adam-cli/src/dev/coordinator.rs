@@ -22,6 +22,8 @@ use crate::dev::worker::{Worker, append_log_line, ephemeral_port, supervisor_log
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a shutting-down supervisor waits for its worker's graceful exit before killing it.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Builds one candidate worker executable for the next generation. Production supplies
 /// `cargo build --profile adam-dev`; tests supply a closure returning a prebuilt fixture binary
@@ -87,7 +89,13 @@ impl DevSupervisor {
         if !worker.wait_healthy(HEALTH_TIMEOUT).await {
             anyhow::bail!("generation 0 did not become healthy on {addr}");
         }
-        log(&app_root, &format!("generation 0 healthy on {addr}"));
+        log(
+            &app_root,
+            &format!(
+                "generation 0 (pid {}) healthy on {addr}",
+                worker.pid().unwrap_or_default()
+            ),
+        );
         let proxy = DevProxy::spawn(public_bind, addr).await?;
         log(
             &app_root,
@@ -233,7 +241,10 @@ impl DevSupervisor {
         self.generation = next_generation;
         log(
             &self.app_root,
-            &format!("generation {next_generation} healthy on {addr}; swapped"),
+            &format!(
+                "generation {next_generation} (pid {}) healthy on {addr}; swapped",
+                candidate.pid().unwrap_or_default()
+            ),
         );
 
         let outgoing = std::mem::replace(&mut self.current, candidate);
@@ -241,6 +252,19 @@ impl DevSupervisor {
         log(
             &self.app_root,
             &format!("generation {} drained", next_generation - 1),
+        );
+    }
+
+    /// Stops the supervisor: drains the current worker (its whole process group) and closes the
+    /// public proxy. `adam dev` runs this on `SIGINT`/`SIGTERM`/`SIGHUP` and when the TUI exits,
+    /// so no worker outlives its supervisor.
+    pub async fn shutdown(self) {
+        let generation = self.generation;
+        let app_root = self.app_root.clone();
+        self.current.drain(SHUTDOWN_DRAIN_TIMEOUT).await;
+        log(
+            &app_root,
+            &format!("generation {generation} drained; supervisor stopped"),
         );
     }
 

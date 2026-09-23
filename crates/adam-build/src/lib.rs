@@ -451,6 +451,24 @@ mod workspace_tests {
     }
 
     #[test]
+    fn a_member_naming_the_single_agent_module_root_gets_a_compile_error_with_its_real_path() {
+        let root = project("crate-root-path", &["alpha"]);
+        let lib = root.join("agents/alpha/agent/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("marker.rs"), "pub const MARKER: &str = \"m\";\n").unwrap();
+        std::fs::write(
+            lib.join("reader.rs"),
+            "//! Reads `crate::__adam_modules::lib::marker` (a comment is fine).\npub fn read() -> &'static str {\n    crate::__adam_modules::lib::marker::MARKER\n}\n",
+        )
+        .unwrap();
+        let source = build(&root).unwrap().source;
+        assert_eq!(source.matches("::core::compile_error!(").count(), 1);
+        assert!(source.contains("reader.rs:3: `crate::__adam_modules::...` only exists"));
+        assert!(source.contains("`crate::__adam_agent_0_alpha::__adam_modules::...`"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn member_modules_stay_distinct_for_names_that_sanitize_alike() {
         assert_ne!(
             codegen::workspace_member_module(0, "a-b"),

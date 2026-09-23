@@ -1,5 +1,12 @@
 //! One running worker process: `<agent binary> serve --dev --port <p>` (or the fake worker
 //! fixture in tests), plus its health probe, its `.adam/logs` sink, and graceful `SIGTERM` drain.
+//!
+//! On Unix every worker leads its own process group, so a drain or teardown reaches whatever the
+//! worker itself spawned (sandbox helpers, stdio MCP servers), and on Linux it also carries
+//! `PR_SET_PDEATHSIG` so a supervisor killed with `SIGKILL` still takes it down (the same
+//! arrangement as `adam-evals`' `spawn.rs`). Because the group is not the terminal's foreground
+//! group, a terminal `Ctrl-C` no longer reaches the worker directly: the supervisor handles
+//! `SIGINT`/`SIGTERM`/`SIGHUP` and drains it ([`super::run`]).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,6 +22,10 @@ pub struct Worker {
     pub addr: SocketAddr,
     app_root: PathBuf,
     child: Child,
+    /// The leader pid (= process-group id), kept after the child is reaped so a drain can still
+    /// sweep stragglers left in the group; `None` once the group has been swept.
+    #[cfg(unix)]
+    pid_at_spawn: Option<u32>,
     log_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -84,6 +95,33 @@ impl Worker {
         for (key, value) in extra_env {
             command.env(key, value);
         }
+        #[cfg(unix)]
+        {
+            // Leader of a new group whose id is the child's pid.
+            command.process_group(0);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id() as libc::pid_t;
+            // SAFETY: the closure runs in the forked child before exec and only calls
+            // async-signal-safe functions (`prctl`, `getppid`) and builds an `io::Error` from an
+            // errno, which does not allocate.
+            unsafe {
+                command.pre_exec(move || {
+                    // The death signal fires when the *thread* that forked the child exits; tokio
+                    // forks from a runtime worker thread that lives as long as the runtime, so in
+                    // practice this tracks the supervisor process.
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // The supervisor may already have died between fork and prctl.
+                    if libc::getppid() != parent {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child = command.spawn().map_err(|error| {
             anyhow::anyhow!("failed to spawn {}: {error}", executable.display())
         })?;
@@ -96,6 +134,8 @@ impl Worker {
             generation,
             addr,
             app_root: app_root.to_path_buf(),
+            #[cfg(unix)]
+            pid_at_spawn: child.id(),
             child,
             log_task,
         })
@@ -126,18 +166,13 @@ impl Worker {
         }
     }
 
-    /// Sends `SIGTERM` (or, on non-Unix, kills directly) and waits up to `timeout` for a clean
-    /// exit before force-killing. Draining is what lets an in-flight request finish naturally:
-    /// the proxy has already stopped sending this worker *new* requests by the time this runs.
+    /// Sends `SIGTERM` to the worker's process group (or, on non-Unix, kills directly) and waits
+    /// up to `timeout` for a clean exit before force-killing the group. Draining is what lets an
+    /// in-flight request finish naturally: the proxy has already stopped sending this worker
+    /// *new* requests by the time this runs.
     pub async fn drain(mut self, timeout: Duration) {
         #[cfg(unix)]
-        {
-            if let Some(pid) = self.child.id() {
-                unsafe {
-                    send_sigterm(pid as i32);
-                }
-            }
-        }
+        signal_group(self.pid_at_spawn, libc::SIGTERM);
         #[cfg(not(unix))]
         {
             let _ = self.child.start_kill();
@@ -147,8 +182,34 @@ impl Worker {
             let _ = self.child.start_kill();
             let _ = self.child.wait().await;
         }
+        // Anything the worker left behind in its group goes with it.
+        #[cfg(unix)]
+        signal_group(self.pid_at_spawn.take(), libc::SIGKILL);
         if let Some(task) = self.log_task.take() {
             let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Worker {
+    /// A worker dropped without [`Worker::drain`] (an error path, a panic) still takes its whole
+    /// process group down; `kill_on_drop` alone would reach only the leader.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        signal_group(self.pid_at_spawn.take(), libc::SIGKILL);
+    }
+}
+
+/// Signals the process group led by `pid` (a worker spawned with `process_group(0)`).
+#[cfg(unix)]
+fn signal_group(pid: Option<u32>, signal: libc::c_int) {
+    let Some(group) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) else {
+        return;
+    };
+    if group > 0 {
+        // SAFETY: `kill` with a negative pid signals that process group; no memory is shared.
+        unsafe {
+            libc::kill(-group, signal);
         }
     }
 }
@@ -198,19 +259,4 @@ async fn probe_health(addr: SocketAddr) -> bool {
         return false;
     }
     status_line.contains(" 200")
-}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-/// Sends `SIGTERM` (15) to `pid` via the platform's `kill(2)`. `tokio::process::Child` only ever
-/// offers `start_kill` (`SIGKILL`), which is too abrupt for a graceful drain.
-#[cfg(unix)]
-unsafe fn send_sigterm(pid: i32) {
-    const SIGTERM: i32 = 15;
-    unsafe {
-        kill(pid, SIGTERM);
-    }
 }
