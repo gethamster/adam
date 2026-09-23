@@ -1173,7 +1173,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/dev-request-headers.test.ts` | 11 | `adam-client/src/dev_request_headers/tests.rs`, `adam-client/src/dev_request_headers.rs` | 11 | ported | this branch: all 11 cases ported (`create_development_request_headers`, environment injected) |
 | `eve/test/dev-send-message.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `eve/test/discover-diagnostics.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `eve/test/discover-filesystem.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
+| `eve/test/discover-filesystem.test.ts` | 6 | `adam-discover/tests/discover_filesystem.rs` | 6 | ported | this branch: all 6 cases ported by name under eve's module grammar |
 | `eve/test/discover-manifest.test.ts` | 7 | `adam-discover/tests/discover_manifest.rs` | 7 | ported | this branch: all 7 cases ported by name; the empty manifest also carries adam's first-class `instrumentation` array |
 | `eve/test/eve-run-stream-channel.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/file-tool-compaction.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
