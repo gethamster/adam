@@ -672,6 +672,43 @@ impl RenderTurnState {
     }
 }
 
+/// Repaints the flow panel and commits flow lines on the renderer's behalf (the
+/// [`crate::tui_prompter::FlowSink`] eve's renderer is to its own `setupFlow`).
+struct RendererFlowSink {
+    state: std::sync::Weak<Mutex<RendererState>>,
+}
+
+impl crate::tui_prompter::FlowSink for RendererFlowSink {
+    fn changed(&self) {
+        // A change reported while the renderer itself holds its lock is painted by that holder.
+        if let Some(state) = self.state.upgrade()
+            && let Some(mut state) = state.try_lock()
+        {
+            state.paint();
+        }
+    }
+
+    fn commit(&self, tone: crate::setup_flow::LineTone, text: &str) {
+        if let Some(state) = self.state.upgrade() {
+            let mut state = state.lock();
+            let title = match tone {
+                crate::setup_flow::LineTone::Info => "info",
+                crate::setup_flow::LineTone::Success => "success",
+                crate::setup_flow::LineTone::Warning => "warning",
+                crate::setup_flow::LineTone::Error => "error",
+            };
+            state.push_block(Block {
+                kind: BlockKind::Flow,
+                title: Some(title.to_string()),
+                body: Some(text.to_string()),
+                live: Some(false),
+                ..Block::default()
+            });
+            state.paint();
+        }
+    }
+}
+
 /// The transcript renderer (eve's `TerminalRenderer`).
 pub struct TerminalRenderer {
     state: Arc<Mutex<RendererState>>,
@@ -782,6 +819,9 @@ impl TerminalRenderer {
         }));
         let prompter = Arc::new(crate::tui_prompter::TuiPrompter::default());
         state.lock().flow = Some(prompter.clone());
+        prompter.set_sink(Arc::new(RendererFlowSink {
+            state: Arc::downgrade(&state),
+        }));
         Self {
             subagents: Arc::new(RendererSubagents {
                 state: state.clone(),
@@ -1807,14 +1847,13 @@ impl RendererState {
     /// eve's `#footerRows` flow branch: the whole setup flow panel — title, recent progress, and
     /// the open question, live status, output preview or idle pulse — while a flow runs.
     fn setup_flow_rows(&self, width: usize) -> Option<Vec<Line<'static>>> {
-        use crate::setup_panel::{
-            FlowPanelContent, FlowPanelLine, FlowPanelState, FlowPanelStatus,
-        };
+        use crate::setup_panel::{FlowPanelContent, FlowPanelState, FlowPanelStatus};
         let flow = self.flow.as_ref();
-        let title = flow.and_then(|flow| flow.title());
-        if title.is_none() && self.setup_panel.is_none() {
+        let active = flow.is_some_and(|flow| flow.is_active());
+        if !active && self.setup_panel.is_none() {
             return None;
         }
+        let title = flow.and_then(|flow| flow.title());
         let (title, indicator_kind) = title.unwrap_or_default();
         let status_source = flow.and_then(|flow| flow.status());
         let indicator = self.setup_flow_indicator(indicator_kind, status_source.as_ref());
@@ -1831,14 +1870,7 @@ impl RendererState {
                 }
             }
         });
-        let preview = flow.map(|flow| flow.output()).and_then(|output| {
-            output
-                .iter()
-                .rev()
-                .flat_map(|chunk| chunk.lines().rev())
-                .map(|line| crate::terminal_text::strip_ansi(line).trim().to_string())
-                .find(|line| !line.is_empty())
-        });
+        let preview = flow.and_then(|flow| flow.preview());
         let content = match (&self.setup_panel, status, preview) {
             (Some(rows), status, _) => FlowPanelContent::Question {
                 title: self.setup_question_title.clone(),
@@ -1849,29 +1881,7 @@ impl RendererState {
             (None, None, Some(text)) => FlowPanelContent::Preview { text, indicator },
             (None, None, None) => FlowPanelContent::Idle { indicator },
         };
-        let lines = match flow.and_then(|flow| flow.content()) {
-            Some(summary) => std::iter::once(FlowPanelLine {
-                text: summary.headline,
-                tone: crate::setup_flow::LineTone::Success,
-                evidence: false,
-            })
-            .chain(summary.facts.into_iter().map(|fact| FlowPanelLine {
-                text: format!("{}: {}", fact.label, fact.value),
-                tone: crate::setup_flow::LineTone::Info,
-                evidence: false,
-            }))
-            .collect(),
-            None => flow
-                .map(|flow| flow.lines())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(text, tone)| FlowPanelLine {
-                    text: crate::terminal_text::strip_ansi(&text),
-                    tone,
-                    evidence: false,
-                })
-                .collect(),
-        };
+        let lines = flow.map(|flow| flow.panel_lines()).unwrap_or_default();
         let state = FlowPanelState {
             title,
             navigation: flow.and_then(|flow| flow.navigation()),

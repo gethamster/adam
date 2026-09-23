@@ -318,6 +318,8 @@ pub(crate) enum PendingSetup {
     Choice {
         options: ChannelSetupChoiceOptions,
         select: SelectionState,
+        /// eve's `cursor: undefined`: no action is focused until navigation enters the group.
+        focused: bool,
     },
 }
 
@@ -435,7 +437,11 @@ impl PendingSetup {
                 options: &selection,
                 ..InitialSelectionStateInput::default()
             });
-            return Some(Self::Choice { options, select });
+            return Some(Self::Choice {
+                options,
+                select,
+                focused: false,
+            });
         }
         None
     }
@@ -448,10 +454,11 @@ impl PendingSetup {
                 let options = to_selection_options(&base(&request).options);
                 let kind = select_kind(&request);
                 let navigation = select_navigation(&request);
+                let search_action = request_search_action(&request);
                 let outcome = reduce_setup_select_input(&SetupSelectInputState {
                     key: key.clone(),
                     options: &options,
-                    search_action: None,
+                    search_action: search_action.as_ref(),
                     select: select.clone(),
                     kind,
                     navigation,
@@ -507,7 +514,30 @@ impl PendingSetup {
                 TerminalKey::Enter => PumpKeyOutcome::AnswerAcknowledge,
                 _ => PumpKeyOutcome::Ignored(Self::Acknowledge { pending }),
             },
-            Self::Choice { options, select } => {
+            Self::Choice {
+                options,
+                select,
+                focused,
+            } => {
+                if !focused {
+                    return match key {
+                        TerminalKey::Up | TerminalKey::Down => {
+                            PumpKeyOutcome::Update(Self::Choice {
+                                options,
+                                select,
+                                focused: true,
+                            })
+                        }
+                        TerminalKey::CtrlC | TerminalKey::Escape => {
+                            PumpKeyOutcome::AnswerChoice(None)
+                        }
+                        _ => PumpKeyOutcome::Ignored(Self::Choice {
+                            options,
+                            select,
+                            focused,
+                        }),
+                    };
+                }
                 let rows: Vec<SetupPanelOption> = options
                     .actions
                     .iter()
@@ -528,9 +558,17 @@ impl PendingSetup {
                         PumpKeyOutcome::AnswerChoice(values.into_iter().next())
                     }
                     SetupSelectInputResult::Update { select } => {
-                        PumpKeyOutcome::Update(Self::Choice { options, select })
+                        PumpKeyOutcome::Update(Self::Choice {
+                            options,
+                            select,
+                            focused,
+                        })
                     }
-                    _ => PumpKeyOutcome::Ignored(Self::Choice { options, select }),
+                    _ => PumpKeyOutcome::Ignored(Self::Choice {
+                        options,
+                        select,
+                        focused,
+                    }),
                 }
             }
         }
@@ -1081,7 +1119,11 @@ impl PendingSetup {
                 theme,
                 width,
             ),
-            Self::Choice { options, select } => setup_panel::render_select_question(
+            Self::Choice {
+                options,
+                select,
+                focused,
+            } => setup_panel::render_select_question(
                 &SetupSelectPanelState::Actions(setup_panel::SetupActionsPanelState {
                     context: options.context.clone(),
                     actions: options
@@ -1091,7 +1133,7 @@ impl PendingSetup {
                             SetupPanelOption::new(action.value.clone(), action.label.clone())
                         })
                         .collect(),
-                    cursor: Some(select.cursor),
+                    cursor: focused.then_some(select.cursor),
                 }),
                 theme,
                 width,
@@ -1111,6 +1153,24 @@ fn panel_base(base: &SetupSelectRequestBase, select: &SelectionState) -> SetupSe
         select: select.clone(),
         ..SetupSelectPanelBase::default()
     }
+}
+
+/// The request's search action in the select reducer's shape: a virtual row labeled from the
+/// live query.
+fn request_search_action(
+    request: &SetupSelectRequest,
+) -> Option<crate::setup_selection_input::SearchActionOption> {
+    let SetupSelectRequest::Search {
+        search_action: Some(action),
+        ..
+    } = request
+    else {
+        return None;
+    };
+    let label = action.label.clone();
+    Some(crate::setup_selection_input::SearchActionOption::new(
+        move |query: &str| label.replace("{query}", query),
+    ))
 }
 
 /// eve's `panelState()` for `#readSetupSelect`: the request's discriminant chooses the panel kind.
@@ -1133,12 +1193,8 @@ fn render_select(
             search_action,
             ..
         } => {
-            panel.search_action = search_action.as_ref().map(|action| {
-                let label = action.label.clone();
-                crate::setup_selection_input::SearchActionOption::new(move |query: &str| {
-                    label.replace("{query}", query)
-                })
-            });
+            let _ = search_action;
+            panel.search_action = request_search_action(request);
             SetupSelectKind::Search {
                 task_list: *task_list_layout,
                 placeholder: placeholder.clone(),

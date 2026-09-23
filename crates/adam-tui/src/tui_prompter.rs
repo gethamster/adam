@@ -47,7 +47,7 @@ use crate::setup_flow::{
     SetupEditableField, SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator,
     SetupFlowInterrupt, SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest, SetupSelectResult,
 };
-use crate::setup_panel::SetupPanelOption;
+use crate::setup_panel::{FlowPanelLine, SetupPanelOption};
 
 /// A pending [`SetupFlowRenderer::read_editable_select`] question, without its answer channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,14 +140,48 @@ struct PendingInterrupt {
 /// the flow region plus whatever question is currently open.
 #[derive(Default)]
 struct PrompterState {
+    /// Whether a flow is open (eve's `#setupFlow !== undefined`).
+    active: bool,
+    /// Fabricated for a bare question or status (no begin/end pair), closed with it.
+    implicit: bool,
     title: Option<(String, SetupFlowIndicator)>,
     navigation: Option<PlannerNavigation>,
     status: Option<SetupFlowStatus>,
+    /// eve's `flow.summary`.
     content: Option<SetupFlowContent>,
-    lines: Vec<(String, LineTone)>,
+    lines: Vec<FlowPanelLine>,
+    /// eve's `flow.outputBuffer`: recent subprocess output a settling warning pulls in.
     output: Vec<String>,
+    /// eve's `flow.preview`: the latest subprocess line, shown transiently.
+    preview: Option<String>,
+    /// eve's `flow.taskListLineStart`.
+    task_list_line_start: Option<usize>,
+    /// eve's `flow.hideLinesWhileQuestion`.
+    hide_lines_while_question: bool,
     open: Open,
     interrupt: Option<PendingInterrupt>,
+}
+
+/// Disarms the interrupt trap when a [`SetupFlowRenderer::wait_for_interrupt`] future settles or
+/// is dropped.
+struct ReleaseTrap<'a>(&'a Mutex<PrompterState>);
+
+impl Drop for ReleaseTrap<'_> {
+    fn drop(&mut self) {
+        self.0.lock().interrupt = None;
+    }
+}
+
+/// eve's `FLOW_OUTPUT_BUFFER_CAP`: how much subprocess output a failure can pull in.
+const FLOW_OUTPUT_BUFFER_CAP: usize = 40;
+
+/// Where a [`TuiPrompter`] reports what the terminal must do: repaint the flow panel, or commit a
+/// line to the transcript (a flowless line, or a diagnostic a closing flow preserves).
+pub trait FlowSink: Send + Sync {
+    /// The flow panel's state changed.
+    fn changed(&self);
+    /// Commits one toned line to the transcript (eve's `#pushBlock({ kind: "flow" })`).
+    fn commit(&self, tone: LineTone, text: &str);
 }
 
 /// The TUI's implementation of [`SetupFlowRenderer`] (eve's `TuiPrompterRenderer`/
@@ -159,6 +193,8 @@ struct PrompterState {
 /// driver — the real terminal loop, or a test — observe and resolve it without one.
 pub struct TuiPrompter {
     state: Arc<Mutex<PrompterState>>,
+    /// The terminal this prompter paints through, when one is attached.
+    sink: Arc<Mutex<Option<Arc<dyn FlowSink>>>>,
     /// Signalled each time a `read_*` call parks a question, so a key pump idling between
     /// questions wakes to paint it (eve's `#attachInput` installing a fresh `#consumeKey`).
     opened: Arc<tokio::sync::Notify>,
@@ -176,8 +212,60 @@ impl TuiPrompter {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(PrompterState::default())),
+            sink: Arc::new(Mutex::new(None)),
             opened: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    /// Attaches the terminal this prompter paints through.
+    pub fn set_sink(&self, sink: Arc<dyn FlowSink>) {
+        *self.sink.lock() = Some(sink);
+    }
+
+    fn sink(&self) -> Option<Arc<dyn FlowSink>> {
+        self.sink.lock().clone()
+    }
+
+    fn changed(&self) {
+        if let Some(sink) = self.sink() {
+            sink.changed();
+        }
+    }
+
+    /// Whether a flow panel is open (explicitly begun, or implied by a bare question/status).
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.state.lock().active
+    }
+
+    /// The panel's progress lines as painted (eve's `flow.lines`, hidden while a task-list
+    /// question shows them as notices, replaced by the item summary when one is set).
+    #[must_use]
+    pub fn panel_lines(&self) -> Vec<FlowPanelLine> {
+        let state = self.state.lock();
+        if let Some(summary) = &state.content {
+            return std::iter::once(FlowPanelLine {
+                text: summary.headline.clone(),
+                tone: LineTone::Success,
+                evidence: false,
+            })
+            .chain(summary.facts.iter().map(|fact| FlowPanelLine {
+                text: format!("{}: {}", fact.label, fact.value),
+                tone: LineTone::Info,
+                evidence: false,
+            }))
+            .collect();
+        }
+        if state.hide_lines_while_question {
+            return Vec::new();
+        }
+        state.lines.clone()
+    }
+
+    /// The transient subprocess preview (eve's `flow.preview`).
+    #[must_use]
+    pub fn preview(&self) -> Option<String> {
+        self.state.lock().preview.clone()
     }
 
     /// The flow's title and indicator, set by [`SetupFlowRenderer::begin`].
@@ -207,7 +295,12 @@ impl TuiPrompter {
     /// Toned lines appended by [`SetupFlowRenderer::render_line`], oldest first.
     #[must_use]
     pub fn lines(&self) -> Vec<(String, LineTone)> {
-        self.state.lock().lines.clone()
+        self.state
+            .lock()
+            .lines
+            .iter()
+            .map(|line| (line.text.clone(), line.tone))
+            .collect()
     }
 
     /// Raw subprocess output appended by [`SetupFlowRenderer::render_output`], oldest first.
@@ -291,14 +384,65 @@ impl TuiPrompter {
     }
 
     fn take_open(&self) -> Open {
-        std::mem::take(&mut self.state.lock().open)
+        let open = {
+            let mut state = self.state.lock();
+            let open = std::mem::take(&mut state.open);
+            if !matches!(open, Open::None) {
+                state.hide_lines_while_question = false;
+                // A bare question's fabricated flow closes with it.
+                if state.implicit && state.status.is_none() {
+                    state.active = false;
+                    state.implicit = false;
+                    state.title = None;
+                }
+            }
+            open
+        };
+        self.changed();
+        open
     }
 
     /// Parks `open` as the one live question and wakes whoever waits in
-    /// [`Self::question_opened`].
-    fn park(&self, open: Open) {
-        self.state.lock().open = open;
+    /// [`Self::question_opened`] (eve's `#beginSetupQuestion`: a standard question means the
+    /// preceding background operation settled, so its status, summary and preview clear).
+    fn park(&self, mut open: Open) {
+        {
+            let mut state = self.state.lock();
+            if !state.active {
+                state.active = true;
+                state.implicit = true;
+                state.title = Some((String::new(), SetupFlowIndicator::Spinner));
+            }
+            if state.status.is_some() {
+                state.status = None;
+                state.content = None;
+                state.preview = None;
+            }
+            // A task-list question shows the outcomes since the last lap as its notices and
+            // hides the raw lines while it is open.
+            if let Open::Select { request, .. } = &mut open
+                && is_task_list(request)
+            {
+                let start = state.task_list_line_start.unwrap_or(state.lines.len());
+                let outcomes: Vec<SelectNotice> = state.lines[start.min(state.lines.len())..]
+                    .iter()
+                    .filter(|line| line.tone != LineTone::Info)
+                    .map(|line| SelectNotice {
+                        tone: line.tone,
+                        text: line.text.clone(),
+                    })
+                    .collect();
+                let base = request_base_mut(request);
+                if base.notices.is_empty() {
+                    base.notices = outcomes;
+                }
+                state.task_list_line_start = Some(state.lines.len());
+                state.hide_lines_while_question = true;
+            }
+            state.open = open;
+        }
         self.opened.notify_one();
+        self.changed();
     }
 
     /// Resolves once a `read_*` call has parked a question since the last time this resolved.
@@ -429,25 +573,104 @@ impl TuiPrompter {
     }
 }
 
+fn is_task_list(request: &SetupSelectRequest) -> bool {
+    matches!(
+        request,
+        SetupSelectRequest::Single {
+            layout: crate::setup_flow::SingleSelectLayout::TaskList,
+            ..
+        } | SetupSelectRequest::Search {
+            task_list_layout: true,
+            ..
+        }
+    )
+}
+
+fn request_base_mut(
+    request: &mut SetupSelectRequest,
+) -> &mut crate::setup_flow::SetupSelectRequestBase {
+    match request {
+        SetupSelectRequest::Single { base, .. }
+        | SetupSelectRequest::Search { base, .. }
+        | SetupSelectRequest::Multi { base, .. }
+        | SetupSelectRequest::SearchableMulti { base, .. } => base,
+    }
+}
+
+fn clean(text: &str) -> String {
+    crate::terminal_text::strip_terminal_controls(&crate::terminal_text::strip_ansi(text))
+}
+
 impl SetupFlowRenderer for TuiPrompter {
     fn begin(&self, title: &str, indicator: SetupFlowIndicator) {
-        self.state.lock().title = Some((title.to_string(), indicator));
+        {
+            let mut state = self.state.lock();
+            state.active = true;
+            state.implicit = false;
+            state.title = Some((clean(title), indicator));
+            state.navigation = None;
+            state.status = None;
+            state.content = None;
+            state.lines.clear();
+            state.output.clear();
+            state.preview = None;
+            state.task_list_line_start = None;
+            state.hide_lines_while_question = false;
+        }
+        self.changed();
     }
 
     fn set_navigation(&self, navigation: Option<PlannerNavigation>) {
-        self.state.lock().navigation = navigation;
+        {
+            let mut state = self.state.lock();
+            if !state.active {
+                return;
+            }
+            state.navigation = navigation;
+        }
+        self.changed();
     }
 
+    /// eve's `#endSetupFlow`: closes the panel, optionally retaining its warning/error
+    /// diagnostics, each with its pulled-in subprocess evidence as one dim block directly above.
     fn end(&self, preserve_diagnostics: bool) {
-        let mut state = self.state.lock();
-        state.title = None;
-        state.navigation = None;
-        state.status = None;
-        state.content = None;
-        if !preserve_diagnostics {
-            state.lines.clear();
+        let lines = {
+            let mut state = self.state.lock();
+            state.interrupt = None;
+            if !state.active {
+                return;
+            }
+            let lines = std::mem::take(&mut state.lines);
+            state.active = false;
+            state.implicit = false;
+            state.title = None;
+            state.navigation = None;
+            state.status = None;
+            state.content = None;
             state.output.clear();
+            state.preview = None;
+            state.task_list_line_start = None;
+            state.hide_lines_while_question = false;
+            lines
+        };
+        if preserve_diagnostics && let Some(sink) = self.sink() {
+            let mut evidence: Vec<String> = Vec::new();
+            for line in lines {
+                if line.evidence {
+                    evidence.push(line.text);
+                    continue;
+                }
+                if matches!(line.tone, LineTone::Warning | LineTone::Error) {
+                    if !evidence.is_empty() {
+                        sink.commit(LineTone::Info, &evidence.join("\n"));
+                    }
+                    sink.commit(line.tone, &line.text);
+                }
+                // Evidence binds only to the diagnostic that settled it.
+                evidence.clear();
+            }
         }
+        self.changed();
     }
 
     fn read_select<'a>(&'a self, request: SetupSelectRequest) -> FlowFuture<'a, SetupSelectResult> {
@@ -543,19 +766,127 @@ impl SetupFlowRenderer for TuiPrompter {
     }
 
     fn set_status(&self, status: Option<SetupFlowStatus>) {
-        self.state.lock().status = status;
+        let status = status.map(|status| match status {
+            SetupFlowStatus::Working(text) => SetupFlowStatus::Working(clean(&text)),
+            SetupFlowStatus::ExternalAction { text, emphasis } => SetupFlowStatus::ExternalAction {
+                text: clean(&text),
+                emphasis: clean(&emphasis),
+            },
+        });
+        {
+            let mut state = self.state.lock();
+            if !state.active {
+                // eve's flowless status: a bare spinner row, closed when the status clears.
+                if status.is_none() {
+                    return;
+                }
+                state.active = true;
+                state.implicit = true;
+                state.title = Some((String::new(), SetupFlowIndicator::Spinner));
+            }
+            if status.is_none() {
+                state.preview = None;
+                if state.implicit && matches!(state.open, Open::None) {
+                    state.active = false;
+                    state.implicit = false;
+                    state.title = None;
+                }
+            }
+            state.status = status;
+        }
+        self.changed();
     }
 
+    /// eve's `#renderFlowLine`: a line settles the output preview, and a warning or error first
+    /// pulls the buffered subprocess output in as its evidence. Outside a flow the line commits
+    /// straight to the transcript.
     fn render_line(&self, text: &str, tone: LineTone) {
-        self.state.lock().lines.push((text.to_string(), tone));
+        let content = clean(text);
+        if content.trim().is_empty() {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if state.active {
+                state.preview = None;
+                let buffered = std::mem::take(&mut state.output);
+                if matches!(tone, LineTone::Warning | LineTone::Error) {
+                    for line in buffered {
+                        state.lines.push(FlowPanelLine {
+                            text: line,
+                            tone: LineTone::Info,
+                            evidence: true,
+                        });
+                    }
+                }
+                state.lines.push(FlowPanelLine {
+                    text: content,
+                    tone,
+                    evidence: false,
+                });
+                drop(state);
+                self.changed();
+                return;
+            }
+        }
+        if let Some(sink) = self.sink() {
+            sink.commit(tone, &content);
+        } else {
+            self.state.lock().lines.push(FlowPanelLine {
+                text: content,
+                tone,
+                evidence: false,
+            });
+        }
     }
 
+    /// eve's `#replaceFlowContent`: a compact current-item summary replaces the progress lines.
     fn replace_content(&self, content: Option<SetupFlowContent>) {
-        self.state.lock().content = content;
+        {
+            let mut state = self.state.lock();
+            if !state.active {
+                return;
+            }
+            state.lines.clear();
+            state.output.clear();
+            state.preview = None;
+            state.status = None;
+            state.content = content.map(|content| SetupFlowContent {
+                headline: clean(&content.headline),
+                facts: content
+                    .facts
+                    .into_iter()
+                    .map(|fact| crate::setup_flow::SelectMetadata {
+                        label: clean(&fact.label),
+                        value: clean(&fact.value),
+                    })
+                    .collect(),
+            });
+        }
+        self.changed();
     }
 
+    /// eve's `#renderFlowOutput`: the transient preview, buffered for a settling warning, never
+    /// persisted on its own; outside a flow it falls back to a dim transcript line.
     fn render_output(&self, text: &str) {
-        self.state.lock().output.push(text.to_string());
+        let content = clean(text);
+        if content.trim().is_empty() {
+            return;
+        }
+        let active = self.state.lock().active;
+        if !active {
+            self.render_line(&content, LineTone::Info);
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            state.preview = Some(content.clone());
+            state.output.push(content);
+            if state.output.len() > FLOW_OUTPUT_BUFFER_CAP {
+                state.output.remove(0);
+            }
+        }
+        self.changed();
     }
 
     fn wait_for_interrupt(&self, interruptible: bool) -> FlowFuture<'_, SetupFlowInterrupt> {
@@ -565,9 +896,9 @@ impl SetupFlowRenderer for TuiPrompter {
                 interruptible,
                 respond,
             });
-            let interrupt = answer.await.unwrap_or(SetupFlowInterrupt::Escape);
-            self.state.lock().interrupt = None;
-            interrupt
+            // Dropping the future disposes the trap (eve's `interrupt.dispose()`).
+            let _release = ReleaseTrap(&self.state);
+            answer.await.unwrap_or(SetupFlowInterrupt::Escape)
         })
     }
 }
@@ -663,9 +994,10 @@ mod tests {
         prompter.end(true);
         assert_eq!(prompter.title(), None);
         assert_eq!(prompter.navigation(), None);
-        // Diagnostics survive a preserving end.
-        assert_eq!(prompter.lines().len(), 1);
-        assert_eq!(prompter.output().len(), 1);
+        // eve's `#endSetupFlow`: the panel's progress and output vanish with it; only
+        // warning/error diagnostics are committed (to the attached sink).
+        assert!(prompter.lines().is_empty());
+        assert!(prompter.output().is_empty());
 
         prompter.begin("Again", SetupFlowIndicator::Spinner);
         prompter.end(false);
