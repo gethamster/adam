@@ -641,6 +641,7 @@ dependencies = [
  "adam-oauth",
  "adam-protocol",
  "adam-registry",
+ "adam-sandbox-docker",
  "adam-setup",
  "adam-source-change",
  "adam-tracing",

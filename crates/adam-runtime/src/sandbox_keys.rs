@@ -168,6 +168,7 @@ fn derive_key_parts_in_env(
 }
 
 /// [`derive_key_parts`] over already-loaded compile metadata and an injected environment.
+#[allow(clippy::too_many_arguments)] // mirrors eve's key-derivation inputs one-for-one
 fn derive_key_parts_with(
     metadata: Option<std::sync::Arc<CompileMetadata>>,
     bundled_identity: Option<&str>,
