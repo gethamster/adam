@@ -19,6 +19,7 @@ pub mod invoke;
 pub mod link;
 pub mod logs;
 pub mod project;
+pub mod registry_add;
 pub mod registry_cmd;
 pub mod set;
 pub mod setup_tui_bridge;
