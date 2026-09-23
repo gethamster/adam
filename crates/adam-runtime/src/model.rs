@@ -325,3 +325,7 @@ async fn resolve_selection_metadata(
     guard.set(&RUNTIME_MODEL_METADATA_CACHE_KEY, next);
     Ok(resolved)
 }
+
+#[cfg(test)]
+#[path = "model_eve_tests.rs"]
+mod eve_tests;

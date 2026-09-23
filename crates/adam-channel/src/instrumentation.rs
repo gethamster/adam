@@ -153,3 +153,7 @@ mod tests {
 #[cfg(test)]
 #[path = "instrumentation_tests.rs"]
 mod eve_instrumentation_tests;
+
+#[cfg(test)]
+#[path = "instrumentation_eve_tests.rs"]
+mod eve_tests;
