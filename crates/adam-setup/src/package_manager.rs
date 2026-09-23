@@ -176,6 +176,7 @@ mod tests {
     use super::*;
     use crate::env::MapEnv;
 
+    /// eve title: "prefers the packageManager field over lockfiles".
     #[test]
     fn a_manifest_declaration_outranks_a_lockfile() {
         let resolved = resolve_package_manager(&PackageManagerFacts {
@@ -195,12 +196,32 @@ mod tests {
         assert_eq!(resolved.kind, PackageManagerKind::Cargo);
     }
 
+    /// eve title: "ignores an unknown packageManager field and falls back to
+    /// lockfiles". adam's `manifest_kind` is already `Option<PackageManagerKind>`,
+    /// so an unrecognized or absent manifest declaration is just `None` —
+    /// semantically the same case [`a_lockfile_outranks_the_default`] covers,
+    /// named here to match this eve title 1:1.
+    #[test]
+    fn an_unrecognized_manifest_declaration_falls_back_to_lockfiles() {
+        let resolved = resolve_package_manager(&PackageManagerFacts {
+            manifest_kind: None,
+            lockfiles: vec!["Cargo.lock".to_string()],
+        });
+        assert_eq!(resolved.source, PackageManagerSource::Lockfile);
+        assert_eq!(resolved.kind, PackageManagerKind::Cargo);
+    }
+
+    /// eve title: "defaults to pnpm when nothing identifies a manager" — eve's
+    /// pnpm default maps to adam's sole [`PackageManagerKind::Cargo`] default.
     #[test]
     fn falls_back_to_the_default_with_no_facts() {
         let resolved = resolve_package_manager(&PackageManagerFacts::default());
         assert_eq!(resolved.source, PackageManagerSource::Default);
+        assert_eq!(resolved.kind, PackageManagerKind::Cargo);
     }
 
+    /// eve titles: "reads the launching manager from npm_config_user_agent"
+    /// and "yields undefined when the variable is unset".
     #[test]
     fn reads_the_launching_package_manager_from_the_environment() {
         assert_eq!(
@@ -208,6 +229,19 @@ mod tests {
             Some(PackageManagerKind::Cargo)
         );
         assert_eq!(detect_invoking_package_manager(&MapEnv::new()), None);
+    }
+
+    /// eve title: "yields undefined for absent or unknown user agent %j"
+    /// (three sub-cases: `undefined`, an empty string, and an unrecognized
+    /// manager string). eve parses these out of an npm user-agent string;
+    /// adam's closest analogue is `package_manager_from_launcher`, the direct
+    /// analogue of eve's `npm_config_user_agent` probe (see
+    /// [`detect_invoking_package_manager`]'s doc comment).
+    #[test]
+    fn yields_none_for_an_absent_empty_or_unrecognized_launcher() {
+        assert_eq!(package_manager_from_launcher(None), None);
+        assert_eq!(package_manager_from_launcher(Some("")), None);
+        assert_eq!(package_manager_from_launcher(Some("/usr/bin/vlt")), None);
     }
 
     #[tokio::test]
