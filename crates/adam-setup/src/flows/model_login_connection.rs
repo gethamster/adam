@@ -53,6 +53,22 @@ pub struct ConnectionDeps<'a> {
     pub vault: &'a TokenVault,
     pub clock: &'a dyn Clock,
     pub signal: &'a Signal,
+    /// Replaces the live AI Gateway key probe (eve mocks
+    /// `validateGatewayApiKey`); `None` uses [`validate_gateway_api_key`].
+    pub validate_gateway_key: Option<GatewayKeyValidator>,
+}
+
+/// A synchronous stand-in for the live gateway key probe.
+pub type GatewayKeyValidator = fn(&str) -> GatewayKeyValidation;
+
+async fn validate_key(key: &str, deps: &ConnectionDeps<'_>) -> SetupResult<GatewayKeyValidation> {
+    match deps.validate_gateway_key {
+        Some(validate) => {
+            deps.signal.throw_if_aborted()?;
+            Ok(validate(key))
+        }
+        None => validate_gateway_api_key(key, deps.signal).await,
+    }
 }
 
 /// Silently confirms an existing connection still works, without prompting
@@ -96,7 +112,7 @@ pub async fn reuse_model_connection(
             let Some(key) = resolve_gateway_key(deps).await? else {
                 return Ok(None);
             };
-            let validation = validate_gateway_api_key(&key, deps.signal).await?;
+            let validation = validate_key(&key, deps).await?;
             Ok(matches!(validation, GatewayKeyValidation::Valid)
                 .then_some(ValidatedModelConnection { selected }))
         }
@@ -163,7 +179,7 @@ pub async fn authenticate_model_connection(
                 })
                 .await?;
             let key = key.trim().to_string();
-            let validation = validate_gateway_api_key(&key, deps.signal).await?;
+            let validation = validate_key(&key, deps).await?;
             if let GatewayKeyValidation::Invalid { .. } = validation {
                 return Err(SetupError::message(
                     "Could not validate the model API key. Check the key and your connection, then retry.",
@@ -205,6 +221,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             signal: &signal,
+            validate_gateway_key: None,
         };
         assert_eq!(
             reuse_model_connection(ProviderSelection::GatewayKey, &deps)
@@ -227,6 +244,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             signal: &signal,
+            validate_gateway_key: None,
         };
         assert_eq!(
             reuse_model_connection(ProviderSelection::ChatGpt, &deps)
@@ -249,6 +267,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             signal: &signal,
+            validate_gateway_key: None,
         };
         let (prompter, _out) = PlainPrompter::scripted(["sk-test"]);
         // A real gateway probably isn't reachable in CI, so `Inconclusive`
