@@ -6,6 +6,7 @@ use serde_json::json;
 mod commands;
 mod idle;
 mod registry;
+mod remote;
 mod session;
 mod setup_attention;
 mod startup;

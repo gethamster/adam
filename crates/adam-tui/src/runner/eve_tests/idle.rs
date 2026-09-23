@@ -197,7 +197,7 @@ async fn reconnects_idle_following_when_a_transport_stream_ends_before_an_approv
     let prompt = Deferred::<Option<String>>::new();
     let fallback = prompt.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        crate::env::Sleeper::sleep(&crate::env::TokioSleeper, Duration::from_secs(1)).await;
         fallback.resolve(None);
     });
     let renderer = FakeRenderer::new(vec![PromptStep::Await(prompt.wait())])

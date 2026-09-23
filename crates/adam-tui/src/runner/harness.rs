@@ -109,11 +109,6 @@ impl<T: Clone + Send + 'static> Deferred<T> {
         }
     }
 
-    /// Whether it has resolved.
-    pub(crate) fn is_resolved(&self) -> bool {
-        self.value.lock().is_some()
-    }
-
     /// Waits for the resolution.
     pub(crate) fn wait(self: &Arc<Self>) -> BoxFut<T> {
         let this = self.clone();
@@ -369,15 +364,6 @@ impl FakeSession {
         self.clone()
     }
 
-    /// Answers `reset` (eve's `session.reset` spy); default resets.
-    pub(crate) fn on_reset(
-        self: &Arc<Self>,
-        handler: impl FnMut() -> BoxFut<Reply> + Send + 'static,
-    ) -> Arc<Self> {
-        *self.on_reset.lock() = Some(Box::new(handler));
-        self.clone()
-    }
-
     /// The message text of every send (eve's `session.send` first argument).
     pub(crate) fn sent_messages(&self) -> Vec<String> {
         self.sends
@@ -593,8 +579,18 @@ impl FakeEve {
         session: Option<&Arc<FakeSession>>,
         local_hints: bool,
     ) -> Arc<ClientTurnSource> {
+        self.source_at(HOST, session, local_hints)
+    }
+
+    /// [`FakeEve::source`] with a client bound to `host`.
+    pub(crate) fn source_at(
+        self: &Arc<Self>,
+        host: &str,
+        session: Option<&Arc<FakeSession>>,
+        local_hints: bool,
+    ) -> Arc<ClientTurnSource> {
         let source = ClientTurnSource::new(
-            self.client(HOST),
+            self.client(host),
             Arc::new(crate::env::TokioSleeper),
             local_hints,
         );
@@ -899,8 +895,6 @@ pub(crate) struct Log {
     pub resets: usize,
     /// `shutdown`.
     pub shutdowns: usize,
-    /// Subagent view calls.
-    pub subagent: Vec<String>,
 }
 
 /// One scripted `read_prompt` answer.
@@ -1032,15 +1026,6 @@ impl FakeRenderer {
         self.queued
             .lock()
             .extend(prompts.iter().map(|prompt| (*prompt).to_string()));
-        self
-    }
-
-    /// Supports `/loglevel` in `mode`.
-    pub(crate) fn with_log_mode(
-        self: Arc<Self>,
-        mode: crate::log_display_mode::LogDisplayMode,
-    ) -> Arc<Self> {
-        *self.log_mode.lock() = Some(mode);
         self
     }
 
@@ -1613,15 +1598,6 @@ impl FakeHandler {
             handled: Mutex::new(Vec::new()),
             answer: Mutex::new(Box::new(answer)),
         })
-    }
-
-    /// The handled command names, in order.
-    pub(crate) fn names(&self) -> Vec<String> {
-        self.handled
-            .lock()
-            .iter()
-            .map(|(command, _, _)| command.name.to_string())
-            .collect()
     }
 }
 

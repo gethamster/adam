@@ -1356,10 +1356,10 @@ impl Runtime {
         self.replace_agent_info(self.agent_info());
         self.paint_setup_attention();
         self.renderer.set_startup_phase(None);
-        if !initial_agent_onboarding || startup_failed {
-            if let Some(outcome) = &startup_outcome {
-                self.render_command_outcome(outcome.message.as_deref(), outcome.tone);
-            }
+        if (!initial_agent_onboarding || startup_failed)
+            && let Some(outcome) = &startup_outcome
+        {
+            self.render_command_outcome(outcome.message.as_deref(), outcome.tone);
         }
 
         let mut pending_responses: Option<Vec<AgentTUIInputResponse>> = None;
