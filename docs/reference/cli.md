@@ -186,6 +186,17 @@ already wrote. A non-interactive run prints one NDJSON event: `completed` on std
 (`prerequisite_required`). Do not put secrets in command-line answers; secret questions read their
 environment variable instead.
 
+The managed channel setups (`discord`, `teams`, `github`, `linq` and `photon` managed, and `slack`
+managed) end with an authorize step where eve provisions a Vercel Connect connector. adam
+validates the credentials against the provider where eve does (Discord's bot token, a Linq partner
+token, a Photon project), then stores them in the agent's encrypted vault (`.adam/oauth.db`, keyed
+by `ADAM_OAUTH_SECRET` or the generated `.adam/oauth.secret`). The generated
+`agent/channels/<provider>.rs` reads each value with
+`adam::channels::credential("<provider>").value("<ENV_VAR>")`, which falls back to the environment
+variable of the same name, so a deployment without the vault can set `DISCORD_BOT_TOKEN` and
+similar variables directly. `ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION=1` skips every provider call
+the setup makes with the credentials. It exists for tests and offline runs with fake credentials.
+
 ## `adam info`
 
 ```bash

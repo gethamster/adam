@@ -88,3 +88,209 @@ pub fn framework_channel_export(slot: &str) -> Option<Export> {
         _ => None,
     }
 }
+
+// -------------------------------------------------------------------------------------------
+// Channel credentials (eve `connect<Provider>Credentials("<uid>")` from `@vercel/connect/eve`)
+// -------------------------------------------------------------------------------------------
+
+/// One provider's stored credentials (see [`ChannelCredential`]).
+type StoredCredentials = adam_oauth::channel_credentials::ChannelCredentials;
+
+/// The agent root channel credentials are read from, recorded at boot by
+/// [`crate::serve::build_deployment`]. Unset (a compile-only process, a unit test), the current
+/// directory is used.
+static CREDENTIAL_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Each provider's credentials, read from the vault once per process.
+static CREDENTIAL_CACHE: std::sync::Mutex<
+    Option<std::collections::BTreeMap<String, StoredCredentials>>,
+> = std::sync::Mutex::new(None);
+
+/// Records the agent root [`credential`] reads the vault under. The first call wins.
+pub fn set_credential_root(app_root: impl Into<std::path::PathBuf>) {
+    let _ = CREDENTIAL_ROOT.set(app_root.into());
+}
+
+fn credential_root() -> std::path::PathBuf {
+    CREDENTIAL_ROOT
+        .get()
+        .cloned()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default()
+}
+
+/// Reads `provider`'s stored credentials from the vault under `app_root`, without creating one.
+/// Any failure (no vault, a wrong key, a corrupt row) reads as "nothing stored", so the caller
+/// falls back to the environment exactly as an agent that never ran the setup does.
+async fn read_vault_credentials(
+    app_root: std::path::PathBuf,
+    provider: String,
+) -> StoredCredentials {
+    let secret = std::env::var(adam_oauth::channel_credentials::OAUTH_SECRET_ENV).ok();
+    let Ok(Some(vault)) =
+        adam_oauth::channel_credentials::open_app_vault(&app_root, secret.as_deref(), false).await
+    else {
+        return StoredCredentials::default();
+    };
+    adam_oauth::channel_credentials::get_channel_credentials(&vault, &provider)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The vault read, run to completion on a private thread with its own runtime so the synchronous
+/// [`ChannelCredential::value`] works both inside and outside an async context (channel modules
+/// are constructed synchronously, often on a runtime worker).
+fn load_vault_credentials(app_root: std::path::PathBuf, provider: &str) -> StoredCredentials {
+    let provider = provider.to_string();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map(|runtime| runtime.block_on(read_vault_credentials(app_root, provider)))
+                    .unwrap_or_default()
+            })
+            .join()
+            .unwrap_or_default()
+    })
+}
+
+/// A channel provider's credentials, as `adam integration setup <provider>` stored them.
+///
+/// eve's managed channel setups write `credentials: connect<Provider>Credentials("<uid>")`, which
+/// resolves the credentials from the Vercel Connect connector the setup provisioned. adam's setups
+/// store them in the agent's encrypted vault (`.adam/oauth.db`, keyed by `ADAM_OAUTH_SECRET` or
+/// `.adam/oauth.secret`) instead, and the generated module reads each value through this handle:
+///
+/// ```ignore
+/// bot_token: adam::channels::credential("discord").value("DISCORD_BOT_TOKEN").map(Into::into),
+/// ```
+///
+/// Keys are environment variable names. A key the vault does not hold is read from the
+/// environment variable of the same name, so an agent deployed with plain environment variables
+/// (and no vault) keeps working unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelCredential {
+    provider: String,
+    app_root: Option<std::path::PathBuf>,
+}
+
+/// The stored credentials for `provider` (`discord`, `teams`, `github`, `linq`, `photon`, `slack`).
+pub fn credential(provider: &str) -> ChannelCredential {
+    ChannelCredential {
+        provider: provider.to_string(),
+        app_root: None,
+    }
+}
+
+impl ChannelCredential {
+    /// Reads from the vault under `app_root` instead of the process's agent root (tests, tools).
+    #[must_use]
+    pub fn at(mut self, app_root: impl Into<std::path::PathBuf>) -> Self {
+        self.app_root = Some(app_root.into());
+        self
+    }
+
+    /// The provider this handle reads.
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    fn stored(&self) -> StoredCredentials {
+        if let Some(app_root) = &self.app_root {
+            return load_vault_credentials(app_root.clone(), &self.provider);
+        }
+        let mut cache = CREDENTIAL_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let cache = cache.get_or_insert_with(Default::default);
+        if let Some(stored) = cache.get(&self.provider) {
+            return stored.clone();
+        }
+        let stored = load_vault_credentials(credential_root(), &self.provider);
+        cache.insert(self.provider.clone(), stored.clone());
+        stored
+    }
+
+    /// The value stored under `key`, else the `key` environment variable, else `None` (the
+    /// channel then applies its own default, usually the same environment variable).
+    pub fn value(&self, key: &str) -> Option<String> {
+        self.stored()
+            .get(key)
+            .cloned()
+            .filter(|value| !value.is_empty())
+            .or_else(|| std::env::var(key).ok().filter(|value| !value.is_empty()))
+    }
+
+    /// [`Self::value`], failing with a message that names both places it looked.
+    pub fn require(&self, key: &str) -> Result<String, adam_definitions::BoxError> {
+        self.value(key).ok_or_else(|| {
+            format!(
+                "{key} is not set: run `adam integration setup {}` to store it, or set the {key} environment variable.",
+                self.provider
+            )
+            .into()
+        })
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+
+    fn temp_root() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "adam-channel-credential-{}",
+            adam_oauth::pkce::random_token(8)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_a_stored_value_and_falls_back_to_the_environment() {
+        let root = temp_root();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let vault = adam_oauth::channel_credentials::open_app_vault(&root, None, true)
+                .await
+                .unwrap()
+                .unwrap();
+            let stored = [(
+                "ADAM_TEST_CHANNEL_TOKEN".to_string(),
+                "from-vault".to_string(),
+            )]
+            .into_iter()
+            .collect();
+            adam_oauth::channel_credentials::put_channel_credentials(&vault, "discord", &stored, 1)
+                .await
+                .unwrap();
+        });
+        let discord = credential("discord").at(&root);
+        assert_eq!(
+            discord.value("ADAM_TEST_CHANNEL_TOKEN").as_deref(),
+            Some("from-vault")
+        );
+        // Also readable from inside a runtime, where channel modules are usually constructed.
+        let inside = runtime.block_on(async { discord.value("ADAM_TEST_CHANNEL_TOKEN") });
+        assert_eq!(inside.as_deref(), Some("from-vault"));
+        // `PATH` is never stored, so it comes from the environment.
+        assert_eq!(discord.value("PATH"), std::env::var("PATH").ok());
+        assert!(discord.value("ADAM_TEST_CHANNEL_UNSET_KEY").is_none());
+        let error = discord.require("ADAM_TEST_CHANNEL_UNSET_KEY").unwrap_err();
+        assert!(error.to_string().contains("adam integration setup discord"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_agent_without_a_vault_reads_only_the_environment() {
+        let root = temp_root();
+        let teams = credential("teams").at(&root);
+        assert!(teams.value("ADAM_TEST_CHANNEL_UNSET_KEY").is_none());
+        assert!(!root.join(".adam").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -254,6 +254,16 @@ fn read_byok_provider(
     byok.keys().next().cloned()
 }
 
+/// The scripted mock provider `adam::models::mock` authors (`adam_model::mock::MOCK_DEFAULT_PROVIDER`,
+/// eve's `mockModel` default provider `"eve-mock"`).
+pub const MOCK_MODEL_PROVIDER: &str = "eve-mock";
+
+/// The context window a mock model compiles with when the agent does not author one. The mock has
+/// no AI Gateway metadata, so without a default every mock agent would have to author
+/// `model_context_window_tokens`; this is the value eve's e2e fixtures give every mock model
+/// (`e2e/fixtures/e2e-config/src/index.ts` `MOCK_MODEL_CONTEXT_WINDOW_TOKENS`).
+pub const MOCK_MODEL_CONTEXT_WINDOW_TOKENS: u64 = 1_000_000;
+
 fn is_chatgpt_model_routing(routing: &ModelRouting) -> bool {
     matches!(routing, ModelRouting::External { provider } if provider == "codex")
 }
@@ -310,6 +320,10 @@ pub fn normalize_authored_model_reference(
             if input.context_window_tokens.is_none() {
                 if is_chatgpt_model_routing(&model.routing) {
                     model.context_window_tokens = Some(200_000);
+                    return Ok(model);
+                }
+                if instance.provider == MOCK_MODEL_PROVIDER {
+                    model.context_window_tokens = Some(MOCK_MODEL_CONTEXT_WINDOW_TOKENS);
                     return Ok(model);
                 }
                 if let Ok(Some(matched)) = input

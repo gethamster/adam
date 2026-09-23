@@ -3,9 +3,12 @@
 //! The Discord flow is the one eve drives against Discord's own API rather
 //! than only through Connect: it takes the bot token, registers a slash
 //! command, and points the application's interactions endpoint at the deployed
-//! agent. adam keeps all of that (`super::api` owns the API calls) and swaps
-//! the Connect connector for the `adam-oauth` broker scope, writing
-//! **`agent/channels/discord.rs`**.
+//! agent. adam keeps all of that (`super::api` owns the API calls). Where eve
+//! hands the bot token to a Vercel Connect connector, adam's authorize step stores
+//! the bot token, application id and interactions public key in the agent's
+//! encrypted vault (`crate::integrations::shared::channel_credentials`), and
+//! **`agent/channels/discord.rs`** reads them back through
+//! `adam::channels::credential("discord")`.
 
 use std::sync::Arc;
 
@@ -14,11 +17,14 @@ use async_trait::async_trait;
 use crate::SetupResult;
 use crate::ask::{Question, ask_as};
 use crate::codegen::{
-    ChannelCodegen, WriteOutcome, ensure_provider_dependency, render_channel, write_rendered_file,
+    ChannelCodegen, ChannelField, WriteOutcome, ensure_provider_dependency, render_channel,
+    write_rendered_file,
 };
-use crate::connection_connector::{ConnectPrincipalType, ConnectionConnectorDeps};
-use crate::integrations::connector::{
-    ProvisionConnectorInput, provision_connector, unconfigured_connector_deps,
+use crate::env::SystemEnv;
+use crate::integrations::shared::channel_credentials::{
+    ChannelCredentialStore, VaultChannelCredentialStore, channel_credentials,
+    credential_value_expr, skip_credential_validation, store_channel_credentials,
+    stored_credentials_note, warn_validation_skipped,
 };
 use crate::integrations::shared::scaffold::report_overwritten_files;
 use crate::integrations::types::{
@@ -90,21 +96,67 @@ pub fn discord_command_description_question() -> Question {
         .validate(validate_command_description)
 }
 
-/// Renders `agent/channels/discord.rs` (eve `connectTemplate`).
-pub fn render_discord_channel(uid: &str) -> SetupResult<String> {
+/// The provider name the credentials are stored under (`adam::channels::credential("discord")`).
+pub const DISCORD_CREDENTIAL_PROVIDER: &str = "discord";
+/// The bot-token variable (the channel's own fallback).
+pub const DISCORD_BOT_TOKEN_ENV: &str = "DISCORD_BOT_TOKEN";
+/// The application-id variable.
+pub const DISCORD_APPLICATION_ID_ENV: &str = "DISCORD_APPLICATION_ID";
+/// The interactions public-key variable.
+pub const DISCORD_PUBLIC_KEY_ENV: &str = "DISCORD_PUBLIC_KEY";
+
+/// Renders `agent/channels/discord.rs` (eve `connectTemplate`): the channel reads the bot token,
+/// application id and public key the setup stored (eve `connectDiscordCredentials(uid)`).
+pub fn render_discord_channel() -> SetupResult<String> {
+    let read = |env: &str| {
+        format!(
+            "{}.map(Into::into)",
+            credential_value_expr(DISCORD_CREDENTIAL_PROVIDER, env)
+        )
+    };
     render_channel(&ChannelCodegen {
         slug: "discord".to_string(),
         provider_crate: "adam_channel_discord".to_string(),
         constructor: "discord_channel".to_string(),
         config_type: "adam_channel_discord::DiscordChannelConfig".to_string(),
-        fields: Vec::new(),
+        fields: vec![ChannelField::new(
+            "credentials",
+            format!(
+                "Some(adam_channel_discord::DiscordChannelCredentials {{
+        application_id: {},
+        bot_token: {},
+        public_key: {},
+        webhook_verifier: None,
+    }})",
+                read(DISCORD_APPLICATION_ID_ENV),
+                read(DISCORD_BOT_TOKEN_ENV),
+                read(DISCORD_PUBLIC_KEY_ENV),
+            ),
+        )],
         struct_update: true,
         imports: Vec::new(),
-        notes: vec![format!(
-            "Credentials are read from the environment; `adam integration setup` authorized broker scope {uid:?}."
-        )],
+        notes: vec![stored_credentials_note(DISCORD_CREDENTIAL_PROVIDER)],
     })
     .map_err(|error| crate::SetupError::message(format!("rendering discord channel: {error}")))
+}
+
+/// The application id a Discord bot token encodes: its first segment is the base64 of the bot
+/// user's id, which is the application id. Used only when validation is skipped, so the setup can
+/// still print an install URL without calling Discord.
+pub fn application_id_from_bot_token(bot_token: &str) -> Option<String> {
+    use base64::Engine as _;
+    let segment = bot_token.trim().split('.').next()?;
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+    let decoded = engine
+        .decode(segment)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment))
+        .ok()?;
+    let id = String::from_utf8(decoded).ok()?;
+    (!id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit())).then_some(id)
 }
 
 /// The install URL shown in the next steps (eve `installUrl`).
@@ -133,6 +185,8 @@ fn urlencode(value: &str) -> String {
 pub struct DiscordApplication {
     pub id: String,
     pub name: String,
+    /// The Ed25519 key Discord signs interactions with (`verify_key`).
+    pub public_key: String,
 }
 
 /// One slash command to register.
@@ -156,7 +210,10 @@ pub trait DiscordSetupDeps: Send + Sync {
     ) -> SetupResult<()>;
     /// Points the application's interactions endpoint at the deployed agent.
     async fn configure_endpoint(&self, bot_token: &str, endpoint: &str) -> SetupResult<()>;
-    fn connector_deps(&self) -> Arc<dyn ConnectionConnectorDeps>;
+    /// Where the authorize step stores the credentials (eve `provisionConnector`).
+    fn credential_store(&self) -> Arc<dyn ChannelCredentialStore>;
+    /// Whether provider calls are skipped (`ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION`).
+    fn skip_validation(&self) -> bool;
 }
 
 /// The default effects, delegating to `super::api`.
@@ -181,8 +238,12 @@ impl DiscordSetupDeps for DefaultDiscordSetupDeps {
         super::api::configure_discord_interactions_endpoint(bot_token, endpoint).await
     }
 
-    fn connector_deps(&self) -> Arc<dyn ConnectionConnectorDeps> {
-        unconfigured_connector_deps("Discord")
+    fn credential_store(&self) -> Arc<dyn ChannelCredentialStore> {
+        Arc::new(VaultChannelCredentialStore::default())
+    }
+
+    fn skip_validation(&self) -> bool {
+        skip_credential_validation(&SystemEnv)
     }
 }
 
@@ -235,38 +296,59 @@ pub async fn apply_discord_setup(
     context: &SetupApplyContext,
     deps: &dyn DiscordSetupDeps,
 ) -> SetupResult<RegistrySetupCompletion> {
-    let application = deps.resolve_application(&plan.bot_token).await?;
-    let connector = provision_connector(
-        ProvisionConnectorInput {
-            presenter: Arc::clone(&context.presenter),
-            project_root: context.project_root.clone(),
-            slug: plan.slug.clone(),
-            service: "Discord".to_string(),
-            principal_type: ConnectPrincipalType::App,
-            signal: context.signal.clone(),
-        },
-        deps.connector_deps().as_ref(),
-    )
-    .await?;
-    deps.register_command(
-        &application.id,
-        &plan.bot_token,
-        &DiscordCommand {
-            name: plan.command_name.clone(),
-            description: plan.command_description.clone(),
-        },
-    )
-    .await?;
-    match &plan.base_url {
-        Some(base_url) => deps.configure_endpoint(&plan.bot_token, base_url).await?,
-        // Without a deployment there is no URL Discord could reach, so the
-        // endpoint becomes a next step instead of a silent no-op.
-        None => context.presenter.next_steps(&[
-            "Deploy the agent, then set the Discord application's Interactions Endpoint URL to https://<your-host>/eve/v1/discord.".to_string(),
+    let skip = deps.skip_validation();
+    let application = if skip {
+        warn_validation_skipped(context.presenter.as_ref(), "Discord");
+        DiscordApplication {
+            id: application_id_from_bot_token(&plan.bot_token).unwrap_or_default(),
+            name: String::new(),
+            public_key: String::new(),
+        }
+    } else {
+        deps.resolve_application(&plan.bot_token).await?
+    };
+    store_channel_credentials(
+        deps.credential_store().as_ref(),
+        context.presenter.as_ref(),
+        &context.app_root,
+        DISCORD_CREDENTIAL_PROVIDER,
+        "Discord",
+        &channel_credentials([
+            (DISCORD_BOT_TOKEN_ENV, plan.bot_token.as_str()),
+            (DISCORD_APPLICATION_ID_ENV, application.id.as_str()),
+            (DISCORD_PUBLIC_KEY_ENV, application.public_key.as_str()),
         ]),
+    )
+    .await?;
+    context.signal.throw_if_aborted()?;
+    let endpoint_step = "Deploy the agent, then set the Discord application's Interactions Endpoint URL to https://<your-host>/eve/v1/discord.".to_string();
+    if skip {
+        context.presenter.next_steps(&[
+            format!(
+                "Register the /{} command and the interactions endpoint once the bot token is real (setup skipped every Discord call).",
+                plan.command_name
+            ),
+            endpoint_step,
+        ]);
+    } else {
+        deps.register_command(
+            &application.id,
+            &plan.bot_token,
+            &DiscordCommand {
+                name: plan.command_name.clone(),
+                description: plan.command_description.clone(),
+            },
+        )
+        .await?;
+        match &plan.base_url {
+            Some(base_url) => deps.configure_endpoint(&plan.bot_token, base_url).await?,
+            // Without a deployment there is no URL Discord could reach, so the
+            // endpoint becomes a next step instead of a silent no-op.
+            None => context.presenter.next_steps(&[endpoint_step]),
+        }
     }
 
-    let contents = render_discord_channel(&connector.uid)?;
+    let contents = render_discord_channel()?;
     let written = write_rendered_file(
         &context.app_root,
         DISCORD_CHANNEL_RELATIVE_PATH,
@@ -312,6 +394,7 @@ pub fn discord_setup() -> SetupIntegration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::MapEnv;
 
     #[test]
     fn command_names_follow_discords_rules() {
@@ -340,13 +423,234 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_module_is_rust_that_names_the_broker_scope() {
-        let rendered = render_discord_channel("discord").expect("render");
+    fn the_generated_module_reads_the_stored_credentials() {
+        let rendered = render_discord_channel().expect("render");
         assert!(rendered.contains("adam::export!"));
         assert!(rendered.contains("adam_channel_discord::discord_channel"));
-        assert!(rendered.contains("broker scope \"discord\""));
-        assert!(rendered.contains("DiscordChannelConfig::default()"));
+        for variable in [
+            DISCORD_BOT_TOKEN_ENV,
+            DISCORD_APPLICATION_ID_ENV,
+            DISCORD_PUBLIC_KEY_ENV,
+        ] {
+            assert!(rendered.contains(&format!(
+                "adam::channels::credential(\"discord\").value(\"{variable}\")"
+            )));
+        }
+        assert!(rendered.contains("..Default::default()"));
         assert!(!rendered.contains("import "));
+    }
+
+    #[test]
+    fn a_bot_token_encodes_its_application_id() {
+        // base64("123456789012345678") as Discord prints it: unpadded.
+        assert_eq!(
+            application_id_from_bot_token("MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.signature").as_deref(),
+            Some("123456789012345678")
+        );
+        assert_eq!(application_id_from_bot_token("not-a-token"), None);
+        assert_eq!(application_id_from_bot_token(""), None);
+    }
+
+    // ---- eve `discord/setup.test.ts` -------------------------------------------------------
+
+    use crate::integrations::shared::channel_credentials::{
+        MemoryChannelCredentialStore, test_contexts,
+    };
+    use crate::integrations::shared::environment::IntegrationSetupEnvironment;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeDeps {
+        calls: Mutex<Vec<String>>,
+        store: Arc<MemoryChannelCredentialStore>,
+        skip: bool,
+    }
+
+    impl FakeDeps {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn record(&self, call: String) {
+            self.calls.lock().unwrap().push(call);
+        }
+    }
+
+    #[async_trait]
+    impl DiscordSetupDeps for FakeDeps {
+        async fn resolve_application(&self, bot_token: &str) -> SetupResult<DiscordApplication> {
+            self.record(format!("resolve {bot_token}"));
+            Ok(DiscordApplication {
+                id: "app".to_string(),
+                name: "Agent".to_string(),
+                public_key: "key".to_string(),
+            })
+        }
+        async fn register_command(
+            &self,
+            application_id: &str,
+            bot_token: &str,
+            command: &DiscordCommand,
+        ) -> SetupResult<()> {
+            self.record(format!(
+                "register {application_id} {bot_token} /{}",
+                command.name
+            ));
+            Ok(())
+        }
+        async fn configure_endpoint(&self, bot_token: &str, endpoint: &str) -> SetupResult<()> {
+            self.record(format!("endpoint {bot_token} {endpoint}"));
+            Ok(())
+        }
+        fn credential_store(&self) -> Arc<dyn ChannelCredentialStore> {
+            self.store.clone()
+        }
+        fn skip_validation(&self) -> bool {
+            self.skip
+        }
+    }
+
+    fn answers() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            ("discord-bot-token", serde_json::json!(" bot-token ")),
+            ("discord-command-name", serde_json::json!("ask")),
+            (
+                "discord-command-description",
+                serde_json::json!("Ask the adam agent"),
+            ),
+        ]
+    }
+
+    fn unresolved() -> IntegrationSetupEnvironment {
+        IntegrationSetupEnvironment::available(crate::deploy::DeployResolution::Unresolved)
+    }
+
+    #[tokio::test]
+    async fn prepares_all_input_before_applying() {
+        let deps = FakeDeps::default();
+        let (contexts, _out) = test_contexts(&answers(), MapEnv::new(), unresolved());
+        let plan = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect("prepare");
+        assert!(deps.calls().is_empty());
+        apply_discord_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert_eq!(
+            deps.calls(),
+            vec![
+                "resolve bot-token".to_string(),
+                "register app bot-token /ask".to_string()
+            ]
+        );
+        let written =
+            std::fs::read_to_string(contexts.apply.app_root.join(DISCORD_CHANNEL_RELATIVE_PATH))
+                .expect("module written");
+        assert!(written.contains("adam::channels::credential(\"discord\")"));
+        assert_eq!(
+            deps.store.writes(),
+            vec![(
+                "discord".to_string(),
+                channel_credentials([
+                    (DISCORD_BOT_TOKEN_ENV, "bot-token"),
+                    (DISCORD_APPLICATION_ID_ENV, "app"),
+                    (DISCORD_PUBLIC_KEY_ENV, "key"),
+                ])
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_missing_input_before_mutation() {
+        let deps = FakeDeps::default();
+        let (contexts, _out) = test_contexts(&[], MapEnv::new(), unresolved());
+        let error = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect_err("missing token");
+        let crate::SetupError::PrerequisiteRequired(prerequisite) = error else {
+            panic!("expected a prerequisite, got {error:?}");
+        };
+        assert!(matches!(
+            *prerequisite,
+            crate::error::SetupPrerequisite::Environment { ref variable, .. } if variable == "DISCORD_BOT_TOKEN"
+        ));
+        assert!(deps.calls().is_empty());
+        assert!(deps.store.writes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_the_bot_token_from_the_environment() {
+        let (contexts, _out) = test_contexts(
+            &answers()[1..],
+            MapEnv::new().with("DISCORD_BOT_TOKEN", "env-token"),
+            unresolved(),
+        );
+        let plan = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect("prepare");
+        assert_eq!(plan.bot_token, "env-token");
+    }
+
+    #[tokio::test]
+    async fn configures_the_interactions_endpoint_once_deployed() {
+        let deps = FakeDeps::default();
+        let (contexts, _out) = test_contexts(&answers(), MapEnv::new(), unresolved());
+        let mut plan = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect("prepare");
+        plan.base_url = Some("https://agent.example".to_string());
+        apply_discord_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert!(
+            deps.calls()
+                .contains(&"endpoint bot-token https://agent.example".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn skipping_validation_stores_the_token_without_calling_discord() {
+        let deps = FakeDeps {
+            skip: true,
+            ..FakeDeps::default()
+        };
+        let (contexts, out) = test_contexts(
+            &[
+                (
+                    "discord-bot-token",
+                    serde_json::json!("MTIzNDU2Nzg5MDEyMzQ1Njc4.x.y"),
+                ),
+                ("discord-command-name", serde_json::json!("ask")),
+                ("discord-command-description", serde_json::json!("Ask")),
+            ],
+            MapEnv::new(),
+            unresolved(),
+        );
+        let plan = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect("prepare");
+        let completion = apply_discord_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert!(deps.calls().is_empty());
+        assert_eq!(
+            deps.store.writes()[0]
+                .1
+                .get(DISCORD_APPLICATION_ID_ENV)
+                .map(String::as_str),
+            Some("123456789012345678")
+        );
+        assert!(completion.facts[0].value.contains("123456789012345678"));
+        assert!(
+            out.contents()
+                .contains("ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION")
+        );
+        assert!(
+            contexts
+                .apply
+                .app_root
+                .join(DISCORD_CHANNEL_RELATIVE_PATH)
+                .is_file()
+        );
     }
 
     #[test]

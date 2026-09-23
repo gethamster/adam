@@ -909,6 +909,74 @@ mod tests {
         );
     }
 
+    /// eve "fails closed when creation succeeds without an exact connector ref".
+    #[tokio::test]
+    async fn fails_closed_when_creation_succeeds_without_an_app_id() {
+        let vault = vault().await;
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true}),
+            true,
+            true,
+            installed_after(1),
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(result, ProvisionSlackbotResult::CreateFailed);
+        assert!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read")
+                .is_empty()
+        );
+    }
+
+    /// eve "keeps polling an existing connector until workspace metadata appears".
+    #[tokio::test]
+    async fn keeps_polling_an_existing_app_until_workspace_metadata_appears() {
+        let vault = vault().await;
+        remember_local_slack_app(&vault, "support", &SlackAppRef::new("A1", 0), 0)
+            .await
+            .expect("stored");
+        let deps = deps_for(
+            vault,
+            json!({"ok": true, "app_id": "should-not-be-created"}),
+            true,
+            true,
+            installed_after(3),
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::Attached {
+                app_id: "A1".to_string(),
+                chat_url: Some("https://slack.com/app_redirect?app=A&team=T".to_string()),
+                workspace_name: Some("Acme".to_string()),
+            }
+        );
+    }
+
     #[tokio::test]
     async fn reports_detach_failed_and_keeps_the_app() {
         let vault = vault().await;

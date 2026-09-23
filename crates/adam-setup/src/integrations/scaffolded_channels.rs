@@ -56,10 +56,17 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             Some(super::slack::setup::SLACK_PROVIDER_CRATE),
         ),
         entry(
+            "slack",
+            "stored",
+            SLACK_CHANNEL_RELATIVE_PATH,
+            super::slack::setup::render_stored_slack_channel()?,
+            Some(super::slack::setup::SLACK_PROVIDER_CRATE),
+        ),
+        entry(
             "discord",
             "managed",
             DISCORD_CHANNEL_RELATIVE_PATH,
-            render_discord_channel(UID)?,
+            render_discord_channel()?,
             Some(super::discord::setup::DISCORD_PROVIDER_CRATE),
         ),
         entry(
@@ -67,7 +74,6 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "managed",
             GITHUB_CHANNEL_RELATIVE_PATH,
             render_github_channel(
-                UID,
                 "adam-bot",
                 &[
                     GitHubWebhookEvent::IssueComment,
@@ -87,7 +93,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "linq",
             "managed",
             LINQ_CHANNEL_RELATIVE_PATH,
-            render_linq_managed_channel(UID)?,
+            render_linq_managed_channel()?,
             Some(super::linq::setup::LINQ_PROVIDER_CRATE),
         ),
         entry(
@@ -101,7 +107,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "photon",
             "managed",
             PHOTON_CHANNEL_RELATIVE_PATH,
-            render_photon_managed_channel(UID)?,
+            render_photon_managed_channel()?,
             Some(super::photon::setup_flow::PHOTON_PROVIDER_CRATE),
         ),
         entry(
@@ -115,7 +121,7 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             "teams",
             "managed",
             TEAMS_CHANNEL_RELATIVE_PATH,
-            render_teams_channel(UID)?,
+            render_teams_channel()?,
             Some(super::teams::setup::TEAMS_PROVIDER_CRATE),
         ),
         entry(
