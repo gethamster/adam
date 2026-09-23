@@ -21,8 +21,9 @@ use adam_oauth::vault::TokenVault;
 
 use crate::credentials::CredentialKeyring;
 use crate::env::Clock;
-use crate::flows::chatgpt_auth::{ChatGptAuthOptions, ensure_chatgpt_auth};
+use crate::flows::chatgpt_auth::{ChatGptAuthOptions, ChatGptBrokerAuth, ensure_chatgpt_auth};
 use crate::prompter::Prompter;
+use crate::provider_settings::ProviderSelection;
 use crate::state::ResolvedCredentialStore;
 use crate::step::Signal;
 use crate::{SetupError, SetupResult};
@@ -59,6 +60,14 @@ pub struct LoginFlowInput<'a> {
     /// False for a remote/headless caller: reuse an existing credential
     /// without opening a browser (eve `allowLogin: false`).
     pub allow_login: bool,
+    /// The ChatGPT token broker and its adam-owned store (eve
+    /// `getDefaultCodexTokenBroker()`), so the sign-in follows the broker's
+    /// credential owner; `None` keeps it adam-owned over [`Self::vault`].
+    pub chatgpt: Option<ChatGptBrokerAuth>,
+    /// The user's home directory, where a completed sign-in records the
+    /// machine-wide default connection (`~/.adam/connection.json`); `None`
+    /// records only the project's provider settings.
+    pub home: Option<&'a Path>,
 }
 
 /// THE LOGIN FLOW.
@@ -83,9 +92,22 @@ pub async fn run_login_flow(input: LoginFlowInput<'_>) -> SetupResult<LoginFlowR
     // default no-op sink, so `/deploy`'s rail shows the sign-in URL.
     let log = input.prompter.log();
     auth_options.log = std::sync::Arc::new(move |line: &str| log.info(line));
+    auth_options.broker = input.chatgpt.clone();
 
     match ensure_chatgpt_auth(&auth_options).await {
-        Ok(()) => Ok(LoginFlowResult::LoggedIn),
+        Ok(()) => {
+            // eve `applyConnection`: the explicit sign-in becomes the project's
+            // connection (`EVE_MODEL_CONNECTION=chatgpt`) and this machine's default.
+            crate::flows::model_login::record_connection_selection(
+                input.project_root,
+                input.home,
+                ProviderSelection::ChatGpt,
+                None,
+                false,
+            )
+            .await?;
+            Ok(LoginFlowResult::LoggedIn)
+        }
         Err(SetupError::Cancelled) => Ok(LoginFlowResult::Cancelled),
         Err(error) => Ok(classify_failure(&error)),
     }
@@ -132,6 +154,8 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: true,
+            chatgpt: None,
+            home: None,
         })
         .await
         .expect("flow");
@@ -156,6 +180,8 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: false,
+            chatgpt: None,
+            home: None,
         })
         .await
         .expect("flow");
@@ -181,9 +207,98 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: true,
+            chatgpt: None,
+            home: None,
         })
         .await
         .expect_err("aborted");
         assert!(error.is_cancellation());
+    }
+
+    struct NoCodex;
+
+    impl adam_model::model_auth::chatgpt::app_server::CodexAppServer for NoCodex {
+        fn resolve_token(
+            &self,
+            _force_refresh: bool,
+            _now_ms: u64,
+        ) -> adam_definitions::BoxFuture<
+            '_,
+            adam_model::model_auth::ModelAuthResult<adam_model::model_auth::chatgpt::ChatGptToken>,
+        > {
+            Box::pin(async { Err(adam_model::model_auth::ModelAuthError::CodexBinaryNotFound) })
+        }
+    }
+
+    /// `/login` signs in through the token broker (eve `ensureChatGptAuth`'s
+    /// default broker): a session the broker's own store already holds is
+    /// reused without a browser, and the connection is recorded for the
+    /// project and the machine.
+    #[tokio::test]
+    async fn signs_in_through_the_broker_and_records_the_chatgpt_connection() {
+        use adam_model::model_auth::chatgpt::CodexTokenBroker;
+        use adam_model::model_auth::chatgpt::credential_store::{
+            ChatGptCredentialStore, SessionChatGptCredentialStore,
+        };
+        use adam_model::model_auth::chatgpt::oauth::ChatGptCredentials;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        let keyring = FakeKeyring::new();
+        let vault = Arc::new(vault().await);
+        let store: Arc<dyn ChatGptCredentialStore> = Arc::new(
+            SessionChatGptCredentialStore::new(Arc::new(
+                crate::model_auth_store::vault_chatgpt_session_storage(vault.clone()),
+            ))
+            .with_home_lock(Some(home.path())),
+        );
+        let now = adam_model::model_auth::vercel::now_ms();
+        store
+            .replace(&ChatGptCredentials {
+                access_token: "access".into(),
+                refresh_token: "refresh".into(),
+                expires_at: now + 3_600_000,
+                account_id: Some("acct-1".into()),
+                account_label: None,
+            })
+            .await
+            .expect("seed");
+        let broker = CodexTokenBroker::new(
+            Arc::new(NoCodex),
+            store,
+            adam_model::model_auth::chatgpt::token::system_now(),
+        );
+        let clock = crate::env::FixedClock(chrono::Utc::now());
+        let signal = Signal::none();
+        let (prompter, _out) = PlainPrompter::scripted(Vec::<String>::new());
+
+        let result = run_login_flow(LoginFlowInput {
+            project_root: dir.path(),
+            keyring: &keyring,
+            vault: &vault,
+            clock: &clock,
+            prompter: &prompter,
+            signal: &signal,
+            force: true,
+            allow_login: true,
+            chatgpt: Some(ChatGptBrokerAuth {
+                store: broker.credential_store(),
+                broker,
+            }),
+            home: Some(home.path()),
+        })
+        .await
+        .expect("flow");
+        assert_eq!(result, LoginFlowResult::LoggedIn);
+        assert_eq!(
+            crate::provider_settings::read_provider_selection(dir.path()).await,
+            Some(ProviderSelection::ChatGpt)
+        );
+        assert_eq!(
+            adam_model::model_auth::store::read_default_connection(home.path()).as_deref(),
+            Some("chatgpt")
+        );
+        assert!(!home.path().join(".adam/auth/chatgpt.json.lock").exists());
     }
 }
