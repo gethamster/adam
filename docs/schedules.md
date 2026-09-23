@@ -33,7 +33,7 @@ adam::schedule! {
 }
 ```
 
-You can write the same thing as a plain `.md` file: its frontmatter takes `cron` and nothing else, and the body is the prompt. Mirrors [`examples/weather-agent/agent/schedules/weekly.md`](https://github.com/andrewsomervell/adam/blob/main/examples/weather-agent/agent/schedules/weekly.md):
+You can write the same thing as a plain `.md` file: its frontmatter takes `cron` and nothing else, and the body is the prompt. Mirrors [`examples/weather-agent/agent/schedules/weekly.md`](https://github.com/gethamster/adam/blob/main/examples/weather-agent/agent/schedules/weekly.md):
 
 ```md title="agent/schedules/cleanup.md"
 ---

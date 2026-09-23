@@ -6,7 +6,7 @@
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use http::StatusCode;
 
-const ADAM_DOCS_URL: &str = "https://github.com/andrewsomervell/adam";
+const ADAM_DOCS_URL: &str = "https://github.com/gethamster/adam";
 
 const HOME_PAGE_HTML_TEMPLATE: &str = include_str!("home_page.html");
 

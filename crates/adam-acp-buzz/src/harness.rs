@@ -71,7 +71,7 @@ pub fn build_harness_definition(options: BuildHarnessDefinitionOptions<'_>) -> H
         args,
         env,
         install_instructions_url:
-            "https://github.com/andrewsomervell/adam/tree/main/crates/adam-acp-buzz#readme"
+            "https://github.com/gethamster/adam/tree/main/crates/adam-acp-buzz#readme"
                 .to_string(),
         install_hint: "Install adam-acp-buzz, then run `adam-acp-buzz install`.".to_string(),
     }
