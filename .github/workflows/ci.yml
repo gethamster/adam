@@ -96,7 +96,7 @@ jobs:
       - name: xtask check-deps
         run: cargo run -p xtask -- check-deps
 
-      - name: xtask parity-summary --check (docs/TEST-PARITY.md summary matches its per-file map)
+      - name: xtask parity-summary --check (docs/TEST-PARITY.md per-file rows are valid)
         run: cargo run -p xtask -- parity-summary --check
 
       - name: cargo doc (intra-doc links, -D warnings)

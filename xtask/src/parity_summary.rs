@@ -1,19 +1,26 @@
-//! `cargo xtask parity-summary [--check]`: regenerates the `## Summary` table of
-//! `docs/TEST-PARITY.md` from its per-file map, so the per-area and **all** rows never drift from
-//! the rows PRs edit by hand.
+//! `cargo xtask parity-summary [--check]`: validates the per-file map of `docs/TEST-PARITY.md` and
+//! generates `docs/TEST-PARITY-SUMMARY.md` from it.
 //!
 //! Each `### <area>` section under `## Per-file map` holds a table whose rows read
 //! `| eve test | cases | adam location | matched | status | notes |`. An area's summary row counts
 //! its files, the files per `status` (`ported`, `partial`, `missing`, `adapted`), and sums `cases`
-//! and `matched`. `--check` fails (without writing) when the committed table differs from the
-//! regenerated one; the `lint` CI job runs it. Both modes also fail when a `## Cheapest next ports`
-//! row names an eve test the per-file map no longer lists as `missing`.
+//! and `matched`.
+//!
+//! The summary lives in its own generated file so pull requests never touch it (it used to sit
+//! inside `TEST-PARITY.md`, and every PR that edited a row conflicted on it):
+//!
+//! - `--check` (the `lint` CI job) validates the rows only: six columns, numeric `cases` and
+//!   `matched`, `matched <= cases`, a known `status`, and every `## Cheapest next ports` row still
+//!   `missing`. It does not require the summary file to be current.
+//! - Without flags it rewrites `docs/TEST-PARITY-SUMMARY.md`. The `parity-summary` workflow runs
+//!   this after every push to `main` and commits the result with `[skip ci]`; PRs do not commit it.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 const DOC: &str = "docs/TEST-PARITY.md";
+const SUMMARY: &str = "docs/TEST-PARITY-SUMMARY.md";
 const HEADER: &str =
     "| Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |";
 
@@ -53,31 +60,34 @@ impl Counts {
     }
 }
 
-/// Parses `args` (`--check` or nothing) and regenerates or checks the summary in the workspace's
-/// `docs/TEST-PARITY.md`.
+/// Parses `args` (`--check` or nothing), validates the workspace's `docs/TEST-PARITY.md`, and
+/// (without `--check`) writes `docs/TEST-PARITY-SUMMARY.md`.
 pub fn run(workspace_root: &Path, args: &[String]) -> Result<()> {
     let check = match args {
         [] => false,
         [flag] if flag == "--check" => true,
         _ => bail!("usage: cargo xtask parity-summary [--check]"),
     };
-    let path = workspace_root.join(DOC);
-    let doc = std::fs::read_to_string(&path).with_context(|| format!("reading {DOC}"))?;
+    let doc = std::fs::read_to_string(workspace_root.join(DOC))
+        .with_context(|| format!("reading {DOC}"))?;
     check_cheapest_next_ports(&doc)?;
-    let updated = regenerate(&doc)?;
-    if updated == doc {
-        println!("{DOC}: summary is up to date");
+    let summary = summary_document(&doc)?;
+    if check {
+        println!("{DOC}: per-file rows are valid");
         return Ok(());
     }
-    if check {
-        bail!("{DOC}: the Summary table is stale; run `cargo xtask parity-summary` and commit");
+    let path = workspace_root.join(SUMMARY);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(summary.as_str()) {
+        println!("{SUMMARY}: up to date");
+        return Ok(());
     }
-    std::fs::write(&path, updated).with_context(|| format!("writing {DOC}"))?;
-    println!("{DOC}: summary regenerated");
+    std::fs::write(&path, summary).with_context(|| format!("writing {SUMMARY}"))?;
+    println!("{SUMMARY}: regenerated");
     Ok(())
 }
 
-/// Per-area counts, in document order, from the `## Per-file map` section.
+/// Per-area counts, in document order, from the `## Per-file map` section. Fails on any malformed
+/// row.
 fn tally(doc: &str) -> Result<Vec<(String, Counts)>> {
     let map = doc
         .split_once("\n## Per-file map\n")
@@ -178,18 +188,15 @@ fn summary_table(doc: &str) -> Result<String> {
     Ok(out.join("\n"))
 }
 
-/// `doc` with its summary table replaced by the regenerated one.
-fn regenerate(doc: &str) -> Result<String> {
-    let start = doc.find(HEADER).context("no Summary table header")?;
-    let end = doc[start..]
-        .find("\n\n")
-        .map(|offset| start + offset)
-        .unwrap_or(doc.len());
+/// The whole generated `docs/TEST-PARITY-SUMMARY.md`.
+fn summary_document(doc: &str) -> Result<String> {
     Ok(format!(
-        "{}{}{}",
-        &doc[..start],
-        summary_table(doc)?,
-        &doc[end..]
+        "# Test parity summary\n\n\
+         Generated from the per-file map in [TEST-PARITY.md](TEST-PARITY.md) by \
+         `cargo xtask parity-summary`.\n\
+         Do not edit or commit this file from a PR: the `parity-summary` workflow regenerates it \
+         after every push to `main`.\n\n{}\n",
+        summary_table(doc)?
     ))
 }
 
@@ -197,10 +204,7 @@ fn regenerate(doc: &str) -> Result<String> {
 mod tests {
     use super::*;
 
-    const DOC_FIXTURE: &str = "# T\n\n## Summary\n\n\
-| Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |\n\
-|---|---:|---:|---:|---:|---:|---:|---:|\n\
-| a | 9 | 9 | 9 | 9 | 9 | 9 | 9 |\n\n\
+    const DOC_FIXTURE: &str = "# T\n\n## Summary\n\nSee the summary file.\n\n\
 ## Per-file map\n\n### a\n\n\
 | eve test | cases | adam location | matched | status | notes |\n|---|---:|---|---:|---|---|\n\
 | `a/x.test.ts` | 4 | `c/x.rs` | 4 | ported | a | b |\n\
@@ -208,20 +212,42 @@ mod tests {
 | `b/z.test.ts` | 2 | `c/z.rs` | 1 | partial | missing: \"q\" |\n";
 
     #[test]
-    fn regenerates_area_and_all_rows() {
-        let updated = regenerate(DOC_FIXTURE).unwrap();
-        assert!(updated.contains("| a | 2 | 1 | 0 | 1 | 0 | 7 | 4 |\n"));
-        assert!(updated.contains("| b | 1 | 0 | 1 | 0 | 0 | 2 | 1 |\n"));
-        assert!(updated.contains("| **all** | 3 | 1 | 1 | 1 | 0 | 9 | 5 |\n\n## Per-file map"));
-        assert_eq!(regenerate(&updated).unwrap(), updated);
+    fn generates_area_and_all_rows() {
+        let summary = summary_document(DOC_FIXTURE).unwrap();
+        assert!(summary.starts_with("# Test parity summary\n"));
+        assert!(summary.contains("| a | 2 | 1 | 0 | 1 | 0 | 7 | 4 |\n"));
+        assert!(summary.contains("| b | 1 | 0 | 1 | 0 | 0 | 2 | 1 |\n"));
+        assert!(summary.ends_with("| **all** | 3 | 1 | 1 | 1 | 0 | 9 | 5 |\n"));
     }
 
     #[test]
     fn rejects_unknown_status_and_overcount() {
         let bad = DOC_FIXTURE.replace("| missing |  |", "| done |  |");
-        assert!(regenerate(&bad).is_err());
+        assert!(summary_document(&bad).is_err());
         let over = DOC_FIXTURE.replace("| 2 | `c/z.rs` | 1 |", "| 2 | `c/z.rs` | 3 |");
-        assert!(regenerate(&over).is_err());
+        assert!(summary_document(&over).is_err());
+    }
+
+    #[test]
+    fn check_validates_rows_without_touching_the_summary() {
+        let root = std::env::temp_dir().join(format!("parity-summary-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join(DOC), DOC_FIXTURE).unwrap();
+        let _ = std::fs::remove_file(root.join(SUMMARY));
+        run(&root, &["--check".to_string()]).unwrap();
+        assert!(!root.join(SUMMARY).exists());
+        run(&root, &[]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(SUMMARY)).unwrap(),
+            summary_document(DOC_FIXTURE).unwrap()
+        );
+        std::fs::write(
+            root.join(DOC),
+            DOC_FIXTURE.replace("| missing |  |", "| done |  |"),
+        )
+        .unwrap();
+        assert!(run(&root, &["--check".to_string()]).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
