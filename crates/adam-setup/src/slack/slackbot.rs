@@ -169,6 +169,21 @@ impl Default for ProvisionSlackbotOptions {
 enum WorkspacePoll {
     Connected(SlackAppDetails),
     TimedOut,
+    /// The installation check itself failed, so the workspace state is
+    /// unknown (eve's `{ state: "failed" }` poll result).
+    Failed(String),
+}
+
+/// Runs `task` behind a transient phase spinner when this attempt owns the
+/// log (eve's `phase` seam); a spawned interactive attempt runs it bare.
+async fn phase<T, F>(log: Option<&ChannelSetupLog<'_>>, message: &str, task: F) -> SetupResult<T>
+where
+    F: std::future::Future<Output = SetupResult<T>>,
+{
+    match log {
+        Some(log) => crate::cli::channel_setup_prompter::with_phase(log, message, None, task).await,
+        None => task.await,
+    }
 }
 
 async fn poll_slack_workspace(
@@ -182,8 +197,16 @@ async fn poll_slack_workspace(
         if deps.clock.now() >= deadline {
             return Ok(WorkspacePoll::TimedOut);
         }
-        if let Some(details) = (deps.check_installation)(app.clone()).await? {
-            return Ok(WorkspacePoll::Connected(details));
+        match (deps.check_installation)(app.clone()).await {
+            Ok(Some(details)) => return Ok(WorkspacePoll::Connected(details)),
+            Ok(None) => {}
+            Err(error) => {
+                signal.throw_if_aborted()?;
+                if error.is_cancellation() {
+                    return Err(error);
+                }
+                return Ok(WorkspacePoll::Failed(error.to_string()));
+            }
         }
         signal.throw_if_aborted()?;
         let remaining = deadline - deps.clock.now();
@@ -213,6 +236,11 @@ enum AttemptOutcome {
     TimedOut {
         app: SlackAppRef,
     },
+    /// The installation check failed; the app is left in place.
+    Failed {
+        app: SlackAppRef,
+        message: String,
+    },
 }
 
 enum AttemptSource {
@@ -226,6 +254,7 @@ enum AttemptSource {
 /// A fresh app's id lands in `created_slot` the instant it exists, mirroring
 /// eve's `onCreated` firing early enough that an aborted attempt still knows
 /// exactly what to remove.
+#[allow(clippy::too_many_arguments)]
 async fn run_attempt(
     deps: Arc<SlackbotProvisionDeps>,
     slug: String,
@@ -234,59 +263,88 @@ async fn run_attempt(
     signal: Signal,
     now_ms: u64,
     created_slot: Arc<Mutex<Option<SlackAppRef>>>,
+    phases: Option<&ChannelSetupLog<'_>>,
 ) -> SetupResult<AttemptOutcome> {
-    let app = match source {
-        AttemptSource::Existing(app) => app,
-        AttemptSource::New => {
-            match create_slack_app(
-                deps.create.as_ref(),
-                &deps.manifest,
-                &deps.config_token,
-                now_ms,
+    let (app, poll) = match source {
+        AttemptSource::Existing(app) => {
+            signal.throw_if_aborted()?;
+            let poll = phase(
+                phases,
+                "Waiting for the Slack workspace connection...",
+                poll_slack_workspace(&deps, &app, &signal),
             )
-            .await?
-            {
-                SlackAppCreateResult::Failed { .. } => return Ok(AttemptOutcome::CreateFailed),
-                SlackAppCreateResult::Created(app) => {
-                    remember_local_slack_app(&deps.vault, &slug, &app, now_ms).await?;
-                    *created_slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(app.clone());
-                    app
-                }
-            }
+            .await?;
+            (app, poll)
+        }
+        AttemptSource::New => {
+            let created = phase(phases, "Waiting for Slack setup to finish...", async {
+                let app = match create_slack_app(
+                    deps.create.as_ref(),
+                    &deps.manifest,
+                    &deps.config_token,
+                    now_ms,
+                )
+                .await?
+                {
+                    SlackAppCreateResult::Failed { .. } => return Ok(None),
+                    SlackAppCreateResult::Created(app) => {
+                        remember_local_slack_app(&deps.vault, &slug, &app, now_ms).await?;
+                        *created_slot
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(app.clone());
+                        app
+                    }
+                };
+                signal.throw_if_aborted()?;
+                let poll = poll_slack_workspace(&deps, &app, &signal).await?;
+                Ok(Some((app, poll)))
+            })
+            .await?;
+            let Some(created) = created else {
+                return Ok(AttemptOutcome::CreateFailed);
+            };
+            created
         }
     };
-
-    signal.throw_if_aborted()?;
-    let workspace = match poll_slack_workspace(&deps, &app, &signal).await? {
+    let workspace = match poll {
         WorkspacePoll::TimedOut => return Ok(AttemptOutcome::TimedOut { app }),
+        WorkspacePoll::Failed(message) => return Ok(AttemptOutcome::Failed { app, message }),
         WorkspacePoll::Connected(details) => details.workspace,
     };
 
-    let detach = detach_slack_app(
-        deps.manifest_update.as_ref(),
-        &app.app_id,
-        &deps.manifest,
-        &deps.config_token,
+    phase(
+        phases,
+        "Configuring Slack event delivery for this agent...",
+        async {
+            let detach = detach_slack_app(
+                deps.manifest_update.as_ref(),
+                &app.app_id,
+                &deps.manifest,
+                &deps.config_token,
+            )
+            .await?;
+            if detach != SlackAppAttachmentResult::Attached {
+                return Ok(AttemptOutcome::DetachFailed { app: app.clone() });
+            }
+            signal.throw_if_aborted()?;
+            let attach = attach_slack_app(
+                deps.manifest_update.as_ref(),
+                &app.app_id,
+                &deps.manifest,
+                &deps.config_token,
+                &resolution,
+            )
+            .await?;
+            if attach != SlackAppAttachmentResult::Attached {
+                return Ok(AttemptOutcome::AttachFailed { app: app.clone() });
+            }
+            Ok(AttemptOutcome::Attached {
+                app: app.clone(),
+                workspace: workspace.clone(),
+            })
+        },
     )
-    .await?;
-    if detach != SlackAppAttachmentResult::Attached {
-        return Ok(AttemptOutcome::DetachFailed { app });
-    }
-    signal.throw_if_aborted()?;
-    let attach = attach_slack_app(
-        deps.manifest_update.as_ref(),
-        &app.app_id,
-        &deps.manifest,
-        &deps.config_token,
-        &resolution,
-    )
-    .await?;
-    if attach != SlackAppAttachmentResult::Attached {
-        return Ok(AttemptOutcome::AttachFailed { app });
-    }
-    Ok(AttemptOutcome::Attached { app, workspace })
+    .await
 }
 
 async fn cleanup(
@@ -352,6 +410,14 @@ async fn finish_outcome(
             chat_url: workspace.as_ref().map(|w| w.workspace_url.clone()),
             workspace_name: workspace.and_then(|w| w.workspace_name),
         }),
+        AttemptOutcome::Failed { app, message } => {
+            // The workspace state is unknown, so the app is left in place
+            // rather than risk destroying a working installation.
+            log.warning(&format!(
+                "Could not verify the Slack workspace connection. {message}"
+            ));
+            Ok(ProvisionSlackbotResult::InstallationCheckFailed { app_id: app.app_id })
+        }
         AttemptOutcome::TimedOut { app } => {
             log.warning("The Slackbot did not connect to a Slack workspace in time.");
             if attempt_created
@@ -411,6 +477,7 @@ pub async fn provision_slackbot(
     }
 
     if options.await_choice.is_none() {
+        let created_slot = Arc::new(Mutex::new(None::<SlackAppRef>));
         let outcome = run_attempt(
             Arc::clone(deps),
             slug.to_string(),
@@ -418,12 +485,26 @@ pub async fn provision_slackbot(
             resolution.clone(),
             options.signal.clone(),
             now_ms,
-            Arc::new(Mutex::new(None)),
+            Arc::clone(&created_slot),
+            Some(log),
         )
         .await;
+        let created = created_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         return match outcome {
-            Ok(outcome) => finish_outcome(log, deps, slug, outcome, true, None, now_ms).await,
-            Err(error) => Err(error),
+            Ok(outcome) => {
+                finish_outcome(log, deps, slug, outcome, true, created.as_ref(), now_ms).await
+            }
+            Err(error) => {
+                // An outer abort tore down the attempt: remove what it made
+                // before propagating (eve `runUncontrolledAttempt`).
+                if options.signal.aborted() {
+                    let _ = cleanup(log, deps, slug, created.as_ref(), now_ms).await;
+                }
+                Err(error)
+            }
         };
     }
 
@@ -458,6 +539,7 @@ async fn run_existing_app(
             options.signal.clone(),
             now_ms,
             Arc::new(Mutex::new(None)),
+            Some(log),
         )
         .await?;
         return match outcome {
@@ -483,6 +565,7 @@ async fn run_existing_app(
         inner_signal,
         now_ms,
         Arc::new(Mutex::new(None)),
+        None,
     ));
     let mut choice_rx = prompt.choice;
     let settled: Option<SetupResult<AttemptOutcome>> = tokio::select! {
@@ -540,6 +623,7 @@ async fn run_interactive_new_attempt(
             inner_signal,
             now_ms,
             Arc::clone(&created_slot),
+            None,
         ));
         let mut choice_rx = prompt.choice;
         enum Race {
@@ -816,6 +900,8 @@ mod tests {
         Arc::new(FixedClock(Utc.timestamp_millis_opt(ms).unwrap()))
     }
 
+    /// eve: "resolves the UID from create JSON, then attaches the eve trigger route".
+    /// eve: "recognizes Slack workspace metadata from the connector detail payload".
     #[tokio::test]
     async fn creates_and_attaches_a_new_app_end_to_end() {
         let deps = deps_for(
@@ -847,6 +933,7 @@ mod tests {
         );
     }
 
+    /// eve: "adopts an existing project connector instead of creating a duplicate".
     #[tokio::test]
     async fn reuses_a_locally_tracked_app() {
         let vault = vault().await;
@@ -977,6 +1064,7 @@ mod tests {
         );
     }
 
+    /// eve: "does not attach when the existing trigger destination cannot be detached".
     #[tokio::test]
     async fn reports_detach_failed_and_keeps_the_app() {
         let vault = vault().await;
@@ -1091,6 +1179,7 @@ mod tests {
         );
     }
 
+    /// eve: "never creates when the existing-connector lookup fails".
     #[tokio::test]
     async fn reports_app_lookup_failed_and_creates_nothing() {
         // A vault whose key derivation differs from the one that wrote a prior
@@ -1146,6 +1235,7 @@ mod tests {
         assert!(result);
     }
 
+    /// eve: "patches an assigned connector UID without deploying".
     #[tokio::test]
     async fn reconcile_patches_a_mismatched_app_id() {
         let log = RecordingLog::default();
@@ -1179,6 +1269,7 @@ mod tests {
         assert_eq!(id, "A2");
     }
 
+    /// eve: "blocks deployment when an assigned connector UID cannot be patched".
     #[tokio::test]
     async fn reconcile_warns_when_the_patch_fails() {
         let log = RecordingLog::default();
@@ -1200,6 +1291,7 @@ mod tests {
         assert!(!log.0.lock().unwrap().is_empty());
     }
 
+    /// eve: "does not patch or redeploy when trigger attachment failed".
     #[tokio::test]
     async fn reconcile_is_a_no_op_for_a_non_attached_result() {
         let log = RecordingLog::default();
@@ -1295,6 +1387,7 @@ mod tests {
         }
     }
 
+    /// eve: "lets interactive setup choose among project connectors or create a new one".
     #[tokio::test]
     async fn select_app_chooses_among_locally_tracked_apps() {
         let vault = vault().await;
@@ -1353,6 +1446,7 @@ mod tests {
         assert_eq!(preferred, Some(SlackAppRef::new("slack/support", 1)));
     }
 
+    /// eve: "creates a new connector when interactive setup requests one".
     #[tokio::test]
     async fn select_app_can_force_creating_a_new_app_over_existing_ones() {
         let vault = vault().await;
@@ -1397,6 +1491,7 @@ mod tests {
         assert!(tracked.iter().any(|app| app.app_id == "A-fresh"));
     }
 
+    /// eve: "removes the connector it created and reports cancelled when the user cancels the wait".
     #[tokio::test]
     async fn cancelling_a_new_attempt_removes_the_created_app_and_reports_cancelled() {
         let vault = vault().await;
@@ -1432,6 +1527,7 @@ mod tests {
         );
     }
 
+    /// eve: "removes the abandoned connector and mints a fresh one on Try again".
     #[tokio::test]
     async fn retrying_a_new_attempt_removes_the_abandoned_app_and_mints_a_fresh_one() {
         let vault = vault().await;
@@ -1481,6 +1577,7 @@ mod tests {
         );
     }
 
+    /// eve: "blocks recovery of a pre-existing connector without a workspace connection".
     #[tokio::test]
     async fn stopping_the_wait_on_an_existing_app_reports_not_installed_without_cleanup() {
         let vault = vault().await;
@@ -1565,5 +1662,495 @@ mod tests {
                 workspace_name: Some("Acme".to_string()),
             }
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Ports of eve `setup/slackbot.test.ts` ("provisionSlackbot").
+    // -----------------------------------------------------------------------
+
+    /// Records phase spinners (and whether each stopped) plus persisted lines.
+    #[derive(Default)]
+    struct PhaseLog {
+        spinners: Mutex<Vec<(String, Arc<std::sync::atomic::AtomicBool>)>>,
+        messages: Mutex<Vec<String>>,
+        successes: Mutex<Vec<String>>,
+        with_spinner: bool,
+    }
+
+    struct PhaseSpinner(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::prompter::RailSpinner for PhaseSpinner {
+        fn stop(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl PrompterLog for PhaseLog {
+        fn message(&self, text: &str) {
+            self.messages.lock().expect("lock").push(text.to_string());
+        }
+        fn info(&self, _text: &str) {}
+        fn success(&self, text: &str) {
+            self.successes.lock().expect("lock").push(text.to_string());
+        }
+        fn warning(&self, _text: &str) {}
+        fn error(&self, _text: &str) {}
+        fn command_output(&self, _text: &str) {}
+        fn spinner(
+            &self,
+            message: &str,
+            _intent: crate::prompter::SetupSpinnerIntent,
+        ) -> Box<dyn crate::prompter::RailSpinner> {
+            if !self.with_spinner {
+                self.message(message);
+                return Box::new(crate::prompter::spinner::NoopSpinner);
+            }
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.spinners
+                .lock()
+                .expect("lock")
+                .push((message.to_string(), Arc::clone(&stopped)));
+            Box::new(PhaseSpinner(stopped))
+        }
+    }
+
+    const HAPPY_PHASES: [&str; 3] = [
+        "Checking for an existing Slackbot...",
+        "Waiting for Slack setup to finish...",
+        "Configuring Slack event delivery for this agent...",
+    ];
+
+    /// eve: "runs progress phases as ephemeral spinners, never persisted via log.message".
+    #[tokio::test]
+    async fn runs_progress_phases_as_ephemeral_spinners_never_persisted_via_log_message() {
+        let deps = deps_for(
+            vault().await,
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            true,
+            installed_after(1),
+            clock_at(0),
+        )
+        .await;
+        let log = PhaseLog {
+            with_spinner: true,
+            ..PhaseLog::default()
+        };
+        provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        let phases: Vec<(String, bool)> = log
+            .spinners
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(message, stopped)| (message.clone(), stopped.load(Ordering::SeqCst)))
+            .collect();
+        assert_eq!(
+            phases,
+            HAPPY_PHASES
+                .iter()
+                .map(|message| (message.to_string(), true))
+                .collect::<Vec<_>>()
+        );
+        assert!(log.messages.lock().expect("lock").is_empty());
+        assert!(log.successes.lock().expect("lock").is_empty());
+    }
+
+    /// eve: "persists progress phases as messages when the log has no spinner".
+    #[tokio::test]
+    async fn persists_progress_phases_as_messages_when_the_log_has_no_spinner() {
+        let deps = deps_for(
+            vault().await,
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            true,
+            installed_after(1),
+            clock_at(0),
+        )
+        .await;
+        let log = PhaseLog::default();
+        provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(*log.messages.lock().expect("lock"), HAPPY_PHASES.to_vec());
+    }
+
+    /// eve: "preserves creation success when trigger attachment fails" (adam:
+    /// the agent has no deployed URL to point the app at).
+    #[tokio::test]
+    async fn preserves_creation_success_when_trigger_attachment_fails() {
+        let vault = vault().await;
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            true,
+            installed_after(1),
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let linked = DeployResolution::Linked {
+            target: crate::deploy::DeployTargetKind::Docker,
+            name: "agent".to_string(),
+        };
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &linked,
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::AttachFailed {
+                app_id: "A1".to_string()
+            }
+        );
+        assert_eq!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read"),
+            vec![SlackAppRef::new("A1", 0)]
+        );
+    }
+
+    /// eve: "cleans up before propagating an outer abort".
+    #[tokio::test]
+    async fn cleans_up_before_propagating_an_outer_abort() {
+        let vault = vault().await;
+        let (signal, aborter) = Signal::new();
+        // The outer abort lands while the new app waits for its workspace.
+        let check: CheckSlackInstallation = Arc::new(move |_app| {
+            aborter.abort();
+            Box::pin(async { Ok(None) })
+        });
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            true,
+            check,
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let error = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions {
+                signal,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("aborted");
+        assert!(error.is_cancellation(), "{error}");
+        assert!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read")
+                .is_empty(),
+            "the created app was removed"
+        );
+    }
+
+    /// eve: "fails closed when remove fails even if one inventory read omits the connector".
+    #[tokio::test]
+    async fn fails_closed_when_remove_fails_after_a_cancelled_wait() {
+        let vault = vault().await;
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            false,
+            hangs_forever(),
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let (await_choice, _calls) = scripted_await_choice(vec!["cancel"]);
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions {
+                await_choice: Some(await_choice),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::CleanupFailed {
+                app_ids: vec!["A1".to_string()]
+            }
+        );
+        assert!(
+            log.0.lock().expect("lock").contains(
+                &"Could not remove the abandoned Slack app `A1`. Delete it from https://api.slack.com/apps/A1/general."
+                    .to_string()
+            )
+        );
+    }
+
+    /// eve: "does not retry when the abandoned connector cannot be removed".
+    #[tokio::test]
+    async fn does_not_retry_when_the_abandoned_app_cannot_be_removed() {
+        let vault = vault().await;
+        let create = Arc::new(StubCreateSequence {
+            calls: AtomicU64::new(0),
+            results: vec![
+                json!({"ok": true, "app_id": "A1"}),
+                json!({"ok": true, "app_id": "A2"}),
+            ],
+        });
+        let deps = Arc::new(SlackbotProvisionDeps {
+            vault: vault.clone(),
+            create: create.clone(),
+            manifest_update: Arc::new(StubManifestUpdate { ok: true }),
+            delete: Arc::new(StubDelete { ok: false }),
+            check_installation: hangs_forever(),
+            clock: clock_at(0),
+            delay: no_delay(),
+            manifest: json!({ "settings": {} }),
+            config_token: "xoxe-config".to_string(),
+        });
+        let log = RecordingLog::default();
+        let (await_choice, calls) = scripted_await_choice(vec!["retry", "cancel"]);
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions {
+                await_choice: Some(await_choice),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::CleanupFailed {
+                app_ids: vec!["A1".to_string()]
+            }
+        );
+        assert_eq!(create.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// eve: "propagates an outer abort without claiming an existing connector is disconnected".
+    #[tokio::test]
+    async fn propagates_an_outer_abort_without_claiming_an_existing_app_is_disconnected() {
+        let vault = vault().await;
+        remember_local_slack_app(&vault, "support", &SlackAppRef::new("A1", 0), 0)
+            .await
+            .expect("stored");
+        let (signal, aborter) = Signal::new();
+        let check: CheckSlackInstallation = Arc::new(move |_app| {
+            aborter.abort();
+            Box::pin(async { Ok(None) })
+        });
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "unused"}),
+            true,
+            true,
+            check,
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let error = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions {
+                signal,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("aborted");
+        assert!(error.is_cancellation(), "{error}");
+        assert!(
+            !log.0
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|warning| warning.contains("is not connected to a workspace"))
+        );
+        assert_eq!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read")
+                .len(),
+            1
+        );
+    }
+
+    /// eve: "attaches and dismisses the prompt when the browser verifier finishes first".
+    #[tokio::test]
+    async fn attaches_and_dismisses_the_prompt_when_the_install_finishes_first() {
+        let vault = vault().await;
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "A1"}),
+            true,
+            true,
+            installed_after(1),
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let closed = Arc::new(AtomicU64::new(0));
+        let senders: PendingChoiceSenders = Arc::default();
+        let (store, counter) = (Arc::clone(&senders), Arc::clone(&closed));
+        let await_choice: ChannelSetupAwaitChoice = Box::new(move |_options| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            store.lock().expect("lock").push(tx);
+            let counter = Arc::clone(&counter);
+            ChannelSetupChoice {
+                choice: rx,
+                close: Box::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }),
+            }
+        });
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions {
+                await_choice: Some(await_choice),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("provisioned");
+        assert!(result.is_attached(), "{result:?}");
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read")
+                .len(),
+            1,
+            "nothing was removed"
+        );
+    }
+
+    /// eve: "reports an existing connector detail lookup failure instead of calling it pending".
+    #[tokio::test]
+    async fn reports_an_existing_app_installation_check_failure_instead_of_calling_it_pending() {
+        let vault = vault().await;
+        remember_local_slack_app(&vault, "support", &SlackAppRef::new("A1", 0), 0)
+            .await
+            .expect("stored");
+        let checks = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&checks);
+        let check: CheckSlackInstallation = Arc::new(move |_app| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(crate::SetupError::message("service unavailable")) })
+        });
+        let deps = deps_for(
+            vault.clone(),
+            json!({"ok": true, "app_id": "unused"}),
+            true,
+            true,
+            check,
+            clock_at(0),
+        )
+        .await;
+        let log = RecordingLog::default();
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::InstallationCheckFailed {
+                app_id: "A1".to_string()
+            }
+        );
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            crate::slack::connect_lifecycle::list_local_slack_apps(&vault, "support")
+                .await
+                .expect("read")
+                .len(),
+            1
+        );
+    }
+
+    /// eve: "enforces one five-minute deadline across existing connector detail requests".
+    #[tokio::test]
+    async fn enforces_one_five_minute_deadline_across_existing_app_installation_checks() {
+        let vault = vault().await;
+        remember_local_slack_app(&vault, "support", &SlackAppRef::new("A1", 0), 0)
+            .await
+            .expect("stored");
+        let checks = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&checks);
+        let check: CheckSlackInstallation = Arc::new(move |_app| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        });
+        let (clock, delay) = stepping_clock(0);
+        let deps = deps_for_with_delay(
+            vault,
+            json!({"ok": true, "app_id": "unused"}),
+            true,
+            true,
+            check,
+            Arc::clone(&clock),
+            delay,
+        )
+        .await;
+        let log = RecordingLog::default();
+        let result = provision_slackbot(
+            &log,
+            "support",
+            &deployed(),
+            &deps,
+            ProvisionSlackbotOptions::default(),
+        )
+        .await
+        .expect("provisioned");
+        assert_eq!(
+            result,
+            ProvisionSlackbotResult::ExistingNotInstalled {
+                app_id: "A1".to_string()
+            }
+        );
+        assert_eq!(clock.now().timestamp_millis(), 5 * 60_000);
+        assert_eq!(checks.load(Ordering::SeqCst), 100);
     }
 }

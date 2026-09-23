@@ -702,6 +702,37 @@ mod tests {
         assert!(error.to_string().contains("--target"));
     }
 
+    /// eve: "propagates fail-fast through the flag-driven provisioning path".
+    /// eve's flag validation is a Vercel team lookup; adam's targets are typed
+    /// at parse time, so the flag validation that can fail here is the missing
+    /// `--target`. Either way it must surface through the headless runner
+    /// rather than being folded into a default plan.
+    #[tokio::test]
+    async fn propagates_fail_fast_through_the_flag_driven_provisioning_path() {
+        let setup_box = crate::step::erase(headless_box(
+            ArgsHeadlessProject::default(),
+            ArgsHeadlessCredential::default(),
+        ));
+        let state = SetupState {
+            agent_name: "my-agent".to_string(),
+            ..SetupState::default()
+        };
+        let error = crate::runner::run_headless(
+            &[setup_box],
+            state,
+            &crate::step::NullSink,
+            &crate::runner::RunnerOptions::default(),
+        )
+        .await
+        .expect_err("fail fast");
+        assert!(
+            error
+                .to_string()
+                .contains("Headless provisioning requires --target"),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     /// eve: "headless: refuses --skip-vercel against a Connect-backed connection selection".
     async fn headless_refuses_skip_deploy_when_a_connection_needs_one() {

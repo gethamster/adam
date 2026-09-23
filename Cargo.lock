@@ -653,6 +653,7 @@ dependencies = [
  "clap",
  "crossterm",
  "futures",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -660,14 +661,17 @@ dependencies = [
  "libc",
  "notify",
  "parking_lot",
+ "reqwest 0.12.28",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -812,6 +816,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 2.0.20",
  "toml 0.8.23",
 ]

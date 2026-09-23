@@ -2,7 +2,7 @@
 source: crates/adam-cli/tests/help_snapshots.rs
 expression: "help_for(& [\"telemetry\", \"flush\"])"
 ---
-Accepted for compatibility; has no effect locally
+Delivers one telemetry batch (the detached child a CLI run spawns on exit)
 
 Usage: adam telemetry flush [OPTIONS] <PAYLOAD>
 

@@ -25,8 +25,8 @@ The eve reference checkout used for porting is a scratchpad clone, not part of t
   one of the 43 `e2e/fixtures/*` passes on the SQLite world with the mock model. The only skipped
   evals are ones eve also skips in a mock world (`real-model` tags, dev-only schedule dispatch, non-routable fixture
   endpoints). The Postgres world was swept fixture by fixture in #7 and showed no Postgres-specific failure.
-- **Test parity:** 441 of 1056 eve test files are `ported`, 239 `partial`, 257 `missing`, and 119 `adapted`
-  (Vercel/bundler/React-family). That is 5924 of 9523 eve cases matched by name. The method under-reports: it
+- **Test parity:** 454 of 1056 eve test files are `ported`, 232 `partial`, 251 `missing`, and 119 `adapted`
+  (Vercel/bundler/React-family). That is 6177 of 9523 eve cases matched by name. The method under-reports: it
   misses consolidated tests. See `docs/TEST-PARITY.md`.
 - **No release has been cut.** No `v*` tag exists, so `adam init` projects cannot yet resolve their default git-tag
   dependency (see "User-owned steps").
@@ -53,7 +53,7 @@ PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 | Distribution | Git-tag scaffold dependencies, `ADAM_LOCAL_PATH`, BuildKit token secret, embedded registry, `release.yml` (#60). See "Distribution setup". |
 | CI / infra | Split CI jobs, disk freeing, build economy (#4, #33). Known-failures list with XFAIL/XPASS reporting, now empty (#80). Flaky-test fixes (#91). `cargo xtask parity-summary --check` in the lint job (#95). |
 
-In flight (open PRs): #93 (setup tests: provider, chatgpt-auth, connector, file-memory, slackbot, run-pnpm,
+Also merged since `a2ddfbf`: #93 (setup tests: provider, chatgpt-auth, connector, file-memory, slackbot, run-pnpm,
 run-vercel) and #94 (glob/read-file/attachments/json/web-fetch/normalize-sandbox/session-routes/workspace/CLI-telemetry
 tests with parity fixes).
 
@@ -203,7 +203,6 @@ no network at all).
       `createTestRuntime` equivalent and Rust resolver fixtures.
     - `workflow-runtime.test.ts` (16, #79).
     - The package-level `eve/test` suite (64 files missing).
-    - The setup rows #93 is porting.
 11. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay

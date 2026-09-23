@@ -567,7 +567,7 @@ enum TelemetryAction {
     Enable,
     /// Disable telemetry collection.
     Disable,
-    /// Accepted for compatibility; has no effect locally.
+    /// Delivers one telemetry batch (the detached child a CLI run spawns on exit).
     #[command(hide = true)]
     Flush { payload: String },
 }
@@ -584,6 +584,11 @@ fn parse_cli() -> Cli {
                     | clap::error::ErrorKind::DisplayVersion
                     | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
             );
+            finish_telemetry(if usage_error {
+                telemetry::CommandOutcome::UsageError
+            } else {
+                telemetry::CommandOutcome::Success
+            });
             let init = std::env::args().nth(1).as_deref() == Some("init");
             if usage_error
                 && init
@@ -603,7 +608,52 @@ fn block_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
     runtime.block_on(future)
 }
 
+/// This run's CLI telemetry batch (`createEveCliTelemetry` in eve's `runCli`).
+static TELEMETRY: std::sync::OnceLock<parking_lot::Mutex<telemetry::CliTelemetry>> =
+    std::sync::OnceLock::new();
+
+fn with_telemetry(f: impl FnOnce(&mut telemetry::CliTelemetry)) {
+    if let Some(telemetry) = TELEMETRY.get() {
+        f(&mut telemetry.lock());
+    }
+}
+
+/// Records the outcome and hands the batch to the detached flush child.
+fn finish_telemetry(outcome: telemetry::CommandOutcome) {
+    with_telemetry(|telemetry| {
+        telemetry.track_outcome(outcome);
+        telemetry.flush();
+    });
+}
+
+/// eve `dev`'s `trackDevContext`: a remote target when a URL was given, headless without the TUI.
+fn track_dev_context(remote: bool, no_ui: bool) {
+    with_telemetry(|telemetry| {
+        telemetry.track_dev_context(
+            if remote {
+                telemetry::DevTarget::Remote
+            } else {
+                telemetry::DevTarget::Local
+            },
+            if no_ui {
+                telemetry::DevUi::Headless
+            } else {
+                telemetry::DevUi::Tui
+            },
+        )
+    });
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = telemetry::canonical_command(&args);
+    let mut cli_telemetry = telemetry::CliTelemetry::new(env!("CARGO_PKG_VERSION"));
+    cli_telemetry.track_command(command);
+    if command != "telemetry" {
+        cli_telemetry.notify(&mut |message| eprintln!("{message}"));
+    }
+    let _ = TELEMETRY.set(parking_lot::Mutex::new(cli_telemetry));
+
     let cli = parse_cli();
     let root = cli.cwd.clone().unwrap_or_else(|| {
         std::env::current_dir()
@@ -622,6 +672,7 @@ fn main() {
                 Some(adam_discover::project_context::ProjectContext::Workspace { .. })
             );
             if workspace || project::resolve_project(&root).is_ok() {
+                track_dev_context(false, false);
                 block_on(dev::run(
                     &agent_root(&root, None, true),
                     dev::DevOptions {
@@ -695,7 +746,10 @@ fn main() {
             context_size,
             logs,
         }) => block_on(dev::run(
-            &agent_root(&root, agent.as_deref(), url.is_none() && url_flag.is_none()),
+            &{
+                track_dev_context(url.is_some() || url_flag.is_some(), no_ui);
+                agent_root(&root, agent.as_deref(), url.is_none() && url_flag.is_none())
+            },
             dev::DevOptions {
                 url: url_flag,
                 bare_url: url,
@@ -1019,6 +1073,10 @@ fn agent_root(root: &str, agent: Option<&str>, targets_local_agent: bool) -> Str
 }
 
 fn finish(outcome: anyhow::Result<i32>) -> ! {
+    finish_telemetry(match &outcome {
+        Ok(_) => telemetry::CommandOutcome::Success,
+        Err(_) => telemetry::CommandOutcome::Error,
+    });
     match outcome {
         Ok(code) => std::process::exit(code),
         Err(error) => {
