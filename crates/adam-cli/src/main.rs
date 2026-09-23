@@ -111,8 +111,8 @@ enum Command {
         /// Package name (defaults to the target directory name)
         #[arg(long)]
         name: Option<String>,
-        /// Use path dependencies on an adam checkout instead of published crates
-        #[arg(long, env = "ADAM_PATH")]
+        /// Use path dependencies on a local adam checkout instead of the release-tagged git crates
+        #[arg(long, env = "ADAM_LOCAL_PATH")]
         adam_path: Option<String>,
         /// Skip interactive prompts (refuses instead of guessing where a prompt is required)
         #[arg(short = 'y', long)]
@@ -409,8 +409,8 @@ enum ExtensionAction {
         /// Accepted for compatibility; has no effect
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Use path dependencies on an adam checkout instead of published crates
-        #[arg(long, env = "ADAM_PATH")]
+        /// Use path dependencies on a local adam checkout instead of the release-tagged git crates
+        #[arg(long, env = "ADAM_LOCAL_PATH")]
         adam_path: Option<String>,
     },
     /// Build the current package as an adam extension.
@@ -546,7 +546,13 @@ fn main() {
             model,
             reasoning,
             name,
-            adam_path,
+            // Path dependencies are written into a manifest in another directory, so a relative
+            // checkout path must be resolved against this process's working directory first.
+            adam_path: adam_path.map(|path| {
+                std::path::absolute(&path)
+                    .map(|absolute| absolute.display().to_string())
+                    .unwrap_or(path)
+            }),
             non_interactive: yes,
         }),
         Some(Command::Dev {

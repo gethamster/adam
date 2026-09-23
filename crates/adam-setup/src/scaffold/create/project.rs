@@ -17,6 +17,7 @@ use super::web_template::web_app_template_files;
 use crate::path_exists::path_exists;
 use crate::primitives::cargo::{CargoStrategy, PackageManagerStrategy};
 use crate::scaffold::create_in_place::blocking_create_in_place_entries;
+use crate::scaffold::distribution::adam_crate_dependency;
 use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::update::module_files::SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS;
 use crate::scaffold::version_tokens::{
@@ -84,27 +85,18 @@ pub fn resolve_adam_rust_version() -> SetupResult<String> {
 }
 
 /// The `[dependencies]`/`[build-dependencies]` TOML values for the `adam` and
-/// `adam-build` crates: a version requirement by default, or a `{ path = ...
-/// }` table when `--adam-path` points scaffolded crates at a local adam
-/// checkout instead of a published release (used by xtask's e2e fixtures and
-/// local development).
+/// `adam-build` crates: a git dependency pinned to this release's tag by
+/// default, or a `{ path = ... }` table when `--adam-path` points scaffolded
+/// crates at a local adam checkout instead (used by xtask's e2e fixtures and
+/// local development). See [`crate::scaffold::distribution`].
 pub(super) fn adam_dependency_values(
     adam_version: &str,
     adam_path: Option<&str>,
 ) -> (String, String) {
-    match adam_path {
-        Some(path) => {
-            let root = Path::new(path);
-            (
-                format!("{{ path = {:?} }}", root.join("crates/adam").display()),
-                format!(
-                    "{{ path = {:?} }}",
-                    root.join("crates/adam-build").display()
-                ),
-            )
-        }
-        None => (format!("{adam_version:?}"), format!("{adam_version:?}")),
-    }
+    (
+        adam_crate_dependency("adam", adam_version, adam_path),
+        adam_crate_dependency("adam-build", adam_version, adam_path),
+    )
 }
 
 /// The scaffold's `[dependencies]` besides `adam` itself, as `(name, TOML
@@ -429,7 +421,11 @@ pub async fn scaffold_base_project(
     }
 
     if options.with_web_chat {
-        for (relative_path, content) in web_app_template_files(&ctx.app_name, &ctx.adam_version)? {
+        for (relative_path, content) in web_app_template_files(
+            &ctx.app_name,
+            &ctx.adam_version,
+            ctx.adam_path.as_deref(),
+        )? {
             let file_path = target_root.join(&relative_path);
             let existed = path_exists(&file_path).await;
             write_text_file(
@@ -535,7 +531,12 @@ mod tests {
         assert!(target_root.join("README.md").exists());
         assert!(target_root.join("rust-toolchain.toml").exists());
         let cargo_toml = std::fs::read_to_string(target_root.join("Cargo.toml")).expect("read");
-        assert!(cargo_toml.contains("adam = \"1.2.3\""));
+        assert!(cargo_toml.contains(
+            "adam = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+        ));
+        assert!(cargo_toml.contains(
+            "adam-build = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+        ));
         assert!(cargo_toml.contains("name = \"my-agent\""));
         assert!(is_adam_project(&target_root).await);
     }

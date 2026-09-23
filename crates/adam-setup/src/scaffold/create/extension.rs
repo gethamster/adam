@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use minijinja::{Environment, context};
 
 use super::project::{resolve_adam_rust_version, resolve_adam_version};
+use crate::scaffold::distribution::adam_crate_dependency;
 use crate::path_exists::path_exists;
 use crate::primitives::cargo::{CargoStrategy, PackageManagerStrategy};
 use crate::scaffold::create_in_place::blocking_create_in_place_entries;
@@ -60,7 +61,11 @@ fn template_files(
             .and_then(|template| {
                 template.render(context! {
                     app_name => app_name,
-                    adam_version => adam_version,
+                    adam_dependency => adam_crate_dependency("adam", adam_version, None),
+                    adam_build_dependency =>
+                        adam_crate_dependency("adam-build", adam_version, None),
+                    adam_macros_dependency =>
+                        adam_crate_dependency("adam-macros", adam_version, None),
                     rust_version => rust_version,
                     root_only => root_only,
                 })
@@ -240,7 +245,9 @@ mod tests {
         let cargo_toml = std::fs::read_to_string(target_root.join("Cargo.toml")).expect("read");
         assert!(cargo_toml.contains("name = \"acme-crm\""));
         assert!(cargo_toml.contains("links = \"acme-crm\""));
-        assert!(cargo_toml.contains("adam = \"1.2.3\""));
+        assert!(cargo_toml.contains(
+            "adam = { git = \"https://github.com/gethamster/adam\", tag = \"v1.2.3\" }"
+        ));
     }
 
     #[tokio::test]

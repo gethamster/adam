@@ -13,5 +13,5 @@ Options:
       --cwd <CWD>              Project directory (defaults to the current directory)
   -y, --yes                    Accepted for compatibility; has no effect
       --adam-path <ADAM_PATH>  Use path dependencies on an adam checkout instead of published crates
-                               [env: ADAM_PATH=]
+                               [env: ADAM_LOCAL_PATH=]
   -h, --help                   Print help
