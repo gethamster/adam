@@ -15,6 +15,7 @@ use adam_oauth::vault::TokenVault;
 
 use crate::credentials::CredentialKeyring;
 use crate::env::{Clock, Env};
+use crate::flows::chatgpt_auth::ChatGptBrokerAuth;
 use crate::flows::model_login_connection::{
     CONNECTION_OPTIONS, ConnectionDeps, GatewayKeyValidator, authenticate_model_connection,
     connection_label, reuse_model_connection,
@@ -52,14 +53,49 @@ pub struct ModelLoginInput<'a> {
     pub env: &'a dyn Env,
     /// Replaces the live AI Gateway key probe; `None` probes the gateway.
     pub validate_gateway_key: Option<GatewayKeyValidator>,
+    /// The user's home directory, where the machine-wide default connection
+    /// lives (`~/.adam/connection.json`, eve `~/.eve/connection.json`);
+    /// `None` neither reads nor records it.
+    pub home: Option<&'a Path>,
+    /// The ChatGPT token broker (eve `getDefaultCodexTokenBroker()`); `None`
+    /// keeps the ChatGPT sign-in adam-owned over [`Self::vault`].
+    pub chatgpt: Option<ChatGptBrokerAuth>,
 }
 
-async fn persist_selection(
+/// Records a connection `/login` established (eve `applyConnection`'s
+/// `save`): the project's provider settings when they changed — the source
+/// of `EVE_MODEL_CONNECTION` / `EVE_MODEL_KEY_SOURCE` for the agent (see
+/// [`crate::provider_settings::model_connection_environment`]) — and, for an
+/// explicit choice, the machine-wide default connection eve's
+/// `writeDefaultConnection` keeps in the home directory.
+pub async fn record_connection_selection(
     project_root: &Path,
+    home: Option<&Path>,
     selected: ProviderSelection,
     key_source: Option<KeySource>,
+    automatic: bool,
 ) -> SetupResult<()> {
-    write_provider_selection(project_root, selected, key_source).await
+    let settings = crate::provider_settings::ProviderSettings {
+        selected,
+        key_source,
+    };
+    if !crate::provider_settings::provider_settings_match(project_root, &settings).await {
+        write_provider_selection(project_root, selected, key_source).await?;
+    }
+    if automatic {
+        return Ok(());
+    }
+    if let (Some(home), Some(connection)) = (home, selected.model_connection()) {
+        adam_model::model_auth::store::write_default_connection(home, connection).map_err(
+            |error| {
+                SetupError::io(
+                    "write the default model connection in ~/.adam/connection.json",
+                    error,
+                )
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// Which store a resolved gateway key actually came from, so the saved
@@ -82,7 +118,11 @@ async fn key_source_for(deps: &ConnectionDeps<'_>) -> Option<KeySource> {
 /// The default connection an automatic attempt infers when nothing was saved
 /// yet: a gateway key if one is already detectable, else ChatGPT (eve's
 /// `environmentConnection` / `"vercel-cli"` fallback, minus the Vercel rungs).
-async fn inferred_default(deps: &ConnectionDeps<'_>, env: &dyn Env) -> ProviderSelection {
+async fn inferred_default(
+    deps: &ConnectionDeps<'_>,
+    env: &dyn Env,
+    home: Option<&Path>,
+) -> ProviderSelection {
     if env
         .var(crate::credentials::GATEWAY_API_KEY_ENV_VAR)
         .is_some_and(|value| !value.trim().is_empty())
@@ -97,7 +137,10 @@ async fn inferred_default(deps: &ConnectionDeps<'_>, env: &dyn Env) -> ProviderS
     if resolution != ResolvedCredentialStore::Unresolved {
         return ProviderSelection::GatewayKey;
     }
-    ProviderSelection::ChatGpt
+    // eve's `readDefaultConnection()`: the connection last chosen on this machine.
+    home.and_then(adam_model::model_auth::store::read_default_connection)
+        .and_then(|connection| ProviderSelection::from_model_connection(&connection))
+        .unwrap_or(ProviderSelection::ChatGpt)
 }
 
 /// THE LOGIN FLOW.
@@ -109,13 +152,14 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
         clock: input.clock,
         signal: input.signal,
         validate_gateway_key: input.validate_gateway_key,
+        chatgpt: input.chatgpt.clone(),
     };
 
     if input.automatic {
         let existing = read_provider_selection(input.project_root).await;
         let selected = match existing {
             Some(selected) => selected,
-            None => inferred_default(&deps, input.env).await,
+            None => inferred_default(&deps, input.env, input.home).await,
         };
         input.signal.throw_if_aborted()?;
         if let Some(connection) = reuse_model_connection(selected, &deps).await? {
@@ -124,18 +168,16 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
             } else {
                 None
             };
-            // eve leaves an unchanged connection alone (`providerSettingsMatch`).
-            let unchanged = crate::provider_settings::provider_settings_match(
+            // eve leaves an unchanged connection alone (`providerSettingsMatch`)
+            // and records no machine default for an automatic reuse.
+            record_connection_selection(
                 input.project_root,
-                &crate::provider_settings::ProviderSettings {
-                    selected: connection.selected,
-                    key_source,
-                },
+                input.home,
+                connection.selected,
+                key_source,
+                true,
             )
-            .await;
-            if !unchanged {
-                persist_selection(input.project_root, connection.selected, key_source).await?;
-            }
+            .await?;
             return Ok(ModelLoginResult::Ready { reload: false });
         }
     }
@@ -176,7 +218,14 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
             Ok(connection) => {
                 let key_source = (connection.selected == ProviderSelection::GatewayKey)
                     .then_some(KeySource::Secret);
-                persist_selection(input.project_root, connection.selected, key_source).await?;
+                record_connection_selection(
+                    input.project_root,
+                    input.home,
+                    connection.selected,
+                    key_source,
+                    false,
+                )
+                .await?;
                 return Ok(ModelLoginResult::Ready { reload: true });
             }
             Err(SetupError::Cancelled) => return Ok(ModelLoginResult::Cancelled),
@@ -246,6 +295,8 @@ mod tests {
             clock: &clock,
             env: &env,
             validate_gateway_key: None,
+            home: None,
+            chatgpt: None,
         })
         .await
         .expect_err("aborted");
@@ -287,6 +338,8 @@ mod tests {
             clock: &clock,
             env: &env,
             validate_gateway_key: None,
+            home: None,
+            chatgpt: None,
         })
         .await
         .expect_err("aborted");
@@ -311,9 +364,10 @@ mod tests {
             clock: &clock,
             signal: &signal,
             validate_gateway_key: None,
+            chatgpt: None,
         };
         assert_eq!(
-            inferred_default(&deps, &env).await,
+            inferred_default(&deps, &env, None).await,
             ProviderSelection::GatewayKey
         );
     }
@@ -333,10 +387,129 @@ mod tests {
             clock: &clock,
             signal: &signal,
             validate_gateway_key: None,
+            chatgpt: None,
         };
         assert_eq!(
-            inferred_default(&deps, &env).await,
+            inferred_default(&deps, &env, None).await,
             ProviderSelection::ChatGpt
+        );
+    }
+
+    /// eve `runModelLogin`'s `readDefaultConnection()` rung: with nothing
+    /// saved or detectable, the connection last chosen on this machine wins.
+    #[tokio::test]
+    async fn infers_the_machine_default_connection_before_chatgpt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        adam_model::model_auth::store::write_default_connection(home.path(), "openai")
+            .expect("default");
+        let keyring = FakeKeyring::new();
+        let vault = vault().await;
+        let clock = crate::env::FixedClock(chrono::Utc::now());
+        let env = MapEnv::new();
+        let signal = Signal::none();
+        let deps = ConnectionDeps {
+            project_root: dir.path(),
+            keyring: &keyring,
+            vault: &vault,
+            clock: &clock,
+            signal: &signal,
+            validate_gateway_key: None,
+            chatgpt: None,
+        };
+        assert_eq!(
+            inferred_default(&deps, &env, Some(home.path())).await,
+            ProviderSelection::GatewayKey
+        );
+        adam_model::model_auth::store::write_default_connection(home.path(), "vercel")
+            .expect("default");
+        assert_eq!(
+            inferred_default(&deps, &env, Some(home.path())).await,
+            ProviderSelection::ChatGpt
+        );
+    }
+
+    /// eve `applyConnection`: an explicit choice records the project's
+    /// provider settings and the machine default; an automatic reuse leaves
+    /// the machine default alone.
+    #[tokio::test]
+    async fn records_the_selected_connection_for_the_project_and_the_machine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = tempfile::tempdir().expect("home");
+        assert_eq!(
+            crate::provider_settings::model_connection_environment(dir.path()),
+            None
+        );
+        record_connection_selection(
+            dir.path(),
+            Some(home.path()),
+            ProviderSelection::GatewayKey,
+            Some(KeySource::Secret),
+            true,
+        )
+        .await
+        .expect("automatic");
+        assert_eq!(
+            read_provider_selection(dir.path()).await,
+            Some(ProviderSelection::GatewayKey)
+        );
+        assert_eq!(
+            adam_model::model_auth::store::read_default_connection(home.path()),
+            None
+        );
+        assert_eq!(
+            crate::provider_settings::model_connection_environment(dir.path()),
+            Some([
+                ("EVE_MODEL_CONNECTION", Some("ai-gateway-key".to_string())),
+                ("EVE_MODEL_KEY_SOURCE", Some("secret".to_string())),
+            ])
+        );
+
+        record_connection_selection(
+            dir.path(),
+            Some(home.path()),
+            ProviderSelection::ChatGpt,
+            None,
+            false,
+        )
+        .await
+        .expect("explicit");
+        assert_eq!(
+            read_provider_selection(dir.path()).await,
+            Some(ProviderSelection::ChatGpt)
+        );
+        assert_eq!(
+            adam_model::model_auth::store::read_default_connection(home.path()).as_deref(),
+            Some("chatgpt")
+        );
+        assert_eq!(
+            crate::provider_settings::model_connection_environment(dir.path()),
+            Some([
+                ("EVE_MODEL_CONNECTION", Some("chatgpt".to_string())),
+                ("EVE_MODEL_KEY_SOURCE", None),
+            ])
+        );
+
+        // The Claude subscription is adam's own rung: no eve connection to record.
+        record_connection_selection(
+            dir.path(),
+            Some(home.path()),
+            ProviderSelection::Claude,
+            None,
+            false,
+        )
+        .await
+        .expect("claude");
+        assert_eq!(
+            adam_model::model_auth::store::read_default_connection(home.path()).as_deref(),
+            Some("chatgpt")
+        );
+        assert_eq!(
+            crate::provider_settings::model_connection_environment(dir.path()),
+            Some([
+                ("EVE_MODEL_CONNECTION", None),
+                ("EVE_MODEL_KEY_SOURCE", None)
+            ])
         );
     }
 

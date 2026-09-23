@@ -163,10 +163,14 @@ mod tests {
     use super::*;
 
     fn fixture(storage: &str) -> PathBuf {
+        // Unique per call: two tests building the same storage mode in one millisecond must not
+        // share (and remove) each other's home.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let home = std::env::temp_dir().join(format!(
-            "adam-vercel-cli-{}-{storage}-{}",
+            "adam-vercel-cli-{}-{storage}-{}-{}",
             std::process::id(),
-            super::super::vercel::now_ms()
+            super::super::vercel::now_ms(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
         let dir =
             cli_config_directories(&home, &ModelAuthEnv::from_map::<&str, &str>([])).remove(0);

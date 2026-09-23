@@ -4,22 +4,33 @@
 //! eve keeps `{sessionId, refreshToken, accountId, accountLabel}` in the OS secret store and the
 //! access token only in memory. adam keeps the same refresh/rotation logic behind
 //! [`ChatGptSessionStorage`]: [`SecretChatGptSessionStorage`] is eve's layout over a
-//! `ModelSecrets` store, and `adam-setup` supplies the
-//! storage over its encrypted OAuth vault (where adam's `/login` records the ChatGPT sign-in).
+//! `ModelSecrets` store, and [`VaultChatGptSessionStorage`] is the session in adam's encrypted
+//! OAuth vault (where adam's `/login` records the ChatGPT sign-in), behind the
+//! [`ChatGptSessionVault`] seam the crates that open the vault implement.
+//!
+//! Every refresh and every replacement runs under eve's credential lock: an in-process mutex plus,
+//! once [`SessionChatGptCredentialStore::with_lock_path`] names one, a `mkdir` lock in the adam
+//! home directory (`~/.adam/auth/chatgpt.json.lock`, eve's `~/.eve/auth/chatgpt.json.lock`), so
+//! two processes sharing one sign-in never spend the same single-use refresh token twice.
 
 use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use adam_definitions::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::auth::{extract_codex_account_id_from_token, extract_codex_account_label_from_token};
 use super::oauth::{
     CHATGPT_LOGIN_HINT, ChatGptCredentials, ChatGptRefreshCredentials, ChatGptTokenRequest,
     request_chatgpt_tokens,
 };
 use super::token::{ChatGptToken, is_chatgpt_token_fresh};
+use crate::model_auth::lock::DirectoryLock;
 use crate::model_auth::store::{MAX_MODEL_SECRET_BYTES, ModelSecrets};
+use crate::model_auth::token_sha256_hex;
 use crate::model_auth::{ModelAuthError, ModelAuthResult};
 
 /// A stored ChatGPT session as its storage sees it.
@@ -88,19 +99,45 @@ pub trait ChatGptCredentialStore: Send + Sync {
     ) -> BoxFuture<'a, ModelAuthResult<()>>;
 }
 
+/// How long a waiter keeps retrying the credential lock (eve: native reads and writes can each
+/// wait two minutes for OS prompts, plus the OAuth refresh).
+const CHATGPT_LOCK_WAIT: Duration = Duration::from_secs(35);
+/// A lock older than this is abandoned and broken (eve's ten-minute threshold).
+const CHATGPT_LOCK_STALE: Duration = Duration::from_secs(10 * 60);
+const CHATGPT_LOCK_BUSY: &str =
+    "Another adam process is updating the ChatGPT session. Retry shortly.";
+
+/// Where the cross-process ChatGPT credential lock lives under `home`
+/// (`~/.adam/auth/chatgpt.json.lock`; eve `~/.eve/auth/chatgpt.json.lock`).
+pub fn chatgpt_lock_path(home: &Path) -> PathBuf {
+    home.join(".adam").join("auth").join("chatgpt.json.lock")
+}
+
 /// eve's rotation-aware store over any [`ChatGptSessionStorage`] (`createChatGptCredentialStore`).
 pub struct SessionChatGptCredentialStore {
     storage: Arc<dyn ChatGptSessionStorage>,
     token_url: Option<String>,
+    lock_path: Option<PathBuf>,
+    lock_wait: Duration,
     cached: Mutex<Option<(String, ChatGptCredentials)>>,
     update: tokio::sync::Mutex<()>,
 }
 
+/// The in-process half and, when configured, the cross-process half of the credential lock.
+struct CredentialLock<'a> {
+    _local: tokio::sync::MutexGuard<'a, ()>,
+    _shared: Option<DirectoryLock>,
+}
+
 impl SessionChatGptCredentialStore {
+    /// A store whose credential lock covers this process only; production stores add the shared
+    /// lock with [`Self::with_lock_path`] or [`Self::with_home_lock`].
     pub fn new(storage: Arc<dyn ChatGptSessionStorage>) -> Self {
         Self {
             storage,
             token_url: None,
+            lock_path: None,
+            lock_wait: CHATGPT_LOCK_WAIT,
             cached: Mutex::new(None),
             update: tokio::sync::Mutex::new(()),
         }
@@ -110,6 +147,42 @@ impl SessionChatGptCredentialStore {
     pub fn with_token_url(mut self, url: impl Into<String>) -> Self {
         self.token_url = Some(url.into());
         self
+    }
+
+    /// Serializes refreshes and replacements with every other process through a `mkdir` lock at
+    /// `path` (eve's `${path}.lock`).
+    pub fn with_lock_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.lock_path = Some(path.into());
+        self
+    }
+
+    /// [`Self::with_lock_path`] at [`chatgpt_lock_path`] under `home`; without a home directory
+    /// the lock stays in-process.
+    pub fn with_home_lock(self, home: Option<&Path>) -> Self {
+        match home {
+            Some(home) => self.with_lock_path(chatgpt_lock_path(home)),
+            None => self,
+        }
+    }
+
+    /// The configured cross-process lock, if any.
+    pub fn lock_path(&self) -> Option<&Path> {
+        self.lock_path.as_deref()
+    }
+
+    async fn lock(&self) -> ModelAuthResult<CredentialLock<'_>> {
+        let local = self.update.lock().await;
+        let shared = match &self.lock_path {
+            Some(path) => Some(
+                DirectoryLock::acquire(path, CHATGPT_LOCK_STALE, self.lock_wait, CHATGPT_LOCK_BUSY)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(CredentialLock {
+            _local: local,
+            _shared: shared,
+        })
     }
 
     async fn load(&self) -> ModelAuthResult<Option<(String, ChatGptStoredCredentials)>> {
@@ -187,7 +260,7 @@ impl ChatGptCredentialStore for SessionChatGptCredentialStore {
             let rejected = credentials.token().map(|token| token.token);
             let mut token = credentials.token();
             if force_refresh || !is_chatgpt_token_fresh(token.as_ref(), now_ms) {
-                let _guard = self.update.lock().await;
+                let _guard = self.lock().await?;
                 let (session_id, current) = self
                     .load()
                     .await?
@@ -230,7 +303,7 @@ impl ChatGptCredentialStore for SessionChatGptCredentialStore {
         credentials: &'a ChatGptCredentials,
     ) -> BoxFuture<'a, ModelAuthResult<()>> {
         Box::pin(async move {
-            let _guard = self.update.lock().await;
+            let _guard = self.lock().await?;
             self.persist(None, credentials.clone()).await.map(|_| ())
         })
     }
@@ -312,6 +385,107 @@ impl ChatGptSessionStorage for SecretChatGptSessionStorage {
             self.secrets
                 .write_model_secret(CHATGPT_SECRET_NAME, &value)
                 .await
+        })
+    }
+}
+
+/// The scope adam's encrypted OAuth vault stores the ChatGPT sign-in under.
+pub const CHATGPT_VAULT_SCOPE: &str = "chatgpt-subscription";
+/// The vault principal for the ChatGPT sign-in: one user per local machine.
+pub const CHATGPT_VAULT_PRINCIPAL: &str = "local";
+
+/// The ChatGPT sign-in as an encrypted token vault holds it (scope [`CHATGPT_VAULT_SCOPE`],
+/// principal [`CHATGPT_VAULT_PRINCIPAL`]).
+#[derive(Clone, Default)]
+pub struct SealedChatGptSession {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at: Option<u64>,
+    pub account_id: Option<String>,
+}
+
+impl std::fmt::Debug for SealedChatGptSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedChatGptSession")
+            .field("expires_at", &self.expires_at)
+            .field("account_id", &self.account_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An encrypted vault slot holding the ChatGPT sign-in (adam's `TokenVault`, adapted by the crates
+/// that open it). Failures carry no detail, so no vault error text reaches a message.
+pub trait ChatGptSessionVault: Send + Sync {
+    fn get(&self) -> BoxFuture<'_, Result<Option<SealedChatGptSession>, ()>>;
+    fn put<'a>(&'a self, session: &'a SealedChatGptSession) -> BoxFuture<'a, Result<(), ()>>;
+}
+
+fn vault_error() -> ModelAuthError {
+    ModelAuthError::message(
+        "Could not access the ChatGPT session in adam's credential vault. Retry from /login.",
+    )
+}
+
+/// The ChatGPT session in adam's encrypted OAuth vault, where `/login` records it. The vault
+/// persists the access token too (sealed), so the session id is derived from the refresh token: a
+/// rotation by another process yields a new id and invalidates this process's cached access token,
+/// as eve's session id does.
+pub struct VaultChatGptSessionStorage {
+    vault: Arc<dyn ChatGptSessionVault>,
+}
+
+impl VaultChatGptSessionStorage {
+    pub fn new(vault: Arc<dyn ChatGptSessionVault>) -> Self {
+        Self { vault }
+    }
+}
+
+impl ChatGptSessionStorage for VaultChatGptSessionStorage {
+    fn load(&self) -> BoxFuture<'_, ModelAuthResult<Option<StoredChatGptSession>>> {
+        Box::pin(async move {
+            let Some(sealed) = self.vault.get().await.map_err(|_| vault_error())? else {
+                return Ok(None);
+            };
+            let Some(refresh_token) = sealed.refresh_token.filter(|token| !token.is_empty()) else {
+                return Err(ModelAuthError::message(
+                    "The ChatGPT session in adam's credential vault is invalid. Sign in again from /login to replace it.",
+                ));
+            };
+            let access = Some(sealed.access_token.as_str()).filter(|token| !token.is_empty());
+            let account_id = sealed
+                .account_id
+                .clone()
+                .or_else(|| extract_codex_account_id_from_token(access));
+            let account_label = extract_codex_account_label_from_token(access);
+            let live = match (access, sealed.expires_at) {
+                (Some(access), Some(expires_at)) => Some((access.to_string(), expires_at)),
+                _ => None,
+            };
+            Ok(Some(StoredChatGptSession {
+                session_id: token_sha256_hex(&refresh_token),
+                refresh: ChatGptRefreshCredentials {
+                    refresh_token,
+                    account_id,
+                    account_label,
+                },
+                live,
+            }))
+        })
+    }
+
+    fn save<'a>(
+        &'a self,
+        _session_id: &'a str,
+        credentials: &'a ChatGptCredentials,
+    ) -> BoxFuture<'a, ModelAuthResult<()>> {
+        Box::pin(async move {
+            let sealed = SealedChatGptSession {
+                access_token: credentials.access_token.clone(),
+                refresh_token: Some(credentials.refresh_token.clone()),
+                expires_at: Some(credentials.expires_at),
+                account_id: credentials.account_id.clone(),
+            };
+            self.vault.put(&sealed).await.map_err(|_| vault_error())
         })
     }
 }
@@ -416,6 +590,274 @@ mod tests {
             store.resolve_token(false, 1_000).await,
             Err(ModelAuthError::ChatGptSignInRequired)
         ));
+    }
+
+    /// Holds one `save` open until released, so a test can keep the credential lock taken.
+    struct GatedStorage {
+        inner: SecretChatGptSessionStorage,
+        gate: Mutex<Option<(tokio::sync::oneshot::Sender<()>, Arc<tokio::sync::Notify>)>>,
+        saves: std::sync::atomic::AtomicUsize,
+    }
+
+    impl GatedStorage {
+        fn new(secrets: Arc<ModelSecrets>) -> Arc<Self> {
+            Arc::new(Self {
+                inner: SecretChatGptSessionStorage::new(secrets),
+                gate: Mutex::new(None),
+                saves: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+        /// Gates the next save; resolves the receiver once it is entered.
+        fn gate_next_save(&self) -> (tokio::sync::oneshot::Receiver<()>, Arc<tokio::sync::Notify>) {
+            let (entered, on_entered) = tokio::sync::oneshot::channel();
+            let release = Arc::new(tokio::sync::Notify::new());
+            *self.gate.lock() = Some((entered, release.clone()));
+            (on_entered, release)
+        }
+    }
+
+    impl ChatGptSessionStorage for GatedStorage {
+        fn load(&self) -> BoxFuture<'_, ModelAuthResult<Option<StoredChatGptSession>>> {
+            self.inner.load()
+        }
+        fn save<'a>(
+            &'a self,
+            session_id: &'a str,
+            credentials: &'a ChatGptCredentials,
+        ) -> BoxFuture<'a, ModelAuthResult<()>> {
+            Box::pin(async move {
+                self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let gate = self.gate.lock().take();
+                if let Some((entered, release)) = gate {
+                    let _ = entered.send(());
+                    release.notified().await;
+                }
+                self.inner.save(session_id, credentials).await
+            })
+        }
+    }
+
+    struct Shared {
+        _home: tempfile::TempDir,
+        lock: PathBuf,
+        memory: Arc<MemoryModelSecretStore>,
+        storage: Arc<GatedStorage>,
+    }
+
+    fn shared() -> Shared {
+        let home = tempfile::tempdir().unwrap();
+        let memory = Arc::new(MemoryModelSecretStore::new());
+        let storage = GatedStorage::new(Arc::new(ModelSecrets::new(memory.clone())));
+        Shared {
+            lock: chatgpt_lock_path(home.path()),
+            _home: home,
+            memory,
+            storage,
+        }
+    }
+
+    impl Shared {
+        /// An independent store (its own in-process mutex and cache) over the shared session.
+        fn store(&self, server: &MockServer) -> SessionChatGptCredentialStore {
+            SessionChatGptCredentialStore::new(self.storage.clone())
+                .with_token_url(format!("{}/oauth/token", server.uri()))
+                .with_lock_path(&self.lock)
+        }
+        fn refresh_token(&self) -> String {
+            let raw = self.memory.raw(CHATGPT_SECRET_NAME).unwrap();
+            serde_json::from_str::<Value>(&raw).unwrap()["refreshToken"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    }
+
+    #[test]
+    fn keeps_the_lock_in_the_adam_home_directory() {
+        let home = std::path::Path::new("/home/alice");
+        assert_eq!(
+            chatgpt_lock_path(home),
+            home.join(".adam/auth/chatgpt.json.lock")
+        );
+        let store = SessionChatGptCredentialStore::new(Arc::new(SecretChatGptSessionStorage::new(
+            Arc::new(ModelSecrets::new(Arc::new(MemoryModelSecretStore::new()))),
+        )));
+        assert_eq!(store.lock_path(), None);
+        let store = store.with_home_lock(Some(home));
+        assert_eq!(
+            store.lock_path(),
+            Some(home.join(".adam/auth/chatgpt.json.lock").as_path())
+        );
+    }
+
+    /// "resolves a cold-start refresh session and caches its access token"
+    #[tokio::test]
+    async fn resolves_a_cold_start_refresh_session_and_caches_its_access_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let shared = shared();
+        shared.memory.insert(
+            CHATGPT_SECRET_NAME,
+            &json!({ "sessionId": "session-1", "refreshToken": "refresh", "accountId": "acct-1" })
+                .to_string(),
+        );
+        let store = shared.store(&server);
+        let now = 1_800_000_000_000;
+        let token = store.resolve_token(false, now).await.unwrap();
+        assert_eq!(token.token, "new-access");
+        assert_eq!(token.account_id.as_deref(), Some("acct-1"));
+        assert_eq!(
+            store.resolve_token(false, now).await.unwrap().token,
+            "new-access"
+        );
+        assert_eq!(shared.refresh_token(), "new-refresh");
+        assert!(
+            !shared
+                .memory
+                .raw(CHATGPT_SECRET_NAME)
+                .unwrap()
+                .contains("new-access")
+        );
+        assert!(!shared.lock.exists());
+    }
+
+    /// "serializes independent stores and rereads the latest refresh token inside the lock" /
+    /// "uses the latest refresh token after waiting for the credential lock"
+    #[tokio::test]
+    async fn uses_the_latest_refresh_token_after_waiting_for_the_credential_lock() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("refresh_token=rotated-by-first"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let shared = shared();
+        let first = shared.store(&server);
+        let second = shared.store(&server);
+        first
+            .replace(&live("access", "refresh", 2_000_000_000_000))
+            .await
+            .unwrap();
+
+        let (entered, release) = shared.storage.gate_next_save();
+        let rotated = live("access", "rotated-by-first", 2_000_000_000_000);
+        let rotation = first.replace(&rotated);
+        let resolution = second.resolve_token(true, 1_800_000_000_000);
+        let driver = async {
+            entered.await.unwrap();
+            assert!(shared.lock.exists());
+            // The second store waits on the shared lock, not its own in-process mutex.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert_eq!(
+                shared
+                    .storage
+                    .saves
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
+            release.notify_one();
+        };
+        let (rotation, resolution, ()) = tokio::join!(rotation, resolution, driver);
+        rotation.unwrap();
+        assert_eq!(resolution.unwrap().token, "new-access");
+        assert_eq!(shared.refresh_token(), "new-refresh");
+        assert!(!shared.lock.exists());
+    }
+
+    /// "keeps the prior session and releases the lock if refresh fails"
+    #[tokio::test]
+    async fn keeps_the_prior_session_and_releases_the_lock_if_refresh_fails() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("secret"))
+            .mount(&server)
+            .await;
+        let shared = shared();
+        let store = shared.store(&server);
+        store.replace(&live("stale", "refresh", 1)).await.unwrap();
+        let saved = shared.memory.raw(CHATGPT_SECRET_NAME);
+        let error = store.resolve_token(false, 1_000).await.unwrap_err();
+        assert!(!error.to_string().contains("secret"));
+        assert_eq!(shared.memory.raw(CHATGPT_SECRET_NAME), saved);
+        assert!(!shared.lock.exists());
+        // The lock is free for the next attempt.
+        store
+            .replace(&live("access", "refresh", 2_000_000_000_000))
+            .await
+            .unwrap();
+    }
+
+    /// "does not steal a pending native write's lock after the former two-minute stale threshold"
+    #[tokio::test]
+    async fn does_not_steal_a_pending_writes_lock_after_two_minutes() {
+        let server = MockServer::start().await;
+        let shared = shared();
+        let first = shared.store(&server);
+        let second = shared.store(&server);
+        let (entered, release) = shared.storage.gate_next_save();
+        let credentials = live("access", "refresh", 2_000_000_000_000);
+        let first_update = first.replace(&credentials);
+        let replacement = live("access", "refresh-rotated", 2_000_000_000_000);
+        let second_update = async {
+            entered_signal(&shared.lock).await;
+            second.replace(&replacement).await
+        };
+        let driver = async {
+            entered.await.unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(121);
+            std::fs::File::open(&shared.lock)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            // Still held: the second store never reached its write.
+            assert_eq!(
+                shared
+                    .storage
+                    .saves
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            release.notify_one();
+        };
+        let (first_update, second_update, ()) = tokio::join!(first_update, second_update, driver);
+        first_update.unwrap();
+        second_update.unwrap();
+        assert_eq!(shared.refresh_token(), "refresh-rotated");
+        assert!(!shared.lock.exists());
+    }
+
+    /// Waits until the first writer holds the lock.
+    async fn entered_signal(lock: &std::path::Path) {
+        while !lock.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_a_held_lock_with_a_fixed_message() {
+        let server = MockServer::start().await;
+        let shared = shared();
+        std::fs::create_dir_all(&shared.lock).unwrap();
+        let mut store = shared.store(&server);
+        store.lock_wait = Duration::from_millis(250);
+        let error = store
+            .replace(&live("access-secret", "refresh-secret", 2_000_000_000_000))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), CHATGPT_LOCK_BUSY);
+        assert!(shared.memory.raw(CHATGPT_SECRET_NAME).is_none());
     }
 
     #[tokio::test]

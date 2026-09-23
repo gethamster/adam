@@ -194,6 +194,18 @@ pub fn settled_turn_callback_body(result: &SubagentChildResult, session_id: &str
     })
 }
 
+/// Posts one settled turn to a `callback`-addressed caller (the callback branch of
+/// `notifyTurnCallerStep` / `postTurnCallback`), failing on a non-2xx response.
+pub async fn post_turn_callback(
+    http: &dyn crate::http::RemoteHttp,
+    url: &str,
+    result: &SubagentChildResult,
+    session_id: &str,
+) -> Result<(), String> {
+    let body = settled_turn_callback_body(result, session_id);
+    crate::callback_step::post_session_callback_request(http, url, &body, "Turn").await
+}
+
 /// Resolves the caller that created a delegated conversation session
 /// (`resolveInitialTurnCallerStep`).
 pub fn resolve_initial_turn_caller(

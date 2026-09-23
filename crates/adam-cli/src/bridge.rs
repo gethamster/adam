@@ -605,6 +605,25 @@ impl SetupBridge for AdamSetupBridge {
     }
 }
 
+/// The TUI target's `(workspaceRoot, agentRoot)` for a dev session on `app_root`
+/// (eve `runInteractiveDevelopmentUi`): the workspace root is the project's environment root, and
+/// a workspace member — the agent `adam dev --agent <name>` (or the "Select an agent" prompt)
+/// picked at an `agents/` root — is also the agent root. So the title names the workspace, the
+/// workspace-scoped commands run at its root, and `/model` and the setup flows edit the member.
+#[must_use]
+pub fn tui_target_roots(app_root: &std::path::Path) -> (String, Option<String>) {
+    let app_root = app_root.display().to_string();
+    match crate::agent_command::project_context(&app_root) {
+        Some(adam_discover::project_context::ProjectContext::WorkspaceMember {
+            environment_root,
+            member,
+            ..
+        }) => (environment_root, Some(member.app_root)),
+        Some(context) => (context.environment_root().to_string(), None),
+        None => (app_root, None),
+    }
+}
+
 /// The real `TuiBridge`, backed by [`adam_tui::run_tui`]. The TUI's own setup-adjacent slash
 /// commands (`/login`, `/add`, `/deploy`, the first-run wizard) run against
 /// [`crate::setup_tui_bridge::AdamSetupTuiBridge`] — the `adam-setup`-backed implementation of
@@ -632,10 +651,11 @@ impl AdamTuiBridge {
     #[must_use]
     pub fn tui_options(options: &TuiAttachOptions) -> adam_tui::tui::TuiOptions {
         use std::sync::Arc;
+        let (workspace_root, agent_root) = tui_target_roots(&options.app_root);
         let base = adam_tui::target::DevelopmentTargetBase {
             server_url: options.server_url.clone(),
-            workspace_root: options.app_root.display().to_string(),
-            agent_root: None,
+            workspace_root,
+            agent_root,
         };
         let target = if options.remote {
             adam_tui::target::DevelopmentTuiTarget::Remote(base)
@@ -698,6 +718,54 @@ mod tests {
             remote,
             dev_host: adam_tui::dev_host::DevHost::default(),
         }
+    }
+
+    /// eve `runInteractiveDevelopmentUi`: a workspace member's dev TUI targets the workspace
+    /// root with the member as its agent root; a workspace root or standalone app has no agent
+    /// root.
+    #[test]
+    fn a_workspace_members_tui_targets_the_workspace_with_the_member_as_agent_root() {
+        fn write(path: &std::path::Path, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        const MANIFEST: &str = "[package]\nname = \"repo\"\nversion = \"0.0.0\"\n\n[package.metadata.adam]\n\n[dependencies]\nadam = \"0\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("Cargo.toml"), MANIFEST);
+        for member in ["research", "support"] {
+            write(
+                &dir.path()
+                    .join(format!("agents/{member}/agent/instructions.md")),
+                "Help.\n",
+            );
+        }
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let member = root.join("agents/support");
+        let root_text = root.display().to_string();
+
+        assert_eq!(
+            tui_target_roots(&member),
+            (root_text.clone(), Some(member.display().to_string()))
+        );
+        assert_eq!(tui_target_roots(&root), (root_text.clone(), None));
+
+        let mut options = attach_options("http://127.0.0.1:2000", false);
+        options.app_root = member.clone();
+        let tui = AdamTuiBridge::tui_options(&options);
+        assert_eq!(tui.target.workspace_root(), root_text);
+        assert_eq!(
+            tui.target.agent_root(),
+            Some(member.display().to_string().as_str())
+        );
+
+        let standalone = tempfile::tempdir().unwrap();
+        write(&standalone.path().join("Cargo.toml"), MANIFEST);
+        write(&standalone.path().join("agent/instructions.md"), "Help.\n");
+        let standalone = std::fs::canonicalize(standalone.path()).unwrap();
+        assert_eq!(
+            tui_target_roots(&standalone),
+            (standalone.display().to_string(), None)
+        );
     }
 
     #[test]

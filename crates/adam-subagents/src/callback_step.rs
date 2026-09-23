@@ -11,7 +11,7 @@ use adam_protocol::{
 };
 
 use crate::agent_handle_errors::SESSION_FAILED;
-use crate::http::{HttpRequest, RemoteHttp};
+use crate::http::{HttpRequest, HttpResponse, HttpResult, RemoteHttp};
 use crate::parent_notification::to_error_message;
 
 /// Parses the serialized session callback on a run context against the strict wire schema
@@ -113,20 +113,137 @@ pub fn session_callback_body(
     }
 }
 
-/// Posts one callback body, failing on a non-2xx response.
+/// eve `postSessionCallbackRequest` (`execution/session-callback-request.ts`): posts one
+/// framework callback payload with the shared callback transport policy.
+///
+/// A transport failure or non-2xx response is logged once as `callback delivery failed` with a
+/// redacted summary ([`callback_log_fields`]: the origin and the route with its capability token
+/// replaced by `[redacted]`, never the full URL or the body) unless `log_failures` is false — the
+/// caller then owns failure logging, as best-effort activity submission does. The response (or
+/// transport error) is returned unchanged either way.
+pub async fn send_session_callback_request(
+    http: &dyn RemoteHttp,
+    url: &str,
+    body: &JsonValue,
+    log_failures: bool,
+) -> HttpResult<HttpResponse> {
+    // eve's `redirect: "error"`: a validated callback host must not 3xx-bounce the framework to
+    // an internal or metadata address after the URL check already passed.
+    let request = HttpRequest::post(url)
+        .refusing_redirects()
+        .with_json_body(body)?;
+    let fields = || callback_log_fields(url, body);
+    match http.send(request).await {
+        Err(error) => {
+            if log_failures {
+                // Transport errors can carry the capability URL in their cause chain: log a safe
+                // summary and keep the original error for the caller.
+                let fields = fields();
+                tracing::error!(
+                    target: "eve::execution.session-callback",
+                    callback_origin = fields.callback_origin.as_deref(),
+                    callback_path = %fields.callback_path,
+                    kind = fields.kind.as_deref(),
+                    call_id = fields.call_id.as_deref(),
+                    task_id = fields.task_id.as_deref(),
+                    session_id = fields.session_id.as_deref(),
+                    child_session_id = fields.child_session_id.as_deref(),
+                    subagent_name = fields.subagent_name.as_deref(),
+                    update_epoch = fields.update_epoch.as_deref(),
+                    update_index = fields.update_index,
+                    failure = "transport",
+                    error = "Callback request failed before receiving a response.",
+                    "callback delivery failed"
+                );
+            }
+            Err(error)
+        }
+        Ok(response) => {
+            if !response.ok() && log_failures {
+                let fields = fields();
+                tracing::error!(
+                    target: "eve::execution.session-callback",
+                    callback_origin = fields.callback_origin.as_deref(),
+                    callback_path = %fields.callback_path,
+                    kind = fields.kind.as_deref(),
+                    call_id = fields.call_id.as_deref(),
+                    task_id = fields.task_id.as_deref(),
+                    session_id = fields.session_id.as_deref(),
+                    child_session_id = fields.child_session_id.as_deref(),
+                    subagent_name = fields.subagent_name.as_deref(),
+                    update_epoch = fields.update_epoch.as_deref(),
+                    update_index = fields.update_index,
+                    failure = "http",
+                    status_code = response.status,
+                    error = %format_args!("Callback request failed with HTTP {}.", response.status),
+                    "callback delivery failed"
+                );
+            }
+            Ok(response)
+        }
+    }
+}
+
+/// The safe summary a failed callback delivery logs (eve `callbackLogFields`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallbackLogFields {
+    pub callback_origin: Option<String>,
+    /// The callback route with its capability token redacted (`/eve/v1/callback/[redacted]`), or
+    /// just `[redacted]` when the path is not a callback or activity route.
+    pub callback_path: String,
+    pub kind: Option<String>,
+    pub call_id: Option<String>,
+    pub task_id: Option<String>,
+    pub session_id: Option<String>,
+    pub child_session_id: Option<String>,
+    pub subagent_name: Option<String>,
+    pub update_epoch: Option<String>,
+    pub update_index: Option<f64>,
+}
+
+/// eve `callbackLogFields`: the origin, the route up to its `/callback` or `/activity` segment
+/// with everything after it redacted, and the body's identifying string fields.
+pub fn callback_log_fields(url: &str, body: &JsonValue) -> CallbackLogFields {
+    let parsed = url::Url::parse(url).ok();
+    let route = parsed.as_ref().and_then(|url| {
+        let path = url.path();
+        ["/callback/", "/activity/"]
+            .iter()
+            .filter_map(|segment| path.find(segment).map(|at| &path[..at + segment.len() - 1]))
+            .min_by_key(|route| route.len())
+            .map(str::to_string)
+    });
+    let string = |key: &str| {
+        body.get(key)
+            .and_then(JsonValue::as_str)
+            .map(str::to_string)
+    };
+    CallbackLogFields {
+        callback_origin: parsed.map(|url| url.origin().ascii_serialization()),
+        callback_path: route.map_or_else(
+            || "[redacted]".to_string(),
+            |route| format!("{route}/[redacted]"),
+        ),
+        kind: string("kind"),
+        call_id: string("callId"),
+        task_id: string("taskId"),
+        session_id: string("sessionId"),
+        child_session_id: string("childSessionId"),
+        subagent_name: string("subagentName"),
+        update_epoch: string("updateEpoch"),
+        update_index: body.get("updateIndex").and_then(JsonValue::as_f64),
+    }
+}
+
+/// Posts one callback body, failing on a non-2xx response. Failures are logged once
+/// ([`send_session_callback_request`]).
 pub async fn post_session_callback_request(
     http: &dyn RemoteHttp,
     url: &str,
     body: &JsonValue,
     label: &str,
 ) -> Result<(), String> {
-    // eve's `redirect: "error"`: a callback host must not 3xx-bounce the framework elsewhere.
-    let request = HttpRequest::post(url)
-        .refusing_redirects()
-        .with_json_body(body)
-        .map_err(|error| error.to_string())?;
-    let response = http
-        .send(request)
+    let response = send_session_callback_request(http, url, body, true)
         .await
         .map_err(|error| error.to_string())?;
     if response.ok() {
@@ -244,6 +361,71 @@ mod tests {
         let posted: JsonValue =
             serde_json::from_str(request.body.as_deref().expect("body")).expect("json body");
         assert_eq!(posted, body);
+    }
+
+    /// `execution/session-callback-request.test.ts`: the logged summary keeps correlation fields
+    /// and a redacted destination (no credentials, token, query, fragment or private body text).
+    #[test]
+    fn callback_log_fields_redact_the_destination() {
+        let fields = callback_log_fields(
+            "https://user:password@agent.example.com/eve/v1/eve/v1/callback/private-token?secret=query#fragment",
+            &json!({
+                "kind": "turn.failed",
+                "callId": "call-1",
+                "taskId": "task-1",
+                "sessionId": "child-session",
+                "subagentName": "research",
+                "message": "private update",
+                "output": "private result",
+                "error": "private failure",
+                "token": "private-body-token",
+            }),
+        );
+        assert_eq!(
+            fields,
+            CallbackLogFields {
+                callback_origin: Some("https://agent.example.com".into()),
+                callback_path: "/eve/v1/eve/v1/callback/[redacted]".into(),
+                kind: Some("turn.failed".into()),
+                call_id: Some("call-1".into()),
+                task_id: Some("task-1".into()),
+                session_id: Some("child-session".into()),
+                subagent_name: Some("research".into()),
+                ..Default::default()
+            }
+        );
+        let logged = format!("{fields:?}");
+        for secret in ["private", "password", "user:", "secret=query", "fragment"] {
+            assert!(!logged.contains(secret), "{secret}");
+        }
+
+        let activity = callback_log_fields(
+            "https://agent.example.com/eve/v1/activity/opaque-token",
+            &json!({ "kind": "session.completed", "updateIndex": 3 }),
+        );
+        assert_eq!(activity.callback_path, "/eve/v1/activity/[redacted]");
+        assert_eq!(activity.update_index, Some(3.0));
+        assert_eq!(
+            callback_log_fields("https://agent.example.com/hook/opaque", &json!(null))
+                .callback_path,
+            "[redacted]"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_returns_the_failed_response_and_transport_error_unchanged() {
+        let http = FakeRemoteHttp::constant(404, "private response body");
+        let response = send_session_callback_request(&http, URL, &json!({}), true)
+            .await
+            .expect("an HTTP response");
+        assert_eq!(response.status, 404);
+
+        let http =
+            FakeRemoteHttp::responding(|_| Err(crate::http::HttpError::new("connect refused")));
+        let error = send_session_callback_request(&http, URL, &json!({}), false)
+            .await
+            .expect_err("a transport error");
+        assert_eq!(error.to_string(), "connect refused");
     }
 
     #[tokio::test]

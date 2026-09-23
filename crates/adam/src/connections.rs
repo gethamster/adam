@@ -15,6 +15,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_channel::routes::{RouteHandler, RouteHandlerArgs, route_handler};
 use adam_connections::callback_route::connection_callback_route_handler;
+use adam_model::model_auth::chatgpt::credential_store::{
+    CHATGPT_VAULT_PRINCIPAL, CHATGPT_VAULT_SCOPE, ChatGptSessionVault, SealedChatGptSession,
+    VaultChatGptSessionStorage,
+};
+use adam_model::model_auth::chatgpt::{
+    codex_token_broker_over, install_default_codex_token_broker,
+    installed_default_codex_token_broker,
+};
 use adam_oauth::routes::handle_oauth_callback;
 use adam_oauth::{OAuthCallbackResponse, PendingStore, TokenVault, VaultKey, open_database};
 use adam_session::SessionResumeAuthorizationCallback;
@@ -44,6 +52,70 @@ pub async fn open_oauth_store(app_root: &str) -> Result<OAuthState, BoxError> {
     let vault = Arc::new(TokenVault::new(pool.clone(), VaultKey::derive(&secret)));
     let pending = Arc::new(PendingStore::new(pool));
     Ok(OAuthState { vault, pending })
+}
+
+/// The ChatGPT sign-in slot of the deployment's credential vault, where `/login` records it.
+struct VaultChatGptSession(Arc<TokenVault>);
+
+impl ChatGptSessionVault for VaultChatGptSession {
+    fn get(&self) -> adam_definitions::BoxFuture<'_, Result<Option<SealedChatGptSession>, ()>> {
+        Box::pin(async move {
+            let token = self
+                .0
+                .get(CHATGPT_VAULT_SCOPE, CHATGPT_VAULT_PRINCIPAL)
+                .await
+                .map_err(|_| ())?;
+            Ok(token.map(|token| SealedChatGptSession {
+                access_token: token.access_token,
+                refresh_token: token.refresh_token,
+                expires_at: token.expires_at,
+                account_id: token.provider_subject,
+            }))
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        session: &'a SealedChatGptSession,
+    ) -> adam_definitions::BoxFuture<'a, Result<(), ()>> {
+        Box::pin(async move {
+            let token = adam_oauth::StoredToken {
+                access_token: session.access_token.clone(),
+                refresh_token: session.refresh_token.clone(),
+                expires_at: session.expires_at,
+                scope: None,
+                provider_subject: session.account_id.clone(),
+                token_type: Some("Bearer".to_string()),
+            };
+            self.0
+                .put(
+                    CHATGPT_VAULT_SCOPE,
+                    CHATGPT_VAULT_PRINCIPAL,
+                    &token,
+                    adam_model::model_auth::vercel::now_ms(),
+                )
+                .await
+                .map_err(|_| ())
+        })
+    }
+}
+
+/// The ChatGPT session storage over the deployment's credential vault.
+pub fn vault_chatgpt_session_storage(state: &OAuthState) -> VaultChatGptSessionStorage {
+    VaultChatGptSessionStorage::new(Arc::new(VaultChatGptSession(state.vault.clone())))
+}
+
+/// Installs this process's ChatGPT token broker over the credential vault, so a deployment
+/// without `codex` reads (and refreshes, under the cross-process credential lock) the sign-in
+/// `/login` stored, as eve's default credential store reads the stored sign-in. A broker already
+/// installed in this process (the `adam dev` supervisor's) is kept.
+pub fn install_chatgpt_token_broker(state: &OAuthState) {
+    if installed_default_codex_token_broker().is_some() {
+        return;
+    }
+    install_default_codex_token_broker(codex_token_broker_over(Arc::new(
+        vault_chatgpt_session_storage(state),
+    )));
 }
 
 fn resolve_oauth_secret(adam_dir: &Path) -> Result<String, BoxError> {
@@ -281,5 +353,69 @@ mod broker_authorization_tests {
         assert!(user.interactive().is_some());
         let app = app_broker_authorization("neon");
         assert_eq!(app.credential_owner(), CredentialOwner::App);
+    }
+}
+
+#[cfg(test)]
+mod chatgpt_vault_tests {
+    use adam_model::model_auth::chatgpt::credential_store::{
+        ChatGptCredentialStore, SessionChatGptCredentialStore,
+    };
+    use adam_model::model_auth::chatgpt::oauth::ChatGptCredentials;
+
+    use super::*;
+
+    /// `adam serve` reads the ChatGPT sign-in `/login` stored in the credential vault, and a
+    /// refresh writes the rotated session back to it.
+    #[tokio::test]
+    async fn reads_and_rewrites_the_sign_in_login_stored() {
+        let pool = adam_oauth::open_in_memory().await.unwrap();
+        let vault = Arc::new(TokenVault::new(
+            pool.clone(),
+            VaultKey::derive("test-secret"),
+        ));
+        let state = OAuthState {
+            vault: vault.clone(),
+            pending: Arc::new(PendingStore::new(pool)),
+        };
+        let now = adam_model::model_auth::vercel::now_ms();
+        vault
+            .put(
+                CHATGPT_VAULT_SCOPE,
+                CHATGPT_VAULT_PRINCIPAL,
+                &adam_oauth::StoredToken {
+                    access_token: "access".into(),
+                    refresh_token: Some("refresh".into()),
+                    expires_at: Some(now + 3_600_000),
+                    provider_subject: Some("acct-1".into()),
+                    ..adam_oauth::StoredToken::default()
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        let store =
+            SessionChatGptCredentialStore::new(Arc::new(vault_chatgpt_session_storage(&state)));
+        let token = store.resolve_token(false, now).await.unwrap();
+        assert_eq!(token.token, "access");
+        assert_eq!(token.account_id.as_deref(), Some("acct-1"));
+
+        store
+            .replace(&ChatGptCredentials {
+                access_token: "next".into(),
+                refresh_token: "rotated".into(),
+                expires_at: now + 7_200_000,
+                account_id: Some("acct-1".into()),
+                account_label: None,
+            })
+            .await
+            .unwrap();
+        let stored = vault
+            .get(CHATGPT_VAULT_SCOPE, CHATGPT_VAULT_PRINCIPAL)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.refresh_token.as_deref(), Some("rotated"));
+        assert_eq!(stored.access_token, "next");
     }
 }

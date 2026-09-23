@@ -100,6 +100,17 @@ request is retried once. Credentials are never written to logs, URLs, or request
   is installed. Otherwise they use adam's ChatGPT sign-in from the token vault, refreshing it when
   it expires. `adam info` and `/eve/v1/info` report the sign-in state as the model's `chatgpt`
   endpoint: `ready` (with the account email), `signed-out`, `reauth-required`, or `unavailable`.
+  `/login` follows the same owner: with `codex` installed it runs `codex login`; otherwise it
+  signs in with adam's own flow and stores the session in the token vault. A plain `adam serve`
+  reads that stored sign-in too. Refreshes take a lock in `~/.adam/auth/`, so two adam processes
+  sharing one sign-in never spend the same refresh token twice.
+- **Evaluation models** (`evaluate()`, `auto()` routing and `auto` approval with a model ID) go
+  through the same AI Gateway connection as gateway language models.
+
+A connection chosen with `/login` becomes the app's selected connection (`EVE_MODEL_CONNECTION`
+for the agent, saved in `.adam/provider.json`) and this machine's default
+(`~/.adam/connection.json`). A later automatic `/login` in another app falls back to that default
+when nothing else is saved or detectable.
 
 Local discovery runs only in development. A deployment needs explicitly provisioned credentials,
 such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or a gateway key; subscription connections are

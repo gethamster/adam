@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use adam_definitions::BoxFuture;
 use adam_definitions::context::CancelToken;
+use adam_model::evaluate::{EvaluateInput, EvaluationQuestion};
 use adam_model::model_auth::broker_client::read_development_model_credential;
 use adam_model::model_auth::broker_server::{
     BrokerRequest, DevelopmentCredentialSources, handle_development_model_credential_request,
@@ -25,7 +26,9 @@ use adam_model::model_auth::{
     DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER, DevelopmentModelCredential, DevelopmentModelProvider,
     ModelAuthEnv, ModelAuthError, ModelAuthResult, token_sha256_hex,
 };
-use adam_model::providers::{AnthropicModel, GatewayModel, OpenAiResponsesModel};
+use adam_model::providers::{
+    AnthropicModel, GatewayEvaluationModel, GatewayModel, OpenAiResponsesModel,
+};
 use adam_model::{LanguageModel, ModelError, ModelRequest};
 use adam_protocol::ModelMessage;
 use bytes::Bytes;
@@ -33,6 +36,7 @@ use futures::StreamExt;
 use http_body_util::Full;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::json;
 use wiremock::matchers::method;
@@ -546,6 +550,85 @@ async fn streams_through_the_same_gateway_model_after_switching_teams_and_then_t
         );
         assert!(!String::from_utf8_lossy(&request.body).contains(&connection.token));
     }
+}
+
+/// "evaluates through the Gateway connection selected by /login"
+#[tokio::test]
+async fn evaluates_through_the_gateway_connection_selected_by_login() {
+    let (mocks, origin) = setup().await;
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "answers": { "route": { "type": "choice", "choice": "fast" } },
+            "usage": { "inputTokens": 4, "outputTokens": 1 },
+        })))
+        .mount(&upstream)
+        .await;
+    let model = GatewayEvaluationModel::new(
+        "typesafe-ai/jev",
+        ModelAuth::Source(Arc::new(LocalGatewaySource {
+            ctx: Some(worker_ctx(&origin)),
+        })),
+    );
+    assert_eq!(
+        model.url(),
+        "https://ai-gateway.vercel.sh/v4/ai/evaluation-model"
+    );
+    let model = model.with_origin(upstream.uri());
+    assert!(!format!("{model:?}").contains("account-token"));
+    assert!(mocks.gateway_calls.lock().is_empty());
+
+    let mut questions = IndexMap::new();
+    questions.insert(
+        "route".to_string(),
+        EvaluationQuestion::Choice {
+            instructions: "Choose a model.".into(),
+            criteria: IndexMap::from([
+                ("fast".to_string(), "Routine work".to_string()),
+                ("thorough".to_string(), "Difficult work".to_string()),
+            ]),
+        },
+    );
+    let result = model
+        .evaluate(&EvaluateInput::new(
+            json!("Alice requests a routine summary."),
+            questions,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(result.answers["route"].choice(), Some("fast"));
+    assert_eq!(result.usage.input_tokens, 4);
+    assert_eq!(result.usage.output_tokens, 1);
+    let received = upstream.received_requests().await.unwrap();
+    let request = &received[0];
+    assert_eq!(request.url.path(), "/v4/ai/evaluation-model");
+    assert_eq!(
+        request.headers.get("authorization").unwrap(),
+        "Bearer account-token"
+    );
+    assert_eq!(
+        request.headers.get("x-vercel-ai-gateway-team").unwrap(),
+        "team_a"
+    );
+    assert_eq!(
+        request.headers.get("ai-model-id").unwrap(),
+        "typesafe-ai/jev"
+    );
+    assert!(
+        !request
+            .headers
+            .contains_key(DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER)
+    );
+    let body = String::from_utf8_lossy(&request.body);
+    assert!(!body.contains("account-token"));
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["state"], "Alice requests a routine summary.");
+    assert_eq!(body["questions"]["route"]["type"], "choice");
+    assert_eq!(
+        body["questions"]["route"]["criteria"]["fast"],
+        "Routine work"
+    );
 }
 
 /// "cancels credential lookup with the model request"
