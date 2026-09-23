@@ -208,4 +208,101 @@ mod tests {
         assert!(result.events.is_empty());
         assert_eq!(result.derived.tool_call_count, 0);
     }
+
+    // 1:1 ports of eve's `evals/runner/execute-eval.test.ts`. eve mocks `executeTask`; adam
+    // drives the real task over a scripted transport, so each case records the assertions or
+    // the error the mock would have returned. "fails the eval when a gate assertion failed" and
+    // "marks below-threshold soft assertions as scored without failing" are
+    // `a_failing_gate_fails_the_eval` and `a_soft_threshold_miss_scores_the_eval` above.
+
+    #[tokio::test]
+    async fn passes_when_every_assertion_passed_and_forwards_the_recorded_assertions() {
+        let result = run(
+            Arc::new(ScriptedTransport::empty()),
+            eval_with("test-eval", |t| {
+                Box::pin(async move {
+                    t.check(
+                        serde_json::json!("x"),
+                        crate::expect::equals(serde_json::json!("x")),
+                    );
+                    Ok(())
+                })
+            }),
+        )
+        .await;
+        assert_eq!(result.verdict, EvalVerdict::Passed);
+        assert_eq!(result.assertions.len(), 1);
+        assert!(result.assertions[0].passed);
+        assert_eq!(result.assertions[0].score, 1.0);
+        assert_eq!(
+            result.assertions[0].severity,
+            crate::types::AssertionSeverity::Gate
+        );
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_test_body_threw_execute_task_reports_an_error() {
+        let result = run(
+            Arc::new(ScriptedTransport::empty()),
+            eval_with("test-eval", |t| {
+                Box::pin(async move {
+                    t.check(
+                        serde_json::json!("x"),
+                        crate::expect::equals(serde_json::json!("x")),
+                    );
+                    Err(EvalAbort::failed("expectOk failed"))
+                })
+            }),
+        )
+        .await;
+        assert_eq!(result.verdict, EvalVerdict::Failed);
+        assert!(result.error.unwrap().contains("expectOk failed"));
+    }
+
+    #[tokio::test]
+    async fn marks_execution_errors_as_failed_with_the_error_recorded() {
+        // An empty scripted transport has no response for the turn, as a refused connection.
+        let result = run(
+            Arc::new(ScriptedTransport::empty()),
+            eval_with("test-eval", |t| {
+                Box::pin(async move {
+                    t.send_text("hi").await?;
+                    Ok(())
+                })
+            }),
+        )
+        .await;
+        assert_eq!(result.verdict, EvalVerdict::Failed);
+        assert!(result.error.is_some_and(|error| !error.is_empty()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prefers_the_cli_timeout_override_over_the_eval_timeout() {
+        let client = Arc::new(scripted_client(Arc::new(ScriptedTransport::empty())));
+        let target = crate::target::create_eval_target_handle(
+            Arc::clone(&client),
+            TargetKind::Local,
+            "http://eval.test",
+            TargetCapabilities::default(),
+        );
+        let mut evaluation = eval_with("timeouts", |t| {
+            Box::pin(async move {
+                t.sleep(Some(60_000)).await?;
+                Ok(())
+            })
+        });
+        evaluation.definition.input.timeout_ms = Some(5_000);
+        let result = execute_eval(ExecuteEvalOptions {
+            evaluation,
+            on_log: None,
+            on_session_start: None,
+            target,
+            timeout_ms: Some(1_000),
+            started_at: None,
+            client,
+        })
+        .await;
+        let error = result.error.unwrap();
+        assert!(error.starts_with("Eval timed out after 1000ms."), "{error}");
+    }
 }
