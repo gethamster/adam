@@ -14,16 +14,24 @@ use crate::agent_handle_errors::SESSION_FAILED;
 use crate::http::{HttpRequest, RemoteHttp};
 use crate::parent_notification::to_error_message;
 
-/// Parses the serialized session callback on a run context.
+/// Parses the serialized session callback on a run context against the strict wire schema
+/// (`parseSessionCallback`: known keys only, non-empty strings, an absolute callback-route URL
+/// whose token matches, and a non-reserved host).
 pub fn parse_serialized_session_callback(
     serialized_context: &JsonObject,
 ) -> Result<Option<SessionCallback>, String> {
     let Some(value) = serialized_context.get(SESSION_CALLBACK_CONTEXT_KEY_NAME) else {
         return Ok(None);
     };
-    serde_json::from_value(value.clone())
-        .map(Some)
-        .map_err(|_| "Serialized session callback is invalid.".to_string())
+    match adam_channel::session_callback::parse_session_callback(value) {
+        adam_channel::session_callback::SessionCallbackParseResult::Ok(callback) => {
+            Ok(Some(callback))
+        }
+        adam_channel::session_callback::SessionCallbackParseResult::Err { message } => {
+            tracing::error!(cause = %message, "invalid session callback metadata");
+            Err("Serialized session callback is invalid.".to_string())
+        }
+    }
 }
 
 /// The body one task event callback posts to its parent capability.
@@ -85,17 +93,23 @@ pub fn session_callback_body(
             }
             body
         }
-        Some(error) => serde_json::json!({
-            "callId": callback.call_id,
-            "error": {
-                "code": SESSION_FAILED,
-                "message": to_error_message(error),
-            },
-            "kind": "session.failed",
-            "sessionId": session_id,
-            "subagentName": callback.subagent_name,
-            "usage": usage.map(|usage| serde_json::to_value(usage).unwrap_or(JsonValue::Null)),
-        }),
+        Some(error) => {
+            let mut body = serde_json::json!({
+                "callId": callback.call_id,
+                "error": {
+                    "code": SESSION_FAILED,
+                    "message": to_error_message(error),
+                },
+                "kind": "session.failed",
+                "sessionId": session_id,
+                "subagentName": callback.subagent_name,
+            });
+            // `JSON.stringify` drops an undefined `usage`; it is never posted as `null`.
+            if let Some(usage) = usage {
+                body["usage"] = serde_json::to_value(usage).unwrap_or(JsonValue::Null);
+            }
+            body
+        }
     }
 }
 
@@ -159,13 +173,291 @@ pub async fn fire_task_event_callback(
 
 #[cfg(test)]
 mod tests {
-    //! Port of `subagents/callback-step.test.ts`.
+    //! Port of `subagents/callback-step.test.ts` (`describe("fireSessionCallbackStep")`).
+    //!
+    //! eve stubs `fetch`; adam's step posts through [`RemoteHttp`], faked here. eve's
+    //! `status: "completed" | "failed"` is the presence of `error`.
 
     use super::*;
     use crate::http::testing::FakeRemoteHttp;
     use serde_json::json;
 
-    fn callback(task_id: Option<&str>) -> SessionCallback {
+    const URL: &str = "https://caller.example.com/eve/v1/callback/tok123";
+
+    fn usage() -> TokenUsage {
+        TokenUsage {
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            cost_usd: None,
+            input_tokens: 100,
+            output_tokens: 50,
+        }
+    }
+
+    fn context(value: JsonValue) -> JsonObject {
+        value.as_object().cloned().expect("object")
+    }
+
+    fn create_serialized_context() -> JsonObject {
+        context(json!({
+            "eve.sessionCallback": {
+                "callId": "call-1",
+                "subagentName": "research",
+                "token": "tok123",
+                "url": URL,
+            },
+            "eve.sessionId": "remote-session",
+        }))
+    }
+
+    /// Asserts the one posted request: its URL, method, JSON content type and exact body.
+    fn assert_posted(http: &FakeRemoteHttp, body: JsonValue) {
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.url, URL);
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        let posted: JsonValue =
+            serde_json::from_str(request.body.as_deref().expect("body")).expect("json body");
+        assert_eq!(posted, body);
+    }
+
+    #[tokio::test]
+    async fn does_nothing_when_the_session_has_no_callback_metadata() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &context(json!({ "eve.sessionId": "remote-session" })),
+            Some(&json!("done")),
+            None,
+            None,
+        )
+        .await
+        .expect("no-op");
+        assert!(http.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn posts_the_completed_callback_from_serialized_context() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            Some(&json!("done")),
+            None,
+            None,
+        )
+        .await
+        .expect("posted");
+        assert_posted(
+            &http,
+            json!({
+                "callId": "call-1",
+                "kind": "session.completed",
+                "output": "done",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn posts_an_empty_completed_output_when_output_is_omitted() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(&http, &create_serialized_context(), None, None, None)
+            .await
+            .expect("posted");
+        assert_posted(
+            &http,
+            json!({
+                "callId": "call-1",
+                "kind": "session.completed",
+                "output": "",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn includes_usage_on_the_completed_callback_when_provided() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            Some(&json!("done")),
+            None,
+            Some(&usage()),
+        )
+        .await
+        .expect("posted");
+        assert_posted(
+            &http,
+            json!({
+                "callId": "call-1",
+                "kind": "session.completed",
+                "output": "done",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+                "usage": {
+                    "cacheReadTokens": 10,
+                    "cacheWriteTokens": 5,
+                    "inputTokens": 100,
+                    "outputTokens": 50,
+                },
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn omits_usage_when_none_is_provided() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            Some(&json!("done")),
+            None,
+            None,
+        )
+        .await
+        .expect("posted");
+        let body = http.last_body().expect("body");
+        assert!(body.get("usage").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn includes_usage_on_failed_callbacks() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            None,
+            Some(&json!({ "message": "remote exploded", "name": "Error" })),
+            Some(&usage()),
+        )
+        .await
+        .expect("posted");
+        let body = http.last_body().expect("body");
+        assert_eq!(body["usage"], serde_json::to_value(usage()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn posts_the_failed_callback_with_the_normalized_error_message() {
+        let http = FakeRemoteHttp::constant(202, "");
+        fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            None,
+            Some(&json!({ "message": "remote exploded", "name": "Error" })),
+            None,
+        )
+        .await
+        .expect("posted");
+        assert_posted(
+            &http,
+            json!({
+                "callId": "call-1",
+                "error": { "code": "SESSION_FAILED", "message": "remote exploded" },
+                "kind": "session.failed",
+                "sessionId": "remote-session",
+                "subagentName": "research",
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_serialized_callback_metadata() {
+        let valid = |url: &str, token: &str| json!({ "callId": "call-1", "subagentName": "research", "token": token, "url": url });
+        let cases = [
+            ("null", JsonValue::Null),
+            ("array", json!([])),
+            (
+                "missing callId",
+                json!({ "subagentName": "research", "token": "tok123", "url": "https://example.com" }),
+            ),
+            ("empty token", valid(URL, "")),
+            ("relative url", valid("/eve/v1/callback/tok123", "tok123")),
+            (
+                "wrong callback route",
+                valid("https://caller.example.com/eve/v1/session/tok123", "tok123"),
+            ),
+            (
+                "url token mismatch",
+                valid(
+                    "https://caller.example.com/eve/v1/callback/other-token",
+                    "tok123",
+                ),
+            ),
+            (
+                "malformed encoded token",
+                valid(
+                    "https://caller.example.com/eve/v1/callback/%E0%A4%A",
+                    "tok123",
+                ),
+            ),
+            (
+                "private callback host",
+                valid("http://169.254.169.254/eve/v1/callback/tok123", "tok123"),
+            ),
+            ("extra field", {
+                let mut value = valid(URL, "tok123");
+                value["extra"] = json!(true);
+                value
+            }),
+        ];
+        for (name, value) in cases {
+            let http = FakeRemoteHttp::constant(202, "");
+            let context = context(json!({
+                "eve.sessionCallback": value,
+                "eve.sessionId": "remote-session",
+            }));
+            assert_eq!(
+                fire_session_callback(&http, &context, None, Some(&json!("failed")), None).await,
+                Err("Serialized session callback is invalid.".into()),
+                "{name}"
+            );
+            assert!(http.requests().is_empty(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rethrows_non_2xx_responses_so_workflow_owns_retry_or_failure_handling() {
+        let http = FakeRemoteHttp::constant(500, "");
+        assert_eq!(
+            fire_session_callback(
+                &http,
+                &create_serialized_context(),
+                Some(&json!("done")),
+                None,
+                None
+            )
+            .await,
+            Err("Session callback failed with HTTP 500.".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn rethrows_fetch_failures_so_workflow_owns_retry_or_failure_handling() {
+        let http = FakeRemoteHttp::responding(|_| Err(crate::http::HttpError::new("network down")));
+        let error = fire_session_callback(
+            &http,
+            &create_serialized_context(),
+            Some(&json!("done")),
+            None,
+            None,
+        )
+        .await
+        .expect_err("the fetch failure propagates");
+        assert!(error.contains("network down"), "{error}");
+    }
+
+    // adam-only coverage of `fireTaskEventCallbackStep`, kept from the earlier port.
+
+    fn task_callback(task_id: Option<&str>) -> SessionCallback {
         SessionCallback {
             call_id: "call-1".into(),
             subagent_name: "writer".into(),
@@ -175,90 +467,12 @@ mod tests {
         }
     }
 
-    fn context(value: JsonValue) -> JsonObject {
-        value.as_object().cloned().expect("object")
-    }
-
-    #[tokio::test]
-    async fn a_root_session_fires_no_callback() {
-        let http = FakeRemoteHttp::constant(202, "{}");
-        fire_session_callback(&http, &JsonObject::new(), Some(&json!("x")), None, None)
-            .await
-            .expect("no-op");
-        assert!(http.requests().is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_invalid_serialized_callback_is_rejected() {
-        let http = FakeRemoteHttp::constant(202, "{}");
-        let context = context(json!({ SESSION_CALLBACK_CONTEXT_KEY_NAME: {"callId": 7} }));
-        assert_eq!(
-            fire_session_callback(&http, &context, None, None, None).await,
-            Err("Serialized session callback is invalid.".into())
-        );
-    }
-
-    #[tokio::test]
-    async fn a_completed_session_posts_its_output_and_usage() {
-        let http = FakeRemoteHttp::constant(202, "{}");
-        let usage = TokenUsage {
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cost_usd: None,
-            input_tokens: 5,
-            output_tokens: 6,
-        };
-        let context = context(json!({
-            "eve.sessionId": "child-1",
-            SESSION_CALLBACK_CONTEXT_KEY_NAME: serde_json::to_value(callback(None)).unwrap(),
-        }));
-        fire_session_callback(&http, &context, Some(&json!("done")), None, Some(&usage))
-            .await
-            .expect("posted");
-        let body = http.last_body().expect("body");
-        assert_eq!(body["kind"], json!("session.completed"));
-        assert_eq!(body["output"], json!("done"));
-        assert_eq!(body["sessionId"], json!("child-1"));
-        assert_eq!(body["usage"]["inputTokens"], json!(5));
-    }
-
-    #[tokio::test]
-    async fn a_failed_session_posts_the_closed_error_code() {
-        let http = FakeRemoteHttp::constant(202, "{}");
-        let context = context(json!({
-            "eve.sessionId": "child-1",
-            SESSION_CALLBACK_CONTEXT_KEY_NAME: serde_json::to_value(callback(None)).unwrap(),
-        }));
-        fire_session_callback(&http, &context, None, Some(&json!("boom")), None)
-            .await
-            .expect("posted");
-        let body = http.last_body().expect("body");
-        assert_eq!(body["kind"], json!("session.failed"));
-        assert_eq!(
-            body["error"],
-            json!({"code": SESSION_FAILED, "message": "boom"})
-        );
-    }
-
-    #[tokio::test]
-    async fn a_non_2xx_callback_response_fails_the_step() {
-        let http = FakeRemoteHttp::constant(500, "");
-        let context = context(json!({
-            "eve.sessionId": "child-1",
-            SESSION_CALLBACK_CONTEXT_KEY_NAME: serde_json::to_value(callback(None)).unwrap(),
-        }));
-        assert_eq!(
-            fire_session_callback(&http, &context, Some(&json!("x")), None, None).await,
-            Err("Session callback failed with HTTP 500.".into())
-        );
-    }
-
     #[tokio::test]
     async fn a_task_event_callback_is_a_no_op_without_a_task_id() {
         let http = FakeRemoteHttp::constant(202, "{}");
         fire_task_event_callback(
             &http,
-            &callback(None),
+            &task_callback(None),
             "child-token",
             "child-1",
             &TaskCallbackEvent::InputRequested(json!({"requests": []})),
@@ -273,7 +487,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(202, "{}");
         fire_task_event_callback(
             &http,
-            &callback(Some("task_1")),
+            &task_callback(Some("task_1")),
             "child-token",
             "child-1",
             &TaskCallbackEvent::InputRequested(json!({"requests": [], "sequence": 1})),

@@ -100,7 +100,7 @@ pub fn use_agent(options: UseAgentOptions) -> Result<UseAgentHelpers, AgentBridg
     let stored_bridge = StoredValue::new(bridge.clone());
 
     // The bridge's own initial snapshot (folding `initial_events`, if any) is only available
-    // asynchronously (`AgentBridge::snapshot` locks a tokio `Mutex`); until this first microtask
+    // through `AgentBridge`'s async surface; until this first microtask
     // runs, `snapshot` holds the cheap synchronous placeholder above. On wasm32's single-threaded
     // executor this settles before the first paint in practice.
     wasm_bindgen_futures::spawn_local({

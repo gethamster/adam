@@ -811,6 +811,7 @@ dependencies = [
  "indexmap 2.14.2",
  "insta",
  "inventory",
+ "libc",
  "pretty_assertions",
  "quick-xml 0.42.0",
  "regex",

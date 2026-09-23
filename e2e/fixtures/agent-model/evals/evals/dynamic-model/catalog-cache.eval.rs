@@ -1,37 +1,24 @@
-use adam_evals::EvalAssertions;
-
 // Dynamic model smoke: runtime catalog metadata is reusable across turns.
 //
-// eve compares the observed `step.started` event's `modelId` against a literal catalog model id
-// (`process.env.EVE_E2E_MODEL ?? "openai/gpt-5.6-sol"`), since eve resolves a real gateway model.
-// adam has no such catalog here — the "[model: catalog]" branch resolves a scripted mock model
-// (`adam::models::mock("agent-model-catalog")`, see `agent/agent.rs`) — so the equivalent check is
-// that the step is attributed to THAT mock model's resolved id rather than a literal gateway id.
-#[adam::eval(description: "Dynamic model smoke: runtime catalog metadata is reusable across turns.")]
+// eve tags this eval `real-model` (`catalog-cache.eval.ts`): its "[model: catalog]" branch returns
+// the bare matrix model with no `modelContextWindowTokens`, so the step resolver must fetch the
+// context window from the AI Gateway catalog and cache it in durable state for the second turn.
+// A mock model is not in that catalog, so on the mock world the selection fails exactly as eve's
+// would ("AI Gateway did not provide context window metadata"), which is why eve's mock-world
+// suites exclude the `real-model` tag. adam's agent-model fixture is mock-only (its resolver
+// selects `adam::models::mock(..)` instances, see `agent/agent.rs`), so the eval skips.
+#[adam::eval(
+    description: "Dynamic model smoke: runtime catalog metadata is reusable across turns.",
+    tags: ["real-model"]
+)]
 async fn catalog_cache(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
-    let first = t
-        .send_text("[model: catalog] Reply with exactly the text \"catalog one\" and nothing else.")
-        .await?;
-    let session = first.session.clone();
-    first.expect_ok()?;
-    first.message_includes("catalog one");
-
-    let second = session
-        .send_text("[model: catalog] Reply with exactly the text \"catalog two\" and nothing else.")
-        .await?;
-    second.expect_ok()?;
-    second.message_includes("catalog two");
-    second.events_satisfy("the model call is attributed to the selected model", |events| {
-        events.iter().any(|event| {
-            matches!(
-                &event.body,
-                adam_protocol::StreamEventBody::StepStarted(data)
-                    if data.model_id.contains("agent-model-catalog")
-            )
-        })
-    });
-
-    t.succeeded();
-    t.used_no_tools();
-    Ok(())
+    Err(t.skip(
+        "tagged real-model in eve: the \"[model: catalog]\" selection omits \
+         modelContextWindowTokens, so the runtime must read the context window from the AI \
+         Gateway model catalog (crates/adam-runtime/src/model.rs \
+         resolve_runtime_model_selection) and reuse the cached metadata on the next turn. The \
+         fixture's resolver selects a scripted mock model \
+         (adam::models::mock(\"agent-model-catalog\")), which no catalog lists, so selection \
+         fails with MODEL_SELECTION_FAILED on the mock world, exactly as it would in eve.",
+    ))
 }
