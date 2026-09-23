@@ -53,7 +53,9 @@ pub fn run_workspace(options: StartOptions) -> anyhow::Result<i32> {
     exec_serve(&executable, root, &args)
 }
 
-fn listen_args(options: &StartOptions) -> Vec<String> {
+/// The `serve` arguments `adam start` forwards its listen options as (eve passes `host`/`port`
+/// to the production start host).
+pub fn listen_args(options: &StartOptions) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(host) = &options.host {
         args.push("--host".into());

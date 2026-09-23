@@ -185,7 +185,7 @@ fn creates_the_base_agent_with_the_runtime_default_model() {
         "init should create the git repository"
     );
     assert!(!project.join("app").exists());
-    assert!(output.contains("created"), "{output}");
+    assert!(output.contains("Created an adam agent in"), "{output}");
     assert!(output.contains(&project.display().to_string()), "{output}");
 }
 

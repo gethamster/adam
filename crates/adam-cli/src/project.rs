@@ -61,6 +61,19 @@ pub fn cargo_build_package(
     cargo_build_package_with(app_root, package, profile, quiet, &[])
 }
 
+/// [`cargo_build`] with extra environment variables for cargo (and so for build scripts) — the
+/// application's development env files for `adam build`.
+pub fn cargo_build_with_env(
+    app_root: &Path,
+    release: bool,
+    quiet: bool,
+    env: &[(String, String)],
+) -> anyhow::Result<PathBuf> {
+    let name = package_name(app_root)?;
+    let profile = if release { "release" } else { "dev" };
+    cargo_build_package_env(app_root, &name, profile, quiet, &[], env)
+}
+
 /// [`cargo_build_package`] with extra `cargo build` arguments (for example `--target-dir`).
 pub fn cargo_build_package_with(
     app_root: &Path,
@@ -69,8 +82,20 @@ pub fn cargo_build_package_with(
     quiet: bool,
     extra_args: &[String],
 ) -> anyhow::Result<PathBuf> {
+    cargo_build_package_env(app_root, package, profile, quiet, extra_args, &[])
+}
+
+fn cargo_build_package_env(
+    app_root: &Path,
+    package: &str,
+    profile: &str,
+    quiet: bool,
+    extra_args: &[String],
+    env: &[(String, String)],
+) -> anyhow::Result<PathBuf> {
     let mut command = Command::new(cargo());
     command
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .current_dir(app_root)
         .arg("build")
         .arg("--package")
@@ -156,7 +181,17 @@ fn manifest_declares_profile(manifest: &Path, profile: &str) -> Option<bool> {
 
 /// Runs `<exe> adam-compile <app_root>` and returns the compiled manifest path it printed.
 pub fn adam_compile(executable: &Path, app_root: &Path) -> anyhow::Result<PathBuf> {
+    adam_compile_with_env(executable, app_root, &[])
+}
+
+/// [`adam_compile`] with extra environment variables for the compile step.
+pub fn adam_compile_with_env(
+    executable: &Path,
+    app_root: &Path,
+    env: &[(String, String)],
+) -> anyhow::Result<PathBuf> {
     let output = Command::new(executable)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .arg("adam-compile")
         .arg(app_root)
         .stdin(Stdio::null())
@@ -228,10 +263,11 @@ pub fn built_executable(app_root: &Path, package: &str, release: bool) -> anyhow
         .join(if release { "release" } else { "debug" })
         .join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
     if !executable.is_file() {
+        // eve `start`: `Missing eve build output at <path>. Run "eve build" before "eve start".`
+        let flag = if release { " --release" } else { "" };
         return Err(anyhow!(
-            "{} does not exist; run `adam build{}` first or drop --no-build.",
+            "Missing adam build output at {}. Run \"adam build{flag}\" before \"adam start{flag} --no-build\".",
             executable.display(),
-            if release { " --release" } else { "" }
         ));
     }
     Ok(executable)

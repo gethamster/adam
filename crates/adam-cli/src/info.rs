@@ -57,6 +57,10 @@ fn format_instructions(manifest: &CompiledAgentManifest) -> String {
 
 pub fn run(root: &str, json: bool, no_build: bool) -> anyhow::Result<i32> {
     let theme = Theme::detect();
+    // eve's `preAction` hook announces `info` with the CLI banner; JSON output stays pure.
+    if !json {
+        println!("{}", crate::ui::cli_banner(&theme));
+    }
     let project = resolve_project(root)?;
     let app_root = Path::new(&project.app_root);
     let mut executable = None;

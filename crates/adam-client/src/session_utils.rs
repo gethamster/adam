@@ -1,7 +1,5 @@
 //! Reduces one turn's protocol events into client-facing lifecycle state (`client/session-utils.ts`).
 
-use std::collections::BTreeMap;
-
 use adam_protocol::connection::ConnectionAuthorizationChallenge;
 use adam_protocol::input::InputRequest;
 use adam_protocol::message::{AuthorizationOutcome, StreamEvent, StreamEventBody};
@@ -59,7 +57,9 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
     let mut failure: Option<StreamEventBody> = None;
     let mut message: Option<String> = None;
     let mut input_requests = Vec::new();
-    let mut pending_authorizations: BTreeMap<String, PendingAuthorization> = BTreeMap::new();
+    // eve keys this by connection name in a `Map`, which iterates in first-insertion order (a
+    // re-announced name keeps its slot); a `BTreeMap` would reorder them alphabetically.
+    let mut pending_authorizations: Vec<PendingAuthorization> = Vec::new();
 
     for event in events {
         if event.is_current_turn_boundary_event() {
@@ -80,18 +80,22 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
                 input_requests.extend(data.requests.iter().cloned());
             }
             StreamEventBody::AuthorizationRequired(data) => {
-                pending_authorizations.insert(
-                    data.name.clone(),
-                    PendingAuthorization {
-                        authorization: data.authorization.clone(),
-                        description: data.description.clone(),
-                        name: data.name.clone(),
-                        webhook_url: data.webhook_url.clone(),
-                    },
-                );
+                let pending = PendingAuthorization {
+                    authorization: data.authorization.clone(),
+                    description: data.description.clone(),
+                    name: data.name.clone(),
+                    webhook_url: data.webhook_url.clone(),
+                };
+                match pending_authorizations
+                    .iter_mut()
+                    .find(|existing| existing.name == data.name)
+                {
+                    Some(existing) => *existing = pending,
+                    None => pending_authorizations.push(pending),
+                }
             }
             StreamEventBody::AuthorizationCompleted(data) => {
-                pending_authorizations.remove(&data.name);
+                pending_authorizations.retain(|existing| existing.name != data.name);
             }
             _ => {}
         }
@@ -108,7 +112,7 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
         failure,
         input_requests,
         message,
-        pending_authorizations: pending_authorizations.into_values().collect(),
+        pending_authorizations,
         status,
     }
 }

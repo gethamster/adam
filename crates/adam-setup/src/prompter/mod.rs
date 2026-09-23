@@ -360,6 +360,13 @@ pub trait Prompter: Send + Sync {
         let _ = content;
     }
 
+    /// Whether [`Prompter::replace_content`] does anything — eve's `prompter.replaceContent !==
+    /// undefined`. A prompter that replaces transient content (the TUI) keeps routine success
+    /// output transient; only warnings, errors and command output persist.
+    fn replaces_content(&self) -> bool {
+        false
+    }
+
     fn log(&self) -> &dyn PrompterLog;
 }
 

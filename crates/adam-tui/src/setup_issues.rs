@@ -148,66 +148,71 @@ pub fn has_env_value(env: &dyn EnvReader, key: &str) -> bool {
     env.var(key).is_some_and(|value| !value.trim().is_empty())
 }
 
-/// eve's `resolveGatewayCredential`: which gateway credential the loaded environment provides.
+/// The locally loaded gateway credential, ranked the way eve's boot path ranks it: eve's
+/// `resolveGatewayCredential` over the evidence `modelProviderAccess` gathers, where an explicit
+/// `EVE_MODEL_CONNECTION` selection admits only the credential it names (and a key sourced from
+/// a secret store is not a local key).
 #[must_use]
 pub fn resolve_gateway_credential(env: &dyn EnvReader) -> Option<GatewayCredential> {
-    if has_env_value(env, "AI_GATEWAY_API_KEY") {
+    let selected = env.var("EVE_MODEL_CONNECTION");
+    let api_key_in_env = (selected.is_none()
+        || (selected.as_deref() == Some("ai-gateway-key")
+            && env.var("EVE_MODEL_KEY_SOURCE").as_deref() != Some("secret")))
+        && has_env_value(env, "AI_GATEWAY_API_KEY");
+    if api_key_in_env {
         return Some(GatewayCredential::ApiKey);
     }
-    if has_env_value(env, "VERCEL_OIDC_TOKEN") {
-        return Some(GatewayCredential::Oidc);
-    }
-    if has_env_value(env, "AI_GATEWAY_OAUTH_TOKEN") {
-        return Some(GatewayCredential::OAuth);
-    }
-    None
+    let oidc_available = (selected.is_none() || selected.as_deref() == Some("ai-gateway-project"))
+        && has_env_value(env, "VERCEL_OIDC_TOKEN");
+    oidc_available.then_some(GatewayCredential::Oidc)
 }
 
-/// eve's `modelProviderAccess`.
+/// eve's `modelProviderAccess`: classifies only evidence the boot path can actually observe.
+///
+/// The compiled routing decides whether gateway credentials apply. A freshly loaded key
+/// outranks a stale server snapshot; the snapshot outranks a local OIDC token.
 #[must_use]
 pub fn model_provider_access(
     env: &dyn EnvReader,
     info: Option<&AgentModelSnapshot>,
 ) -> ModelProviderAccess {
     let Some(info) = info else {
-        return match resolve_gateway_credential(env) {
-            Some(credential) => ModelProviderAccess::Gateway {
-                runtime: GatewayRuntime::Connected { credential },
-            },
-            None => ModelProviderAccess::Unknown,
-        };
+        return ModelProviderAccess::Unknown;
     };
     match info.routing {
-        ModelRouting::External => ModelProviderAccess::External,
-        ModelRouting::Dynamic => ModelProviderAccess::Dynamic,
-        ModelRouting::Unknown => ModelProviderAccess::Unknown,
-        ModelRouting::Gateway => {
-            // The local TUI and dev server share the process environment, so a loaded credential
-            // is usable even when an earlier `/info` response says disconnected.
-            if let Some(credential) = resolve_gateway_credential(env) {
-                return ModelProviderAccess::Gateway {
-                    runtime: GatewayRuntime::Connected { credential },
-                };
-            }
-            match info.endpoint {
-                Some(ModelEndpoint::Gateway {
-                    connected: true,
-                    credential,
-                }) => ModelProviderAccess::Gateway {
-                    runtime: GatewayRuntime::Connected { credential },
-                },
-                Some(ModelEndpoint::Gateway {
-                    connected: false, ..
-                }) => ModelProviderAccess::Gateway {
-                    runtime: GatewayRuntime::Disconnected,
-                },
-                Some(ModelEndpoint::External) => ModelProviderAccess::External,
-                None => ModelProviderAccess::Gateway {
-                    runtime: GatewayRuntime::Unknown,
-                },
-            }
-        }
+        ModelRouting::Dynamic => return ModelProviderAccess::Dynamic,
+        ModelRouting::External => return ModelProviderAccess::External,
+        ModelRouting::Unknown => return ModelProviderAccess::Unknown,
+        ModelRouting::Gateway => {}
     }
+    let local = resolve_gateway_credential(env);
+    if local == Some(GatewayCredential::ApiKey) {
+        return ModelProviderAccess::Gateway {
+            runtime: GatewayRuntime::Connected {
+                credential: GatewayCredential::ApiKey,
+            },
+        };
+    }
+    if let Some(ModelEndpoint::Gateway {
+        connected: true,
+        credential,
+    }) = info.endpoint
+    {
+        return ModelProviderAccess::Gateway {
+            runtime: GatewayRuntime::Connected { credential },
+        };
+    }
+    if let Some(credential) = local {
+        return ModelProviderAccess::Gateway {
+            runtime: GatewayRuntime::Connected { credential },
+        };
+    }
+    let runtime = if matches!(info.endpoint, Some(ModelEndpoint::Gateway { .. })) {
+        GatewayRuntime::Disconnected
+    } else {
+        GatewayRuntime::Unknown
+    };
+    ModelProviderAccess::Gateway { runtime }
 }
 
 /// eve's `normalizeLocalModelEndpoint`: folds a locally loaded credential into the cached
@@ -256,72 +261,74 @@ pub trait BootDetection: Send + Sync {
     fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a>;
 }
 
-/// eve's gateway-credential detection: a gateway-routed agent with no usable credential.
+/// eve's `model-provider` detection: one diagnosis for the model-provider path.
+///
+/// External-provider and dynamic models are skipped entirely (gateway linking and credentials
+/// don't apply, or can't be diagnosed until a model is selected at runtime), as is a gateway
+/// whose runtime state is unknown. A disconnected gateway reports only the most-root cause: an
+/// unlinked directory implies missing OIDC, so it says `connect a model` rather than listing
+/// both.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct GatewayCredentialsDetection;
+pub struct ModelProviderDetection;
 
-impl BootDetection for GatewayCredentialsDetection {
+impl BootDetection for ModelProviderDetection {
     fn id(&self) -> &'static str {
-        "gateway-credentials"
+        "model-provider"
     }
 
     fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a> {
         let issues = match model_provider_access(context.env, context.info) {
             ModelProviderAccess::Gateway {
                 runtime: GatewayRuntime::Disconnected,
-            } => vec![SetupIssue::attention("AI Gateway credentials", "/model")],
+            } => {
+                let linked =
+                    (context.path_exists)(&context.app_root.join(".vercel").join("project.json"));
+                let label = if linked {
+                    "AI Gateway credentials missing"
+                } else {
+                    "connect a model"
+                };
+                vec![SetupIssue::attention(label, "/login")]
+            }
             _ => Vec::new(),
         };
         Box::pin(std::future::ready(issues))
     }
 }
 
-/// eve's environment-file detection: a local project with no `.env.local`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EnvironmentFileDetection;
-
-impl BootDetection for EnvironmentFileDetection {
-    fn id(&self) -> &'static str {
-        "environment-file"
-    }
-
-    fn detect<'a>(&'a self, context: &'a BootDetectionContext<'a>) -> DetectFuture<'a> {
-        let issues = if resolve_gateway_credential(context.env).is_some()
-            || (context.path_exists)(&context.app_root.join(".env.local"))
-        {
-            Vec::new()
-        } else {
-            vec![SetupIssue::attention("Environment file", "/login")]
-        };
-        Box::pin(std::future::ready(issues))
-    }
-}
-
-/// The detections eve runs at boot, in report order.
+/// eve's `BOOT_DETECTIONS`: the built-in boot detections, run in order.
 #[must_use]
 pub fn default_boot_detections() -> Vec<Box<dyn BootDetection>> {
-    vec![
-        Box::new(GatewayCredentialsDetection),
-        Box::new(EnvironmentFileDetection),
-    ]
+    vec![Box::new(ModelProviderDetection)]
 }
 
-/// Runs `detections` concurrently (eve's `Promise.all`) and returns their issues,
-/// de-duplicated, in detection order.
+/// eve's `detectSetupIssues`: runs `detections` concurrently (eve's `Promise.all`) and returns
+/// their issues in detection order. Each detection is individually guarded: one that panics
+/// (eve: throws) contributes nothing and never blocks the prompt.
 pub async fn detect_setup_issues(
     detections: &[Box<dyn BootDetection>],
     context: &BootDetectionContext<'_>,
 ) -> Vec<SetupIssue> {
-    let results =
-        futures::future::join_all(detections.iter().map(|detection| detection.detect(context)))
-            .await;
-    let mut issues: Vec<SetupIssue> = Vec::new();
-    for issue in results.into_iter().flatten() {
-        if !issues.contains(&issue) {
-            issues.push(issue);
+    use futures::FutureExt as _;
+    use std::panic::AssertUnwindSafe;
+
+    let guarded = detections.iter().map(|detection| {
+        let started = std::panic::catch_unwind(AssertUnwindSafe(|| detection.detect(context)));
+        async move {
+            match started {
+                Ok(future) => AssertUnwindSafe(future)
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
         }
-    }
-    issues
+    });
+    futures::future::join_all(guarded)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// eve's `LOGIN_SETUP_ISSUE`: the logged-out hint the runner's off-critical-path auth probe
@@ -368,141 +375,291 @@ pub fn format_setup_issues_line(issues: &[SetupIssue]) -> String {
     format!("{} {noun}: {entries}", issues.len())
 }
 
+/// 1:1 ports of eve's `cli/dev/tui/setup-issues.test.ts`.
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::env::MapEnv;
 
-    fn context<'a>(
-        env: &'a dyn EnvReader,
-        info: Option<&'a AgentModelSnapshot>,
-        exists: &'a (dyn Fn(&Path) -> bool + Send + Sync),
-    ) -> BootDetectionContext<'a> {
-        BootDetectionContext {
-            app_root: PathBuf::from("/app"),
+    /// eve's `context()`: `appRoot: "/nonexistent"`, so nothing on disk is linked.
+    async fn detect(env: &MapEnv, info: Option<&AgentModelSnapshot>) -> Vec<SetupIssue> {
+        detect_with(env, info, &default_boot_detections()).await
+    }
+
+    async fn detect_with(
+        env: &MapEnv,
+        info: Option<&AgentModelSnapshot>,
+        detections: &[Box<dyn BootDetection>],
+    ) -> Vec<SetupIssue> {
+        let exists = |_: &Path| false;
+        let context = BootDetectionContext {
+            app_root: PathBuf::from("/nonexistent"),
             env,
             info,
-            path_exists: exists,
+            path_exists: &exists,
+        };
+        detect_setup_issues(detections, &context).await
+    }
+
+    /// eve's `infoWithRouting`.
+    fn info_with_routing(
+        routing: ModelRouting,
+        endpoint: Option<ModelEndpoint>,
+    ) -> AgentModelSnapshot {
+        AgentModelSnapshot {
+            model_id: (routing != ModelRouting::Dynamic).then(|| "m".to_string()),
+            routing,
+            endpoint,
         }
     }
 
-    #[test]
-    fn a_loaded_credential_beats_a_stale_disconnected_info() {
-        let env = MapEnv::empty().with("AI_GATEWAY_API_KEY", "k");
-        let info = AgentModelSnapshot {
-            model_id: Some("openai/gpt-5".into()),
-            routing: ModelRouting::Gateway,
-            endpoint: Some(ModelEndpoint::Gateway {
+    fn disconnected_gateway() -> AgentModelSnapshot {
+        info_with_routing(
+            ModelRouting::Gateway,
+            Some(ModelEndpoint::Gateway {
                 connected: false,
                 credential: GatewayCredential::ApiKey,
             }),
+        )
+    }
+
+    /// "defers model diagnosis while runtime info is unavailable"
+    #[tokio::test]
+    async fn defers_model_diagnosis_while_runtime_info_is_unavailable() {
+        assert!(detect(&MapEnv::empty(), None).await.is_empty());
+    }
+
+    /// "diagnoses a disconnected gateway"
+    #[tokio::test]
+    async fn diagnoses_a_disconnected_gateway() {
+        let info = disconnected_gateway();
+        assert_eq!(
+            detect(&MapEnv::empty(), Some(&info)).await,
+            vec![SetupIssue::attention("connect a model", "/login")]
+        );
+    }
+
+    /// The linked-project variant of the same diagnosis (eve's `linked ? ... : ...`).
+    #[tokio::test]
+    async fn diagnoses_missing_credentials_for_a_linked_project() {
+        let info = disconnected_gateway();
+        let env = MapEnv::empty();
+        let exists = |path: &Path| path == Path::new("/app/.vercel/project.json");
+        let context = BootDetectionContext {
+            app_root: PathBuf::from("/app"),
+            env: &env,
+            info: Some(&info),
+            path_exists: &exists,
         };
         assert_eq!(
-            model_provider_access(&env, Some(&info)),
-            ModelProviderAccess::Gateway {
-                runtime: GatewayRuntime::Connected {
-                    credential: GatewayCredential::ApiKey
-                }
-            }
+            detect_setup_issues(&default_boot_detections(), &context).await,
+            vec![SetupIssue::attention(
+                "AI Gateway credentials missing",
+                "/login"
+            )]
         );
+    }
+
+    /// "treats a newly loaded gateway credential as configured while runtime info catches up"
+    #[tokio::test]
+    async fn treats_a_newly_loaded_gateway_credential_as_configured_while_runtime_info_catches_up()
+    {
+        for (key, value) in [
+            ("AI_GATEWAY_API_KEY", "key"),
+            ("VERCEL_OIDC_TOKEN", "token"),
+        ] {
+            let info = disconnected_gateway();
+            let env = MapEnv::empty().with(key, value);
+            assert!(detect(&env, Some(&info)).await.is_empty(), "{key}");
+        }
+    }
+
+    /// "uses compiled gateway routing before a stale endpoint kind"
+    #[test]
+    fn uses_compiled_gateway_routing_before_a_stale_endpoint_kind() {
+        let info = info_with_routing(ModelRouting::Gateway, Some(ModelEndpoint::External));
+        let env = MapEnv::empty().with("AI_GATEWAY_API_KEY", "key");
         let normalized = normalize_local_model_endpoint(Some(info), &env).expect("info");
         assert_eq!(
             normalized.endpoint,
             Some(ModelEndpoint::Gateway {
                 connected: true,
-                credential: GatewayCredential::ApiKey
+                credential: GatewayCredential::ApiKey,
             })
         );
     }
 
+    /// "does not infer AI Gateway routing from a local credential alone"
+    #[tokio::test]
+    async fn does_not_infer_ai_gateway_routing_from_a_local_credential_alone() {
+        for (key, value) in [
+            ("AI_GATEWAY_API_KEY", "key"),
+            ("VERCEL_OIDC_TOKEN", "token"),
+        ] {
+            let env = MapEnv::empty().with(key, value);
+            assert!(detect(&env, None).await.is_empty(), "{key}");
+            assert_eq!(
+                model_provider_access(&env, None),
+                ModelProviderAccess::Unknown
+            );
+        }
+    }
+
+    /// "stays quiet for an external-provider model — gateway linking/credentials don't apply"
+    #[tokio::test]
+    async fn stays_quiet_for_an_external_provider_model_gateway_linking_credentials_dont_apply() {
+        let info = info_with_routing(ModelRouting::External, None);
+        // No gateway env credentials and the unlinked appRoot would otherwise flag.
+        assert!(detect(&MapEnv::empty(), Some(&info)).await.is_empty());
+    }
+
+    /// "does not diagnose dynamic routing as a missing connection"
+    #[tokio::test]
+    async fn does_not_diagnose_dynamic_routing_as_a_missing_connection() {
+        let envs = [
+            MapEnv::empty(),
+            MapEnv::empty().with("EVE_MODEL_CONNECTION", "vercel"),
+            MapEnv::empty().with("AI_GATEWAY_API_KEY", "key"),
+        ];
+        for env in &envs {
+            let info = info_with_routing(ModelRouting::Dynamic, None);
+            assert!(detect(env, Some(&info)).await.is_empty());
+            assert_eq!(
+                normalize_local_model_endpoint(Some(info.clone()), env),
+                Some(info)
+            );
+        }
+    }
+
+    /// "stays quiet when the runtime reports a connected %s endpoint"
+    #[tokio::test]
+    async fn stays_quiet_when_the_runtime_reports_a_connected_endpoint() {
+        for credential in [GatewayCredential::Oidc, GatewayCredential::OAuth] {
+            let info = info_with_routing(
+                ModelRouting::Gateway,
+                Some(ModelEndpoint::Gateway {
+                    connected: true,
+                    credential,
+                }),
+            );
+            assert!(detect(&MapEnv::empty(), Some(&info)).await.is_empty());
+        }
+    }
+
+    struct Broken;
+
+    impl BootDetection for Broken {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+
+        fn detect<'a>(&'a self, _context: &'a BootDetectionContext<'a>) -> DetectFuture<'a> {
+            panic!("boom")
+        }
+    }
+
+    /// "skips a throwing detection instead of failing the boot"
+    #[tokio::test]
+    async fn skips_a_throwing_detection_instead_of_failing_the_boot() {
+        let info = info_with_routing(ModelRouting::Gateway, None);
+        let env = MapEnv::empty().with("AI_GATEWAY_API_KEY", "k");
+        let mut detections: Vec<Box<dyn BootDetection>> = vec![Box::new(Broken)];
+        detections.extend(default_boot_detections());
+        assert!(detect_with(&env, Some(&info), &detections).await.is_empty());
+    }
+
+    /// "mirrors the Claude Code attention-line shape"
     #[test]
-    fn credential_precedence_is_key_then_oidc_then_oauth() {
-        let env = MapEnv::empty()
-            .with("VERCEL_OIDC_TOKEN", "t")
-            .with("AI_GATEWAY_OAUTH_TOKEN", "o");
+    fn mirrors_the_claude_code_attention_line_shape() {
         assert_eq!(
-            resolve_gateway_credential(&env),
-            Some(GatewayCredential::Oidc)
-        );
-        assert_eq!(
-            resolve_gateway_credential(&MapEnv::empty().with("AI_GATEWAY_API_KEY", " ")),
-            None
+            format_setup_issues_line(&[SetupIssue::attention("AI Gateway credentials", "/login")]),
+            "1 setup issue: AI Gateway credentials · /login"
         );
     }
 
-    #[tokio::test]
-    async fn disconnected_gateway_points_at_slash_model() {
-        let env = MapEnv::empty();
-        let info = AgentModelSnapshot {
-            model_id: Some("openai/gpt-5".into()),
-            routing: ModelRouting::Gateway,
-            endpoint: Some(ModelEndpoint::Gateway {
-                connected: false,
-                credential: GatewayCredential::ApiKey,
-            }),
-        };
-        let exists = |_: &Path| true;
-        let issues = detect_setup_issues(
-            &default_boot_detections(),
-            &context(&env, Some(&info), &exists),
-        )
-        .await;
+    /// "pluralizes and joins multiple issues"
+    #[test]
+    fn pluralizes_and_joins_multiple_issues() {
         assert_eq!(
-            issues,
-            vec![SetupIssue::attention("AI Gateway credentials", "/model")]
+            format_setup_issues_line(&[
+                SetupIssue::attention("AI Gateway credentials", "/login"),
+                SetupIssue::attention("Channels", "/channels"),
+            ]),
+            "2 setup issues: AI Gateway credentials · /login, Channels · /channels"
         );
     }
 
-    #[tokio::test]
-    async fn a_missing_env_file_points_at_slash_login() {
-        let env = MapEnv::empty();
-        let exists = |_: &Path| false;
-        let issues = detect_setup_issues(
-            &[Box::new(EnvironmentFileDetection) as Box<dyn BootDetection>],
-            &context(&env, None, &exists),
-        )
-        .await;
-        assert_eq!(
-            issues,
-            vec![SetupIssue::attention("Environment file", "/login")]
-        );
-    }
-
-    #[tokio::test]
-    async fn external_routing_is_never_an_issue() {
-        let env = MapEnv::empty();
-        let info = AgentModelSnapshot {
-            model_id: Some("x".into()),
-            routing: ModelRouting::External,
-            endpoint: Some(ModelEndpoint::External),
-        };
-        let exists = |_: &Path| true;
+    /// "formats the logged-out hint, which is not a boot detection"
+    #[test]
+    fn formats_the_logged_out_hint_which_is_not_a_boot_detection() {
+        // Confirming login is a `vercel whoami` subprocess, so the hint lives outside the
+        // cheap-and-local boot detections and is rendered by the runner.
         assert!(
-            detect_setup_issues(
-                &default_boot_detections(),
-                &context(&env, Some(&info), &exists)
-            )
-            .await
-            .is_empty()
+            !default_boot_detections()
+                .iter()
+                .any(|detection| detection.id() == "login")
+        );
+        assert_eq!(
+            format_setup_issues_line(&[login_setup_issue()]),
+            "1 setup issue: not logged in · /deploy"
         );
     }
-}
 
-#[cfg(test)]
-mod format_tests {
-    use super::*;
-
+    /// "formats the CLI-missing hint, which points at its own fix command"
     #[test]
-    fn formats_one_issue_and_places_the_auth_issue_first() {
-        let boot = vec![SetupIssue::attention("AI Gateway credentials", "/model")];
+    fn formats_the_cli_missing_hint_which_points_at_its_own_fix_command() {
         assert_eq!(
-            format_setup_issues_line(&boot),
-            "1 setup issue: AI Gateway credentials · /model"
+            format_setup_issues_line(&[cli_missing_setup_issue()]),
+            "1 setup issue: Vercel CLI not found · /deploy"
         );
-        let ordered = ordered_setup_issues(&boot, Some(&login_setup_issue()));
+    }
+
+    /// "puts the auth prerequisite before the boot detections"
+    #[test]
+    fn puts_the_auth_prerequisite_before_the_boot_detections() {
+        let model_issue = SetupIssue::attention("connect a model", "/login");
         assert_eq!(
-            format_setup_issues_line(&ordered),
-            "2 setup issues: not logged in · /deploy, AI Gateway credentials · /model"
+            ordered_setup_issues(
+                std::slice::from_ref(&model_issue),
+                Some(&cli_missing_setup_issue())
+            ),
+            vec![cli_missing_setup_issue(), model_issue.clone()]
+        );
+        assert_eq!(
+            ordered_setup_issues(
+                std::slice::from_ref(&model_issue),
+                Some(&login_setup_issue())
+            ),
+            vec![login_setup_issue(), model_issue]
+        );
+    }
+
+    /// "returns the boot issues unchanged when no auth prerequisite is unmet"
+    #[test]
+    fn returns_the_boot_issues_unchanged_when_no_auth_prerequisite_is_unmet() {
+        let boot = vec![SetupIssue::attention(
+            "AI Gateway credentials missing",
+            "/login",
+        )];
+        assert_eq!(ordered_setup_issues(&boot, None), boot);
+    }
+
+    /// "preserves a validated Vercel connection and team when a shell Gateway key also exists"
+    #[test]
+    fn preserves_a_validated_vercel_connection_and_team_when_a_shell_gateway_key_also_exists() {
+        let info = info_with_routing(
+            ModelRouting::Gateway,
+            Some(ModelEndpoint::Gateway {
+                connected: true,
+                credential: GatewayCredential::OAuth,
+            }),
+        );
+        let env = MapEnv::empty()
+            .with("EVE_MODEL_CONNECTION", "vercel")
+            .with("AI_GATEWAY_API_KEY", "other-key");
+        assert_eq!(
+            normalize_local_model_endpoint(Some(info.clone()), &env),
+            Some(info)
         );
     }
 }

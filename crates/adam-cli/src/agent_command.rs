@@ -25,6 +25,29 @@ pub fn project_context(root: &str) -> Option<ProjectContext> {
         .flatten()
 }
 
+/// What a bare `adam` (no subcommand) runs (eve `runCli`'s default action).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BareCommand {
+    /// Inside a resolvable project or an `agents/` workspace: `adam dev`.
+    Dev,
+    /// Anywhere else: `adam init`.
+    Init,
+}
+
+/// eve `runCli`'s default action: `dev` inside an adam project (an `agents/` workspace root
+/// included, for a selected member), `init` otherwise.
+pub fn bare_command(root: &str) -> BareCommand {
+    let workspace = matches!(
+        project_context(root),
+        Some(ProjectContext::Workspace { .. })
+    );
+    if workspace || crate::project::resolve_project(root).is_ok() {
+        BareCommand::Dev
+    } else {
+        BareCommand::Init
+    }
+}
+
 /// eve `selectWorkspaceAgent`: the app root of the member named by `requested`, the only member,
 /// or the one picked on a terminal.
 pub fn select_workspace_agent(
