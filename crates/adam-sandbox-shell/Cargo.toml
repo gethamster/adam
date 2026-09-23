@@ -29,5 +29,8 @@ brush-core.workspace = true
 brush-builtins.workspace = true
 
 [dev-dependencies]
+# `tests/sandbox_workspace_folders_scenario.rs` discovers and materializes an authored workspace.
+adam-discover.workspace = true
+adam-runtime.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"

@@ -1328,7 +1328,9 @@ name = "adam-sandbox-shell"
 version = "0.1.0"
 dependencies = [
  "adam-definitions",
+ "adam-discover",
  "adam-protocol",
+ "adam-runtime",
  "adam-sandbox",
  "brush-builtins",
  "brush-core",
