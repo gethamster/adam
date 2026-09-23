@@ -19,11 +19,25 @@ that runs the agent binary's `serve` process.
 A standard multi-stage Rust build Dockerfile works — adam has no special build-output format to
 target (see [Deployment overview](./overview)):
 
+A generated project depends on adam's crates through git dependencies on the private
+`gethamster/adam` repository, so the build stage needs a GitHub token with read access. Pass it as
+a BuildKit secret so it is only visible to the `RUN` that fetches crates and never lands in a
+layer (this is what the `Dockerfile` `adam deploy` generates does; build it with
+`GITHUB_TOKEN=... docker build --secret id=github_token,env=GITHUB_TOKEN .`):
+
 ```dockerfile
+# syntax=docker/dockerfile:1
 FROM rust:1 AS build
 WORKDIR /app
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 COPY . .
-RUN cargo build --release --bin my-agent
+RUN --mount=type=secret,id=github_token,required=false \
+    if [ -s /run/secrets/github_token ]; then \
+      export GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/github_token)@github.com/.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://github.com/"; \
+    fi \
+ && cargo build --release --bin my-agent
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*

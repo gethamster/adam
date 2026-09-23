@@ -1,0 +1,124 @@
+name: Release
+
+# Builds the `adam` CLI for every supported platform when a `v*` tag is pushed and attaches the
+# tarballs plus their SHA-256 sums to a GitHub Release for that tag.
+#
+# Cutting a release (see README.md, "Releasing"):
+#   1. Set `[workspace.package] version = "X.Y.Z"` in Cargo.toml, commit, and merge to main.
+#   2. `cargo run -p xtask -- check-release-version --tag vX.Y.Z` (the `verify` job re-runs it).
+#   3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+# The tag matters beyond this workflow: projects scaffolded by `adam init` depend on
+# `adam = { git = "https://github.com/gethamster/adam", tag = "vX.Y.Z" }`, with the tag taken from
+# the CLI's own version, so the tag must exist and match the crate versions it was built from.
+#
+# Runners: every target builds natively (no `cross`, no Docker): Apple Silicon macOS builds both
+# macOS targets (x86_64-apple-darwin is a plain rustup target there), and the Linux targets use
+# the x64 and arm64 Ubuntu 22.04 runners (22.04 keeps the glibc floor at 2.35). If arm64 hosted
+# runners are unavailable on the account's plan, switch that row to `os: ubuntu-22.04` and build
+# with `cross build` instead.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Crate versions match the tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: xtask check-release-version
+        run: cargo run -p xtask -- check-release-version --tag "$GITHUB_REF_NAME"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+          - target: x86_64-apple-darwin
+            os: macos-14
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: cargo build --release
+        run: cargo build --release --locked -p adam-cli --bin adam --target "${{ matrix.target }}"
+
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="adam-${GITHUB_REF_NAME}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp "target/${TARGET}/release/adam" "dist/${name}/adam"
+          cp README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adam-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: adam-*
+          merge-multiple: true
+
+      - name: Combined SHA256SUMS
+        run: cat dist/*.tar.gz.sha256 | sort -k 2 > dist/SHA256SUMS
+
+      - name: gh release create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag \
+            "${prerelease[@]}" \
+            dist/*.tar.gz dist/*.tar.gz.sha256 dist/SHA256SUMS

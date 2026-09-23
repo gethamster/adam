@@ -1,0 +1,837 @@
+//! Splitting one delivery between the parent and its proxied descendants
+//! (`execution/proxied-deliver-step.ts`, `routeProxiedDeliverStep`).
+//!
+//! Every answer whose request id the session proxied for a descendant leaves the parent's
+//! delivery. Answers are grouped per child across every payload of the envelope, then:
+//!
+//! - a task-owned child is answered through its task controller (the task run forwards the
+//!   answer and clears `input_required` as one durable decision); a task that is gone or no
+//!   longer reachable hands its answers back to the parent under their namespaced ids;
+//! - a workflow tool run's own `ask()` hook is resumed with the bare answers;
+//! - any other child receives the full envelope (auth, caller, request and task-delivery ids,
+//!   turn policy) with its payloads and their delivery metadata reindexed.
+//!
+//! Only successfully forwarded routes are retired; a forwarding failure propagates so the step
+//! retries with the routes still in place. The parent's remainder keeps the envelope and its
+//! delivery metadata, reindexed onto the surviving payloads.
+
+use std::collections::BTreeMap;
+
+use adam_definitions::BoxFuture;
+use adam_harness::proxy_input_requests::{
+    AnswerHookRoute, ProxyInputRequest, create_task_input_request_id, retire_proxy_input_requests,
+};
+use adam_harness::types::HarnessSession;
+use adam_protocol::inbox::SessionInboxAddress;
+use adam_protocol::{
+    ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, InputResponse, JsonValue,
+    TaskInboundAnswerInput,
+};
+use adam_session::child_session_runtime::{RoutedDelivery, SessionStateTransition};
+use adam_session::deliver_payloads::coalesce_deliver_payloads;
+use adam_session::durable_session_store::{
+    DurableSessionState, read_durable_session, replace_durable_session_snapshot,
+};
+use adam_session::error::{SessionError, SessionResult};
+use adam_tasks::workflow_tool_runs::find_background_workflow_tool_run;
+use indexmap::IndexMap;
+
+use crate::hitl_proxy::{RoutedParentAction, route_deliver_payload};
+
+/// Whether a task controller took an answer (`sendTaskInboundPayload`'s result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskAnswerDelivery {
+    Delivered,
+    /// The task run already finished and disposed its inbox.
+    Unreachable,
+}
+
+/// The side effects routing performs; the subagent tier implements them against the engine.
+pub trait ProxiedDeliverTransport: Send + Sync {
+    /// Hands an answer to the task run that owns the blocked child (`sendTaskInboundPayload`).
+    fn send_task_answer<'a>(
+        &'a self,
+        task_inbox_token: &'a str,
+        answer: TaskInboundAnswerInput,
+    ) -> BoxFuture<'a, SessionResult<TaskAnswerDelivery>>;
+
+    /// Resumes a workflow tool run's own `ask()` hook with its answers
+    /// (`resumeWorkflowToolRunAnswers`).
+    fn resume_answer_hook<'a>(
+        &'a self,
+        token: &'a str,
+        responses: Vec<InputResponse>,
+    ) -> BoxFuture<'a, SessionResult<()>>;
+
+    /// Delivers the child's share of the envelope to its session inbox (`resumeSessionInbox`),
+    /// addressed by the persisted session when the route recorded one.
+    fn resume_child_inbox<'a>(
+        &'a self,
+        child_continuation_token: &'a str,
+        child_session_inbox: Option<&'a SessionInboxAddress>,
+        delivery: DeliverHookPayload,
+    ) -> BoxFuture<'a, SessionResult<()>>;
+
+    /// Posts answers to a remote child's parent-derived capability URL.
+    fn post_remote_answers<'a>(
+        &'a self,
+        url: &'a str,
+        responses: Vec<InputResponse>,
+    ) -> BoxFuture<'a, SessionResult<()>>;
+}
+
+/// One child's share of the envelope (`ChildBucket`).
+struct ChildBucket {
+    answer_hook: Option<AnswerHookRoute>,
+    child_continuation_token: String,
+    child_session_inbox: Option<SessionInboxAddress>,
+    child_response_url: Option<String>,
+    metadata: Vec<ChannelDeliveryMetadataEntry>,
+    payloads: Vec<DeliverPayload>,
+    retire_request_ids: Vec<String>,
+    source_payload_indexes: Vec<usize>,
+    task_id: Option<String>,
+}
+
+/// Splits `delivery` and forwards every descendant's share (`routeProxiedDeliverStep`).
+pub async fn route_proxied_deliver(
+    transport: &dyn ProxiedDeliverTransport,
+    session_state: &DurableSessionState,
+    delivery: DeliverHookPayload,
+) -> SessionResult<RoutedDelivery> {
+    let durable = read_durable_session(session_state)?;
+    let mut session = HarnessSession {
+        session_id: durable.session_id.clone(),
+        continuation_token: durable.continuation_token.clone(),
+        state: durable.state.clone(),
+        ..Default::default()
+    };
+    let owned_state = durable.state.clone();
+    let allow_route = |_request_id: &str, route: &ProxyInputRequest| match &route.task_id {
+        None => true,
+        Some(task_id) => find_background_workflow_tool_run(owned_state.as_ref(), task_id)
+            .ok()
+            .flatten()
+            .is_some(),
+    };
+
+    let mut parent_payloads: BTreeMap<usize, DeliverPayload> = BTreeMap::new();
+    let mut children: IndexMap<String, ChildBucket> = IndexMap::new();
+    let mut cancel_turn = false;
+    for (source_payload_index, payload) in delivery.payloads.iter().enumerate() {
+        let routed = route_deliver_payload(payload, owned_state.as_ref(), Some(&allow_route));
+        if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
+            cancel_turn = true;
+        }
+        let routed_whole_payload = routed.for_self.is_none();
+        if let Some(for_self) = routed.for_self {
+            parent_payloads.insert(source_payload_index, for_self);
+        }
+        for (child_index, for_child) in routed.for_children.into_iter().enumerate() {
+            let key = [
+                for_child.child_continuation_token.as_str(),
+                for_child
+                    .child_session_inbox
+                    .as_ref()
+                    .map(|inbox| inbox.session_id.as_str())
+                    .unwrap_or(""),
+                for_child.child_response_url.as_deref().unwrap_or(""),
+                for_child.task_id.as_deref().unwrap_or(""),
+            ]
+            .join("\0");
+            let child = children.entry(key).or_insert_with(|| ChildBucket {
+                answer_hook: for_child.answer_hook.clone(),
+                child_continuation_token: for_child.child_continuation_token.clone(),
+                child_session_inbox: for_child.child_session_inbox.clone(),
+                child_response_url: for_child.child_response_url.clone(),
+                metadata: Vec::new(),
+                payloads: Vec::new(),
+                retire_request_ids: Vec::new(),
+                source_payload_indexes: Vec::new(),
+                task_id: for_child.task_id.clone(),
+            });
+            let child_payload_index = child.payloads.len() as u64;
+            child.payloads.push(DeliverPayload {
+                input_responses: Some(for_child.payload),
+                ..Default::default()
+            });
+            child
+                .retire_request_ids
+                .extend(for_child.retire_request_ids);
+            child.source_payload_indexes.push(source_payload_index);
+            // A payload wholly addressed to descendants carries its delivery metadata to the
+            // first of them.
+            if routed_whole_payload && child_index == 0 {
+                for metadata in delivery.delivery_metadata.iter().flatten() {
+                    if metadata.payload_index == source_payload_index as u64 {
+                        child.metadata.push(ChannelDeliveryMetadataEntry {
+                            payload_index: child_payload_index,
+                            ..metadata.clone()
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut retired = false;
+    for child in children.into_values() {
+        // A task-owned executor is addressed through its task controller. The controller
+        // forwards the answer and clears `input_required` as one durable decision, so its view
+        // cannot claim the child resumed first.
+        if let Some(task_id) = child.task_id.clone() {
+            let entry = find_background_workflow_tool_run(session.state.as_ref(), &task_id)
+                .map_err(|error| SessionError::message(error.to_string()))?;
+            let Some(entry) = entry else {
+                merge_stranded_responses(&mut parent_payloads, &child, &task_id);
+                continue;
+            };
+            let answer = TaskInboundAnswerInput {
+                auth: delivery
+                    .auth
+                    .as_ref()
+                    .map(|auth| serde_json::to_value(auth).unwrap_or(JsonValue::Null)),
+                child_continuation_token: child.child_continuation_token.clone(),
+                child_session_inbox: child.child_session_inbox.clone(),
+                child_response_url: child.child_response_url.clone(),
+                input_responses: coalesce_deliver_payloads(&child.payloads)
+                    .input_responses
+                    .unwrap_or_default(),
+                kind: Default::default(),
+                task_id: task_id.clone(),
+            };
+            match transport
+                .send_task_answer(&entry.address.hook_token, answer)
+                .await?
+            {
+                TaskAnswerDelivery::Unreachable => {
+                    merge_stranded_responses(&mut parent_payloads, &child, &task_id);
+                }
+                TaskAnswerDelivery::Delivered => {
+                    session = retire_proxy_input_requests(&session, &child.retire_request_ids);
+                    retired = true;
+                }
+            }
+            continue;
+        }
+
+        let responses = coalesce_deliver_payloads(&child.payloads)
+            .input_responses
+            .unwrap_or_default();
+        if child.answer_hook.is_some() {
+            transport
+                .resume_answer_hook(&child.child_continuation_token, responses)
+                .await?;
+        } else if let Some(url) = &child.child_response_url {
+            transport.post_remote_answers(url, responses).await?;
+        } else {
+            let child_delivery = DeliverHookPayload {
+                delivery_metadata: (!child.metadata.is_empty()).then(|| child.metadata.clone()),
+                payloads: child.payloads.clone(),
+                ..delivery.clone()
+            };
+            transport
+                .resume_child_inbox(
+                    &child.child_continuation_token,
+                    child.child_session_inbox.as_ref(),
+                    child_delivery,
+                )
+                .await?;
+        }
+        // Successfully forwarded request ids are retired so later deliveries cannot route
+        // through stale entries.
+        session = retire_proxy_input_requests(&session, &child.retire_request_ids);
+        retired = true;
+    }
+
+    let transition = SessionStateTransition {
+        serialized_context: None,
+        session_state: (retired && session.state != durable.state).then(|| {
+            let mut next = durable.clone();
+            next.state = session.state.clone();
+            replace_durable_session_snapshot(session_state, &next)
+        }),
+    };
+    if cancel_turn {
+        return Ok(RoutedDelivery::CancelTurn { transition });
+    }
+    let parent_metadata: Vec<ChannelDeliveryMetadataEntry> = parent_payloads
+        .keys()
+        .enumerate()
+        .flat_map(|(payload_index, source_payload_index)| {
+            delivery
+                .delivery_metadata
+                .iter()
+                .flatten()
+                .filter(move |metadata| metadata.payload_index == *source_payload_index as u64)
+                .map(move |metadata| ChannelDeliveryMetadataEntry {
+                    payload_index: payload_index as u64,
+                    ..metadata.clone()
+                })
+        })
+        .collect();
+    let remainder = (!parent_payloads.is_empty()).then(|| DeliverHookPayload {
+        delivery_metadata: (!parent_metadata.is_empty()).then_some(parent_metadata),
+        payloads: parent_payloads.into_values().collect(),
+        ..delivery
+    });
+    Ok(RoutedDelivery::Remainder {
+        transition,
+        remainder,
+    })
+}
+
+/// Answers to a task that finished mid-flight rejoin the parent-local remainder, where the model
+/// sees them as stale rather than silently vanishing (`mergeStrandedResponses`).
+fn merge_stranded_responses(
+    parent_payloads: &mut BTreeMap<usize, DeliverPayload>,
+    child: &ChildBucket,
+    task_id: &str,
+) {
+    for (child_payload_index, payload) in child.payloads.iter().enumerate() {
+        let Some(source_payload_index) = child.source_payload_indexes.get(child_payload_index)
+        else {
+            continue;
+        };
+        let stranded: Vec<InputResponse> = payload
+            .input_responses
+            .iter()
+            .flatten()
+            .map(|response| InputResponse {
+                request_id: create_task_input_request_id(task_id, &response.request_id),
+                ..response.clone()
+            })
+            .collect();
+        if stranded.is_empty() {
+            continue;
+        }
+        let for_self = parent_payloads.entry(*source_payload_index).or_default();
+        for_self
+            .input_responses
+            .get_or_insert_with(Vec::new)
+            .extend(stranded);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `execution/session/turn-step.test.ts` (`describe("routeProxiedDeliverStep")`). eve mocks
+    //! `resumeHook` and `sendTaskInboundPayload`; here a recording transport stands in for both.
+
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use adam_harness::proxy_input_requests::{
+        get_proxy_input_requests, upsert_proxy_input_requests,
+    };
+    use adam_session::durable_session_store::create_durable_session_state;
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        TaskAnswer {
+            token: String,
+            answer: JsonValue,
+        },
+        AnswerHook {
+            token: String,
+        },
+        ChildInbox {
+            address: String,
+            delivery: JsonValue,
+        },
+        Remote {
+            url: String,
+        },
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        calls: Mutex<Vec<Call>>,
+        task_results: Mutex<VecDeque<SessionResult<TaskAnswerDelivery>>>,
+    }
+
+    impl Recorder {
+        fn calls(&self) -> Vec<Call> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl ProxiedDeliverTransport for Recorder {
+        fn send_task_answer<'a>(
+            &'a self,
+            task_inbox_token: &'a str,
+            answer: TaskInboundAnswerInput,
+        ) -> BoxFuture<'a, SessionResult<TaskAnswerDelivery>> {
+            self.calls.lock().unwrap().push(Call::TaskAnswer {
+                token: task_inbox_token.into(),
+                answer: serde_json::to_value(answer).unwrap(),
+            });
+            let result = self
+                .task_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(TaskAnswerDelivery::Delivered));
+            Box::pin(async move { result })
+        }
+        fn resume_answer_hook<'a>(
+            &'a self,
+            token: &'a str,
+            _responses: Vec<InputResponse>,
+        ) -> BoxFuture<'a, SessionResult<()>> {
+            self.calls.lock().unwrap().push(Call::AnswerHook {
+                token: token.into(),
+            });
+            Box::pin(async { Ok(()) })
+        }
+        fn resume_child_inbox<'a>(
+            &'a self,
+            child_continuation_token: &'a str,
+            child_session_inbox: Option<&'a SessionInboxAddress>,
+            delivery: DeliverHookPayload,
+        ) -> BoxFuture<'a, SessionResult<()>> {
+            let address = match child_session_inbox {
+                Some(inbox) => format!("session:{}", inbox.session_id),
+                None => child_continuation_token.to_string(),
+            };
+            self.calls.lock().unwrap().push(Call::ChildInbox {
+                address,
+                delivery: serde_json::to_value(delivery).unwrap(),
+            });
+            Box::pin(async { Ok(()) })
+        }
+        fn post_remote_answers<'a>(
+            &'a self,
+            url: &'a str,
+            _responses: Vec<InputResponse>,
+        ) -> BoxFuture<'a, SessionResult<()>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::Remote { url: url.into() });
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn route(value: JsonValue) -> ProxyInputRequest {
+        serde_json::from_value(value).expect("route")
+    }
+
+    fn session(state: Option<JsonValue>) -> HarnessSession {
+        HarnessSession {
+            continuation_token: "parent-token".into(),
+            session_id: "parent-session".into(),
+            state: state.map(|state| state.as_object().cloned().unwrap()),
+            ..Default::default()
+        }
+    }
+
+    fn with_routes(
+        session: HarnessSession,
+        token: &str,
+        entries: Vec<(&str, JsonValue)>,
+    ) -> HarnessSession {
+        let entries: Vec<(String, ProxyInputRequest)> = entries
+            .into_iter()
+            .map(|(id, value)| (id.to_string(), route(value)))
+            .collect();
+        upsert_proxy_input_requests(&session, &entries, token)
+    }
+
+    fn deliver(value: JsonValue) -> DeliverHookPayload {
+        let mut value = value;
+        value["kind"] = json!("deliver");
+        serde_json::from_value(value).expect("delivery")
+    }
+
+    fn remainder(routed: &RoutedDelivery) -> Option<JsonValue> {
+        match routed {
+            RoutedDelivery::Remainder { remainder, .. } => {
+                remainder.as_ref().map(|r| serde_json::to_value(r).unwrap())
+            }
+            RoutedDelivery::CancelTurn { .. } => panic!("unexpected cancel"),
+        }
+    }
+
+    fn routed_state(routed: &RoutedDelivery, before: &DurableSessionState) -> DurableSessionState {
+        let transition = match routed {
+            RoutedDelivery::Remainder { transition, .. }
+            | RoutedDelivery::CancelTurn { transition } => transition,
+        };
+        transition
+            .session_state
+            .clone()
+            .unwrap_or_else(|| before.clone())
+    }
+
+    /// eve: "replies to the saved child inbox after its continuation alias changes".
+    #[tokio::test]
+    async fn replies_to_the_saved_child_inbox_after_its_continuation_alias_changes() {
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "stale-alias",
+            vec![(
+                "request-1",
+                json!({
+                    "childContinuationToken": "stale-alias",
+                    "childSessionInbox": { "sessionId": "original-child" },
+                    "kind": "question",
+                }),
+            )],
+        ));
+        let recorder = Recorder::default();
+        route_proxied_deliver(
+            &recorder,
+            &state,
+            deliver(json!({ "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }] })),
+        )
+        .await
+        .expect("routed");
+        assert_eq!(
+            recorder.calls(),
+            vec![Call::ChildInbox {
+                address: "session:original-child".into(),
+                delivery: json!({
+                    "kind": "deliver",
+                    "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }],
+                }),
+            }]
+        );
+    }
+
+    /// eve: "forwards descendant input responses as session send commands".
+    #[tokio::test]
+    async fn forwards_descendant_input_responses_as_session_send_commands() {
+        let auth = json!({
+            "attributes": {},
+            "authenticator": "test",
+            "principalId": "user-1",
+            "principalType": "user",
+        });
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "child-token",
+            vec![
+                (
+                    "request-1",
+                    json!({ "childContinuationToken": "child-token", "kind": "tool-approval" }),
+                ),
+                (
+                    "request-2",
+                    json!({ "childContinuationToken": "child-token", "kind": "tool-approval" }),
+                ),
+            ],
+        ));
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(
+            &recorder,
+            &state,
+            deliver(json!({
+                "auth": auth,
+                "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "request-1" }] }],
+            })),
+        )
+        .await
+        .expect("routed");
+        assert_eq!(remainder(&routed), None);
+        assert_eq!(
+            recorder.calls(),
+            vec![Call::ChildInbox {
+                address: "child-token".into(),
+                delivery: json!({
+                    "auth": auth,
+                    "kind": "deliver",
+                    "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "request-1" }] }],
+                }),
+            }]
+        );
+    }
+
+    /// eve: "preserves envelope fields and reindexes metadata across routed payloads".
+    #[tokio::test]
+    async fn preserves_envelope_fields_and_reindexes_metadata_across_routed_payloads() {
+        let auth = json!({
+            "attributes": {},
+            "authenticator": "test",
+            "principalId": "user-1",
+            "principalType": "user",
+        });
+        let caller = json!({
+            "callId": "call-parent",
+            "replyTo": { "kind": "hook", "token": "parent-turn" },
+            "subagentName": "research",
+        });
+        let routes = with_routes(
+            with_routes(
+                session(None),
+                "child-token-b",
+                vec![(
+                    "child-b",
+                    json!({ "childContinuationToken": "child-token-b", "kind": "question" }),
+                )],
+            ),
+            "child-token-a",
+            vec![
+                (
+                    "child-a",
+                    json!({ "childContinuationToken": "child-token-a", "kind": "question" }),
+                ),
+                (
+                    "child-b",
+                    json!({ "childContinuationToken": "child-token-b", "kind": "question" }),
+                ),
+            ],
+        );
+        let state = create_durable_session_state(&routes);
+        let metadata = |index: u64| {
+            json!({
+                "channelKind": "test",
+                "channelName": "main",
+                "deliveryId": format!("delivery-{index}"),
+                "payloadIndex": index,
+            })
+        };
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(
+            &recorder,
+            &state,
+            deliver(json!({
+                "auth": auth,
+                "caller": caller,
+                "deliveryMetadata": [metadata(0), metadata(1), metadata(2)],
+                "payloads": [
+                    { "inputResponses": [{ "text": "a", "requestId": "child-a" }] },
+                    { "inputResponses": [
+                        { "text": "b", "requestId": "child-b" },
+                        { "text": "parent", "requestId": "parent-response" },
+                    ] },
+                    { "message": "parent message" },
+                ],
+                "requestId": "request-1",
+                "taskDeliveryId": "task-delivery-1",
+                "turnPolicy": "queue",
+            })),
+        )
+        .await
+        .expect("routed");
+        let calls = recorder.calls();
+        let inbox = |address: &str| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    Call::ChildInbox {
+                        address: a,
+                        delivery,
+                    } if a == address => Some(delivery.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no delivery to {address}: {calls:?}"))
+        };
+        let to_a = inbox("child-token-a");
+        assert_eq!(to_a["auth"], auth);
+        assert_eq!(to_a["caller"], caller);
+        assert_eq!(to_a["requestId"], "request-1");
+        assert_eq!(to_a["taskDeliveryId"], "task-delivery-1");
+        assert_eq!(to_a["turnPolicy"], "queue");
+        assert_eq!(to_a["deliveryMetadata"], json!([metadata(0)]));
+        assert_eq!(
+            to_a["payloads"],
+            json!([{ "inputResponses": [{ "requestId": "child-a", "text": "a" }] }])
+        );
+        let to_b = inbox("child-token-b");
+        assert_eq!(to_b["auth"], auth);
+        assert_eq!(to_b["caller"], caller);
+        assert!(to_b.get("deliveryMetadata").is_none());
+        assert_eq!(to_b["requestId"], "request-1");
+        assert_eq!(to_b["taskDeliveryId"], "task-delivery-1");
+        assert_eq!(to_b["turnPolicy"], "queue");
+
+        let remainder = remainder(&routed).expect("a parent remainder");
+        assert_eq!(remainder["auth"], auth);
+        assert_eq!(remainder["caller"], caller);
+        let mut first = metadata(1);
+        first["payloadIndex"] = json!(0);
+        let mut second = metadata(2);
+        second["payloadIndex"] = json!(1);
+        assert_eq!(remainder["deliveryMetadata"], json!([first, second]));
+        assert_eq!(
+            remainder["payloads"],
+            json!([
+                { "inputResponses": [{ "requestId": "parent-response", "text": "parent" }] },
+                { "message": "parent message" },
+            ])
+        );
+        assert_eq!(remainder["requestId"], "request-1");
+        assert_eq!(remainder["taskDeliveryId"], "task-delivery-1");
+        assert_eq!(remainder["turnPolicy"], "queue");
+    }
+
+    /// eve's `createTaskRouteSession`.
+    fn task_route_state(
+        child_continuation_token: &str,
+        child_response_url: Option<&str>,
+        owned: bool,
+    ) -> DurableSessionState {
+        let mut entry = json!({
+            "childContinuationToken": child_continuation_token,
+            "childRequestId": "request-1",
+            "kind": "tool-approval",
+            "taskId": "task-1",
+        });
+        if let Some(url) = child_response_url {
+            entry["childResponseUrl"] = json!(url);
+        }
+        let state = owned.then(|| {
+            json!({
+                "eve.workflowTool": {
+                    "version": 3,
+                    "runs": [{
+                        "callId": "task-1",
+                        "toolName": "research",
+                        "lifetime": "session",
+                        "origin": { "turnId": "turn-parent", "stepIndex": 0 },
+                        "address": { "runId": "run-1", "hookToken": "task-token" },
+                        "task": {
+                            "dispatchContext": { "auth": { "current": null, "initiator": null } },
+                            "metadata": { "kind": "tool", "name": "research" },
+                            "taskId": "task-1",
+                        },
+                    }],
+                },
+            })
+        });
+        create_durable_session_state(&with_routes(
+            session(state),
+            child_continuation_token,
+            vec![("task-1:request-1", entry)],
+        ))
+    }
+
+    fn task_delivery() -> DeliverHookPayload {
+        deliver(json!({
+            "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "task-1:request-1" }] }],
+        }))
+    }
+
+    fn unanswered_remainder() -> JsonValue {
+        json!({
+            "kind": "deliver",
+            "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "task-1:request-1" }] }],
+        })
+    }
+
+    /// eve: "hands a task-owned answer to its task controller".
+    #[tokio::test]
+    async fn hands_a_task_owned_answer_to_its_task_controller() {
+        let state = task_route_state("child-token", None, true);
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("routed");
+        assert_eq!(remainder(&routed), None);
+        assert_eq!(
+            recorder.calls(),
+            vec![Call::TaskAnswer {
+                token: "task-token".into(),
+                answer: json!({
+                    "childContinuationToken": "child-token",
+                    "inputResponses": [{ "optionId": "approve", "requestId": "request-1" }],
+                    "kind": "input-response",
+                    "taskId": "task-1",
+                }),
+            }]
+        );
+        let next = routed_state(&routed, &state);
+        assert!(get_proxy_input_requests(next.session_state()).is_empty());
+    }
+
+    /// eve: "preserves the task-owned workflow-tool answer route for its controller".
+    #[tokio::test]
+    async fn preserves_the_task_owned_workflow_tool_answer_route_for_its_controller() {
+        let state = task_route_state("eve:workflow-tool-run-answer:run-1:0", None, true);
+        let recorder = Recorder::default();
+        route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("routed");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let Call::TaskAnswer { token, answer } = &calls[0] else {
+            panic!("expected a task answer: {calls:?}");
+        };
+        assert_eq!(token, "task-token");
+        assert_eq!(
+            answer["childContinuationToken"],
+            "eve:workflow-tool-run-answer:run-1:0"
+        );
+        assert_eq!(answer["kind"], "input-response");
+    }
+
+    /// eve: "preserves a task-owned remote answer route for its controller".
+    #[tokio::test]
+    async fn preserves_a_task_owned_remote_answer_route_for_its_controller() {
+        let url = "https://child.example/eve/v1/task-input/token";
+        let state = task_route_state("child-token", Some(url), true);
+        let recorder = Recorder::default();
+        route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("routed");
+        let calls = recorder.calls();
+        let Call::TaskAnswer { token, answer } = &calls[0] else {
+            panic!("expected a task answer: {calls:?}");
+        };
+        assert_eq!(token, "task-token");
+        assert_eq!(answer["childResponseUrl"], url);
+        assert_eq!(answer["kind"], "input-response");
+    }
+
+    /// eve: "keeps a response for a task this session does not own on the parent".
+    #[tokio::test]
+    async fn keeps_a_response_for_a_task_this_session_does_not_own_on_the_parent() {
+        let state = task_route_state("child-token", None, false);
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("routed");
+        assert_eq!(remainder(&routed), Some(unanswered_remainder()));
+        assert_eq!(recorder.calls(), Vec::new());
+    }
+
+    /// eve: "returns answers to the parent when the task run already finished".
+    #[tokio::test]
+    async fn returns_answers_to_the_parent_when_the_task_run_already_finished() {
+        let state = task_route_state("child-token", None, true);
+        let recorder = Recorder::default();
+        recorder
+            .task_results
+            .lock()
+            .unwrap()
+            .push_back(Ok(TaskAnswerDelivery::Unreachable));
+        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("routed");
+        assert_eq!(remainder(&routed), Some(unanswered_remainder()));
+    }
+
+    /// eve: "keeps a task answer retryable after delivery fails".
+    #[tokio::test]
+    async fn keeps_a_task_answer_retryable_after_delivery_fails() {
+        let state = task_route_state("child-token", None, true);
+        let recorder = Recorder::default();
+        recorder.task_results.lock().unwrap().extend([
+            Err(SessionError::message("transient")),
+            Ok(TaskAnswerDelivery::Delivered),
+        ]);
+        let error = route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect_err("the first delivery fails");
+        assert!(error.to_string().contains("transient"), "{error}");
+        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+            .await
+            .expect("the retry delivers");
+        assert_eq!(remainder(&routed), None);
+        assert_eq!(recorder.calls().len(), 2);
+    }
+}

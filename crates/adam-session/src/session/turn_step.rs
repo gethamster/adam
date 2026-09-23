@@ -62,6 +62,32 @@ pub struct TurnStepDependencies {
     /// Replaces [`run_session_step`] inside the durable `turnStep` boundary. `None` in
     /// production; tests of the turn loop (`turn.test.ts` mocks `turnStep`) script it here.
     pub step_runner: Option<TurnStepRunner>,
+    /// Replaces the harness node step (`createExecutionNodeStep`'s returned step function) inside
+    /// an otherwise real [`run_session_step`]. `None` in production; `turn-step.test.ts` mocks
+    /// `createExecutionNodeStep` and scripts the model call here. It runs inside the step's
+    /// context scope, exactly where the real harness step would.
+    pub harness_step: Option<HarnessStepRunner>,
+}
+
+/// A scripted stand-in for one harness model call; see [`TurnStepDependencies::harness_step`].
+pub type HarnessStepRunner = Arc<
+    dyn Fn(
+            HarnessStepCall,
+        )
+            -> futures::future::BoxFuture<'static, Result<StepResult, adam_channel::BoxError>>
+        + Send
+        + Sync,
+>;
+
+/// What the real harness node step would have been built with and called on (eve's mocked
+/// `createExecutionNodeStep(input)(session, stepInput)`).
+pub struct HarnessStepCall {
+    pub session: HarnessSession,
+    pub input: Option<StepInput>,
+    /// The session event sink's handler (`input.handleEvent`).
+    pub handle_event: adam_harness::types::HandleEventFn,
+    /// The prepared model-facing history (`input.historyView`).
+    pub history_view: adam_harness::history_view::PreparedHistoryView,
 }
 
 /// A scripted stand-in for [`run_session_step`]; see [`TurnStepDependencies::step_runner`].
@@ -78,6 +104,7 @@ impl TurnStepDependencies {
             extensions: Arc::new(NoSessionEventSinkExtensions),
             session_writable,
             step_runner: None,
+            harness_step: None,
         }
     }
 }
@@ -490,6 +517,7 @@ pub async fn run_session_step(
     let harness = Arc::new(harness);
     let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
     let emit = sink.handle_event.clone();
+    let history_view = history.initial().clone();
     // The checkpoint of the last model call that committed inside the batch: cancellation
     // commits it rather than discarding the work it already did.
     let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
@@ -512,6 +540,7 @@ pub async fn run_session_step(
                 let resolved_for_batch = resolved_for_batch.clone();
                 let completed_auths = completed_auths.clone();
                 let emit = emit.clone();
+                let history_view = history_view.clone();
                 let completed_model_call = completed_model_call.clone();
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
                 async move {
@@ -535,6 +564,9 @@ pub async fn run_session_step(
                     }
                     let step_input = batch.step_input;
                     let harness_for_step = harness.clone();
+                    let scripted_step = deps.harness_step.clone();
+                    let scripted_emit = emit.clone();
+                    let scripted_history = history_view.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
                         adam_runtime::lifecycles::run_step::run_harness_step(
@@ -553,10 +585,21 @@ pub async fn run_session_step(
                             ],
                             move |session| {
                                 Box::pin(async move {
-                                    harness_for_step
-                                        .run_step(session, step_input)
-                                        .await
-                                        .map_err(adam_channel::BoxError::from)
+                                    match scripted_step {
+                                        Some(scripted) => {
+                                            scripted(HarnessStepCall {
+                                                session,
+                                                input: step_input,
+                                                handle_event: scripted_emit,
+                                                history_view: scripted_history,
+                                            })
+                                            .await
+                                        }
+                                        None => harness_for_step
+                                            .run_step(session, step_input)
+                                            .await
+                                            .map_err(adam_channel::BoxError::from),
+                                    }
                                 })
                             },
                         ),
@@ -570,6 +613,7 @@ pub async fn run_session_step(
                         throw_if_turn_aborted(input.abort.as_ref())?;
                     }
                     *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
+                        result: result.clone(),
                         serialized_context: serialize_context(&ctx.lock())?,
                     });
                     Ok(result)

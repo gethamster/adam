@@ -266,3 +266,310 @@ fn format_subagent_call_input_message(
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `subagents/tool.test.ts` (`describe("buildSubagentRunInput")`).
+
+    use super::*;
+    use adam_protocol::{SessionParent, SessionTurn};
+    use serde_json::json;
+
+    fn session() -> HarnessSession {
+        HarnessSession {
+            continuation_token: "parent-token".into(),
+            session_id: "parent-session".into(),
+            ..Default::default()
+        }
+    }
+
+    fn action_with(input: JsonValue, subagent_name: &str) -> RuntimeAgentDispatchRequest {
+        serde_json::from_value(json!({
+            "callId": "call-1",
+            "description": "Delegate to linear.",
+            "input": input,
+            "kind": "subagent-call",
+            "name": "linear",
+            "nodeId": "subagents/linear",
+            "subagentName": subagent_name,
+        }))
+        .expect("a subagent call")
+    }
+
+    fn action() -> RuntimeAgentDispatchRequest {
+        action_with(
+            json!({ "message": "Make an issue titled 'Resolve flaky test'." }),
+            "linear",
+        )
+    }
+
+    fn parent(session: &HarnessSession, id: &str, sequence: u64) -> SubagentParentContext {
+        SubagentParentContext {
+            conversation_id: None,
+            lineage: Some(SessionParent {
+                call_id: "call-1".into(),
+                root_session_id: session
+                    .root_session_id
+                    .clone()
+                    .unwrap_or_else(|| session.session_id.clone()),
+                session_id: session.session_id.clone(),
+                turn: SessionTurn {
+                    id: id.into(),
+                    sequence,
+                },
+            }),
+            continuation_token: None,
+            trace_context: None,
+            origin_audience: None,
+        }
+    }
+
+    struct Build<'a> {
+        action: RuntimeAgentDispatchRequest,
+        capabilities: Option<SessionCapabilities>,
+        channel_metadata: Option<ChannelInstrumentationProjection>,
+        graph: Option<&'a ResolvedAgentGraphBundle>,
+        sandbox_session_id: Option<String>,
+        self_agent: bool,
+        parent: SubagentParentContext,
+        session: HarnessSession,
+        source: SubagentInputSource,
+        task_id: Option<String>,
+    }
+
+    impl Build<'_> {
+        fn new() -> Self {
+            Build {
+                action: action(),
+                capabilities: None,
+                channel_metadata: None,
+                graph: None,
+                sandbox_session_id: None,
+                self_agent: false,
+                parent: parent(&session(), "turn-0", 0),
+                session: session(),
+                source: SubagentInputSource::Runtime {
+                    output_schema: None,
+                },
+                task_id: None,
+            }
+        }
+
+        fn run(&self) -> SubagentRunInputBuild {
+            build_subagent_run_input(BuildSubagentRunInput {
+                action: &self.action,
+                auth: None,
+                capabilities: self.capabilities,
+                channel_metadata: self.channel_metadata.clone(),
+                inherited_conversation: None,
+                fanout_size: 1,
+                initiator_auth: None,
+                graph: self.graph,
+                sandbox_session_id: self.sandbox_session_id.clone(),
+                self_agent: self.self_agent,
+                parent: &self.parent,
+                activity_observer: None,
+                session: &self.session,
+                source: &self.source,
+                task_id: self.task_id.clone(),
+                adapter: ChannelAdapter::bare(crate::adapter_state::SUBAGENT_ADAPTER_KIND),
+            })
+        }
+    }
+
+    fn adapter_state(build: &SubagentRunInputBuild) -> JsonValue {
+        JsonValue::Object(build.run_input.adapter.state.clone().unwrap_or_default())
+    }
+
+    fn output_schema(build: &SubagentRunInputBuild) -> Option<JsonValue> {
+        build
+            .run_input
+            .input
+            .output_schema
+            .clone()
+            .map(JsonValue::Object)
+    }
+
+    /// eve: "forwards parent capabilities to the child run input".
+    #[test]
+    fn forwards_parent_capabilities_to_the_child_run_input() {
+        let mut build = Build::new();
+        build.capabilities = Some(SessionCapabilities {
+            request_input: Some(true),
+        });
+        assert_eq!(
+            build.run().run_input.capabilities,
+            Some(SessionCapabilities {
+                request_input: Some(true)
+            })
+        );
+    }
+
+    /// eve: "leaves capabilities undefined when the parent has none".
+    #[test]
+    fn leaves_capabilities_undefined_when_the_parent_has_none() {
+        assert_eq!(Build::new().run().run_input.capabilities, None);
+    }
+
+    /// eve: "sets the subagent adapter state with parent lineage metadata".
+    #[test]
+    fn sets_the_subagent_adapter_state_with_parent_lineage_metadata() {
+        let mut build = Build::new();
+        build.parent = parent(&session(), "turn-17", 5);
+        let built = build.run();
+        assert_eq!(
+            built.run_input.adapter.kind,
+            crate::adapter_state::SUBAGENT_ADAPTER_KIND
+        );
+        let state = adapter_state(&built);
+        assert_eq!(state["callId"], "call-1");
+        assert_eq!(state["parentContinuationToken"], "parent-token");
+        assert_eq!(state["parentSessionId"], "parent-session");
+        assert_eq!(state["subagentName"], "linear");
+        assert_eq!(
+            serde_json::to_value(&built.run_input.parent).unwrap(),
+            json!({
+                "callId": "call-1",
+                "rootSessionId": "parent-session",
+                "sessionId": "parent-session",
+                "turn": { "id": "turn-17", "sequence": 5 },
+            })
+        );
+        assert_eq!(
+            built.run_input.continuation_token.as_deref(),
+            Some(built.child_continuation_token.as_str())
+        );
+        assert_eq!(
+            built.child_continuation_token,
+            "subagent:parent-session:call-1"
+        );
+        assert_eq!(built.run_input.mode, RunMode::Conversation);
+    }
+
+    /// eve: "routes parent notifications to an active turn inbox when supplied".
+    #[test]
+    fn routes_parent_notifications_to_an_active_turn_inbox_when_supplied() {
+        let mut build = Build::new();
+        build.parent.continuation_token = Some("turn-inbox".into());
+        assert_eq!(
+            adapter_state(&build.run())["parentContinuationToken"],
+            "turn-inbox"
+        );
+    }
+
+    /// eve: "retains a background task identity beside an opaque parent reply hook".
+    #[test]
+    fn retains_a_background_task_identity_beside_an_opaque_parent_reply_hook() {
+        let mut build = Build::new();
+        build.parent.continuation_token = Some("invocation-reply-hook".into());
+        build.task_id = Some("task-1".into());
+        let built = build.run();
+        let state = adapter_state(&built);
+        assert_eq!(state["parentContinuationToken"], "invocation-reply-hook");
+        assert_eq!(state["taskId"], "task-1");
+        assert_eq!(built.run_input.task_id.as_deref(), Some("task-1"));
+    }
+
+    /// eve: "forwards channelMetadata to the child run input".
+    #[test]
+    fn forwards_channelmetadata_to_the_child_run_input() {
+        let projection = json!({
+            "kind": "channel:slack",
+            "metadata": { "threadTs": "1234.5678", "userId": "U123" },
+        });
+        let mut build = Build::new();
+        build.channel_metadata = Some(serde_json::from_value(projection.clone()).unwrap());
+        assert_eq!(
+            serde_json::to_value(build.run().run_input.channel_metadata).unwrap(),
+            projection
+        );
+    }
+
+    /// eve: "leaves channelMetadata undefined when the parent has none".
+    #[test]
+    fn leaves_channelmetadata_undefined_when_the_parent_has_none() {
+        assert!(Build::new().run().run_input.channel_metadata.is_none());
+    }
+
+    /// eve: "threads outputSchema from action input to RunInput".
+    #[test]
+    fn threads_outputschema_from_action_input_to_runinput() {
+        let schema = json!({ "type": "object", "properties": { "result": { "type": "string" } } });
+        let mut build = Build::new();
+        build.action = action_with(
+            json!({ "message": "do something", "outputSchema": schema }),
+            "linear",
+        );
+        let built = build.run();
+        assert_eq!(output_schema(&built), Some(schema));
+        assert_eq!(built.run_input.mode, RunMode::Conversation);
+    }
+
+    /// eve: "uses a declared local outputSchema on the persistent child's first turn".
+    #[test]
+    fn uses_a_declared_local_outputschema_on_the_persistent_child_s_first_turn() {
+        let schema = json!({ "properties": { "result": { "type": "string" } }, "type": "object" });
+        let mut build = Build::new();
+        build.source = SubagentInputSource::Local {
+            description: "Research the request.".into(),
+            output_schema: schema.as_object().cloned(),
+        };
+        let built = build.run();
+        assert_eq!(output_schema(&built), Some(schema));
+        assert_eq!(built.run_input.mode, RunMode::Conversation);
+    }
+
+    /// eve: "lets a per-call outputSchema override the local child's declared schema".
+    #[test]
+    fn lets_a_per_call_outputschema_override_the_local_child_s_declared_schema() {
+        let declared =
+            json!({ "properties": { "declared": { "type": "string" } }, "type": "object" });
+        let requested =
+            json!({ "properties": { "requested": { "type": "number" } }, "type": "object" });
+        let mut build = Build::new();
+        build.action = action_with(
+            json!({ "message": "do something", "outputSchema": requested }),
+            "linear",
+        );
+        build.source = SubagentInputSource::Local {
+            description: "Research the request.".into(),
+            output_schema: declared.as_object().cloned(),
+        };
+        assert_eq!(output_schema(&build.run()), Some(requested));
+    }
+
+    /// eve: "leaves outputSchema undefined when not provided".
+    #[test]
+    fn leaves_outputschema_undefined_when_not_provided() {
+        assert_eq!(output_schema(&Build::new().run()), None);
+    }
+
+    /// eve: "treats an empty outputSchema as absent".
+    #[test]
+    fn treats_an_empty_outputschema_as_absent() {
+        let mut build = Build::new();
+        build.action = action_with(
+            json!({ "message": "do something", "outputSchema": {} }),
+            "linear",
+        );
+        assert_eq!(output_schema(&build.run()), None);
+    }
+
+    /// eve: "includes parentSandboxState and sandboxSessionId for self-delegation". eve's opaque
+    /// fixture state is adam's typed backend session state here.
+    #[test]
+    fn includes_parentsandboxstate_and_sandboxsessionid_for_self_delegation() {
+        let sandbox_state =
+            json!({ "backendName": "local", "metadata": {}, "sessionKey": "parent-sandbox" });
+        let mut build = Build::new();
+        build.session.sandbox_state = Some(serde_json::from_value(sandbox_state.clone()).unwrap());
+        build.action = action_with(
+            json!({ "message": "Make an issue titled 'Resolve flaky test'." }),
+            "agent",
+        );
+        build.self_agent = true;
+        let state = adapter_state(&build.run());
+        assert_eq!(state["parentSandboxState"], sandbox_state);
+        assert_eq!(state["sandboxSessionId"], "parent-session");
+    }
+}

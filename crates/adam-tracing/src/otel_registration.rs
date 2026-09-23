@@ -21,9 +21,11 @@ use std::time::Duration;
 use opentelemetry::trace::{Span as _, SpanKind, Tracer};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::trace::{SdkTracerProvider, Span, SpanData, SpanProcessor};
+use opentelemetry_sdk::trace::{SdkTracerProvider, ShouldSample, Span, SpanData, SpanProcessor};
 
-use crate::agent_span_contract::{AgentSamplingOperation, agent_invocation_span_name};
+use crate::agent_span_contract::{
+    AgentSamplingAttributeValue, AgentSamplingOperation, agent_invocation_span_name,
+};
 use crate::agent_span_id_generator::AgentSpanIdGenerator;
 use crate::otel_declaration::{OtelPipeline, Sampler};
 
@@ -252,17 +254,35 @@ impl SpanProcessor for PrivateSpanFilteringProcessor {
     fn set_resource(&mut self, _resource: &Resource) {}
 }
 
-fn to_sdk_sampler(sampler: &Sampler) -> opentelemetry_sdk::trace::Sampler {
-    match sampler {
-        Sampler::AlwaysOn => opentelemetry_sdk::trace::Sampler::AlwaysOn,
-        Sampler::AlwaysOff => opentelemetry_sdk::trace::Sampler::AlwaysOff,
-        Sampler::TraceIdRatio(ratio) => {
-            opentelemetry_sdk::trace::Sampler::TraceIdRatioBased(*ratio)
-        }
-        Sampler::ParentBased(inner) => {
-            opentelemetry_sdk::trace::Sampler::ParentBased(Box::new(to_sdk_sampler(inner)))
-        }
+/// A declared sampler as the SDK's `ShouldSample`, shared so an authored sampler keeps its
+/// identity (and any state it records) inside the provider.
+#[derive(Clone, Debug)]
+struct SharedSampler(Arc<dyn ShouldSample>);
+
+impl ShouldSample for SharedSampler {
+    fn should_sample(
+        &self,
+        parent_context: Option<&opentelemetry::Context>,
+        trace_id: opentelemetry::trace::TraceId,
+        name: &str,
+        span_kind: &SpanKind,
+        attributes: &[opentelemetry::KeyValue],
+        links: &[opentelemetry::trace::Link],
+    ) -> opentelemetry::trace::SamplingResult {
+        self.0
+            .should_sample(parent_context, trace_id, name, span_kind, attributes, links)
     }
+}
+
+fn to_sdk_sampler(sampler: &Sampler) -> SharedSampler {
+    use opentelemetry_sdk::trace::Sampler as Sdk;
+    SharedSampler(match sampler {
+        Sampler::AlwaysOn => Arc::new(Sdk::AlwaysOn),
+        Sampler::AlwaysOff => Arc::new(Sdk::AlwaysOff),
+        Sampler::TraceIdRatio(ratio) => Arc::new(Sdk::TraceIdRatioBased(*ratio)),
+        Sampler::ParentBased(inner) => Arc::new(Sdk::ParentBased(Box::new(to_sdk_sampler(inner)))),
+        Sampler::Custom(custom) => custom.clone(),
+    })
 }
 
 /// Lifecycle retained from the provider that owns every destination (`RegisteredOtelPipeline`).
@@ -324,15 +344,35 @@ fn sampler_admits_trace(
             default_name.as_str()
         }
     };
+    // The sampler sees the activation's real name and attributes (eve's `shouldSample(ctx,
+    // traceId, operation.name, INTERNAL, operation.attributes)`); the probe marker goes last so an
+    // attribute-driven sampler reads the operation's own attributes first.
+    let mut attributes: Vec<opentelemetry::KeyValue> = operation
+        .map(|operation| {
+            operation
+                .attributes
+                .iter()
+                .map(|(key, value)| match value {
+                    AgentSamplingAttributeValue::String(value) => {
+                        opentelemetry::KeyValue::new(key.clone(), value.clone())
+                    }
+                    AgentSamplingAttributeValue::Int(value) => {
+                        opentelemetry::KeyValue::new(key.clone(), *value)
+                    }
+                    AgentSamplingAttributeValue::Bool(value) => {
+                        opentelemetry::KeyValue::new(key.clone(), *value)
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    attributes.push(opentelemetry::KeyValue::new(SAMPLER_PROBE_ATTRIBUTE, true));
     let tracer = opentelemetry::trace::TracerProvider::tracer(provider, "eve.registration");
     let probe = id_generator.with_trace_id(trace_id, || {
         tracer
             .span_builder(name.to_string())
             .with_kind(SpanKind::Internal)
-            .with_attributes(vec![opentelemetry::KeyValue::new(
-                SAMPLER_PROBE_ATTRIBUTE,
-                true,
-            )])
+            .with_attributes(attributes)
             .start(&tracer)
     });
     probe.span_context().is_sampled()

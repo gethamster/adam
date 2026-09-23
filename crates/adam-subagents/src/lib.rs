@@ -24,6 +24,7 @@ pub mod http;
 pub mod invocation;
 pub mod parent_notification;
 pub mod parent_result;
+pub mod proxied_deliver;
 pub mod remote_dispatch;
 pub mod remote_route_url;
 pub mod runtime;

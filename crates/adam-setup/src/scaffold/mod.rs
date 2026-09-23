@@ -5,6 +5,7 @@ pub mod channels_catalog;
 pub mod connections;
 pub mod create;
 pub mod create_in_place;
+pub mod distribution;
 pub mod files;
 pub mod git_init;
 pub mod update;

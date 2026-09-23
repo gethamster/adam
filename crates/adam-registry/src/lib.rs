@@ -10,6 +10,7 @@ pub mod add;
 pub mod address;
 pub mod config;
 pub mod dependency_edit;
+pub mod embedded;
 pub mod error;
 pub mod io;
 pub mod item;

@@ -106,11 +106,8 @@ fn allocate_session_trace_seed(
     parent_trace_context: Option<&SessionTraceContext>,
     runtime: Option<&InstrumentationRuntime>,
 ) -> Option<SessionTraceSeed> {
-    let trace = adam_instrumentation::trace_policy::TraceCaptureContext {
-        agent_name: agent_name.to_string(),
-        audience: conversation.audience,
-        environment: conversation.environment,
-    };
+    let trace =
+        adam_instrumentation::trace_policy::TraceCaptureContext::new(agent_name, conversation);
     let local_decision = || {
         resolve_trace_policy(
             runtime

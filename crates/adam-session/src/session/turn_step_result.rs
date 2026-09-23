@@ -145,8 +145,10 @@ pub fn resolve_session_step_result(
 /// of the post-step context.
 fn preserve_background_task_context(before: &JsonObject, after: &JsonObject) -> JsonObject {
     const OBSERVABILITY_SLOTS: [&str; 4] = [
-        "eve.agentTraceState",
-        "eve.instrumentationState",
+        // `adam_tracing::agent_trace_context_codec::AGENT_TRACE_CONTEXT_KEY` (eve's `AgentTraceContextKey`).
+        "eve.harness.agentTrace",
+        // adam-instrumentation's `INSTRUMENTATION_STATE_KEY` (`SERIALIZED_INSTRUMENTATION_STATE_KEYS.providerState`).
+        "eve.harness.instrumentationState",
         "eve.activityRootTurnId",
         "eve.activityPendingBlockers",
     ];
@@ -258,12 +260,28 @@ mod tests {
     fn the_background_task_context_keeps_the_steps_observability_slots() {
         let mut before = JsonObject::new();
         before.insert("eve.sessionId".into(), serde_json::json!("sess_1"));
-        before.insert("eve.agentTraceState".into(), serde_json::json!("old"));
+        before.insert("eve.harness.agentTrace".into(), serde_json::json!("old"));
+        before.insert(
+            "eve.harness.instrumentationState".into(),
+            serde_json::json!("old"),
+        );
         let mut after = JsonObject::new();
         after.insert("eve.sessionId".into(), serde_json::json!("sess_2"));
-        after.insert("eve.agentTraceState".into(), serde_json::json!("new"));
+        after.insert("eve.harness.agentTrace".into(), serde_json::json!("new"));
+        after.insert(
+            "eve.harness.instrumentationState".into(),
+            serde_json::json!("new"),
+        );
         let preserved = preserve_background_task_context(&before, &after);
         assert_eq!(preserved["eve.sessionId"], serde_json::json!("sess_1"));
-        assert_eq!(preserved["eve.agentTraceState"], serde_json::json!("new"));
+        // The real slot names (`AgentTraceContextKey`, the instrumentation provider state).
+        assert_eq!(
+            preserved["eve.harness.agentTrace"],
+            serde_json::json!("new")
+        );
+        assert_eq!(
+            preserved["eve.harness.instrumentationState"],
+            serde_json::json!("new")
+        );
     }
 }

@@ -434,9 +434,18 @@ pub trait HarnessInstrumentation: Send + Sync {
     fn prepare_attempt(&self, _input: PrepareAttemptInput) -> Option<Arc<dyn AttemptScope>> {
         None
     }
-    /// Telemetry runtime context for one model call (`resolveRuntimeContext`).
-    fn resolve_runtime_context(&self, _input: &RuntimeContextInput) -> JsonObject {
-        JsonObject::new()
+    /// Whether [`Self::resolve_runtime_context`] reads the full model input, so the harness only
+    /// snapshots it when the trace captures content and a resolver can see it.
+    fn captures_model_input(&self) -> bool {
+        false
+    }
+    /// Telemetry runtime context for one model call (`resolveRuntimeContext`). A failure is
+    /// warning-only: the harness logs it and runs the model call without runtime context.
+    fn resolve_runtime_context(
+        &self,
+        _input: &RuntimeContextInput,
+    ) -> Result<JsonObject, BoxError> {
+        Ok(JsonObject::new())
     }
     /// Wraps the base emit function so every event is attributed to the active attempt.
     fn wrap_handle_event(&self, base: HarnessEmitFn, _turn_id: &str) -> HarnessEmitFn {
@@ -467,6 +476,10 @@ pub struct RuntimeContextInput {
     pub emission_state: HarnessEmissionState,
     pub instructions: Option<String>,
     pub message_count: usize,
+    /// eve's `modelInput` (`{ instructions, messages }`), the final model input for this
+    /// attempt. Built only when [`HarnessInstrumentation::captures_model_input`] says a resolver
+    /// may read it.
+    pub model_input: Option<JsonValue>,
     pub session_id: String,
 }
 

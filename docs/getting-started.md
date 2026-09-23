@@ -67,7 +67,7 @@ To initialize the agent with a different model or reasoning effort, pass `--mode
 adam init my-agent --model openai/gpt-5.6 --reasoning high
 ```
 
-Omitting `--model` uses the framework default, `openai/gpt-5.6-luna-fast`. `--name` sets the package name independently of the target directory, and `--adam-path DIR` (or `ADAM_PATH`) points `Cargo.toml` at a local adam checkout with path dependencies instead of the published crates — useful when developing against adam itself. It works for both fresh and existing crates.
+Omitting `--model` uses the framework default, `openai/gpt-5.6-luna-fast`. `--name` sets the package name independently of the target directory, and `--adam-path DIR` (or `ADAM_LOCAL_PATH`) points `Cargo.toml` at a local adam checkout with path dependencies instead of the default git dependencies pinned to the CLI's release tag (`adam = { git = "https://github.com/gethamster/adam", tag = "vX.Y.Z" }`) — useful when developing against adam itself. The repository is private, so building with the default dependencies needs GitHub read access; see [Install](../README.md#install). It works for both fresh and existing crates.
 
 ## Run the agent
 

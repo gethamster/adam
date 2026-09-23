@@ -18,6 +18,7 @@ pub mod artifacts_source;
 pub mod attributes;
 pub mod bootstrap;
 pub mod compiled_agent_cache;
+pub mod dynamic_remote_credentials;
 pub mod error;
 pub mod extension_config;
 pub mod graph;

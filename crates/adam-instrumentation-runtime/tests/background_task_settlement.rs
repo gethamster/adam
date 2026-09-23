@@ -114,6 +114,7 @@ fn recording_hooks(events: &Recorded) -> InstrumentationHooks {
         agent_name: "agent".into(),
         audience: ChannelAudience::Private,
         environment: ConversationEnvironment::Development,
+        ..Default::default()
     })
     .expect("root hooks bind to a trace")
 }

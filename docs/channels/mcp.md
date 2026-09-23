@@ -27,6 +27,7 @@ adam::export!(
         agent_description: None,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
     })
+    .expect("mcp_channel requires auth")
     .into_export()
 );
 ```
@@ -37,6 +38,9 @@ This accepts a synthetic local principal under `adam dev` / `serve --dev` and re
 in production. Before deploying, replace it with one of the production authentication modes below.
 `local_dev()` checks the running environment, not the request hostname: accessing a production
 `serve` process through localhost does not activate it.
+
+`mcp_channel` fails closed: it returns an error when `auth` is empty ("mcpChannel requires auth.
+Use none() for explicit public access."), so the channel is built with `.expect(..)` or `?`.
 
 Unlike eve, `McpChannelInput` also carries `agent_name`, `agent_description`, and `server_version`
 directly — adam's channel definition has no access to the compiled manifest at construction time,
@@ -51,7 +55,7 @@ publish it somewhere else:
 ```rust title="agent/channels/mcp.rs"
 let mut input = McpChannelInput { auth: vec![local_dev()], /* .. */ ..base_input };
 input.route = Some("/mcp".to_string());
-adam::export!(mcp_channel(input).into_export());
+adam::export!(mcp_channel(input).expect("mcp_channel requires auth").into_export());
 ```
 
 (Compiled version: `docs/snippets/src/channels/mcp_channel.rs`, function
@@ -91,7 +95,7 @@ let auth = oauth_resource(
 )?;
 
 adam::export!(
-    mcp_channel(McpChannelInput { auth: vec![auth], /* .. */ ..base_input }).into_export()
+    mcp_channel(McpChannelInput { auth: vec![auth], /* .. */ ..base_input })?.into_export()
 );
 ```
 
@@ -164,7 +168,11 @@ To intentionally expose the MCP endpoint without authentication, use `none()`:
 use adam_channel_auth::none;
 use adam_channel_mcp::channel::{McpChannelInput, mcp_channel};
 
-adam::export!(mcp_channel(McpChannelInput { auth: vec![none()], /* .. */ ..base_input }).into_export());
+adam::export!(
+    mcp_channel(McpChannelInput { auth: vec![none()], /* .. */ ..base_input })
+        .expect("mcp_channel requires auth")
+        .into_export()
+);
 ```
 
 (Compiled version: `docs/snippets/src/channels/mcp_channel.rs`, function `mcp_channel_public`.)
