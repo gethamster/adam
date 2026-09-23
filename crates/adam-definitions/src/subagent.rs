@@ -201,8 +201,9 @@ pub fn dynamic_remote_agent_credentials_step_id(call_site: &str) -> String {
 /// that returns this definition can keep its credentials out of durable workflow state.
 #[track_caller]
 pub fn define_remote_agent(input: RemoteAgentInput) -> RemoteAgentDefinition {
+    // Read outside the closure: `#[track_caller]` does not propagate into closures.
+    let location = std::panic::Location::caller();
     let credentials_step_id = (input.auth.is_some() || input.headers.is_some()).then(|| {
-        let location = std::panic::Location::caller();
         dynamic_remote_agent_credentials_step_id(&format!(
             "{}:{}:{}",
             location.file(),
@@ -368,5 +369,67 @@ impl RemoteAgentDefinition {
             url: self.url.static_url().map(str::to_string),
             workspace_name: self.workspace_name.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port of `internal/workflow-bundle/dynamic-remote-agent-transform.test.ts`'s id contract:
+    //! a content-addressed id per authored call site, present only when credentials are.
+
+    use super::*;
+
+    fn with_headers() -> RemoteAgentInput {
+        RemoteAgentInput {
+            description: "Remote research.".into(),
+            headers: Some(HeadersValue::Static(BTreeMap::from([(
+                "x-runtime".to_string(),
+                "fresh".to_string(),
+            )]))),
+            url: Some("https://research.example.com".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_credentialed_call_site_gets_a_stable_content_addressed_step_id() {
+        let ids: Vec<_> = (0..2)
+            .map(|_| define_remote_agent(with_headers()).credentials_step_id)
+            .collect();
+        let id = ids[0].clone().expect("step id");
+        let prefix = "eve:dynamic-remote-agent//__eve_dynamic_remote_credentials_";
+        assert!(id.starts_with(prefix));
+        assert_eq!(id.len(), prefix.len() + 16);
+        // The same call site (one line, evaluated twice) shares one id.
+        assert_eq!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn distinct_call_sites_get_distinct_step_ids() {
+        let first = define_remote_agent(with_headers()).credentials_step_id;
+        let second = define_remote_agent(with_headers()).credentials_step_id;
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_definition_without_auth_or_headers_has_no_step_id() {
+        let definition = define_remote_agent(RemoteAgentInput {
+            description: "Remote research.".into(),
+            url: Some("https://research.example.com".into()),
+            ..Default::default()
+        });
+        assert!(definition.credentials_step_id.is_none());
+    }
+
+    #[test]
+    fn the_step_id_hashes_the_call_site() {
+        assert_eq!(
+            dynamic_remote_agent_credentials_step_id("a.rs:1:1"),
+            dynamic_remote_agent_credentials_step_id("a.rs:1:1")
+        );
+        assert_ne!(
+            dynamic_remote_agent_credentials_step_id("a.rs:1:1"),
+            dynamic_remote_agent_credentials_step_id("b.rs:1:1")
+        );
     }
 }

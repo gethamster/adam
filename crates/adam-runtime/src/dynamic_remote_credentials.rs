@@ -106,9 +106,10 @@ mod tests {
                 )]))),
             },
         );
-        let credentials =
-            resolve_dynamic_remote_agent_credentials(Some("eve:dynamic-remote-agent//registry-test"))
-                .unwrap();
+        let credentials = resolve_dynamic_remote_agent_credentials(Some(
+            "eve:dynamic-remote-agent//registry-test",
+        ))
+        .unwrap();
         assert_eq!(
             credentials.headers.unwrap().resolve().await.unwrap(),
             BTreeMap::from([("x-selected".to_string(), "yes".to_string())])

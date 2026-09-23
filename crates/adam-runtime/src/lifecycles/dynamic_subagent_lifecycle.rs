@@ -607,6 +607,123 @@ mod tests {
         assert_eq!(remote_agent.path, "/eve/v1/session");
     }
 
+    /// "exposes a remote subagent with the returned remote config": the durable selection
+    /// carries the credentials step id, never the credential functions or their values, and the
+    /// functions are not called while selecting.
+    #[tokio::test]
+    async fn exposes_a_remote_subagent_with_credentials_kept_out_of_durable_state() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = test_context();
+        let auth_calls = Arc::new(AtomicUsize::new(0));
+        let header_calls = Arc::new(AtomicUsize::new(0));
+        let (auth_seen, headers_seen) = (auth_calls.clone(), header_calls.clone());
+        let resolver = subagent_resolver(
+            "researcher",
+            &[DynamicEvent::SessionStarted],
+            move |_, _| {
+                let (auth_seen, headers_seen) = (auth_seen.clone(), headers_seen.clone());
+                Ok(DynamicSubagentResult::Remote(
+                    adam_definitions::subagent::define_remote_agent(
+                        adam_definitions::subagent::RemoteAgentInput {
+                            auth: Some(Arc::new(move || {
+                                auth_seen.fetch_add(1, Ordering::SeqCst);
+                                Box::pin(async {
+                                    Ok(adam_definitions::subagent::OutboundAuth {
+                                        headers: std::collections::BTreeMap::from([(
+                                            "authorization".to_string(),
+                                            "Bearer selected".to_string(),
+                                        )]),
+                                    })
+                                })
+                            })),
+                            description: "Research on the remote deployment.".into(),
+                            forward_principal: Some(true),
+                            headers: Some(adam_definitions::subagent::HeadersValue::Resolver(
+                                Arc::new(move || {
+                                    headers_seen.fetch_add(1, Ordering::SeqCst);
+                                    Box::pin(async {
+                                        Ok(std::collections::BTreeMap::from([(
+                                            "x-tenant".to_string(),
+                                            "acme".to_string(),
+                                        )]))
+                                    })
+                                }),
+                            )),
+                            output_schema: None,
+                            path: None,
+                            tool: None,
+                            url: Some(RemoteAgentUrl::Resolver(Arc::new(|| {
+                                Box::pin(async { Ok("https://research.example.com".to_string()) })
+                            }))),
+                        },
+                    ),
+                ))
+            },
+        );
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+        assert_eq!(tool_names(&ctx), ["researcher"]);
+        let selection = get_dynamic_subagent_selection(&*ctx.lock(), "node:researcher").unwrap();
+        let serialized = serde_json::to_string(&selection).unwrap();
+        let DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. } = selection else {
+            panic!("expected a remote selection");
+        };
+        let step_id = remote_agent
+            .credentials_step_id
+            .clone()
+            .expect("credentials step id");
+        assert!(step_id.starts_with("eve:dynamic-remote-agent//__eve_dynamic_remote_credentials_"));
+        assert_eq!(remote_agent.forward_principal, Some(true));
+        assert_eq!(remote_agent.path, "/eve/v1/session");
+        assert_eq!(remote_agent.url, "https://research.example.com");
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(header_calls.load(Ordering::SeqCst), 0);
+        assert!(!serialized.contains("Bearer selected"));
+
+        let credentials =
+            crate::dynamic_remote_credentials::resolve_dynamic_remote_agent_credentials(Some(
+                &step_id,
+            ))
+            .unwrap();
+        assert_eq!(
+            (credentials.auth.expect("auth"))().await.unwrap().headers["authorization"],
+            "Bearer selected"
+        );
+        assert_eq!(
+            credentials
+                .headers
+                .expect("headers")
+                .resolve()
+                .await
+                .unwrap()["x-tenant"],
+            "acme"
+        );
+    }
+
+    /// A remote definition assembled without `define_remote_agent` has no step id to carry its
+    /// credentials, so the resolver is rejected (eve: "Dynamic remote auth and headers must be
+    /// compiled by eve ...") and the subagent is omitted.
+    #[tokio::test]
+    async fn omits_a_remote_subagent_whose_credentials_have_no_step_id() {
+        let ctx = test_context();
+        let resolver = subagent_resolver("remote", &[DynamicEvent::SessionStarted], |_, _| {
+            let DynamicSubagentResult::Remote(mut definition) = remote_agent("Remote") else {
+                unreachable!()
+            };
+            definition.headers = Some(adam_definitions::subagent::HeadersValue::Static(
+                std::collections::BTreeMap::from([("x-tenant".to_string(), "acme".to_string())]),
+            ));
+            Ok(DynamicSubagentResult::Remote(definition))
+        });
+        dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .unwrap();
+        assert!(tool_names(&ctx).is_empty());
+        assert!(get_dynamic_subagent_selection(&*ctx.lock(), "node:remote").is_none());
+    }
+
     #[tokio::test]
     async fn keeps_a_tool_disabled_dynamic_subagent_available_without_advertising_it() {
         let ctx = test_context();
