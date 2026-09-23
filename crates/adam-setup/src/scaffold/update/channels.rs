@@ -130,29 +130,32 @@ pub enum ChannelMutationResult {
 /// Turns a raw name (a package/project name, a user-entered value) into a
 /// safe Slack app display-name slug (eve `normalizeSlackConnectorSlug`).
 pub fn normalize_slack_connector_slug(input: &str) -> SlackConnectorSlug {
-    let without_scope = input.trim().trim_start_matches('@');
+    let trimmed = input.trim();
+    let without_scope = trimmed.strip_prefix('@').unwrap_or(trimmed);
     let without_scope = without_scope.rsplit('/').next().unwrap_or("");
-    let mut normalized = String::new();
-    let mut previous_was_separator = false;
-    for ch in without_scope.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            normalized.push(lower);
-            previous_was_separator = false;
-        } else if !previous_was_separator && !normalized.is_empty() {
-            normalized.push('-');
-            previous_was_separator = true;
+    // eve: `.replace(/[^a-z0-9_-]+/g, "-")` — a run of disallowed characters
+    // folds to one dash, while authored `_`/`-` are kept verbatim.
+    let mut replaced = String::new();
+    let mut in_disallowed_run = false;
+    for ch in without_scope.to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-' {
+            replaced.push(ch);
+            in_disallowed_run = false;
+        } else if !in_disallowed_run {
+            replaced.push('-');
+            in_disallowed_run = true;
         }
     }
-    while normalized.ends_with('-') {
-        normalized.pop();
-    }
-    let normalized = normalized.chars().take(100).collect::<String>();
-    let normalized = normalized.trim_end_matches('-').to_string();
+    let not_alphanumeric = |ch: char| !(ch.is_ascii_lowercase() || ch.is_ascii_digit());
+    let stripped = replaced
+        .trim_start_matches(not_alphanumeric)
+        .trim_end_matches(not_alphanumeric);
+    let truncated: String = stripped.chars().take(100).collect();
+    let normalized = truncated.trim_end_matches(not_alphanumeric);
     if normalized.is_empty() {
         DEFAULT_SLACK_CONNECTOR_SLUG.to_string()
     } else {
-        normalized
+        normalized.to_string()
     }
 }
 
@@ -374,7 +377,10 @@ async fn ensure_adam_channel(
 ) -> SetupResult<AdamChannelMutationResult> {
     let web_manifest_path = options.project_root.join("web/Cargo.toml");
     let already_exists = path_exists(&web_manifest_path).await;
-    if !options.force && already_exists {
+    // eve skips only when the caller is not finishing a registry install
+    // (`!skipDependencyMutation`): a registry-installed client still needs its
+    // workspace registration and toolchain patch.
+    if !options.force && !options.skip_dependency_mutation && already_exists {
         return Ok(AdamChannelMutationResult {
             action: ChannelMutationAction::Skipped,
             files_written: Vec::new(),

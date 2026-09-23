@@ -629,6 +629,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "maps headless local provider setup to byop".
     async fn headless_skip_deploy_without_a_key_uses_the_provider_wiring() {
         let setup_box = headless_box(
             ArgsHeadlessProject {
@@ -682,6 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "rejects headless Vercel provisioning without an explicit team" (adam: `--target`).
     async fn headless_without_a_target_refuses_instead_of_choosing_one() {
         let setup_box = headless_box(
             ArgsHeadlessProject::default(),
@@ -701,6 +703,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "headless: refuses --skip-vercel against a Connect-backed connection selection".
     async fn headless_refuses_skip_deploy_when_a_connection_needs_one() {
         let setup_box = headless_box(
             ArgsHeadlessProject {
@@ -724,6 +727,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "maps headless flags to project and AI Gateway plans without prompting".
     async fn headless_with_a_target_plans_a_new_deployment() {
         let setup_box = headless_box(
             ArgsHeadlessProject {
@@ -756,6 +760,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "records the local API-key branch from the Q3 prompt".
     async fn an_answered_interactive_run_resolves_the_local_branch() {
         let answers = BTreeMap::from([
             (DEPLOY_KEY.to_string(), Value::String("local".to_string())),
@@ -794,6 +799,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// eve: "adopts a detected on-disk link with a logged-in CLI, asking nothing".
     async fn an_adopted_link_collapses_the_whole_tree() {
         let deps = ResolveProvisioningDeps {
             detect_deploy_resolution: Arc::new(|_path| {
@@ -832,6 +838,121 @@ mod tests {
             .expect("gather");
         assert!(plans.project.is_some());
         assert_eq!(plans.deploy_target, ResolvedDeployTarget::None);
+    }
+
+    /// eve: "records the wire-your-own-provider branch as self model wiring".
+    #[tokio::test]
+    async fn records_the_wire_your_own_provider_branch_as_self_model_wiring() {
+        let answers = BTreeMap::from([
+            (DEPLOY_KEY.to_string(), Value::String("local".to_string())),
+            (
+                CREDENTIAL_KEY.to_string(),
+                Value::String("local".to_string()),
+            ),
+        ]);
+        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
+        let setup_box = resolve_provisioning(ResolveProvisioningOptions::new(
+            asker,
+            Arc::new(HeadlessPrompter::stdout()),
+            ProvisioningMode::Interactive,
+        ));
+        let state = SetupState::default();
+        let signal = Signal::none();
+        let plans = setup_box
+            .gather(GatherCtx {
+                state: &state,
+                initial: None,
+                signal: &signal,
+            })
+            .await
+            .expect("gather");
+        assert_eq!(plans.deploy_target, ResolvedDeployTarget::None);
+        assert_eq!(plans.credential, ResolvedCredential::Byop);
+        assert_eq!(plans.model_wiring, WiringMode::SelfProvider);
+    }
+
+    /// eve: "resolves a headless project name before recording the plan".
+    #[tokio::test]
+    async fn resolves_a_headless_project_name_before_recording_the_plan() {
+        let setup_box = headless_box(
+            ArgsHeadlessProject {
+                target: Some(DeployTargetKind::Docker),
+                project: Some("existing-project".to_string()),
+                ..ArgsHeadlessProject::default()
+            },
+            ArgsHeadlessCredential::default(),
+        );
+        let state = SetupState {
+            agent_name: "my-agent".to_string(),
+            ..SetupState::default()
+        };
+        let signal = Signal::none();
+        let plans = setup_box
+            .gather(GatherCtx {
+                state: &state,
+                initial: None,
+                signal: &signal,
+            })
+            .await
+            .expect("gather");
+        assert_eq!(
+            plans.deploy_target,
+            ResolvedDeployTarget::Existing {
+                target: DeployTargetKind::Docker,
+                identity: crate::state::DeployTargetIdentity {
+                    id: "existing-project".to_string(),
+                    name: "existing-project".to_string(),
+                },
+            }
+        );
+        assert_eq!(plans.credential, ResolvedCredential::Inherit);
+        assert_eq!(plans.model_wiring, WiringMode::Gateway);
+    }
+
+    /// eve: "resolves to Vercel without asking when a Connect-backed connection was selected".
+    #[tokio::test]
+    async fn resolves_to_a_deployment_without_asking_when_a_brokered_connection_was_selected() {
+        // No answer for the where-to-run gate: asking it would fail headlessly.
+        let asker = with_answers(headless_asker(), BTreeMap::new(), Arc::new(MapEnv::new()));
+        let setup_box = resolve_provisioning(
+            ResolveProvisioningOptions::new(
+                asker,
+                Arc::new(HeadlessPrompter::stdout()),
+                ProvisioningMode::Interactive,
+            )
+            .with_deps(ResolveProvisioningDeps {
+                detect_deploy_resolution: Arc::new(|_path| {
+                    Box::pin(async { Ok(DeployResolution::Unresolved) })
+                }),
+                target_ready: Arc::new(|_target, _root| Box::pin(async { true })),
+            }),
+        );
+        let mut state = state_with_connect("linear");
+        state.agent_name = "my-agent".to_string();
+        let signal = Signal::none();
+        let plans = setup_box
+            .gather(GatherCtx {
+                state: &state,
+                initial: None,
+                signal: &signal,
+            })
+            .await
+            .expect("gather");
+        assert!(matches!(
+            plans.deploy_target,
+            ResolvedDeployTarget::New {
+                target: DeployTargetKind::Docker,
+                ..
+            }
+        ));
+    }
+
+    /// eve: "derives the provider key hint from the model picked earlier".
+    #[test]
+    fn derives_the_provider_key_hint_from_the_model_picked_earlier() {
+        let question = credential_question(&byok_provider_env_var("anthropic/claude-sonnet-5"));
+        let rendered = format!("{question:?}");
+        assert!(rendered.contains("ANTHROPIC_API_KEY"), "{rendered}");
     }
 
     #[test]

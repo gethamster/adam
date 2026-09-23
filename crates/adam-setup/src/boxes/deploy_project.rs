@@ -219,11 +219,8 @@ impl SetupBox<SetupState, DeployProjectInput, DeployProjectPayload> for DeployPr
         let mut project = state.project.clone();
         let mut link = (self.options.deps.read_link)(project_root.clone())?;
         if link.is_none() || !is_deploy_resolved(&project) {
-            let Some(EnsureLink::Interactive { target }) = self.options.ensure_link else {
-                return Err(SetupError::message(
-                    "Deployment needs this directory linked to a deploy target. Run `adam link` first.",
-                ));
-            };
+            // eve throws the link human action on any headless run without a
+            // resolution, before considering how an interactive run would link.
             if ctx.input.headless {
                 return Err(SetupError::HumanActionRequired(Box::new(HumanAction::new(
                     "adam-link",
@@ -231,6 +228,11 @@ impl SetupBox<SetupState, DeployProjectInput, DeployProjectPayload> for DeployPr
                     "Deployment needs this directory linked to a deploy target.",
                 ))));
             }
+            let Some(EnsureLink::Interactive { target }) = self.options.ensure_link else {
+                return Err(SetupError::message(
+                    "Deployment needs this directory linked to a deploy target. Run `adam link` first.",
+                ));
+            };
             log.message("Linking this directory to a deploy target before deployment...");
             let name = if state.agent_name.is_empty() {
                 "agent".to_string()
@@ -298,7 +300,9 @@ impl SetupBox<SetupState, DeployProjectInput, DeployProjectPayload> for DeployPr
         }
         match &outcome.production_url {
             Some(url) => log.info(&format!("Production URL: {url}")),
-            None => log.warning("Deployment succeeded, but adam could not verify its URL."),
+            None => {
+                log.warning("Deployment succeeded, but adam could not verify its production URL.")
+            }
         }
         // Record the URL in the link so the next run reads it back without a probe.
         if let Some(url) = &outcome.production_url {

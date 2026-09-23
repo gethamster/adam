@@ -16,8 +16,8 @@ use adam_oauth::vault::TokenVault;
 use crate::credentials::CredentialKeyring;
 use crate::env::{Clock, Env};
 use crate::flows::model_login_connection::{
-    CONNECTION_OPTIONS, ConnectionDeps, authenticate_model_connection, connection_label,
-    reuse_model_connection,
+    CONNECTION_OPTIONS, ConnectionDeps, GatewayKeyValidator, authenticate_model_connection,
+    connection_label, reuse_model_connection,
 };
 use crate::prompter::{PromptOption, Prompter, SelectCommon, SingleSelectOptions};
 use crate::provider_settings::{
@@ -50,6 +50,8 @@ pub struct ModelLoginInput<'a> {
     pub vault: &'a TokenVault,
     pub clock: &'a dyn Clock,
     pub env: &'a dyn Env,
+    /// Replaces the live AI Gateway key probe; `None` probes the gateway.
+    pub validate_gateway_key: Option<GatewayKeyValidator>,
 }
 
 async fn persist_selection(
@@ -106,6 +108,7 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
         vault: input.vault,
         clock: input.clock,
         signal: input.signal,
+        validate_gateway_key: input.validate_gateway_key,
     };
 
     if input.automatic {
@@ -121,7 +124,18 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
             } else {
                 None
             };
-            persist_selection(input.project_root, connection.selected, key_source).await?;
+            // eve leaves an unchanged connection alone (`providerSettingsMatch`).
+            let unchanged = crate::provider_settings::provider_settings_match(
+                input.project_root,
+                &crate::provider_settings::ProviderSettings {
+                    selected: connection.selected,
+                    key_source,
+                },
+            )
+            .await;
+            if !unchanged {
+                persist_selection(input.project_root, connection.selected, key_source).await?;
+            }
             return Ok(ModelLoginResult::Ready { reload: false });
         }
     }
@@ -134,7 +148,9 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
                 PromptOption::new(selection_id(*selection), connection_label(*selection))
             })
             .collect();
-        let chosen_id = input
+        // eve: a cancelled connection picker returns to the composer
+        // (`{ kind: "cancelled" }`) rather than failing the command.
+        let chosen = input
             .prompter
             .select(SingleSelectOptions {
                 common: SelectCommon {
@@ -146,7 +162,12 @@ pub async fn run_model_login(input: ModelLoginInput<'_>) -> SetupResult<ModelLog
                 initial_value: None,
                 search_action: None,
             })
-            .await?;
+            .await;
+        let chosen_id = match chosen {
+            Ok(id) => id,
+            Err(SetupError::Cancelled) => return Ok(ModelLoginResult::Cancelled),
+            Err(error) => return Err(error),
+        };
         let Some(selected) = parse_selection_id(&chosen_id) else {
             return Err(SetupError::message("Choose a model connection."));
         };
@@ -224,6 +245,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             env: &env,
+            validate_gateway_key: None,
         })
         .await
         .expect_err("aborted");
@@ -264,6 +286,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             env: &env,
+            validate_gateway_key: None,
         })
         .await
         .expect_err("aborted");
@@ -287,6 +310,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             signal: &signal,
+            validate_gateway_key: None,
         };
         assert_eq!(
             inferred_default(&deps, &env).await,
@@ -308,6 +332,7 @@ mod tests {
             vault: &vault,
             clock: &clock,
             signal: &signal,
+            validate_gateway_key: None,
         };
         assert_eq!(
             inferred_default(&deps, &env).await,
