@@ -111,6 +111,8 @@ impl App {
             .collect()
     }
 
+    // The compiler's own `CompileAgentFailure` is large by design (see `adam-compiler`'s lib).
+    #[allow(clippy::result_large_err)]
     pub fn try_compile(&self) -> Result<CompileAgentResult, CompileAgentFailure> {
         let project = self.project();
         let framework = super::framework_registry();

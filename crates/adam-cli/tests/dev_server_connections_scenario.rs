@@ -268,7 +268,6 @@ async fn keeps_an_admitted_websocket_on_its_worker_while_a_ready_replacement_is_
     wait_for_generation(public, "1").await;
 
     assert_eq!(exchange("after").await, "hidden:0:after");
-    drop(exchange);
     drop(write);
     drop(reader);
     let supervisor = tokio::time::timeout(Duration::from_secs(15), rebuild)
