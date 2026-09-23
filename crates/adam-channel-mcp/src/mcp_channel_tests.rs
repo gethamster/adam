@@ -10,9 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adam_channel::http::{ChannelRequest, ChannelResponse};
-use adam_channel::route_context::{AgentInfoRouteResponse, RouteChannelName, RouteSessionCreator};
+use adam_channel::route_context::{
+    AgentInfoRouteResponse, RouteChannelName, RouteInvocationRuns, RouteSessionCreator,
+};
 use adam_channel::routes::{RouteDefinition, RouteHandlerArgs};
-use adam_channel::testing::{RecordingRuntime, WaitUntilCollector, route_args};
+use adam_channel::testing::{
+    EmptyInvocationRuns, RecordingRuntime, WaitUntilCollector, route_args,
+};
 use adam_channel_auth::{
     AuthError, AuthErrorOptions, AuthFn, ChallengeScheme, OAuthResourceOptions,
     UnauthorizedChallenge, none, oauth_resource, with_auth_challenges,
@@ -87,7 +91,8 @@ fn mcp_route_args(
                 "agent": { "description": "Investigates tasks.", "name": "compiled-agent" },
             })))
         }))
-        .insert(RouteChannelName("mcp".to_string()));
+        .insert(RouteChannelName("mcp".to_string()))
+        .insert(RouteInvocationRuns(Arc::new(EmptyInvocationRuns)));
     args
 }
 

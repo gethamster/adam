@@ -15,6 +15,7 @@ use adam_protocol::{
     SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult,
 };
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+use adam_runtime::attributes::EveAttributeValue;
 use adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle;
 use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions};
 
@@ -139,7 +140,7 @@ impl SessionRuntime {
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = adam_workflow::create_run_id();
-        let attributes = match &lineage.session_id {
+        let mut attributes = match &lineage.session_id {
             None => build_session_attributes(&serialized_context),
             Some(parent_session_id) => {
                 build_subagent_root_attributes(SubagentRootAttributesInput {
@@ -155,6 +156,15 @@ impl SessionRuntime {
                 })
             }
         };
+        // eve's `buildInvocationAttributes`: an external invocation (the MCP channel's
+        // `agent_start`) binds the run to its continuation token and initiating principal.
+        if let Some(invocation) = &input.external_invocation {
+            attributes.extend(
+                adam_channel::invocation::build_invocation_attributes(invocation)
+                    .into_iter()
+                    .map(|(key, value)| (key, EveAttributeValue::Text(value))),
+            );
+        }
         let attributes = adam_runtime::attributes::normalize_eve_attributes(&attributes);
         let task_id = input
             .task_id
@@ -362,5 +372,43 @@ impl Runtime for SessionRuntime {
             .stream_info(session_id, &name)
             .await?
             .tail_index)
+    }
+}
+
+#[cfg(test)]
+mod invocation_attribute_tests {
+    use adam_channel::invocation::{
+        INVOCATION_OWNER_ATTRIBUTE, INVOCATION_TOKEN_ATTRIBUTE, build_invocation_attributes,
+        invocation_owner_key,
+    };
+    use adam_channel::runtime::ExternalInvocation;
+    use adam_protocol::SessionAuthContext;
+    use adam_runtime::attributes::{EveAttributeValue, normalize_eve_attributes};
+
+    /// eve `workflow-execution.test.ts` "preserves principal ownership through workflow
+    /// attribute normalization": the normalization half (the runtime tier's
+    /// `normalizeEveAttributes`), which `adam-channel` cannot reach.
+    #[test]
+    fn invocation_attributes_survive_normalization() {
+        let long_auth = SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "jwt-ecdsa".to_string(),
+            issuer: Some(format!("https://login.example/{}", "tenant".repeat(64))),
+            principal_id: "principal".repeat(64),
+            principal_type: "user".to_string(),
+            subject: Some("subject".repeat(64)),
+        };
+        let owner_key = invocation_owner_key(Some(&long_auth));
+        let attributes = build_invocation_attributes(&ExternalInvocation {
+            continuation_token: "invocation:token".to_string(),
+            owner_key: owner_key.clone(),
+        })
+        .into_iter()
+        .map(|(key, value)| (key, EveAttributeValue::Text(value)))
+        .collect();
+        let normalized = normalize_eve_attributes(&attributes);
+        assert_eq!(owner_key.len(), 64);
+        assert_eq!(normalized[INVOCATION_OWNER_ATTRIBUTE], owner_key);
+        assert_eq!(normalized[INVOCATION_TOKEN_ATTRIBUTE], "invocation:token");
     }
 }

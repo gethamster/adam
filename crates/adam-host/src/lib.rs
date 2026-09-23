@@ -56,6 +56,7 @@ pub mod dev_routes;
 pub mod dispatch;
 pub mod drain;
 pub mod home;
+pub mod invocation_runs;
 pub mod path_pattern;
 pub mod serve;
 pub mod state;

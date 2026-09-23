@@ -126,6 +126,8 @@ pub trait InvocationRuns: Send + Sync {
 /// Reads one environment variable (injected so tests can stub `VERCEL*`).
 pub type InvocationEnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+// The production default of the injected lookup: a route handler, never a workflow body.
+#[allow(clippy::disallowed_methods)]
 fn process_env() -> InvocationEnvLookup {
     Arc::new(|name| std::env::var(name).ok())
 }
@@ -360,8 +362,10 @@ impl WorkflowAgentInvocationExecution {
                     return Ok(None);
                 }
                 let owner = run.attributes.get(INVOCATION_OWNER_ATTRIBUTE);
-                Ok((owner.map(String::as_str) == Some(invocation_owner_key(auth).as_str()))
-                    .then_some(run))
+                Ok(
+                    (owner.map(String::as_str) == Some(invocation_owner_key(auth).as_str()))
+                        .then_some(run),
+                )
             }
             Err(InvocationRunError::NotFound(_) | InvocationRunError::Expired(_)) => Ok(None),
             Err(InvocationRunError::Other(error)) => Err(error),
@@ -440,11 +444,18 @@ impl WorkflowAgentInvocationExecution {
         }
     }
 
-    fn public_invocation_failure(&self, run_id: &str, events: &[StreamEvent]) -> AgentInvocationError {
-        let event = events.iter().rev().find_map(|candidate| match &candidate.body {
-            StreamEventBody::SessionFailed(data) => Some(data),
-            _ => None,
-        });
+    fn public_invocation_failure(
+        &self,
+        run_id: &str,
+        events: &[StreamEvent],
+    ) -> AgentInvocationError {
+        let event = events
+            .iter()
+            .rev()
+            .find_map(|candidate| match &candidate.body {
+                StreamEventBody::SessionFailed(data) => Some(data),
+                _ => None,
+            });
         let mut data = serde_json::Map::new();
         data.insert("runId".to_string(), JsonValue::String(run_id.to_string()));
         if let Some(event) = event {
@@ -467,13 +478,12 @@ impl WorkflowAgentInvocationExecution {
             );
         }
 
-        let failure = |data: serde_json::Map<String, JsonValue>, message: String| {
-            AgentInvocationError {
+        let failure =
+            |data: serde_json::Map<String, JsonValue>, message: String| AgentInvocationError {
                 code: -32603,
                 message,
                 data: Some(JsonValue::Object(data)),
-            }
-        };
+            };
         let Some(semantic) = event.and_then(semantic_failure) else {
             let Some(fallback) = event.and_then(fallback_failure) else {
                 return failure(data, "Invocation failed.".to_string());
@@ -484,7 +494,10 @@ impl WorkflowAgentInvocationExecution {
             return failure(data, fallback.message);
         };
 
-        data.insert("semanticErrorId".to_string(), JsonValue::String(semantic.id));
+        data.insert(
+            "semanticErrorId".to_string(),
+            JsonValue::String(semantic.id),
+        );
         data.insert("name".to_string(), JsonValue::String(semantic.name));
         if let Some(hint) = semantic.hint {
             data.insert("hint".to_string(), JsonValue::String(hint));

@@ -44,7 +44,11 @@ pub struct AgentInvocation {
 
 /// The `status`-discriminated half of an [`AgentInvocation`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentInvocationState {
     Working {
         poll_after_ms: u64,

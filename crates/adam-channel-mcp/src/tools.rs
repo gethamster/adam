@@ -1,19 +1,20 @@
 //! The four durable-invocation MCP tools (`createInvocationTools` in `public/channels/mcp.ts`):
 //! `agent_start`, `agent_get`, `agent_update`, `agent_cancel`. Tool schemas use
 //! [`rmcp::model::Tool`] so the wire shape matches the official MCP model types; the actual
-//! agent-session work goes through [`crate::invocation`].
+//! agent-session work goes through
+//! [`adam_channel::invocation::WorkflowAgentInvocationExecution`].
 
 use std::sync::Arc;
 
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::{Map as JsonObject, Value as JsonValue, json};
 
-use adam_channel::routes::RouteHandlerArgs;
-use adam_protocol::input::InputResponse;
-use adam_protocol::{JsonObject as AdamJsonObject, SessionAuthContext};
-
-use crate::invocation::{self, AgentInvocation};
 use crate::streamable_http_server::{McpServerTool, McpToolContext, define_mcp_tool};
+use adam_channel::invocation::{
+    AgentInvocation, AgentInvocationMutationResult, WorkflowAgentInvocationExecution,
+};
+use adam_protocol::input::InputResponse;
+use adam_protocol::{JsonObject as AdamJsonObject, SessionAuthContext, UserContent};
 
 pub use crate::streamable_http_server::{McpToolOperationError, McpToolOperationErrorCode};
 
@@ -466,9 +467,9 @@ fn validate_output_schema_complexity(schema: &JsonObject<String, JsonValue>) -> 
 /// The four invocation tools as generic server tools (`createInvocationTools`): each keeps its
 /// advertised definition from [`invocation_tools`], checks arguments with the hand-written
 /// validator (UTF-8 byte bounds JSON Schema cannot express), and runs its durable operation
-/// through [`crate::invocation`] against the route `args`.
+/// through the shared [`WorkflowAgentInvocationExecution`].
 pub fn invocation_server_tools(
-    args: &RouteHandlerArgs,
+    execution: &WorkflowAgentInvocationExecution,
     agent_description: Option<&str>,
     public_access: bool,
 ) -> Vec<McpServerTool> {
@@ -477,24 +478,17 @@ pub fn invocation_server_tools(
         .map(|definition| {
             let name = definition.name.to_string();
             let validator_name = name.clone();
-            let args = args.clone();
+            let execution = execution.clone();
             define_mcp_tool(definition, move |arguments, context: McpToolContext| {
                 let name = name.clone();
-                let args = args.clone();
+                let execution = execution.clone();
                 async move {
+                    let auth = context.auth.as_ref();
                     let invocation = match name.as_str() {
-                        "agent_start" => {
-                            let auth = context.auth.ok_or_else(|| {
-                                Box::new(McpToolOperationError::new(
-                                    McpToolOperationErrorCode::Internal,
-                                    "MCP requires an authenticated principal.",
-                                )) as crate::BoxError
-                            })?;
-                            call_agent_start(&arguments, &args, &auth).await?
-                        }
-                        "agent_get" => call_agent_get(&arguments, &args).await?,
-                        "agent_update" => call_agent_update(&arguments, &args).await?,
-                        _ => call_agent_cancel(&arguments, &args).await?,
+                        "agent_start" => call_agent_start(&arguments, &execution, auth).await?,
+                        "agent_get" => call_agent_get(&arguments, &execution, auth).await?,
+                        "agent_update" => call_agent_update(&arguments, &execution, auth).await?,
+                        _ => call_agent_cancel(&arguments, &execution, auth).await?,
                     };
                     Ok(invocation_result(invocation))
                 }
@@ -506,19 +500,48 @@ pub fn invocation_server_tools(
         .collect()
 }
 
+fn operation_error(code: McpToolOperationErrorCode, message: impl Into<String>) -> crate::BoxError {
+    Box::new(McpToolOperationError::new(code, message))
+}
+
+/// `requiredInvocation`: unknown, expired and foreign invocations all read as not found.
+fn required_invocation(
+    invocation: Option<AgentInvocation>,
+) -> Result<AgentInvocation, crate::BoxError> {
+    invocation
+        .ok_or_else(|| operation_error(McpToolOperationErrorCode::NotFound, INVOCATION_NOT_FOUND))
+}
+
+/// `requiredMutation`.
+fn required_mutation(
+    result: AgentInvocationMutationResult,
+) -> Result<AgentInvocation, crate::BoxError> {
+    match result {
+        AgentInvocationMutationResult::Success { invocation } => Ok(invocation),
+        AgentInvocationMutationResult::Conflict { message } => Err(operation_error(
+            McpToolOperationErrorCode::Conflict,
+            format!("{message} Call agent_get to read the current state before answering again."),
+        )),
+        AgentInvocationMutationResult::NotFound => Err(operation_error(
+            McpToolOperationErrorCode::NotFound,
+            INVOCATION_NOT_FOUND,
+        )),
+    }
+}
+
 async fn call_agent_start(
     arguments: &JsonObject<String, JsonValue>,
-    args: &RouteHandlerArgs,
-    auth: &SessionAuthContext,
+    execution: &WorkflowAgentInvocationExecution,
+    auth: Option<&SessionAuthContext>,
 ) -> Result<AgentInvocation, crate::BoxError> {
     let message = arguments
         .get("message")
         .and_then(JsonValue::as_str)
         .ok_or_else(|| {
-            Box::new(McpToolOperationError::new(
+            operation_error(
                 McpToolOperationErrorCode::InvalidInput,
                 "message is required.",
-            )) as crate::BoxError
+            )
         })?
         .to_string();
     let output_schema: Option<AdamJsonObject> = arguments
@@ -526,84 +549,59 @@ async fn call_agent_start(
         .and_then(JsonValue::as_object)
         .cloned();
     if let Some(schema) = &output_schema {
-        validate_output_schema_complexity(schema).map_err(|message| {
-            Box::new(McpToolOperationError::new(
-                McpToolOperationErrorCode::InvalidInput,
-                message,
-            )) as crate::BoxError
-        })?;
+        validate_output_schema_complexity(schema)
+            .map_err(|message| operation_error(McpToolOperationErrorCode::InvalidInput, message))?;
     }
-    invocation::create_invocation(args, auth.clone(), message, output_schema).await
+    execution
+        .create(auth, UserContent::text(message), output_schema)
+        .await
 }
 
 async fn call_agent_get(
     arguments: &JsonObject<String, JsonValue>,
-    args: &RouteHandlerArgs,
+    execution: &WorkflowAgentInvocationExecution,
+    auth: Option<&SessionAuthContext>,
 ) -> Result<AgentInvocation, crate::BoxError> {
     let invocation_id = required_invocation_id(arguments)?;
-    invocation::read_invocation_by_id(args, &invocation_id)
-        .await?
-        .ok_or_else(|| {
-            Box::new(McpToolOperationError::new(
-                McpToolOperationErrorCode::NotFound,
-                INVOCATION_NOT_FOUND,
-            )) as crate::BoxError
-        })
+    required_invocation(execution.read(auth, &invocation_id).await?)
 }
 
 async fn call_agent_update(
     arguments: &JsonObject<String, JsonValue>,
-    args: &RouteHandlerArgs,
+    execution: &WorkflowAgentInvocationExecution,
+    auth: Option<&SessionAuthContext>,
 ) -> Result<AgentInvocation, crate::BoxError> {
     let invocation_id = required_invocation_id(arguments)?;
     let responses_value = arguments
         .get("responses")
         .and_then(JsonValue::as_array)
+        .filter(|responses| !responses.is_empty())
         .ok_or_else(|| {
-            Box::new(McpToolOperationError::new(
+            operation_error(
                 McpToolOperationErrorCode::InvalidInput,
                 "responses must be a non-empty array.",
-            )) as crate::BoxError
+            )
         })?;
-    if responses_value.is_empty() {
-        return Err(Box::new(McpToolOperationError::new(
-            McpToolOperationErrorCode::InvalidInput,
-            "responses must be a non-empty array.",
-        )));
-    }
     let mut responses = Vec::with_capacity(responses_value.len());
     for value in responses_value {
         let response: InputResponse = serde_json::from_value(value.clone()).map_err(|error| {
-            Box::new(McpToolOperationError::new(
+            operation_error(
                 McpToolOperationErrorCode::InvalidInput,
                 format!("Invalid input response: {error}"),
-            )) as crate::BoxError
+            )
         })?;
         responses.push(response);
     }
-    invocation::update_invocation(args, &invocation_id, responses)
-        .await?
-        .ok_or_else(|| {
-            Box::new(McpToolOperationError::new(
-                McpToolOperationErrorCode::NotFound,
-                INVOCATION_NOT_FOUND,
-            )) as crate::BoxError
-        })
+    required_mutation(execution.update(auth, &invocation_id, &responses).await?)
 }
 
 async fn call_agent_cancel(
     arguments: &JsonObject<String, JsonValue>,
-    args: &RouteHandlerArgs,
+    execution: &WorkflowAgentInvocationExecution,
+    auth: Option<&SessionAuthContext>,
 ) -> Result<AgentInvocation, crate::BoxError> {
     let invocation_id = required_invocation_id(arguments)?;
-    invocation::cancel_invocation(args, &invocation_id)
-        .await?
-        .ok_or_else(|| {
-            Box::new(McpToolOperationError::new(
-                McpToolOperationErrorCode::NotFound,
-                INVOCATION_NOT_FOUND,
-            )) as crate::BoxError
-        })
+    required_invocation(execution.cancel(auth, &invocation_id).await?)
 }
 
 fn required_invocation_id(
@@ -686,7 +684,7 @@ mod tests {
             name: "test".into(),
             version: "0".into(),
             instructions: None,
-            tools: invocation_server_tools(&test_route_args(), None, false),
+            tools: invocation_server_tools(&test_execution(), None, false),
             authenticate: Arc::new(|_request| {
                 Box::pin(async { Outcome::Value(Some(test_auth())) })
             }),
@@ -758,16 +756,17 @@ mod tests {
         }
     }
 
-    fn test_route_args() -> RouteHandlerArgs {
-        adam_channel::routes::RouteHandlerArgs {
+    fn test_execution() -> adam_channel::invocation::WorkflowAgentInvocationExecution {
+        use adam_channel::invocation::{
+            WorkflowAgentInvocationExecution, WorkflowAgentInvocationExecutionInput,
+        };
+        use adam_channel::route_context::RouteSessionCreator;
+        WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+            create_session: Arc::new(RouteSessionCreator::new(|_input| async {
+                Err("not wired for this test".into())
+            })),
             from: Arc::new(|_address| Err("not wired for this test".into())),
-            resolve_session: Arc::new(|_address| Box::pin(async { Ok(None) })),
-            attach_session: Arc::new(|_id| unimplemented!("not needed for this test")),
-            to: Arc::new(|_channel, _target| unimplemented!("not needed for this test")),
-            params: Default::default(),
-            wait_until: Arc::new(|_task| {}),
-            request_ip: None,
-            extensions: Default::default(),
-        }
+            runs: Arc::new(adam_channel::testing::EmptyInvocationRuns),
+        })
     }
 }

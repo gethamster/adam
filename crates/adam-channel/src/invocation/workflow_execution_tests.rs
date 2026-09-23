@@ -351,7 +351,11 @@ async fn seeds_invocation_metadata_when_starting_a_task_run() {
     assert!(token.starts_with("invocation:"));
     assert_eq!(input.mode, adam_protocol::RunMode::Task);
     assert_eq!(
-        input.external_invocation.as_ref().unwrap().continuation_token,
+        input
+            .external_invocation
+            .as_ref()
+            .unwrap()
+            .continuation_token,
         token
     );
     assert_eq!(invocation.created_at, "2026-07-20T00:00:00.000Z");
@@ -478,10 +482,12 @@ async fn returns_working_immediately_after_accepting_pending_input() {
     let harness = Harness::new();
     let request_id = invocation_input_request_id("event_1", "question");
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
-    harness.runs.set_events(vec![question_requested_with_options(
-        "event_1",
-        "2026-07-20T00:00:00.000Z",
-    )]);
+    harness
+        .runs
+        .set_events(vec![question_requested_with_options(
+            "event_1",
+            "2026-07-20T00:00:00.000Z",
+        )]);
 
     let result = harness
         .execution()
@@ -508,7 +514,13 @@ async fn returns_working_immediately_after_accepting_pending_input() {
         vec![json!([{ "optionId": "yes", "requestId": "question" }])]
     );
     assert_eq!(harness.delivered_auth(), vec![to_json(&auth())]);
-    assert!(harness.runs.readable_calls().iter().all(|start| *start == -64));
+    assert!(
+        harness
+            .runs
+            .readable_calls()
+            .iter()
+            .all(|start| *start == -64)
+    );
 }
 
 #[tokio::test]
@@ -691,7 +703,9 @@ async fn acknowledges_a_repeated_answer_that_eve_already_accepted() {
 #[tokio::test]
 async fn acknowledges_a_repeated_answer_after_the_run_completes() {
     let harness = Harness::new();
-    harness.runs.resolve_run(run(InvocationRunStatus::Completed));
+    harness
+        .runs
+        .resolve_run(run(InvocationRunStatus::Completed));
     *harness.runs.return_value.lock() = Some(json!({ "output": "done" }));
     let request_id = invocation_input_request_id("event_1", "question");
     harness.runs.set_events(vec![
@@ -847,7 +861,9 @@ async fn decodes_a_final_persisted_event_without_a_trailing_newline() {
 #[tokio::test]
 async fn uses_workflow_return_value_as_terminal_result() {
     let harness = Harness::new();
-    harness.runs.resolve_run(run(InvocationRunStatus::Completed));
+    harness
+        .runs
+        .resolve_run(run(InvocationRunStatus::Completed));
     harness
         .runs
         .set_events(vec![json!({ "type": "session.completed" })]);
@@ -979,13 +995,10 @@ async fn truncates_an_unknown_failure_message_to_slacks_display_bound() {
 #[tokio::test]
 async fn includes_the_vercel_deployment_reference_only_on_vercel() {
     let harness = Harness::new();
-    harness
-        .env
-        .lock()
-        .extend([
-            ("VERCEL".to_string(), "1".to_string()),
-            ("VERCEL_DEPLOYMENT_ID".to_string(), "dpl_123".to_string()),
-        ]);
+    harness.env.lock().extend([
+        ("VERCEL".to_string(), "1".to_string()),
+        ("VERCEL_DEPLOYMENT_ID".to_string(), "dpl_123".to_string()),
+    ]);
     harness.runs.resolve_run(run(InvocationRunStatus::Failed));
 
     let invocation = harness

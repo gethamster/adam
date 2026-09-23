@@ -9,12 +9,12 @@
 //!
 //! Every MCP tool call maps to one of four durable-invocation operations
 //! (`agent_start`/`agent_get`/`agent_update`/`agent_cancel`, [`tools`]) backed by
-//! [`invocation`], adam's own minimal reconstruction of eve's `AgentInvocation` (see that
-//! module's docs for why it isn't a 1:1 port).
+//! [`adam_channel::invocation::WorkflowAgentInvocationExecution`] (eve's
+//! `internal/invocation/*`), built per request from the route's session creator, `from`, and the
+//! host-installed [`adam_channel::route_context::RouteInvocationRuns`].
 
 pub mod channel;
 pub mod http_security;
-pub mod invocation;
 pub mod protected_resource;
 pub mod streamable_http_server;
 pub mod tools;
