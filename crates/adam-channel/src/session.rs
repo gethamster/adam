@@ -395,6 +395,10 @@ pub fn session_callback_to_turn_caller(
 }
 
 #[cfg(test)]
+#[path = "session_tests.rs"]
+mod eve_session_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use adam_context::{ContextContainer, share};
