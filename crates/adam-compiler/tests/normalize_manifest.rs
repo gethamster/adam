@@ -645,13 +645,23 @@ fn a_mock_model_compiles_with_a_default_context_window() {
     let defaulted = mock_model(None);
     let compiled = compile(&test, vec![&defaulted], &manifest()).unwrap();
     assert_eq!(
-        compiled.config.model.as_ref().unwrap().context_window_tokens,
+        compiled
+            .config
+            .model
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
         Some(adam_compiler::normalize_agent_config::MOCK_MODEL_CONTEXT_WINDOW_TOKENS)
     );
     let authored = mock_model(Some(50_000));
     let compiled = compile(&test, vec![&authored], &manifest()).unwrap();
     assert_eq!(
-        compiled.config.model.as_ref().unwrap().context_window_tokens,
+        compiled
+            .config
+            .model
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
         Some(50_000)
     );
 }
