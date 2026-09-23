@@ -14,6 +14,7 @@ mod attachment_staging_integration;
 mod compaction_accounting;
 mod dynamic_model;
 mod logging;
+mod manual_compaction;
 mod provider_search;
 mod recovery;
 mod steering;
