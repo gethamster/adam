@@ -196,13 +196,7 @@ impl Harness {
         if self.status(&self.run).await != RunStatus::Completed {
             return None;
         }
-        Some(
-            self.engine
-                .get_run(&self.run)
-                .return_value()
-                .await
-                .unwrap(),
-        )
+        Some(self.engine.get_run(&self.run).return_value().await.unwrap())
     }
 
     async fn hook_exists(&self, token: &str) -> bool {
@@ -279,10 +273,7 @@ async fn sends_the_invocation_through_the_task_owner_after_admission() {
     let from = run_ref("background", "turn-1", 0);
     let harness = Harness::start(
         from.clone(),
-        vec![agent_input(
-            "Find it",
-            output_schema.as_object().cloned(),
-        )],
+        vec![agent_input("Find it", output_schema.as_object().cloned())],
         CancelToken::new(),
     )
     .await;
@@ -528,13 +519,18 @@ async fn preserves_child_hitl_coordinates_and_routes_advertised_inboxes() {
             "child-continuation".to_string()
         };
         let messages = harness.owner_messages();
-        for (index, (request_id, step_index)) in
-            [("approval-1", 1), ("approval-2", 2)].into_iter().enumerate()
+        for (index, (request_id, step_index)) in [("approval-1", 1), ("approval-2", 2)]
+            .into_iter()
+            .enumerate()
         {
             let message = &messages[index + 1];
             assert_eq!(message["kind"], "request");
             assert_eq!(message["from"], serde_json::to_value(&from).unwrap());
-            assert_eq!(message["replyTo"], json!(reply_to), "advertise={advertise_inbox}");
+            assert_eq!(
+                message["replyTo"],
+                json!(reply_to),
+                "advertise={advertise_inbox}"
+            );
             assert_eq!(message["request"]["kind"], "input-batch");
             assert_eq!(message["request"]["requests"][0]["requestId"], request_id);
             assert_eq!(

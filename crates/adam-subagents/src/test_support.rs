@@ -27,6 +27,8 @@ pub(crate) struct RecordingRuntime {
     pub dispatched: Mutex<Vec<String>>,
     /// Session ids whose `dispatch_session` fails.
     pub failing: Mutex<Vec<String>>,
+    /// Every `send` command `dispatch_session` accepted, with its session id.
+    pub sent: Mutex<Vec<(String, SessionCommand)>>,
 }
 
 #[async_trait]
@@ -64,6 +66,18 @@ impl Runtime for RecordingRuntime {
             return Err(format!("{session_id} unavailable").into());
         }
         match command {
+            command @ SessionCommand::Send(_) => {
+                self.sent
+                    .lock()
+                    .expect("not poisoned")
+                    .push((session_id.to_string(), command));
+                Ok(SessionCommandResult::Send(
+                    adam_protocol::SessionSendCommandResult::Accepted {
+                        session_id: session_id.to_string(),
+                        delivery_id: None,
+                    },
+                ))
+            }
             SessionCommand::Cancel(_) => Ok(SessionCommandResult::Cancel(
                 adam_protocol::CancelTurnResult::Accepted {
                     session_id: session_id.to_string(),
@@ -114,6 +128,7 @@ impl RecordingRuntimes {
                 created: Mutex::new(Vec::new()),
                 dispatched: Mutex::new(Vec::new()),
                 failing: Mutex::new(Vec::new()),
+                sent: Mutex::new(Vec::new()),
             }),
             node_ids: Mutex::new(Vec::new()),
         }

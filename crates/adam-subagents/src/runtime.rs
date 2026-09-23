@@ -960,9 +960,36 @@ impl SubagentChildRuntime {
         input: &adam_protocol::InternalAgentInput,
         invocation_id: &str,
     ) -> SessionResult<SessionStateTransition> {
-        let container = deserialize_context(serialized_context.clone())
+        let session = session_from_durable(session_state)?;
+        // `dispatchTaskAgentInvocationStep`: a task-owned invocation plans under the context
+        // the task captured at creation; the receiving turn's context only carries emission.
+        let (planning_context, activity_work_identity) =
+            match crate::tools::invoke_step::admit_task_agent_invocation(
+                &session,
+                task_id,
+                serialized_context,
+            )
+            .map_err(SessionError::message)?
+            {
+                crate::tools::invoke_step::TaskAgentInvocationAdmission::NotAdmitted => {
+                    return Ok(SessionStateTransition::default());
+                }
+                crate::tools::invoke_step::TaskAgentInvocationAdmission::Admitted {
+                    planning_context,
+                    activity_work_identity,
+                } => (planning_context, activity_work_identity),
+            };
+        let receiving = deserialize_context(serialized_context.clone())
             .await
             .map_err(SessionError::from)?;
+        let container = match planning_context {
+            Some(planning_context) => deserialize_context(planning_context)
+                .await
+                .map_err(SessionError::from)?,
+            None => deserialize_context(serialized_context.clone())
+                .await
+                .map_err(SessionError::from)?,
+        };
         let bundle = {
             container
                 .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
@@ -1003,7 +1030,6 @@ impl SubagentChildRuntime {
             }
         };
         let node_id = crate::tool::read_dispatch_action(&action).1.to_string();
-        let session = session_from_durable(session_state)?;
         let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
 
         let session_id = context_session_id(serialized_context);
@@ -1014,10 +1040,8 @@ impl SubagentChildRuntime {
         let inherited_conversation = { container.get(&CONVERSATION_CONTEXT_KEY).cloned() };
         let conversation_id = { container.get(&CONVERSATION_ID_KEY).cloned() };
         let activity_observer = { container.get(&ACTIVITY_OBSERVER_KEY).cloned() };
-        // `dispatchTaskAgentInvocationStep`: a generated subagent task's child reports under the
-        // task's recorded work identity, bound to the parent's observer sink.
-        let activity_work_identity =
-            crate::tools::invoke_step::task_activity_work_identity(&session, task_id);
+        // A generated subagent task's child reports under the task's recorded work identity
+        // (from the admission above), bound to the parent's observer sink.
         let task_activity_observer = crate::tools::invoke_step::task_activity_observer(
             activity_observer.as_ref(),
             activity_work_identity.as_ref(),
@@ -1159,7 +1183,7 @@ impl SubagentChildRuntime {
             AgentInvocationDispatchResult::Dispatched { event, session, .. } => {
                 let updated_state = persist_session_state(session_state, &session)?;
                 let merged_context =
-                    emit_subagent_event(container, &session_id, session_writable.clone(), event)
+                    emit_subagent_event(receiving, &session_id, session_writable.clone(), event)
                         .await
                         .map_err(SessionError::message)?;
                 Ok(SessionStateTransition {
