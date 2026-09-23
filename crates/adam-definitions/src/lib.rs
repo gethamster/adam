@@ -32,6 +32,7 @@ pub mod skill;
 pub mod source_ref;
 pub mod subagent;
 pub mod tool;
+pub mod tool_result;
 
 pub use agent::*;
 pub use approval::*;
@@ -54,6 +55,7 @@ pub use skill::*;
 pub use source_ref::*;
 pub use subagent::*;
 pub use tool::*;
+pub use tool_result::*;
 
 /// Boxed future used throughout the definition traits.
 pub type BoxFuture<'a, T> = futures_core::future::BoxFuture<'a, T>;

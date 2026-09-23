@@ -77,3 +77,7 @@ mod tests {
         assert!(as_instrumentation_provider(&export).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "provider_eve_tests.rs"]
+mod eve_tests;

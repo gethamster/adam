@@ -49,49 +49,10 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
 
 ## Summary
 
-Generated from the per-file map by `cargo xtask parity-summary`; the `lint` CI job fails when it is stale
-(`cargo xtask parity-summary --check`), so edit the per-file rows and re-run the command rather than editing
-this table.
-
-| Area | eve test files | ported | partial | missing | adapted | eve cases | cases matched |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| eve-buzz-acp-adapter | 10 | 8 | 1 | 1 | 0 | 39 | 34 |
-| eve-catalog | 1 | 1 | 0 | 0 | 0 | 27 | 27 |
-| eve/acp | 3 | 2 | 1 | 0 | 0 | 20 | 19 |
-| eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
-| eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
-| eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
-| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 920 |
-| eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
-| eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
-| eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
-| eve/context | 19 | 7 | 9 | 3 | 0 | 193 | 162 |
-| eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
-| eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
-| eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 59 | 38 | 37 | 10 | 1086 | 654 |
-| eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
-| eve/instrumentation | 22 | 13 | 1 | 6 | 2 | 191 | 137 |
-| eve/internal | 142 | 21 | 14 | 45 | 62 | 1107 | 422 |
-| eve/models | 1 | 0 | 0 | 1 | 0 | 7 | 0 |
-| eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 105 | 74 | 10 | 7 | 14 | 1282 | 1086 |
-| eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 20 | 10 | 6 | 0 | 320 | 233 |
-| eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
-| eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
-| eve/setup | 101 | 24 | 66 | 6 | 5 | 785 | 380 |
-| eve/shared | 31 | 9 | 8 | 12 | 2 | 184 | 76 |
-| eve/source-change | 3 | 2 | 0 | 1 | 0 | 28 | 22 |
-| eve/subagents | 19 | 12 | 6 | 1 | 0 | 179 | 155 |
-| eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
-| eve/tasks | 7 | 6 | 1 | 0 | 0 | 27 | 26 |
-| eve/test (package-level) | 81 | 9 | 0 | 59 | 13 | 443 | 157 |
-| eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
-| eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
-| eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 475 | 217 | 243 | 121 | 9523 | 6453 |
-
+The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map
+below by `cargo xtask parity-summary`. A workflow regenerates it after every push to `main`, so PRs edit only
+the per-file rows and never the summary. The `lint` CI job runs `cargo xtask parity-summary --check`, which
+validates the rows (six columns, `matched` <= `cases`, a known status, no stale "Cheapest next ports" entry).
 
 ## Cheapest next ports
 
@@ -670,7 +631,7 @@ this table.
 | `internal/authored-definition/connection.test.ts` | 60 | `adam-compiler/tests/authored_definition.rs`, `adam-connections/src/validate_authorization.rs` | 60 | ported | this branch: 50 cases through `compile_connection_definition` and the auth validator; 10 type-enforced cases (non-boolean/non-string/non-function values, unknown keys) adapted and listed in the test module doc |
 | `internal/authored-definition/core.test.ts` | 27 | `adam-macros/src/authored_definition_tests.rs`, `adam-definitions/src/agent.rs`, `adam-discover/src/lowering.rs` | 27 | ported | this branch: `agent!` expansion checks, `AgentDefinition::validate` and the discover instructions/schedule normalizers; fixed: zero/non-finite limits and a blank workflow world were accepted, and the removed `experimental.tasks` flag was still authorable |
 | `internal/authored-definition/memory.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `internal/authored-definition/openapi-connection.test.ts` | 13 | — | 0 | missing | no adam module cites this source |
+| `internal/authored-definition/openapi-connection.test.ts` | 13 | `adam-compiler/tests/openapi_connection.rs` | 12 | ported | this branch: 12 cases ported by compiling an OpenAPI connection export. Not portable: "rejects an unknown top-level key" (`OpenApiConnectionDefinition` has no `url` field; a type error) |
 | `internal/authored-definition/schema-backed.test.ts` | 21 | `adam-compiler/tests/authored_definition.rs`, `adam-macros/src/authored_definition_tests.rs` | 21 | ported | this branch: 19 cases through `compile_tool_entry` and `#[adam::tool]`/`dynamic!` expansion; 2 type-enforced cases (malformed labels, non-function `toModelOutput`) adapted |
 | `internal/authored-module-conditions.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `internal/authored-module-loader.scenario.test.ts` | 31 | `adam-compiler/tests/authored_definition.rs` | 31 | adapted | this branch: 4 compile-time analogues ported (background executor rejected, workflow tool handling, dynamic callback stamping, module initialization failure); 27 esbuild/npm/tsconfig/`"use workflow"` cases have no counterpart (adam links authored crates) and are listed in the test module doc |
@@ -685,11 +646,11 @@ this table.
 | `internal/dev-boot-progress.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/gateway.test.ts` | 5 | `adam-model/src/providers/gateway.rs` | 5 | ported | this branch: endpoints and user-agent in `adam-model/src/providers/gateway.rs`; the `resolveProviderHeaders` cases in `adam-harness/src/tool_loop/tests/ported.rs`; fixed a parity bug (`USER_AGENT` was `adam/<v>`, eve sends `eve/<v>`) |
 | `internal/helpers/gray-matter.test.ts` | 4 | `adam-discover/src/frontmatter.rs` | 1 | partial | missing: "rejects a JavaScript frontmatter fence by default without evaluating it"; "evaluates a JavaScript fence only when allowCodeEngines is opted in"; "detects a leading frontmatter delimiter" |
-| `internal/helpers/markdown.test.ts` | 18 | `adam-discover/src/lowering.rs` | 5 | partial | missing: "lowers instructions markdown into the same shape as a module-authored instructions definition"; "ignores unmodeled skill frontmatter"; "silently ignores authored name fields in flat skill markdown frontmatter"; "treats unknown skill frontmatter as a no-op"; "accepts skill markdown that derives identity entirely from the filesystem"; +8 more |
+| `internal/helpers/markdown.test.ts` | 18 | `adam-discover/src/lowering.rs`, `adam-discover/src/markdown_eve_tests.rs` | 18 | ported | this branch: 18/18 ported 1:1 in `markdown_eve_tests.rs` |
 | `internal/instrumentation-layout.integration.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
-| `internal/instrumentation.test.ts` | 10 | `adam-channel/src/instrumentation.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "accepts framework kinds and path-derived channel kinds"; "rejects the unknown fallback and unregistered kinds"; "passes through valid kinds"; "falls back to unknown for missing or unrecognized kinds"; "returns the record a projector produced"; +5 more |
+| `internal/instrumentation.test.ts` | 10 | `adam-channel/src/instrumentation.rs`, `adam-channel/src/instrumentation_eve_tests.rs` | 8 | ported | this branch: 8 cases ported by name, counting `tracing` warnings in place of `log.warn`. Not portable: "warns, observes the rejection, and returns undefined for a thenable" (projectors are synchronous) and "warns and returns undefined for a record outside the eve JSON contract" (a projector returns a `serde_json::Value`, which cannot hold a `Map`) |
 | `internal/invocation/mcp-agent-channel.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
-| `internal/invocation/workflow-execution.test.ts` | 21 | — | 0 | missing | feature gap: eve's `WorkflowAgentInvocationExecution` (+ `metadata.ts`) has no adam port; `adam-channel-mcp/src/invocation.rs` is a minimal reconstruction because channel crates may not reach the session tier |
+| `internal/invocation/workflow-execution.test.ts` | 21 | `adam-channel/src/invocation/workflow_execution.rs`, `adam-channel/src/invocation/workflow_execution_tests.rs` | 21 | ported | hand-checked: all 21 cases ported by name in #88 (`WorkflowAgentInvocationExecution` + `metadata.ts` ported to `adam-channel/src/invocation/`) |
 | `internal/logging.test.ts` | 20 | `adam-tracing/src/logging.rs`, `adam-tracing/src/logging_eve_tests.rs` | 20 | ported | eve's `internal/logging.ts` ported (`create_logger`, `log_error`, `format_error`, `record_error_on_span`, `EVE_LOG_LEVEL`, record subscriber); the console is a swappable sink defaulting to `tracing`. All 20 cases ported by name |
 | `internal/mcp/http-security.test.ts` | 5 | `adam-channel-mcp/src/http_security.rs`, `adam-connections/src/mcp/http_security.rs` | 5 | ported | this branch: "allows cross-origin OAuth metadata discovery while retaining base guards", "allows plain HTTP only on loopback" |
 | `internal/mcp/protected-resource.test.ts` | 2 | `adam-channel-mcp/src/protected_resource.rs`, `adam-connections/src/mcp/protected_resource.rs` | 2 | ported | this branch: `builds_rfc_9728_metadata`, `challenges_with_the_metadata_url` |
@@ -765,7 +726,7 @@ this table.
 | `internal/testing/events.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
 | `internal/testing/memory-agent-source.test.ts` | 4 | `adam-discover/src/project_source.rs`, `adam-discover/tests/project_integration.rs` | 2 | partial | missing: "materializes flat layouts without an agent/ subdirectory"; "allows omitting the auto-authored package.json for 'no agent found' cases" |
 | `internal/testing/mocks/mock-skill.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `internal/testing/mocks/mocks.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
+| `internal/testing/mocks/mocks.test.ts` | 12 | `adam-test-runtime/src/mocks.rs`, `adam-test-runtime/src/mocks_eve_tests.rs` | 11 | ported | this branch: `mock_tool` and `mock_sandbox` ported to `adam-test-runtime`; 11 cases by name. Not portable: "rejects producer metadata outside the input response contract" (`ChannelSource::respond` takes typed `InputResponse`s, so the extra `kind` is a type error; the wire rejection is `runtime/input/types` "rejects channel-local metadata") |
 | `internal/testing/scenario-app.scenario.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `internal/testing/unit-guard.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` | 0 | missing | source ported, tests not |
@@ -895,7 +856,7 @@ this table.
 | `public/definitions/state.test.ts` | 6 | `adam-context/src/state.rs` | 6 | ported | this branch: all 6 cases ported by name; fixed: eve's public `defineState` (`eve/context`) had no adam counterpart — added as `adam::context::define_state` |
 | `public/definitions/workspace-agent.test.ts` | 6 | `adam-definitions/src/subagent.rs`, `adam-definitions/src/workspace_agent_eve_tests.rs` | 4 | ported | this branch: 4 cases ported (the route-namespace rows through the new pure `resolve_workspace_agent_url`); 2 adapted: the Vercel deployment-URL + OIDC trusted-token cases (adam's default transport reads `ADAM_PUBLIC_URL`, no Vercel OIDC) |
 | `public/instrumentation/index.test.ts` | 5 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "compares instrumentation input to the compiler-stamped channel identity"; "returns false when the instrumentation channel kind does not match"; "accepts the DynamicResolveContext.channel shape (optional kind)"; "recognizes a separately evaluated copy of the authored channel"; "returns false for DynamicResolveContext.channel with undefined kind" |
-| `public/instrumentation/provider.test.ts` | 11 | `adam-instrumentation/src/provider.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "brands a provider-shaped declaration"; "preserves a provider trace policy"; "infers terminal handler events from union-typed discriminants"; "exposes durable input request and resolution events"; "exposes channel delivery lifecycle events"; +6 more |
+| `public/instrumentation/provider.test.ts` | 11 | `adam-instrumentation/src/provider.rs`, `adam-instrumentation/src/provider_eve_tests.rs` | 11 | ported | this branch: 11/11 (the event-contract cases destructure the typed event each handler is registered for; `rejects %p` runs over non-instrumentation exports) |
 | `public/memory/file/backends/default.test.ts` | 12 | `adam-memory/src/file/backends/default.rs` | 4 | adapted | hand-checked, this branch: 4 ported (shared dev storage, cached lazy selection, deferred selection, required explicit backend); 8 adapted: the Vercel Blob credential/selection cases (adam has no Vercel target; its non-dev default is the filesystem backend) |
 | `public/memory/file/backends/in-memory.test.ts` | 3 | `adam-memory/src/file/backends/in_memory.rs`, `adam-memory/src/file/backends/sqlite.rs` | 3 | ported |  |
 | `public/memory/file/backends/vercel-blob.test.ts` | 4 | `adam-memory/src/file/backends/object_store_backend.rs` | 1 | partial | missing: "reads private uncached Markdown by stable pathname"; "creates and conditionally replaces deterministic private objects"; "normalizes conditional and duplicate-create failures" |
@@ -921,7 +882,7 @@ this table.
 | `public/sveltekit/dev-server.test.ts` | 3 | `adam-axum/src/lib.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `public/sveltekit/index.test.ts` | 4 | `adam-axum/src/lib.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `public/sveltekit/routing.test.ts` | 3 | `adam-axum/src/lib.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
-| `public/tools/result.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
+| `public/tools/result.test.ts` | 12 | `adam-definitions/src/tool_result.rs`, `adam-definitions/src/tool_result_eve_tests.rs` | 12 | ported | this branch: 12/12. Porting found: `toolResultFrom` and the definition-source registry (`internal/authored-definition/source-identity.ts`) had no adam port; added `tool_result_from` / `register_definition_source` / `stamp_definition_key`, and tool and connection resolution in `adam-runtime` now register the source-derived and fallback keys (ambiguity warnings logged through `tracing`) |
 | `public/vercel/index.integration.test.ts` | 11 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 
 ### eve/react
@@ -937,11 +898,11 @@ this table.
 | `runtime/agent/bootstrap.test.ts` | 6 | `adam-runtime/tests/bootstrap.rs` | 6 | ported | this branch: 1:1; the "omits" cases assert the absence of the `Agent messaging` block (eve's "Pass `agentId`" marker is stale and never present) |
 | `runtime/agent/mock-model-adapter.test.ts` | 26 | `adam-model/src/mock_authored.rs`, `adam-model/src/mock_authored_eve_tests.rs` | 26 | ported | this branch: all 26 cases ported by name; fixed: the authored-model mock under `EVE_MOCK_AUTHORED_MODELS=1`/`NODE_ENV=test` only echoed `Mock reply: <message>` — eve's heuristic adapter (skill loading, subagent delegation, named-tool calls with derived inputs, the `lookup-step` chain, `final_output` samples, fixture tokens, `Bootstrap reply` labels) is now ported as `MockAuthoredModel` |
 | `runtime/agent/model-catalog.test.ts` | 3 | `adam-model/src/catalog.rs` | 3 | ported | this branch: against a loopback catalog server; the 401 case asserts the structured `ModelError::ApiCall { status: 401 }` rather than eve's message text |
-| `runtime/agent/resolve-model.test.ts` | 12 | `adam-runtime/src/lifecycles/dynamic_model_lifecycle.rs` | 1 | partial | missing: "retains reasoning for a %s selection"; "rejects invalid reasoning before resolving model metadata"; "does not resolve a source-free eve mock model without the test seam"; "resolves a source-free eve mock model through the explicit test seam"; "loads resolver-only definitions and normalizes explicit metadata"; +6 more |
+| `runtime/agent/resolve-model.test.ts` | 12 | `adam-runtime/src/model.rs`, `adam-runtime/src/model_eve_tests.rs` | 11 | ported | this branch: 11 cases ported by name (the `%s` row as one loop over gateway and provider). Not portable: "rejects invalid reasoning before resolving model metadata" (`Reasoning` is a typed enum); the `null`-selection and unknown-key rows of "rejects missing, malformed, and unknown selections" are likewise type errors, its uncatalogued-model row is ported |
 | `runtime/attributes/emit.drift.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `runtime/attributes/emit.test.ts` | 11 | `adam-runtime/src/attributes.rs` | 10 | ported | this branch: 1:1 over `normalize_eve_attributes`/`truncate_for_tag`; the once-per-process warning goes through `tracing`, not captured |
 | `runtime/cache-key.scenario.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
-| `runtime/channels/registry.test.ts` | 13 | `adam-channel/src/registry.rs` | 1 | partial | missing: "locks the HTTP framework adapter kind value at the literal "http""; "rehydrates a serialized schedule adapter through the framework registry"; "rehydrates a serialized HTTP adapter through the framework registry"; "rehydrates non-enumerable activity renderer behavior"; "silently merges a bare pass-through that re-declares a framework kind"; +7 more |
+| `runtime/channels/registry.test.ts` | 13 | `adam-channel/src/registry.rs`, `adam-subagents/tests/runtime_channel_registry.rs` | 13 | ported | this branch: 13/13 over the runtime's framework adapter set (`http`, `schedule`, and the subagent adapter `adam-subagents` registers) |
 | `runtime/connections/authorization-tokens.test.ts` | 11 | `adam-connections/src/authorization_tokens.rs` | 11 | ported | hand-checked: consolidated tests cover every case; the three uncovered cases were added on this branch |
 | `runtime/connections/callback-route.test.ts` | 6 | `adam-connections/src/callback_route.rs` | 6 | ported | hand-checked: every case ported under near-identical names |
 | `runtime/connections/define-interactive-authorization.test.ts` | 3 | `adam-connections/src/scoped_authorization_tests.rs` | 0 | partial | no case maps by name; cited adam files hold 31 tests of their own. missing: "sets principalType to user"; "preserves all callback references"; "infers resume type from startAuthorization to completeAuthorization" |
@@ -955,9 +916,9 @@ this table.
 | `runtime/connections/validate-authorization.test.ts` | 29 | `adam-connections/src/validate_authorization.rs` | 23 | partial | hand-checked: every representable case ported (happy paths as `returns_none_*`); the null/primitive/non-function/non-string cases are unrepresentable against the typed `AuthorizationSpec` |
 | `runtime/durable-compiled-artifacts-source.test.ts` | 4 | `adam-runtime/src/artifacts_source.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "preserves deployed artifact sources"; "persists a logical selector and resolves it from the admitted child generation"; "stores untagged development sources verbatim and resolves them without delivery context"; "rejects resolving a logical selector outside a generation-bound delivery" |
 | `runtime/hooks/registry.test.ts` | 2 | `adam-runtime/src/hook_registry.rs` | 2 | ported |  |
-| `runtime/input/types.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
+| `runtime/input/types.test.ts` | 10 | `adam-protocol/src/input.rs` | 10 | ported | this branch: 10/10 (`schema.parse` round-trips are deserialize-then-serialize comparisons) |
 | `runtime/loaders/bundled-artifacts.test.ts` | 4 | `adam-runtime/tests/bundled_artifacts.rs` | 4 | ported | this branch: 1:1 |
-| `runtime/local-dev-capability.test.ts` | 12 | `adam-runtime/src/local_dev_capability.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "publishes the authored app root and control origin, and restores them"; "is absent without both the dev environment and a local request"; "is scoped to a parent-verified loopback client"; "follows the request into nested authored execution contexts"; "survives durable workflow context serialization"; +7 more |
+| `runtime/local-dev-capability.test.ts` | 12 | `adam-runtime/src/local_dev_capability.rs`, `adam-runtime/src/local_dev_capability_eve_tests.rs` | 12 | ported | this branch: 12/12. Porting found: `withLocalDevRequestScope` and `installLocalDevCapabilityEnvironment` had no adam port; added `with_local_dev_request_scope` and `install_local_dev_capability_environment`. Neither adam's HTTP ingress nor `adam dev` calls them yet, and no HTTP `DevRuntimeArtifactsControl` is installed, so the capability is still unreachable at runtime |
 | `runtime/prompt/compose.test.ts` | 4 | `adam-runtime/src/prompt_compose_tests.rs` | 4 | ported | this branch: 1:1 |
 | `runtime/resolve-connection.test.ts` | 1 | `adam-connections/src/dynamic_connections.rs` | 0 | partial | no case maps by name; cited adam files hold 10 tests of their own. missing: "preserves live MCP callbacks for request-time resolution" |
 | `runtime/resolve-dynamic-connection.test.ts` | 1 | `adam-runtime/src/resolve_dynamic_tests.rs` | 1 | ported | this branch: 1:1 |
@@ -1124,9 +1085,9 @@ this table.
 | `shared/atomic-write-file.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/chatgpt-model.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/continuation-token.test.ts` | 2 | `adam-protocol/src/continuation_token.rs` | 0 | ported | hand-checked: consolidated in `strips_the_first_namespace_segment_only` |
-| `shared/conversation-context.test.ts` | 13 | `adam-context/src/keys.rs`, `adam-protocol/src/conversation.rs` | 0 | missing | source ported, tests not |
+| `shared/conversation-context.test.ts` | 13 | `adam-channel/src/conversation_context_eve_tests.rs`, `adam-instrumentation-runtime/src/dev_environment.rs` | 13 | ported | this branch: 13/13; `resolveInstrumentationEnvironment` now resolves through an injectable environment reader (`resolve_instrumentation_environment_from`) so the `vi.stubEnv` case runs without mutating the process |
 | `shared/empty-delivery.test.ts` | 3 | `adam-tasks/src/empty_delivery.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "recognizes a standalone sentinel with optional surrounding whitespace"; "preserves message content: %s"; "rejects absent, empty, and partial sentinels" |
-| `shared/errors.test.ts` | 14 | — | 0 | missing | no adam module cites this source |
+| `shared/errors.test.ts` | 14 | `adam-protocol/src/errors.rs` | 12 | ported | this branch: 12 cases ported by name over a `Thrown` (error, JSON value, `undefined`). Not portable: "falls back to String() when JSON.stringify throws (circular refs)" and "drops a self-referential cause to avoid cycles" (a `serde_json::Value` cannot be cyclic). Porting found: subagent parent notifications rendered an Error-shaped object with an empty `message` as `""` instead of its JSON; `adam-subagents` now projects through the shared `json_error_message` |
 | `shared/eve-route-path.test.ts` | 5 | `adam-protocol/src/routes.rs` | 5 | ported |  |
 | `shared/extension-package-contract.test.ts` | 6 | `adam-definitions/src/extension.rs` | 6 | ported | this branch: all 6 cases in `adam-definitions/src/extension.rs` |
 | `shared/forwarded-trace-policy.test.ts` | 6 | `adam-protocol/src/instrumentation.rs` | 1 | partial | missing: "distinguishes absence from malformed durable state"; "normalizes a valid assertion"; "rejects drop and malformed durable decisions"; "clears sampled flags for a malformed decision"; "handles the %s delivery audience" |

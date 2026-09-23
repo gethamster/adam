@@ -134,3 +134,7 @@ mod tests {
         assert_eq!(context.channel.name.as_deref(), Some("slack"));
     }
 }
+
+#[cfg(test)]
+#[path = "conversation_context_eve_tests.rs"]
+mod eve_tests;
