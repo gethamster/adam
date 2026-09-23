@@ -487,7 +487,12 @@ pub struct InstrumentationTraceSeed {
     pub trace_id: String,
     pub span_id: String,
     pub trace_flags: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read like eve's `readInstrumentationDecision`: a malformed value is a drop, not an error.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "adam_protocol::instrumentation::deserialize_durable_decision"
+    )]
     pub decision: Option<InstrumentationDecisionSeed>,
 }
 
@@ -1089,6 +1094,11 @@ pub type InstrumentationEventHandler = Arc<
         + Sync,
 >;
 
+/// A provider's own projection of an event, applied after capture filtering and before its
+/// handler runs (`InstrumentationProviderDefinition.projectEvent`).
+pub type InstrumentationProjectEventFn =
+    Arc<dyn Fn(InstrumentationEvent) -> BoxFuture<'static, InstrumentationEvent> + Send + Sync>;
+
 /// Internal normalized provider shape consumed by the instrumentation bus
 /// (`InstrumentationProviderDefinition`).
 #[derive(Clone, Default)]
@@ -1096,6 +1106,9 @@ pub struct InstrumentationProviderDefinition {
     pub name: String,
     /// Durable state identity, separate from the human-readable log name.
     pub state_namespace: Option<String>,
+    /// Internal provider-specific projection applied after capture filtering: the bus hands the
+    /// provider's handler what this returns for the provider's visible event.
+    pub project_event: Option<InstrumentationProjectEventFn>,
     /// Provider-specific event admission and directional content policy.
     pub trace_policy: Option<TraceCapturePolicy>,
     pub events: HashMap<InstrumentationEventKind, InstrumentationEventHandler>,

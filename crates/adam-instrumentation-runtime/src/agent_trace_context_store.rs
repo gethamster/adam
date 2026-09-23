@@ -284,6 +284,7 @@ pub fn record_nested_agent_invocation(input: RecordNestedAgentInvocationInput<'_
             channel_audience: outer.channel_audience,
             kind: input.kind,
             parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                is_remote: None,
                 span_id: outer.span_id.clone(),
                 trace_flags: outer.parent.trace_flags,
                 trace_id: outer.parent.trace_id.clone(),
@@ -1280,6 +1281,7 @@ mod tests {
                         kind: InstrumentationActionKind::SubagentCall,
                         name: "researcher".into(),
                         parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                            is_remote: None,
                             trace_id: "1".repeat(32),
                             span_id: "2".repeat(16),
                             trace_flags: 1,
@@ -1360,6 +1362,7 @@ mod tests {
                         kind: InstrumentationActionKind::SubagentCall,
                         name: "researcher".into(),
                         parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
+                            is_remote: None,
                             trace_id: "1".repeat(32),
                             span_id: "2".repeat(16),
                             trace_flags: 1,

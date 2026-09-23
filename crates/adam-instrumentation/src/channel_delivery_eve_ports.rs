@@ -175,14 +175,7 @@ async fn projects_only_known_content_and_redacts_it_from_metadata_providers() {
 
     let content = wire(&content.lock()[0]);
     assert_eq!(content["input"], json!({ "message": "hello" }));
-    // eve's `InstrumentationTraceContext` is `{ traceId, spanId, traceFlags }`; the extra `isRemote` its
-    // fixture carries is not part of the typed contract.
-    let mut expected_parent = parent_trace_context_json;
-    expected_parent
-        .as_object_mut()
-        .expect("object")
-        .remove("isRemote");
-    assert_eq!(content["parentTraceContext"], expected_parent);
+    assert_eq!(content["parentTraceContext"], parent_trace_context_json);
     assert!(
         wire(&metadata.lock()[0])
             .get("input")

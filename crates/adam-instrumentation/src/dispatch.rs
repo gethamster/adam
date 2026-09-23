@@ -487,16 +487,16 @@ async fn dispatch_to_provider(
     let state =
         instrumentation_state_slot(&state_namespace, event.idempotency_key(), owner.clone());
     let ctx = InstrumentationHandlerContext { state };
-    // A panicking handler is eve's throwing handler: it is logged and isolated, never unwound
-    // into the caller or the providers dispatched alongside it.
-    let run =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(visible_event, ctx)));
-    let run = match run {
-        Ok(run) => run,
-        Err(_) => {
-            tracing::warn!(boundary = kind.as_str(), provider = %provider_name, "instrumentation provider failed");
-            return;
-        }
+    let project_event = provider.project_event.clone();
+    // A panicking handler (or projection) is eve's throwing handler: it is logged and isolated,
+    // never unwound into the caller or the providers dispatched alongside it. The projection runs
+    // inside the timed boundary, as eve awaits `provider.projectEvent` inside `withTimeout`.
+    let run = async move {
+        let event = match project_event {
+            Some(project) => project(visible_event).await,
+            None => visible_event,
+        };
+        handler(event, ctx).await;
     };
     let run = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run));
     let settled = tokio::time::timeout(Duration::from_millis(handler_timeout_ms), run).await;

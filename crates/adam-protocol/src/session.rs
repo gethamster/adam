@@ -147,10 +147,23 @@ pub struct SessionParent {
 /// Serializable W3C span context identifying a parent's open trace window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+///
+/// A durable seed's `decision` and `forwardedTracePolicy` are read the way eve reads them
+/// (`readInstrumentationDecision`, `readForwardedTraceAssertion`): a present but malformed value
+/// fails the trace closed (a `drop` decision, the fail-closed assertion) instead of failing the
+/// saved context that carries it.
 pub struct SessionTraceContext {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::instrumentation::deserialize_durable_decision"
+    )]
     pub decision: Option<InstrumentationDecision>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::instrumentation::deserialize_durable_forwarded_policy"
+    )]
     pub forwarded_trace_policy: Option<ForwardedTraceAssertion>,
     pub span_id: String,
     pub trace_flags: u32,
@@ -775,6 +788,47 @@ pub fn decode_session_inbox_payload(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_malformed_durable_trace_decision_fails_the_seed_closed() {
+        let seed: SessionTraceContext = serde_json::from_value(serde_json::json!({
+            "decision": {"action": "record", "recordInputs": "yes", "recordOutputs": true},
+            "spanId": "1".repeat(16),
+            "traceFlags": 1,
+            "traceId": "2".repeat(32),
+        }))
+        .expect("a malformed decision must not fail the seed");
+        assert_eq!(
+            seed.decision,
+            Some(crate::instrumentation::DROP_INSTRUMENTATION)
+        );
+
+        let seed: SessionTraceContext = serde_json::from_value(serde_json::json!({
+            "decision": null,
+            "forwardedTracePolicy": {"originAudience": "public"},
+            "spanId": "1".repeat(16),
+            "traceFlags": 1,
+            "traceId": "2".repeat(32),
+        }))
+        .expect("a malformed forwarded assertion must not fail the seed");
+        assert_eq!(
+            seed.decision,
+            Some(crate::instrumentation::DROP_INSTRUMENTATION)
+        );
+        assert_eq!(
+            seed.forwarded_trace_policy,
+            Some(crate::instrumentation::FAIL_CLOSED_FORWARDED_TRACE_ASSERTION)
+        );
+
+        let seed: SessionTraceContext = serde_json::from_value(serde_json::json!({
+            "spanId": "1".repeat(16),
+            "traceFlags": 1,
+            "traceId": "2".repeat(32),
+        }))
+        .unwrap();
+        assert_eq!(seed.decision, None);
+        assert_eq!(seed.forwarded_trace_policy, None);
+    }
 
     #[test]
     fn commands_round_trip_with_kind_discriminators() {

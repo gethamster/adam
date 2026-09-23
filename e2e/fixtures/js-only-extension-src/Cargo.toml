@@ -26,3 +26,4 @@ anyhow = "1"
 
 [build-dependencies]
 adam-build.workspace = true
+adam-extension.workspace = true

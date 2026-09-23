@@ -767,6 +767,7 @@ impl InstrumentationStepScope {
             return None;
         }
         Some(RuntimeTraceContext {
+            is_remote: None,
             span_id: context.span_id().to_string(),
             trace_flags: context.trace_flags().to_u8() as u32,
             trace_id: context.trace_id().to_string(),
@@ -1041,6 +1042,7 @@ fn session_trace_to_instrumentation(
     context: &adam_protocol::session::SessionTraceContext,
 ) -> RuntimeTraceContext {
     RuntimeTraceContext {
+        is_remote: None,
         span_id: context.span_id.clone(),
         trace_flags: context.trace_flags,
         trace_id: context.trace_id.clone(),
