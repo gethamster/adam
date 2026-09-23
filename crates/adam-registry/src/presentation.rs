@@ -11,7 +11,7 @@ use crate::search::{RegistryCatalogItem, RegistryCatalogResult};
 /// `normalizeRegistryText`'s string cleanup (terminal control-sequence stripping is N/A for plain
 /// text output, so this only does the whitespace/quote normalization).
 pub fn normalize_registry_text(value: &str) -> String {
-    value
+    strip_terminal_controls(value)
         .replace("\\\"", "\"")
         .replace("\\'", "'")
         .split_whitespace()
@@ -19,9 +19,54 @@ pub fn normalize_registry_text(value: &str) -> String {
         .join(" ")
 }
 
+/// `sanitizeForTerminal`: drops escape sequences (CSI `ESC [ ... final`, OSC `ESC ] ... BEL|ST`,
+/// and two-byte `ESC x`) and every other control character except whitespace, so registry text
+/// cannot spoof the terminal (retitle it, move the cursor, or hide output).
+fn strip_terminal_controls(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.next() {
+                Some('[') => {
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch.is_control() && !ch.is_whitespace() {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn description_summary(description: &str) -> String {
     let normalized = normalize_registry_text(description);
-    match normalized.find(['.', '!', '?']) {
+    // The first sentence ends at `.`/`!`/`?` followed by whitespace (so `Next.js` stays whole).
+    let bytes = normalized.as_bytes();
+    let end = bytes.iter().enumerate().position(|(index, byte)| {
+        matches!(byte, b'.' | b'!' | b'?')
+            && bytes.get(index + 1).is_some_and(u8::is_ascii_whitespace)
+    });
+    match end {
         Some(index) => normalized[..=index].to_string(),
         None => normalized,
     }
