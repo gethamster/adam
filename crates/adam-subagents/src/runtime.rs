@@ -43,7 +43,7 @@ use crate::event_proxy_step::proxy_subagent_event;
 use crate::http::{HttpRequest, RemoteHttp};
 use crate::parent_notification::{
     TurnLifecycle, create_cancelled_task_caller_result, create_settled_turn_result,
-    read_parent_continuation_token, settled_turn_callback_body, with_delegated_usage,
+    read_parent_continuation_token, with_delegated_usage,
 };
 use crate::parent_result::{
     create_delegated_subagent_error_result, create_delegated_subagent_success_result,
@@ -900,8 +900,7 @@ impl SubagentChildRuntime {
     ) -> SessionResult<()> {
         match &caller.reply_to {
             TurnReplyTo::Callback { url, .. } => {
-                let body = settled_turn_callback_body(result, session_id);
-                crate::callback_step::post_session_callback_request(self.http(), url, &body, "Turn")
+                crate::parent_notification::post_turn_callback(self.http(), url, result, session_id)
                     .await
                     .map_err(SessionError::message)
             }
