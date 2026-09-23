@@ -607,7 +607,8 @@ async fn drive(
     };
 
     loop {
-        // A stalled provider stream still stops as soon as the call signal aborts.
+        // Like the pending call above, an open stream is abandoned as soon as its signal fires,
+        // even while the provider stalls between parts (`streamText` rejects on `abortSignal`).
         let next = tokio::select! {
             biased;
             () = settings.abort.cancelled() => None,

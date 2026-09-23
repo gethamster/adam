@@ -2426,13 +2426,7 @@ impl<'a> ModelCallState<'a> {
                 },
                 ..opts.clone()
             };
-            let generation = self.generation.clone();
-            let outcome = tokio::select! {
-                biased;
-                outcome = self.run_single_model_call(&call_opts, attempt_index) => outcome,
-                () = generation.watch_steering() => unreachable!("steering watch never resolves"),
-            };
-            match outcome {
+            match self.run_single_model_call(&call_opts, attempt_index).await {
                 Ok(result) => return Ok(result),
                 Err(error) => {
                     if signal.is_cancelled() {
@@ -2447,11 +2441,11 @@ impl<'a> ModelCallState<'a> {
                     let delay_ms = MODEL_CALL_RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1)
                         + (self.config.clock.random_unit() * 250.0).floor() as u64;
                     tracing::warn!(attempt, delay_ms, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, error = %error, "model call failed transiently — retrying");
-                    // Steering or cancellation wakes the backoff immediately.
+                    // Steering (through the generation's listener) or cancellation wakes the
+                    // backoff immediately.
                     tokio::select! {
                         () = self.config.clock.sleep(delay_ms) => {}
                         () = signal.cancelled() => {}
-                        () = self.generation.watch_steering() => {}
                     }
                     attempt += 1;
                 }
