@@ -1,0 +1,25 @@
+[package]
+name = "mcp-agent-channel-agent"
+description = "Scenario app for eve's internal/invocation/mcp-agent-channel.scenario.test.ts: a mock-model agent that mounts the MCP channel through the facade (adam::channels::mcp), driven over real HTTP by tests/mcp_agent_channel.rs."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Marks this crate as an adam application root for `adam-discover`.
+[package.metadata.adam]
+
+[dependencies]
+# Only the facade: the MCP channel is mounted as `adam::channels::mcp`, exactly as an app
+# scaffolded by `adam init` would (eve imports it from `eve/channels/mcp`).
+adam.workspace = true
+adam-protocol.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
