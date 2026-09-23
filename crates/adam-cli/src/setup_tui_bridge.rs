@@ -50,7 +50,14 @@ use adam_setup::prompter::{
     TextOptions,
 };
 use adam_setup::{SetupError, SetupResult, Signal, SystemClock};
+use adam_tui::registry_result_message::{
+    RegistryFact, RegistryInstalledItem, RegistrySessionResult,
+};
 use adam_tui::setup_bridge::{BridgeFuture, RegistryEntry, SetupBridge, SetupOutcome};
+use adam_tui::setup_commands::{
+    DeployFlowInput, DeployFlowOverride, DeployFlowResult, RegistryFlowInput, RegistryFlowOverride,
+    RegistryFlowResult, SetupFlowError, SetupFuture, TuiSetupFlows,
+};
 use adam_tui::setup_flow::{
     FlowFuture, LineTone, PlannerNavigation as FlowPlannerNavigation, SearchActionOption,
     SelectMetadata as FlowSelectMetadata, SelectNotice as FlowSelectNotice, SetupEditableField,
@@ -509,6 +516,30 @@ impl Prompter for TuiPrompter {
 // The `SetupBridge` implementation
 // -------------------------------------------------------------------------------------------
 
+/// Pins a closure to [`RegistryFlowOverride`]'s higher-ranked signature.
+fn registry_override<F>(flow: F) -> RegistryFlowOverride
+where
+    F: for<'a> Fn(
+            RegistryFlowInput<'a>,
+        ) -> SetupFuture<'a, Result<RegistryFlowResult, SetupFlowError>>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(flow)
+}
+
+/// Pins a closure to [`DeployFlowOverride`]'s higher-ranked signature.
+fn deploy_override<F>(flow: F) -> DeployFlowOverride
+where
+    F: for<'a> Fn(DeployFlowInput<'a>) -> SetupFuture<'a, Result<DeployFlowResult, SetupFlowError>>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(flow)
+}
+
 /// The real `adam_tui::setup_bridge::SetupBridge`, backed by `adam-setup`'s ported flows.
 pub struct AdamSetupTuiBridge {
     app_root: PathBuf,
@@ -613,32 +644,36 @@ impl AdamSetupTuiBridge {
         }
     }
 
-    async fn run_add(&self, renderer: &dyn SetupFlowRenderer, query: &str) -> SetupOutcome {
-        let trimmed = query.trim();
+    /// Resolves `/add`'s query (eve's registry address, e.g. `channel/slack`, or a bare kind) to
+    /// one integration kind, opening the search list when it is empty or ambiguous. `None` when
+    /// the user backed out.
+    async fn choose_integration(renderer: &dyn SetupFlowRenderer, query: &str) -> Option<String> {
+        // A registry address names its item after the last `/`.
+        let trimmed = query.trim().rsplit('/').next().unwrap_or_default().trim();
         let listed = adam_setup::api::integration_list();
-        let kind = if trimmed.is_empty() {
-            match Self::pick_integration(renderer, &listed).await {
-                Some(kind) => kind,
-                None => return SetupOutcome::Cancelled,
-            }
-        } else if listed.iter().any(|entry| entry.kind == trimmed) {
-            trimmed.to_string()
-        } else {
-            let needle = trimmed.to_lowercase();
-            let matches: Vec<_> = listed
-                .iter()
-                .filter(|entry| {
-                    entry.kind.to_lowercase().contains(&needle)
-                        || entry.label.to_lowercase().contains(&needle)
-                })
-                .collect();
-            match matches.as_slice() {
-                [only] => only.kind.clone(),
-                _ => match Self::pick_integration(renderer, &listed).await {
-                    Some(kind) => kind,
-                    None => return SetupOutcome::Cancelled,
-                },
-            }
+        if trimmed.is_empty() {
+            return Self::pick_integration(renderer, &listed).await;
+        }
+        if listed.iter().any(|entry| entry.kind == trimmed) {
+            return Some(trimmed.to_string());
+        }
+        let needle = trimmed.to_lowercase();
+        let matches: Vec<_> = listed
+            .iter()
+            .filter(|entry| {
+                entry.kind.to_lowercase().contains(&needle)
+                    || entry.label.to_lowercase().contains(&needle)
+            })
+            .collect();
+        match matches.as_slice() {
+            [only] => Some(only.kind.clone()),
+            _ => Self::pick_integration(renderer, &listed).await,
+        }
+    }
+
+    async fn run_add(&self, renderer: &dyn SetupFlowRenderer, query: &str) -> SetupOutcome {
+        let Some(kind) = Self::choose_integration(renderer, query).await else {
+            return SetupOutcome::Cancelled;
         };
 
         let (prompter, calls) = TuiPrompter::channel();
@@ -737,6 +772,88 @@ impl AdamSetupTuiBridge {
         }
     }
 
+    /// eve's `runRegistryFlow` over `adam-setup`'s integration setup: the structured result
+    /// `/add` reports per item (facts included) instead of a one-line summary.
+    async fn structured_registry_flow(
+        app_root: PathBuf,
+        input: RegistryFlowInput<'_>,
+    ) -> Result<RegistryFlowResult, SetupFlowError> {
+        let renderer = input.renderer;
+        let address = input.initial_address.clone().unwrap_or_default();
+        let Some(kind) = Self::choose_integration(renderer, &address).await else {
+            return Ok(RegistryFlowResult::Cancelled);
+        };
+        let title = adam_setup::api::integration_list()
+            .into_iter()
+            .find(|entry| entry.kind == kind)
+            .map_or_else(|| kind.clone(), |entry| entry.label);
+        let (prompter, calls) = TuiPrompter::channel();
+        let services = adam_setup::SetupServices::new(prompter);
+        let request = adam_setup::api::IntegrationRequest::new(kind.clone(), &app_root);
+        let added = serve_prompter(
+            renderer,
+            calls,
+            adam_setup::api::integration_add(request, &services),
+        )
+        .await;
+        match added {
+            Ok(adam_setup::integrations::IntegrationSetupResult::Done(completion)) => {
+                Ok(RegistryFlowResult::Done {
+                    result: RegistrySessionResult {
+                        items: vec![RegistryInstalledItem {
+                            title,
+                            facts: completion
+                                .facts
+                                .iter()
+                                .map(|fact| RegistryFact {
+                                    label: fact.label.clone(),
+                                    value: fact.value.clone(),
+                                })
+                                .collect(),
+                            output: Vec::new(),
+                        }],
+                        ..RegistrySessionResult::default()
+                    },
+                    deployed_production: false,
+                })
+            }
+            Ok(adam_setup::integrations::IntegrationSetupResult::Cancelled) => {
+                Ok(RegistryFlowResult::Cancelled)
+            }
+            Err(error) => Err(SetupFlowError::Failed(error.to_string())),
+        }
+    }
+
+    /// eve's `runDeployFlow` over `adam-setup`'s deploy flow.
+    async fn structured_deploy_flow(
+        app_root: PathBuf,
+        input: DeployFlowInput<'_>,
+    ) -> Result<DeployFlowResult, SetupFlowError> {
+        let (prompter, calls) = TuiPrompter::channel();
+        let request = adam_setup::api::DeployRequest::new(&app_root).interactive(input.interactive);
+        let services = adam_setup::SetupServices::new(prompter);
+        let deployed = serve_prompter(
+            input.renderer,
+            calls,
+            adam_setup::api::deploy(request, &services),
+        )
+        .await;
+        match deployed {
+            Ok(adam_setup::api::DeployFlowResult::Deployed { production_url }) => {
+                Ok(DeployFlowResult::Deployed { production_url })
+            }
+            Ok(adam_setup::api::DeployFlowResult::Cancelled) => Ok(DeployFlowResult::Cancelled),
+            Ok(adam_setup::api::DeployFlowResult::LocalModel) => Ok(DeployFlowResult::LocalModel),
+            Ok(adam_setup::api::DeployFlowResult::NeedsLink) => Ok(DeployFlowResult::NeedsLink),
+            Ok(adam_setup::api::DeployFlowResult::ToolMissing { tool, command }) => {
+                Err(SetupFlowError::Failed(format!(
+                    "`{tool}` is required to deploy this target: install it (`{command}`)."
+                )))
+            }
+            Err(error) => Err(SetupFlowError::Failed(error.to_string())),
+        }
+    }
+
     fn is_installed(&self, kind: &str) -> bool {
         let Some(catalog_entry) = adam_catalog::get_integration_entry(kind) else {
             return false;
@@ -831,6 +948,22 @@ impl SetupBridge for AdamSetupTuiBridge {
             };
             detect_setup_issues(&default_boot_detections(), &context).await
         })
+    }
+
+    /// The structured `/add` and `/deploy` flows (eve's `flows`), so the TUI reports per-item
+    /// registry results and eve's deploy outcomes instead of this bridge's coarse summaries.
+    fn setup_flows(&self) -> TuiSetupFlows {
+        let registry_root = self.app_root.clone();
+        let deploy_root = self.app_root.clone();
+        TuiSetupFlows {
+            run_registry_flow: Some(registry_override(move |input| {
+                Box::pin(Self::structured_registry_flow(registry_root.clone(), input))
+            })),
+            run_deploy_flow: Some(deploy_override(move |input| {
+                Box::pin(Self::structured_deploy_flow(deploy_root.clone(), input))
+            })),
+            run_install_vercel_cli_flow: None,
+        }
     }
 
     fn registry_entries<'a>(&'a self, query: &'a str) -> BridgeFuture<'a, Vec<RegistryEntry>> {

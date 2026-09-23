@@ -52,6 +52,8 @@ pub async fn run(mut options: RunnerOptions) -> TuiResult<()> {
 /// so nothing reads stdin once the terminal is back in cooked mode.
 struct InputAttachment {
     reader: Option<tokio::task::JoinHandle<()>>,
+    /// Pumps the dev host's captured output into the renderer.
+    output: Option<tokio::task::JoinHandle<()>>,
     _mode: Option<crate::screen::HostTerminalMode>,
 }
 
@@ -59,6 +61,9 @@ impl Drop for InputAttachment {
     fn drop(&mut self) {
         if let Some(reader) = self.reader.take() {
             reader.abort();
+        }
+        if let Some(output) = self.output.take() {
+            output.abort();
         }
     }
 }
@@ -78,6 +83,7 @@ fn open_renderer(
 ) -> TuiResult<(Arc<dyn AgentTUIRenderer>, InputAttachment)> {
     let mut attachment = InputAttachment {
         reader: None,
+        output: None,
         _mode: None,
     };
     if let Some(renderer) = options.renderer.clone() {
@@ -98,6 +104,25 @@ fn open_renderer(
             available_prompt_commands: options.available_prompt_commands.clone(),
         },
     ));
+    // The local dev host's recorder and captured output (eve's renderer `diagnostics` option and
+    // `captureForeignOutput`): every chunk the supervisor forwards is painted as the agent
+    // process's own output.
+    if let Some(diagnostics) = options.dev_host.diagnostics.clone() {
+        terminal.set_diagnostics(diagnostics);
+    }
+    if let Some(mut feed) = options
+        .dev_host
+        .output
+        .as_ref()
+        .and_then(crate::dev_host::CapturedOutputFeed::take)
+    {
+        let painter = terminal.clone();
+        attachment.output = Some(tokio::spawn(async move {
+            while let Some((source, text)) = feed.recv().await {
+                painter.capture_output(source, &text);
+            }
+        }));
+    }
     if let Some(input) = options.input.clone() {
         // A scripted run feeds its keys in up front, so the prompt reader finds them already
         // queued and the whole scenario replays without a live terminal.

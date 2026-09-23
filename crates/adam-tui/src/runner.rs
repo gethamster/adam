@@ -761,6 +761,9 @@ pub struct RunnerOptions {
     /// Timestamped fresh-agent onboarding steps (eve's `onOnboardingStep` /
     /// `onOnboardingTerminal`).
     pub on_onboarding: Option<OnboardingReporter>,
+    /// The local dev host's captured output and diagnostic recorder, attached to the terminal
+    /// renderer the runner opens (eve's `captureForeignOutput` + `diagnostics`).
+    pub dev_host: crate::dev_host::DevHost,
 }
 
 /// `/info`'s application inspector: renders the local application report for `app_root`, or
@@ -943,6 +946,7 @@ impl RunnerOptions {
             with_exclusive_terminal: None,
             reload_environment: None,
             on_onboarding: None,
+            dev_host: crate::dev_host::DevHost::default(),
             target,
             display: TuiDisplayOptions::default(),
             headers: Vec::new(),

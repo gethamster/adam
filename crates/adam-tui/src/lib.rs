@@ -26,6 +26,7 @@ pub mod blocks;
 pub mod client_turns;
 pub mod clipboard;
 pub mod command_typeahead;
+pub mod dev_host;
 pub mod dev_rebuild_status;
 pub mod dev_watcher_log;
 pub mod diagnostic_presentation;

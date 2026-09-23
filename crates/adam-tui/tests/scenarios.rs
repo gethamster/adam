@@ -3002,3 +3002,67 @@ async fn a_cancelled_idle_turn_settles_only_its_own_tools() {
     assert!(snapshot.contains("idle-current"), "{snapshot}");
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
+
+/// Records what the dev host's diagnostics recorder was handed.
+#[derive(Default)]
+struct RecordingDiagnostics {
+    appended: parking_lot::Mutex<Vec<adam_tui::diagnostics::DevDiagnosticEntry>>,
+    subscribed: std::sync::atomic::AtomicBool,
+}
+
+impl adam_tui::diagnostics::DevDiagnostics for RecordingDiagnostics {
+    fn display_path(&self) -> String {
+        ".adam/logs/dev.log".into()
+    }
+    fn append(&self, entry: adam_tui::diagnostics::DevDiagnosticEntry) {
+        self.appended.lock().push(entry);
+    }
+    fn subscribe_log_records(&self, _on_record: adam_tui::diagnostics::LogRecordSink) {
+        self.subscribed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The local dev host's hand-off (`adam dev`'s supervisor): the agent process's captured output
+/// reaches the renderer the runner opens — a worker's stdout painted as a log section, a rebuild
+/// lifecycle line condensed into the in-place status row — and the diagnostics recorder is
+/// attached to it and records every captured line.
+#[tokio::test]
+async fn a_dev_hosts_captured_output_and_recorder_reach_the_terminal_renderer() {
+    let screen = scenario_screen();
+    let (keys, mut options) = live_runner(&screen, Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.display.logs = adam_tui::LogDisplayMode::All;
+    let (sender, feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
+    let diagnostics = Arc::new(RecordingDiagnostics::default());
+    options.dev_host = adam_tui::dev_host::DevHost {
+        output: Some(feed),
+        diagnostics: Some(diagnostics.clone()),
+    };
+    let driver = async {
+        wait_for_screen(&screen, "❯").await;
+        sender.send(
+            adam_tui::terminal_renderer::CapturedOutputSource::Stdout,
+            "worker listening on 127.0.0.1:4000\n",
+        );
+        wait_for_screen(&screen, "worker listening on 127.0.0.1:4000").await;
+        sender.send(
+            adam_tui::terminal_renderer::CapturedOutputSource::Stdout,
+            "[eve:dev] change detected (1 event: change agent/agent.rs), rebuilding authored artifacts...\n",
+        );
+        wait_for_screen(&screen, "agent/agent.rs changed · rebuilding…").await;
+        press_ctrl(&keys, 'd');
+    };
+    let (result, ()) = tokio::join!(adam_tui::runner::Runner::new(options).run(), driver);
+    result.expect("run");
+    assert!(
+        diagnostics
+            .subscribed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    let appended = diagnostics.appended.lock().clone();
+    assert!(
+        appended.iter().any(|entry| entry.source == "stdout"
+            && entry.detail == "worker listening on 127.0.0.1:4000"),
+        "{appended:?}"
+    );
+}
