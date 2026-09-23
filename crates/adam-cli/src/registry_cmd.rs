@@ -185,6 +185,27 @@ pub async fn run_registry_search_command(
 }
 
 /// `registrySourceLabel`: the official catalog is `adam`, `@skills` is `skills.sh`.
+/// `searchPresentationSections`: one labeled section per source that answered, in query order.
+pub(crate) fn search_sections(
+    result: &adam_registry::RegistryCatalogResult,
+    official_base: &str,
+) -> Vec<SearchSection> {
+    result
+        .source_totals
+        .iter()
+        .map(|(source, total)| SearchSection {
+            label: registry_source_label(source, official_base),
+            items: result
+                .items
+                .iter()
+                .filter(|item| &item.source == source)
+                .cloned()
+                .collect(),
+            total: *total,
+        })
+        .collect()
+}
+
 fn registry_source_label(source: &str, official_base: &str) -> String {
     if source == official_base {
         "adam".to_string()
@@ -272,20 +293,7 @@ async fn browse_registry_items(
         }
         logger.log(&serde_json::to_string_pretty(&output).unwrap_or_default());
     } else if !result.source_totals.is_empty() {
-        let sections: Vec<SearchSection> = result
-            .source_totals
-            .iter()
-            .map(|(source, total)| SearchSection {
-                label: registry_source_label(source, &official_base),
-                items: result
-                    .items
-                    .iter()
-                    .filter(|item| &item.source == source)
-                    .cloned()
-                    .collect(),
-                total: *total,
-            })
-            .collect();
+        let sections = search_sections(&result, &official_base);
         logger.log(&format_search_results(query, &sections));
     }
     for error in &result.errors {

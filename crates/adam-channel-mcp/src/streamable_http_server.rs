@@ -10,8 +10,9 @@
 //! same order eve observes them:
 //!
 //! 1. authenticate (a [`ChannelResponse`] short-circuits every method);
-//! 2. non-POST: GET is 405 (a stateless server never opens a process-local SSE session),
-//!    DELETE is a no-op 204;
+//! 2. non-POST: GET and DELETE (2025 session operations) are 405 `Method not allowed.`, as the
+//!    SDK's `legacy: 'stateless'` fallback answers them: a stateless server never opens a
+//!    process-local SSE session, so there is no session for DELETE to terminate;
 //! 3. the POST body is bounded ([`MCP_REQUEST_BODY_MAX_BYTES`], declared `content-length` first)
 //!    and parsed (`-32700`);
 //! 4. media types: `Accept` must name `application/json` and `text/event-stream` (406),
@@ -23,11 +24,21 @@
 //! 7. dispatch: `initialize`, `server/discover`, `ping`, `tools/list`, `tools/call`;
 //!    notifications are acknowledged with an empty 202; anything else is `-32601`.
 //!
-//! Responses are always a single JSON body (never an SSE stream) and never carry an
-//! `mcp-session-id`.
+//! Response framing follows the SDK's two eras. A modern (2026-07-28) request is answered with a
+//! single JSON body (the per-request transport's `auto` mode, which only upgrades to SSE when a
+//! handler emits a related message first; adam's tools never do). A request-bearing 2025-era
+//! POST is answered over SSE, as the stateless `WebStandardStreamableHTTPServerTransport` does
+//! with its default `enableJsonResponse: false`: a `200 text/event-stream` whose body is one
+//! `event: message` frame carrying the JSON-RPC response, preceded by `: keepalive` comment
+//! frames every [`MCP_SSE_KEEP_ALIVE`] while the call is pending, and closed once the response is
+//! written. Validation-rung rejections keep their JSON status in both eras. No response carries
+//! an `mcp-session-id`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
 
 use futures::future::BoxFuture;
 use http::{Method, StatusCode};
@@ -46,6 +57,9 @@ pub const MCP_LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Upper bound for any MCP POST body. Tool arguments are small JSON; the largest legitimate
 /// payload is an `outputSchema`, itself capped at 64 KiB (`MCP_REQUEST_BODY_MAX_BYTES`).
 pub const MCP_REQUEST_BODY_MAX_BYTES: usize = 1024 * 1024;
+/// Interval between SSE keep-alive comment frames on a pending 2025-era response (the SDK's
+/// `DEFAULT_SSE_KEEP_ALIVE_MS`).
+pub const MCP_SSE_KEEP_ALIVE: Duration = Duration::from_millis(15_000);
 
 /// Revisions a 2025-era client may negotiate through `initialize` or name in its
 /// `MCP-Protocol-Version` header (the SDK's `SUPPORTED_PROTOCOL_VERSIONS`).
@@ -273,7 +287,6 @@ impl McpStreamableHttpServer {
         };
         match request.method {
             Method::POST => self.handle_post(request, auth).await,
-            Method::DELETE => ChannelResponse::new(StatusCode::NO_CONTENT),
             _ => method_not_allowed_response(),
         }
     }
@@ -330,8 +343,38 @@ impl McpStreamableHttpServer {
         if !message.contains_key("id") {
             return ChannelResponse::new(StatusCode::ACCEPTED);
         }
-        let params = message.get("params").and_then(JsonValue::as_object);
+        let modern = message
+            .get("params")
+            .and_then(JsonValue::as_object)
+            .and_then(|params| params.get("_meta"))
+            .and_then(JsonValue::as_object)
+            .is_some_and(|meta| meta.contains_key(PROTOCOL_VERSION_META_KEY));
+        let context = McpToolContext {
+            auth,
+            signal: request.abort.clone(),
+        };
+        let reply = self.dispatch(method, id, message.get("params"), context);
+        if modern {
+            ChannelResponse::json(StatusCode::OK, &reply.await)
+        } else {
+            sse_response(reply)
+        }
+    }
 
+    /// Answers one request-bearing JSON-RPC message. Everything past the validation rungs is a
+    /// 200 exchange, so only the JSON-RPC message is produced here; the caller frames it for the
+    /// request's era.
+    fn dispatch(
+        &self,
+        method: &str,
+        id: JsonValue,
+        params: Option<&JsonValue>,
+        context: McpToolContext,
+    ) -> BoxFuture<'static, JsonValue> {
+        fn ready(message: JsonValue) -> BoxFuture<'static, JsonValue> {
+            Box::pin(std::future::ready(message))
+        }
+        let params = params.and_then(JsonValue::as_object);
         match method {
             "initialize" => {
                 let requested = params
@@ -346,7 +389,7 @@ impl McpStreamableHttpServer {
                     "serverInfo": self.server_info(),
                 });
                 self.add_instructions(&mut result);
-                json_rpc_success(id, result)
+                ready(json_rpc_success_message(id, result))
             }
             "server/discover" => {
                 let mut result = json!({
@@ -355,39 +398,45 @@ impl McpStreamableHttpServer {
                     "supportedVersions": [MCP_PROTOCOL_VERSION],
                 });
                 self.add_instructions(&mut result);
-                json_rpc_success(id, result)
+                ready(json_rpc_success_message(id, result))
             }
-            "ping" => json_rpc_success(id, json!({})),
+            "ping" => ready(json_rpc_success_message(id, json!({}))),
             "tools/list" => {
                 let tools: Vec<&Tool> = self.tools.iter().map(McpServerTool::definition).collect();
-                json_rpc_success(id, json!({ "tools": tools }))
+                ready(json_rpc_success_message(id, json!({ "tools": tools })))
             }
             "tools/call" => {
                 let Some(name) = params
                     .and_then(|params| params.get("name"))
                     .and_then(JsonValue::as_str)
                 else {
-                    return json_rpc_error(
+                    return ready(json_rpc_error_message(
                         id,
-                        StatusCode::OK,
                         -32_602,
                         "Invalid params: params.name is required.",
                         None,
-                    );
+                    ));
                 };
                 let arguments = params
                     .and_then(|params| params.get("arguments"))
                     .and_then(JsonValue::as_object)
                     .cloned()
                     .unwrap_or_default();
-                let context = McpToolContext {
-                    auth,
-                    signal: request.abort.clone(),
-                };
-                let result = self.call_tool(name, arguments, context).await;
-                json_rpc_success(id, serde_json::to_value(result).unwrap_or(JsonValue::Null))
+                let call = self.call_tool(name, arguments, context);
+                Box::pin(async move {
+                    let result = call.await;
+                    json_rpc_success_message(
+                        id,
+                        serde_json::to_value(result).unwrap_or(JsonValue::Null),
+                    )
+                })
             }
-            _ => json_rpc_error(id, StatusCode::OK, -32_601, "Method not found", None),
+            _ => ready(json_rpc_error_message(
+                id,
+                -32_601,
+                "Method not found",
+                None,
+            )),
         }
     }
 
@@ -402,39 +451,46 @@ impl McpStreamableHttpServer {
     }
 
     /// `callTool`: validates the arguments, then folds handler failures into `isError` results.
-    async fn call_tool(
+    /// The returned future owns everything it needs, so a 2025-era SSE body can drive it after
+    /// the handler has returned its response head.
+    fn call_tool(
         &self,
         name: &str,
         arguments: JsonObject<String, JsonValue>,
         context: McpToolContext,
-    ) -> McpCallToolResult {
+    ) -> BoxFuture<'static, McpCallToolResult> {
         let Some(tool) = self.by_name.get(name).map(|index| &self.tools[*index]) else {
-            return error_text_result(format!("MCP error -32602: Tool {name} not found"));
+            let result = error_text_result(format!("MCP error -32602: Tool {name} not found"));
+            return Box::pin(std::future::ready(result));
         };
         if let Err(message) = (tool.validate)(&arguments) {
-            return error_text_result(format!(
+            let result = error_text_result(format!(
                 "Input validation error: Invalid arguments for tool {name}: {message}"
             ));
+            return Box::pin(std::future::ready(result));
         }
-        match (tool.call)(arguments, context).await {
-            Ok(result) => result,
-            Err(error) => match error.downcast::<McpToolOperationError>() {
-                Ok(operation_error) => {
-                    tool_error(operation_error.code, &operation_error.message, None)
-                }
-                // Unexpected failures never forward their message: it may carry provider
-                // responses, hostnames, or workflow payloads. The errorId is the handle.
-                Err(error) => {
-                    let error_id = uuid::Uuid::new_v4().to_string();
-                    tracing::error!(error_id, error = %error, "MCP tool call failed");
-                    tool_error(
-                        McpToolOperationErrorCode::Internal,
-                        "The server could not complete this tool call.",
-                        Some(&error_id),
-                    )
-                }
-            },
-        }
+        let call = (tool.call)(arguments, context);
+        Box::pin(async move {
+            match call.await {
+                Ok(result) => result,
+                Err(error) => match error.downcast::<McpToolOperationError>() {
+                    Ok(operation_error) => {
+                        tool_error(operation_error.code, &operation_error.message, None)
+                    }
+                    // Unexpected failures never forward their message: it may carry provider
+                    // responses, hostnames, or workflow payloads. The errorId is the handle.
+                    Err(error) => {
+                        let error_id = uuid::Uuid::new_v4().to_string();
+                        tracing::error!(error_id, error = %error, "MCP tool call failed");
+                        tool_error(
+                            McpToolOperationErrorCode::Internal,
+                            "The server could not complete this tool call.",
+                            Some(&error_id),
+                        )
+                    }
+                },
+            }
+        })
     }
 }
 
@@ -579,11 +635,21 @@ fn read_json_rpc_request_id(body: &JsonValue) -> JsonValue {
     }
 }
 
-fn json_rpc_success(id: JsonValue, result: JsonValue) -> ChannelResponse {
-    ChannelResponse::json(
-        StatusCode::OK,
-        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-    )
+fn json_rpc_success_message(id: JsonValue, result: JsonValue) -> JsonValue {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn json_rpc_error_message(
+    id: JsonValue,
+    code: i64,
+    message: &str,
+    data: Option<JsonValue>,
+) -> JsonValue {
+    let mut error = json!({ "code": code, "message": message });
+    if let Some(data) = data {
+        error["data"] = data;
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "error": error })
 }
 
 fn json_rpc_error(
@@ -593,14 +659,37 @@ fn json_rpc_error(
     message: &str,
     data: Option<JsonValue>,
 ) -> ChannelResponse {
-    let mut error = json!({ "code": code, "message": message });
-    if let Some(data) = data {
-        error["data"] = data;
-    }
-    ChannelResponse::json(
-        status,
-        &json!({ "jsonrpc": "2.0", "id": id, "error": error }),
-    )
+    ChannelResponse::json(status, &json_rpc_error_message(id, code, message, data))
+}
+
+/// The stateless 2025 transport's SSE answer to a request-bearing POST: the response head goes
+/// out immediately, `: keepalive` comments hold the stream open while the call is pending, and
+/// the stream closes after the single `event: message` frame carrying the JSON-RPC response.
+/// Dropping the body (the client went away) drops the pending call with it.
+fn sse_response(reply: BoxFuture<'static, JsonValue>) -> ChannelResponse {
+    let keep_alive = tokio::time::interval_at(
+        tokio::time::Instant::now() + MCP_SSE_KEEP_ALIVE,
+        MCP_SSE_KEEP_ALIVE,
+    );
+    let frames = futures::stream::unfold(Some((reply, keep_alive)), |state| async move {
+        let (mut reply, mut keep_alive) = state?;
+        tokio::select! {
+            message = &mut reply => Some((Ok(sse_message_frame(&message)), None)),
+            _ = keep_alive.tick() => Some((
+                Ok(Bytes::from_static(b": keepalive\n\n")),
+                Some((reply, keep_alive)),
+            )),
+        }
+    });
+    ChannelResponse::stream(StatusCode::OK, Box::pin(frames))
+        .with_header("content-type", "text/event-stream")
+        .with_header("cache-control", "no-cache, no-transform")
+        .with_header("x-accel-buffering", "no")
+}
+
+/// `writeSSEEvent` without an event id (a stateless transport has no event store).
+fn sse_message_frame(message: &JsonValue) -> Bytes {
+    Bytes::from(format!("event: message\ndata: {message}\n\n"))
 }
 
 fn parse_error_response() -> ChannelResponse {
@@ -641,7 +730,6 @@ fn method_not_allowed_response() -> ChannelResponse {
         "Method not allowed.",
         None,
     )
-    .with_header("allow", "POST, DELETE")
 }
 
 #[cfg(test)]

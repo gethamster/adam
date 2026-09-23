@@ -13,8 +13,10 @@
 //! 3. [`store_channel_credentials`] seals them in the agent's encrypted vault
 //!    (`<app_root>/.adam/oauth.db`, layout in [`adam_oauth::channel_credentials`]);
 //! 4. the generated module reads each value with `adam::channels::credential("<provider>")
-//!    .value("<ENV_VAR>")` ([`credential_value_expr`]), which falls back to that environment
-//!    variable when the vault does not hold it.
+//!    .secret("<ENV_VAR>")` ([`credential_secret_expr`]), a lazy handle the channel resolves on
+//!    each use (re-reading the vault when it changed), or with `.value("<ENV_VAR>")`
+//!    ([`credential_value_expr`]) for the few fields a channel takes only as a plain string.
+//!    Both fall back to that environment variable when the vault does not hold it.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -173,6 +175,14 @@ pub async fn store_channel_credentials(
 /// `adam::channels::credential("<provider>").value("<ENV_VAR>")`, an `Option<String>`.
 pub fn credential_value_expr(provider: &str, env_var: &str) -> String {
     format!("adam::channels::credential({provider:?}).value({env_var:?})")
+}
+
+/// The Rust expression a generated channel module hands a lazily resolved credential field:
+/// `adam::channels::credential("<provider>").secret("<ENV_VAR>").map(Into::into)`, an `Option`
+/// of the channel's lazy credential type that re-reads the vault on each use, so a rotated
+/// credential applies without a restart (eve's connector credentials resolve at call time).
+pub fn credential_secret_expr(provider: &str, env_var: &str) -> String {
+    format!("adam::channels::credential({provider:?}).secret({env_var:?}).map(Into::into)")
 }
 
 /// The module doc line every credential-reading generated module carries.

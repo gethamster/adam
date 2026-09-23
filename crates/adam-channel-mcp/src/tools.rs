@@ -702,7 +702,14 @@ mod tests {
             "method": "tools/call",
             "params": { "arguments": arguments, "name": name },
         }));
-        let body: JsonValue = server.handle(request).await.body_json().unwrap();
+        // A 2025-era request-bearing POST is answered with one SSE `message` event.
+        let body = server.handle(request).await.collect_body().await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let data = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("an SSE data event");
+        let body: JsonValue = serde_json::from_str(data).unwrap();
         serde_json::from_value(body["result"].clone()).unwrap()
     }
 

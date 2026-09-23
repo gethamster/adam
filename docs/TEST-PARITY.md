@@ -61,7 +61,7 @@ this table.
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
 | eve/channel | 14 | 9 | 4 | 1 | 0 | 112 | 97 |
-| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 917 |
+| eve/cli | 101 | 33 | 29 | 37 | 2 | 1339 | 920 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 200 | 196 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
@@ -69,7 +69,7 @@ this table.
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
 | eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
 | eve/eve-channel | 5 | 0 | 1 | 4 | 0 | 14 | 0 |
-| eve/execution | 144 | 55 | 40 | 39 | 10 | 1086 | 632 |
+| eve/execution | 144 | 59 | 38 | 37 | 10 | 1086 | 654 |
 | eve/harness | 56 | 53 | 0 | 3 | 0 | 871 | 832 |
 | eve/instrumentation | 22 | 13 | 1 | 6 | 2 | 191 | 137 |
 | eve/internal | 142 | 21 | 14 | 45 | 62 | 1107 | 422 |
@@ -81,7 +81,7 @@ this table.
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
 | eve/services | 7 | 0 | 5 | 1 | 1 | 61 | 2 |
 | eve/setup | 101 | 24 | 66 | 6 | 5 | 785 | 380 |
-| eve/shared | 31 | 8 | 9 | 12 | 2 | 184 | 68 |
+| eve/shared | 31 | 9 | 8 | 12 | 2 | 184 | 76 |
 | eve/source-change | 3 | 2 | 0 | 1 | 0 | 28 | 22 |
 | eve/subagents | 19 | 12 | 6 | 1 | 0 | 179 | 155 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
@@ -90,7 +90,7 @@ this table.
 | eve/tools | 12 | 7 | 2 | 0 | 3 | 59 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1056 | 470 | 220 | 245 | 121 | 9523 | 6420 |
+| **all** | 1056 | 475 | 217 | 243 | 121 | 9523 | 6453 |
 
 
 ## Cheapest next ports
@@ -107,7 +107,6 @@ this table.
 | `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
 | `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
 | `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
-| `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs` |
 
 ## Per-file map
 
@@ -202,7 +201,7 @@ this table.
 | `cli/commands/registry-project.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/registry-project.test.ts` | 3 | `adam-registry/src/config.rs` | 0 | partial | no case maps by name; cited adam files hold 6 tests of their own. missing: "adds the shadcn import alias while preserving JSONC"; "does not duplicate an existing compatible alias"; "rejects an incompatible existing alias" |
 | `cli/commands/registry-setup-command.test.ts` | 12 | — | 0 | missing | no adam module cites this source |
-| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 39 | partial | hand-checked: 19 add/setup cases in `registry_add/tests.rs`, 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the two not-found suggestion cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member", "rejects an item that requires a newer eve before installation". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
+| `cli/commands/registry.test.ts` | 49 | `adam-cli/src/registry_add/tests.rs`, `adam-cli/src/registry_cmd/tests.rs` | 42 | partial | hand-checked: 22 add/setup cases in `registry_add/tests.rs` (the two not-found suggestion cases and the `requires` case ported by claude/handoff-small-gaps, with adam-only cases for no matches and `requires` before `--skip-install`), 20 discovery cases (add-mapping, list, search, view, official-registry override) in `registry_cmd/tests.rs` (this branch). Not ported: "installs official items through the registry SDK", "reads registry configuration from a workspace package while targeting its agent", the two pnpm build-policy cases (npm-specific), the two install-rollback reporting cases, the web/slack/photon workspace cases, "rejects Web Chat before it can write into an agent workspace member". eve's terminal-width wrapping of descriptions is not ported (sanitization is). Parity bugs fixed: list/search/view presentation and JSON, per-source failures and exit code, explicit catalog-URL sources, `@skills` ordering, first-sentence summaries, terminal-control stripping |
 | `cli/commands/set.test.ts` | 7 | `adam-cli/src/set.rs` | 0 | missing | source ported, tests not |
 | `cli/commands/setup-answers.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/trace-detail.test.ts` | 11 | — | 0 | missing | no adam module cites this source |
@@ -527,7 +526,7 @@ this table.
 | `execution/tool-auth.integration.test.ts` | 23 | `adam-connections/tests/tool_auth_integration.rs` | 22 | ported | claude/test-port-exec-sandbox: through the real `create_tool_execute_with_auth` wrapper with the connections factory installed (park, resume, loop guard, eviction, localhost connector callback, bound approval responder vs ambient auth). "rejects no-provider token access at runtime" is unrepresentable (`ctx.get_token` takes a provider by type) |
 | `execution/tools/connection-search-authorization.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/connection-search.test.ts` | 14 | `adam-tools/src/tools/connection_search.rs`, `adam-tools/src/tools/connection_search_tests.rs` | 11 | ported | this branch: 11 ported against a fake `ConnectionRegistryAccess`. The parked-callback-instance and both token-cache cases exercise registry-side authorization completion, which adam implements in `adam-harness/src/authorization.rs` and `adam-connections/src/scoped_authorization.rs` |
-| `execution/tools/load-skill.test.ts` | 7 | `adam-tools/src/tools/load_skill.rs` | 2 | partial | missing: "loads an authored markdown skill from the active compiled bundle"; "opens the sandbox only when a loaded static skill's sibling file is read"; "loads an active dynamic skill from the sandbox instead of a same-named authored skill"; "surfaces dynamic skill names when the requested id is missing"; "redirects an installed connection mistakenly passed as a skill" |
+| `execution/tools/load-skill.test.ts` | 7 | `adam-tools/src/tools/load_skill.rs`, `adam-tools/tests/load_skill_tool.rs` | 7 | ported | claude/ssrf-telemetry-wiring: the 5 executor cases through the real context keys; the sibling-file read half of "opens the sandbox only when…" belongs to `adam-sandbox`'s `SandboxSkillHandle`, so the port asserts the load never opens the sandbox |
 | `execution/tools/subagent/accept-event-step.test.ts` | 5 | `adam-subagents/src/tools/accept_event_step.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "accepts an authorization event from the task's claimed child agent"; "accepts the owning workflow tool's event without an agent handle"; "accepts the first authorization event while the task child start is still reserved"; "rejects an authorization event from a child session not claimed by the task"; "rejects an authorization event once the task is terminal" |
 | `execution/tools/subagent/emit-event-step.integration.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/subagent/invoke-agent.test.ts` | 11 | `adam-subagents/src/tools/invoke_agent.rs`, `adam-subagents/tests/invoke_agent_eve_ports.rs` | 9 | ported | hand-checked, this branch: 8 routing cases in `invoke_agent_eve_ports.rs` against a real engine (reply hook + owner inbox collector), the positional-name case in `invoke_agent.rs`. 2 adapted: "rejects %s before creating hooks or dispatching work" (`agent()` exists only on `WorkflowToolContext`) and "rejects a non-object output schema (%j)" (`output_schema` is typed `JsonObject`). Wire difference kept: an advertised child inbox's `replyTo` is the logical session-command token (adam's owner applies the physical wrap) |
@@ -543,7 +542,7 @@ this table.
 | `execution/tools/todo.test.ts` | 11 | `adam-tools/tests/todo_tool.rs` | 11 | ported | claude/test-port-exec-sandbox |
 | `execution/tools/workflow/background.test.ts` | 3 | `adam-harness/src/coordination.rs` | 1 | partial | missing: "preserves agent identity on workflow-backed tools"; "rejects an input that cannot cross the run boundary, naming the tool" |
 | `execution/tools/workflow/body.test.ts` | 2 | `adam-session/src/tools/workflow/agent_delegate.rs`, `adam-session/src/tools/workflow/body.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "defaults agent metadata to an empty registry for older workflow payloads"; "binds workflow-only methods to the run context" |
-| `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs` | 0 | missing | source ported, tests not |
+| `execution/tools/workflow/cancel.test.ts` | 6 | `adam-session/src/tools/workflow/cancel.rs`, `adam-session/tests/workflow_tool_cancel.rs` | 6 | ported | claude/ssrf-telemetry-wiring: 6/6 through the `WorkflowToolRunCancelRuntime` seam. Fixed: `cancel_workflow_tool_run` never fell back to `cancelRun` or escalated, and nothing called it (a cancelled turn left its blocking workflow tool runs running; now wired into `cancelDescendantTurns`); a status-read failure passed for a settled run; the run body had no `cleanupDeadline`, so a cancelled body parked on a long sleep kept its run alive |
 | `execution/tools/workflow/owner-channels.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `execution/tools/workflow/owner-inbox.test.ts` | 5 | `adam-session/src/tools/workflow/owner_inbox.rs` | 1 | partial | missing: "preserves a forwarded child request id independently of its session route"; "uses child event coordinates for repeated forwarded requests"; "keeps a structured workflow failure as task failure data"; "keeps ordinary workflow-tool task failures as message strings" |
 | `execution/tools/workflow/start.test.ts` | 2 | `adam-session/src/tools/workflow/start.rs` | 0 | missing | source ported, tests not |
@@ -553,9 +552,9 @@ this table.
 | `execution/tools/workflow/workflow-tool-run.integration.test.ts` | 16 | `adam-test-runtime/tests/workflow_tool_run.rs` | 15 | ported | claude/test-port-workflow-tool-run: on the new dev-only `adam-test-runtime` (eve's `createTestRuntime` plus workflow world: memory-compiled bundle, authored mock model, SQLite engine with a live worker, session runtime, subagent tier, tool registry); every `it.each` row is its own test (24 tests). Fixed: a cancelled turn never cancelled the blocking workflow tool run it waited on (`cancelDescendantTurnsStep`); `waitForTaskCommandOwner` delivered `ready` before the parent committed, so a fast-failing background task stalled the turn for 30s; a workflow body minted its sign-in challenge (random attempt id, provider I/O) outside a step, so a body that parked before the callback never matched it. Not ported: "fails workflow-context misuse in a step with actionable guidance" (a Rust step body receives only its JSON input; there is no serialized context to misuse) |
 | `execution/tools/workflow/workflow.test.ts` | 7 | `adam-session/src/tools/workflow/mod.rs`, `adam-session/src/tools/workflow/workflow.rs` | 0 | missing | source ported, tests not |
 | `execution/turn-cancellation.integration.test.ts` | 8 | `adam-session/tests/session_runtime.rs` | 0 | partial | no case maps by name; cited adam files hold 11 tests of their own. missing: "settles an abort-shaped memory recall error after explicit cancellation"; "keeps an abort-shaped memory recall error terminal while the turn signal is active"; "admits $turnPolicy deliveries without aborting ($turnCount turns)"; "cancels a turn mid-tool and accepts the next message normally"; "cancels a turn through the eve channel cancel route"; +3 more |
-| `execution/web-fetch/dispatcher.scenario.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
+| `execution/web-fetch/dispatcher.scenario.test.ts` | 1 | `adam-tools/tests/web_fetch_request.rs` | 1 | ported | claude/ssrf-telemetry-wiring: the undici dispatcher bridge is re-expressed against the real reqwest transport and a local listener (`bridges_the_pinned_transport_to_a_real_listener`) |
 | `execution/web-fetch/execute.test.ts` | 17 | `adam-tools/src/web_fetch/execute.rs`, `adam-tools/tests/web_fetch_execute.rs` | 17 | ported | this branch: 17/17 via the injected request function `execute_web_fetch_tool_with`; fixed: the Cloudflare-retry User-Agent was `adam`, eve sends its package name `eve` |
-| `execution/web-fetch/request.test.ts` | 10 | `adam-tools/src/web_fetch/request.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "rejects HTTP and non-network URLs"; "rejects direct loopback, private, link-local, and address-translation targets"; "rejects localhost names before DNS resolution"; "rejects a hostname when any resolved address is private"; "resolves and validates addresses inside the socket lookup"; +5 more |
+| `execution/web-fetch/request.test.ts` | 10 | `adam-tools/src/web_fetch/request.rs`, `adam-tools/tests/web_fetch_request.rs` | 10 | ported | claude/ssrf-telemetry-wiring: 10/10 through the injected `PublicUrlNetwork` (fake DNS + fake transport, like eve's `node:dns`/`undici` mocks); the Dispatcher1Wrapper case is re-expressed as every hop resolving through its validating lookup; `agentClose` counts have no Rust counterpart (clients drop per hop). Fixed: env proxies bypassed the pinned lookup (DNS-rebinding hole), the timeout was per hop instead of for the whole request, the 11th redirect errored instead of returning the response. Adds a real-transport rebinding test and two timeout tests |
 | `execution/workflow-callback-url.test.ts` | 15 | `adam-session/src/workflow_callback_url.rs` | 8 | partial | claude/test-port-exec-sandbox: the 8 cases with an adam subject. The named-mount join (`joinEveRoutePath`) landed in #86. The 7 Vercel production-URL and protection-bypass cases have no adam subject |
 | `execution/workflow-errors.test.ts` | 2 | `adam-session/src/workflow_errors.rs` | 2 | ported |  |
 | `execution/workflow-runtime.test.ts` | 45 | `adam-session/tests/workflow_runtime_eve_ports.rs`, `adam-session/tests/wait_for_command_hook_owner.rs`, `adam-instrumentation-runtime/tests/create_session_trace_seed_eve_ports.rs`, `adam-session/src/workflow_runtime.rs` | 42 | ported | hand-checked: 34 in `workflow_runtime_eve_ports.rs` against a real in-memory engine, 2 `waitForCommandHookOwner` cases in `wait_for_command_hook_owner.rs`, 6 trace-seed cases in `create_session_trace_seed_eve_ports.rs` (this branch: 13). Porting found: `createSession` ignored the dynamic subagent selection's and the bundled agent's `limits.sessionTimeoutMs` (fixed earlier); this branch: `createSession` never started the root activity collector nor allocated the session trace seed at ingress, and `wait_for_task_command_owner` turned storage failures into missing ownership; fixed. 3 adapted: OTel start detachment (adam's `Engine::start` reads no ambient context) and the 2 handoff owner starts (handoff family absent) |
@@ -1139,7 +1138,7 @@ this table.
 | `shared/json.test.ts` | 17 | `adam-protocol/src/json.rs`, `adam-protocol/src/json_parse.rs`, `adam-protocol/tests/shared_json.rs` | 17 | ported | this branch: 17/17; added the `parseJsonValue`/`parseJsonObject` boundary normalizer as a serde serializer (`None` = `undefined`, rejects non-finite floats, undefined array entries, oversized 128-bit ints, non-string map keys); cyclic objects, `Date`/`Map`/`Set`/class instances, symbols and functions have no `Serialize` form and assert the nearest typed input |
 | `shared/map-concurrent.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/memory-state.test.ts` | 8 | `adam-context/src/memory_state.rs` | 7 | partial | missing: "canonicalizes private records independently" |
-| `shared/network-address.test.ts` | 8 | `adam-protocol/src/network_address.rs` | 0 | partial | no case maps by name; cited adam files hold 2 tests of their own. missing: "accepts the IPv4 loopback block, IPv6 loopback, and the localhost namespace"; "rejects wildcard binds, public hosts, and non-loopback IPs"; "accepts http(s) URLs on loopback hosts"; "rejects non-loopback hosts, non-http schemes, and junk"; "blocks non-public IPv4 and IPv6 address ranges"; +3 more |
+| `shared/network-address.test.ts` | 8 | `adam-protocol/src/network_address.rs`, `adam-protocol/tests/network_address.rs` | 8 | ported | claude/ssrf-telemetry-wiring: 8/8, no failures |
 | `shared/objects.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `shared/public-route-prefix.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `shared/rename-with-retry.test.ts` | 3 | — | 0 | missing | no adam module cites this source |

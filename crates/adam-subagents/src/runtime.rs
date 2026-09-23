@@ -278,7 +278,9 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         responses: Vec<adam_protocol::InputResponse>,
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
+            // eve's task input delivery posts with `redirect: "error"`.
             let request = HttpRequest::post(url)
+                .refusing_redirects()
                 .with_json_body(&serde_json::json!({ "inputResponses": responses }))
                 .map_err(|error| SessionError::message(error.to_string()))?;
             let response = self
@@ -1359,7 +1361,9 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
         input_responses: &'a [adam_protocol::InputResponse],
     ) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
+            // eve's `deliverTaskInputResponsesStep` posts with `redirect: "error"`.
             let request = HttpRequest::post(url)
+                .refusing_redirects()
                 .with_json_body(&serde_json::json!({ "inputResponses": input_responses }))
                 .map_err(|error| error.to_string())?;
             let response = self
@@ -1414,4 +1418,39 @@ pub fn session_proxy_routes(
     adam_harness::proxy_input_requests::get_proxy_input_requests(
         durable_state_map(session_state).as_ref(),
     )
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use std::sync::Arc;
+
+    use adam_session::tasks::child::RemoteTaskInputDelivery as _;
+
+    use super::HttpRemoteTaskInputDelivery;
+    use crate::http::testing::FakeRemoteHttp;
+    use crate::http::{HttpResponse, RedirectPolicy, UNEXPECTED_REDIRECT_ERROR};
+
+    /// eve's `deliverTaskInputResponsesStep` posts to the child's response URL with
+    /// `redirect: "error"`.
+    #[tokio::test]
+    async fn task_input_delivery_refuses_redirects() {
+        let http = FakeRemoteHttp::responding(|_| {
+            Ok(HttpResponse {
+                status: 302,
+                body: String::new(),
+            })
+        });
+        let delivery = HttpRemoteTaskInputDelivery {
+            http: Arc::new(http.clone()),
+        };
+        let error = delivery
+            .post_input_responses("https://child.example/eve/v1/task-input/token", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error, UNEXPECTED_REDIRECT_ERROR);
+        assert_eq!(
+            http.last_request().map(|request| request.redirect),
+            Some(RedirectPolicy::Error)
+        );
+    }
 }

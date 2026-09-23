@@ -205,7 +205,7 @@ impl Harness {
     }
 
     async fn settle(&self) {
-        self.world.drive(OWNER_RUN, 200).await;
+        self.world.drive_frozen(OWNER_RUN, 200).await;
     }
 
     async fn command(&self, command: Value) {
@@ -691,6 +691,27 @@ async fn keeps_explicit_cancellation_final_when_the_invocation_completes_late() 
     h.command(ready()).await;
     h.command(cancel()).await;
     h.release(ID).await;
+    assert_eq!(
+        h.notifications(),
+        vec!["task-1:ready:cancelled".to_string()]
+    );
+}
+
+/// adam addition (eve's `cleanupDeadline` in `workflow.ts`): cancelled work that never finishes
+/// its cleanup gets the cleanup window of durable time, then the run settles as cancelled
+/// instead of waiting on the body forever.
+#[tokio::test]
+async fn settles_cancelled_work_that_never_finishes_cleanup_once_the_cleanup_window_elapses() {
+    const ID: &str = "workflow//owner//never-cleans-up";
+    let h = Harness::start(ID, stubborn_body(ID, json!("never")), "tool").await;
+    h.command(ready()).await;
+    h.command(cancel()).await;
+    assert!(!h.owner_terminal().await);
+
+    // Let durable time pass: the cleanup deadline fires without the body being released.
+    h.world.drive(OWNER_RUN, 200).await;
+
+    assert!(h.owner_terminal().await);
     assert_eq!(
         h.notifications(),
         vec!["task-1:ready:cancelled".to_string()]

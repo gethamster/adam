@@ -21,6 +21,28 @@ impl HttpError {
     }
 }
 
+/// What a request does with a 3xx response (`RequestInit["redirect"]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RedirectPolicy {
+    /// Follow redirects (`fetch`'s default).
+    #[default]
+    Follow,
+    /// Fail the request on any redirect status (`redirect: "error"`). eve uses it for every
+    /// callback-shaped POST (`postSessionCallbackRequest`, task input delivery): a validated
+    /// callback host could otherwise 3xx-bounce the framework to an internal or metadata
+    /// address after the URL check already passed.
+    Error,
+}
+
+/// The transport error a refused redirect raises (undici's `fetch failed` with cause
+/// `unexpected redirect`).
+pub const UNEXPECTED_REDIRECT_ERROR: &str = "fetch failed: unexpected redirect";
+
+/// The statuses `fetch` treats as redirects.
+pub fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: &'static str,
@@ -28,6 +50,7 @@ pub struct HttpRequest {
     pub headers: BTreeMap<String, String>,
     /// Already-serialized JSON body, or `None` for a bodyless request.
     pub body: Option<String>,
+    pub redirect: RedirectPolicy,
 }
 
 impl HttpRequest {
@@ -37,7 +60,13 @@ impl HttpRequest {
             url: url.into(),
             headers: BTreeMap::new(),
             body: None,
+            redirect: RedirectPolicy::Follow,
         }
+    }
+    /// Refuses redirects (`redirect: "error"`).
+    pub fn refusing_redirects(mut self) -> Self {
+        self.redirect = RedirectPolicy::Error;
+        self
     }
     pub fn with_json_body<T: Serialize>(mut self, body: &T) -> HttpResult<Self> {
         self.body = Some(serde_json::to_string(body).map_err(HttpError::new)?);
@@ -71,21 +100,39 @@ pub trait RemoteHttp: Send + Sync {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>>;
 }
 
-/// The process HTTP client.
-#[derive(Clone, Debug, Default)]
+/// The process HTTP client. Requests that refuse redirects go through a second client whose
+/// redirect policy is `none`, and any redirect status they receive fails the request.
+#[derive(Clone, Debug)]
 pub struct ReqwestRemoteHttp {
     client: reqwest::Client,
+    no_redirect_client: reqwest::Client,
+}
+
+impl Default for ReqwestRemoteHttp {
+    fn default() -> Self {
+        Self::new(reqwest::Client::new())
+    }
 }
 
 impl ReqwestRemoteHttp {
     pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+        let no_redirect_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a default reqwest client builds");
+        Self {
+            client,
+            no_redirect_client,
+        }
     }
 }
 
 impl RemoteHttp for ReqwestRemoteHttp {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
-        let client = self.client.clone();
+        let client = match request.redirect {
+            RedirectPolicy::Follow => self.client.clone(),
+            RedirectPolicy::Error => self.no_redirect_client.clone(),
+        };
         Box::pin(async move {
             let mut builder = match request.method {
                 "GET" => client.get(&request.url),
@@ -99,6 +146,9 @@ impl RemoteHttp for ReqwestRemoteHttp {
             }
             let response = builder.send().await.map_err(HttpError::new)?;
             let status = response.status().as_u16();
+            if request.redirect == RedirectPolicy::Error && is_redirect_status(status) {
+                return Err(HttpError::new(UNEXPECTED_REDIRECT_ERROR));
+            }
             let body = response.text().await.map_err(HttpError::new)?;
             Ok(HttpResponse { status, body })
         })
@@ -157,7 +207,15 @@ pub mod testing {
                 .lock()
                 .expect("not poisoned")
                 .push(request.clone());
-            let result = (self.respond)(&request);
+            // Behaves like the real transport: a refused redirect is a transport error.
+            let result = (self.respond)(&request).and_then(|response| {
+                if request.redirect == RedirectPolicy::Error && is_redirect_status(response.status)
+                {
+                    Err(HttpError::new(UNEXPECTED_REDIRECT_ERROR))
+                } else {
+                    Ok(response)
+                }
+            });
             Box::pin(async move { result })
         }
     }
