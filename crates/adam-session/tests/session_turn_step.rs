@@ -414,6 +414,9 @@ struct Step {
     abort: Option<adam_definitions::context::CancelToken>,
     model_calls_per_step: u32,
     harness_step: HarnessStepRunner,
+    /// eve's per-test `vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle)`
+    /// (`TurnStepDependencies::bundle_override`, the `test-seams` feature).
+    bundle_override: Option<CompiledBundle>,
 }
 
 impl Step {
@@ -429,6 +432,7 @@ impl Step {
             abort: None,
             model_calls_per_step: 1,
             harness_step,
+            bundle_override: None,
         }
     }
 }
@@ -457,6 +461,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                     let mut deps = TurnStepDependencies::new(ctx.writable(None));
                     deps.model_calls_per_step = step.model_calls_per_step;
                     deps.harness_step = Some(step.harness_step.clone());
+                    deps.bundle_override = step.bundle_override.clone();
                     let input = TurnStepInput {
                         abort: step.abort.clone(),
                         steering: None,
@@ -1441,9 +1446,9 @@ fn task_phase() -> Option<JsonValue> {
     })
 }
 
-/// eve: "marks task-owned deliveries even when task state is unavailable". adam has no activity
-/// cohort yet (`ActivityRootTurnIdKey` is never written), so the activity-root half of eve's
-/// assertions is not ported; the task phases and framework message kinds are.
+/// eve: "marks task-owned deliveries even when task state is unavailable". The activity-root
+/// half failed until `activity_cohort::update_activity_root_for_delivery` was ported (adam never
+/// wrote `ActivityRootTurnIdKey`).
 #[tokio::test]
 async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
     let session = with_state(
@@ -1457,26 +1462,36 @@ async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
             })),
         ),
     );
-    // (task phase, step input) per model call.
-    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue)>>>;
+    // (task phase, step input, activity root) per model call.
+    type Observed = Arc<Mutex<Vec<(Option<JsonValue>, JsonValue, Option<String>)>>>;
     let observed: Observed = Arc::default();
     let harness = || {
         let observed = observed.clone();
         script(move |session, input| {
+            let root = live(|ctx| {
+                ctx.get(&adam_context::keys::ACTIVITY_ROOT_TURN_ID_KEY)
+                    .cloned()
+            });
             observed
                 .lock()
-                .push((task_phase(), serde_json::to_value(&input).unwrap()));
+                .push((task_phase(), serde_json::to_value(&input).unwrap(), root));
             Ok(StepResult::new(
                 StepNext::Done(StepDone::output("ok")),
                 session,
             ))
         })
     };
-    let mut first = Step::new(
-        serialized_context(RunMode::Conversation).await,
-        durable_state(&session),
-        harness(),
+    let mut initial_context = serialized_context(RunMode::Conversation).await;
+    initial_context.insert(
+        "eve.activityObserver".into(),
+        json!({
+            "sink": {
+                "url": "https://agent.example/eve/v1/activity/abcdefghijklmnopqrstuvwxyz",
+                "version": 1,
+            },
+        }),
     );
+    let mut first = Step::new(initial_context, durable_state(&session), harness());
     first.input = Some(deliver(json!({
         "payloads": [{ "message": "Background task task_1 is completed." }],
         "taskDeliveryId": "task_1:ready:completed",
@@ -1503,13 +1518,23 @@ async fn marks_task_owned_deliveries_even_when_task_state_is_unavailable() {
     turn_step(third).await.expect("third step");
 
     let observed = observed.lock().clone();
-    let phases: Vec<Option<JsonValue>> = observed.iter().map(|(phase, _)| phase.clone()).collect();
+    let phases: Vec<Option<JsonValue>> =
+        observed.iter().map(|(phase, _, _)| phase.clone()).collect();
     assert_eq!(
         phases,
         vec![
             Some(json!("settled")),
             Some(json!("none")),
             Some(json!("none"))
+        ]
+    );
+    let roots: Vec<Option<String>> = observed.iter().map(|(_, _, root)| root.clone()).collect();
+    assert_eq!(
+        roots,
+        vec![
+            Some("turn-parent".to_string()),
+            Some("turn-parent".to_string()),
+            Some("turn_0".to_string())
         ]
     );
     assert_eq!(
@@ -1661,5 +1686,72 @@ async fn carries_session_total_usage_on_the_done_result_not_the_final_turn_s() {
     assert_eq!(
         serde_json::to_value(usage).unwrap(),
         json!({ "cacheReadTokens": 10, "cacheWriteTokens": 5, "inputTokens": 100, "outputTokens": 50 })
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// turnStep cases with a per-test compiled bundle (`TurnStepDependencies::bundle_override`)
+// ---------------------------------------------------------------------------------------------
+
+/// The shared bundle with its root turn agent's instructions replaced: eve's per-test
+/// `compiledBundle` whose `turnAgent` is `{ ...TestTurnAgent, instructions }`.
+async fn bundle_with_instructions(instructions: &[&str]) -> CompiledBundle {
+    let base = bundle().await;
+    let root = &base.node;
+    let mut turn_agent = root.turn_agent.read().clone();
+    turn_agent.instructions = instructions.iter().map(|line| line.to_string()).collect();
+    let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent: root.agent.clone(),
+        channels: root.channels.clone(),
+        hook_registry: root.hook_registry.clone(),
+        node_id: root.node_id.clone(),
+        sandbox_registry: parking_lot::RwLock::new(root.sandbox_registry.read().clone()),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(turn_agent),
+    });
+    let mut graph = base.graph.clone();
+    graph.root = node.clone();
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: base.adapter_registry.clone(),
+            compiled_artifacts_source: base.compiled_artifacts_source.clone(),
+            graph,
+            module_map: base.module_map.clone(),
+            node_id: base.node_id.clone(),
+            node,
+        },
+    )
+}
+
+/// eve: "refreshes the system prompt from the current bundled deployment".
+#[tokio::test]
+async fn refreshes_the_system_prompt_from_the_current_bundled_deployment() {
+    let mut session = stub_session();
+    session.agent.system = "Original instructions.".into();
+    let observed = Arc::new(Mutex::new(None));
+    let seen = observed.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        script(move |session, _| {
+            *seen.lock() = Some(session.agent.system.clone());
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("ok")),
+                session,
+            ))
+        }),
+    );
+    step.bundle_override = Some(
+        bundle_with_instructions(&["Updated instructions.", "Updated runtime context."]).await,
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "follow up" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    let expected = "Updated instructions.\n\nUpdated runtime context.";
+    assert_eq!(observed.lock().as_deref(), Some(expected));
+    assert_eq!(
+        result.fields.session_state.snapshot.session.agent.system,
+        expected
     );
 }

@@ -185,6 +185,33 @@ pub(crate) async fn bundle_with(
     )
 }
 
+/// eve's `makeInheritingGraph(nodeId)`: the minimal real graph plus one declared child node whose
+/// sandbox selects `parent.sandbox`.
+pub(crate) async fn inheriting_graph(
+    node_id: &str,
+) -> adam_runtime::graph::ResolvedAgentGraphBundle {
+    let base = base_bundle().await;
+    let root = &base.node;
+    let mut sandbox_registry = root.sandbox_registry.read().clone();
+    sandbox_registry.sandbox.definition.inherits_parent = true;
+    let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent: root.agent.clone(),
+        channels: root.channels.clone(),
+        hook_registry: root.hook_registry.clone(),
+        node_id: node_id.to_string(),
+        sandbox_registry: parking_lot::RwLock::new(sandbox_registry),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(root.turn_agent.read().clone()),
+    };
+    let mut graph = base.graph.clone();
+    graph
+        .nodes_by_node_id
+        .insert(node_id.to_string(), Arc::new(node));
+    graph
+}
+
 async fn base_bundle() -> adam_runtime::runtime_context_keys::CompiledBundle {
     use adam_compiler::manifest::{
         CompiledAgentCompactionDefinition, CompiledAgentDefinition,

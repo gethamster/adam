@@ -85,6 +85,8 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let extensions = extensions.clone();
         let stream = stream.clone();
         Box::pin(async move {
+            // eve's `activityCohort.updateActivityBlockers(ctx, event)`, before any forwarding.
+            crate::activity_cohort::update_activity_blockers(&mut ctx.lock(), &event);
             // A task child's HITL/authorization transitions go to the parent's session callback
             // instead of this session's own stream (`forwardTaskEventToSessionCallback`).
             let forwarded =

@@ -37,6 +37,12 @@ async-trait.workspace = true
 url = "2"
 http.workspace = true
 
+[features]
+# Test-only seams on `TurnStepDependencies` (a per-step compiled-bundle override). Enabled for
+# this crate's own integration tests through the self dev-dependency below; never in production.
+test-seams = []
+
 [dev-dependencies]
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
+adam-session = { path = ".", features = ["test-seams"] }

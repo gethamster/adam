@@ -572,4 +572,199 @@ mod tests {
         assert_eq!(state["parentSandboxState"], sandbox_state);
         assert_eq!(state["sandboxSessionId"], "parent-session");
     }
+
+    fn parent_sandbox_state() -> JsonValue {
+        json!({ "backendName": "local", "metadata": {}, "sessionKey": "parent-sandbox" })
+    }
+
+    /// eve: "preserves accepted forwarded trace policy through local subagents".
+    #[test]
+    fn preserves_accepted_forwarded_trace_policy_through_local_subagents() {
+        let trace = json!({
+            "decision": { "action": "record", "recordInputs": false, "recordOutputs": true },
+            "forwardedTracePolicy": {
+                "ceiling": { "recordInputs": false, "recordOutputs": true },
+                "originAudience": "private",
+            },
+            "spanId": "1".repeat(16),
+            "traceFlags": 1,
+            "traceId": "2".repeat(32),
+        });
+        let mut build = Build::new();
+        build.parent.trace_context = Some(serde_json::from_value(trace.clone()).unwrap());
+        assert_eq!(
+            serde_json::to_value(build.run().run_input.parent_trace_context).unwrap(),
+            trace
+        );
+    }
+
+    /// eve: "propagates an existing rootSessionId through a nested subagent chain".
+    #[test]
+    fn propagates_an_existing_rootsessionid_through_a_nested_subagent_chain() {
+        let nested = HarnessSession {
+            root_session_id: Some("root-session-from-top".into()),
+            session_id: "intermediate-session".into(),
+            ..session()
+        };
+        let mut build = Build::new();
+        build.parent = parent(&nested, "turn-99", 1);
+        build.session = nested;
+        assert_eq!(
+            serde_json::to_value(&build.run().run_input.parent).unwrap(),
+            json!({
+                "callId": "call-1",
+                "rootSessionId": "root-session-from-top",
+                "sessionId": "intermediate-session",
+                "turn": { "id": "turn-99", "sequence": 1 },
+            })
+        );
+    }
+
+    /// eve: "threads inherited limits through the child run input".
+    #[test]
+    fn threads_inherited_limits_through_the_child_run_input() {
+        assert_eq!(
+            serde_json::to_value(Build::new().run().run_input.limits).unwrap(),
+            json!({ "maxInputTokensPerSession": false, "maxOutputTokensPerSession": false })
+        );
+    }
+
+    /// eve: "hands the parent's trace window down to the child, and omits it when absent".
+    #[test]
+    fn hands_the_parent_s_trace_window_down_to_the_child_and_omits_it_when_absent() {
+        let trace = json!({ "spanId": "2".repeat(16), "traceFlags": 1, "traceId": "1".repeat(32) });
+        let mut build = Build::new();
+        build.parent.trace_context = Some(serde_json::from_value(trace.clone()).unwrap());
+        assert_eq!(
+            serde_json::to_value(build.run().run_input.parent_trace_context).unwrap(),
+            trace
+        );
+        assert!(Build::new().run().run_input.parent_trace_context.is_none());
+    }
+
+    fn message(build: &SubagentRunInputBuild) -> String {
+        match &build.run_input.input.message {
+            Some(UserContent::Text(text)) => text.clone(),
+            other => panic!("expected a text message, got {other:?}"),
+        }
+    }
+
+    /// eve: "passes a resolved local subagent description into the child message".
+    #[test]
+    fn passes_a_resolved_local_subagent_description_into_the_child_message() {
+        let mut build = Build::new();
+        if let RuntimeAgentDispatchRequest::SubagentCall { description, .. } = &mut build.action {
+            *description = "Runtime action event description.".into();
+        }
+        build.source = SubagentInputSource::Local {
+            description: "Local delegate subagent description.".into(),
+            output_schema: None,
+        };
+        let message = message(&build.run());
+        assert_eq!(
+            message,
+            [
+                "You are the subagent \"linear\".",
+                "Description: Local delegate subagent description.",
+                "",
+                "The caller delegated the following task to you. Complete it and return the result directly. The caller may send follow-up messages after you answer.",
+                "",
+                "Caller message:",
+                "Make an issue titled 'Resolve flaky test'.",
+            ]
+            .join("\n")
+        );
+        assert!(!message.contains("Runtime action event description."));
+    }
+
+    fn built_in_agent_action() -> RuntimeAgentDispatchRequest {
+        serde_json::from_value(json!({
+            "callId": "call-1",
+            "description": "Delegate a focused subtask to a fresh copy of yourself.",
+            "input": { "message": "Make an issue titled 'Resolve flaky test'." },
+            "kind": "subagent-call",
+            "name": "agent",
+            "nodeId": "root",
+            "subagentName": "agent",
+        }))
+        .expect("a subagent call")
+    }
+
+    /// eve: "does not pass the built-in agent tool description into the child message".
+    #[test]
+    fn does_not_pass_the_built_in_agent_tool_description_into_the_child_message() {
+        let mut build = Build::new();
+        build.action = built_in_agent_action();
+        let message = message(&build.run());
+        assert_eq!(
+            message,
+            [
+                "You are the subagent \"agent\".",
+                "",
+                "The caller delegated the following task to you. Complete it and return the result directly. The caller may send follow-up messages after you answer.",
+                "",
+                "Caller message:",
+                "Make an issue titled 'Resolve flaky test'.",
+            ]
+            .join("\n")
+        );
+        assert!(!message.contains("Delegate a focused subtask to a fresh copy of yourself."));
+    }
+
+    /// eve: "uses the root agent's declared outputSchema for a fresh built-in copy".
+    #[test]
+    fn uses_the_root_agent_s_declared_outputschema_for_a_fresh_built_in_copy() {
+        let schema = json!({ "properties": { "result": { "type": "string" } }, "type": "object" });
+        let mut build = Build::new();
+        build.action = built_in_agent_action();
+        build.self_agent = true;
+        build.source = SubagentInputSource::Runtime {
+            output_schema: schema.as_object().cloned(),
+        };
+        let built = build.run();
+        assert_eq!(output_schema(&built), Some(schema));
+        assert_eq!(built.run_input.mode, RunMode::Conversation);
+    }
+
+    /// eve: "carries parent sandbox state for declared subagents that opt into sharing".
+    #[tokio::test]
+    async fn carries_parent_sandbox_state_for_declared_subagents_that_opt_into_sharing() {
+        let graph = crate::test_support::inheriting_graph("subagents/linear").await;
+        let mut build = Build::new();
+        build.graph = Some(&graph);
+        build.session.sandbox_state = Some(serde_json::from_value(parent_sandbox_state()).unwrap());
+        let state = adapter_state(&build.run());
+        assert_eq!(state["parentSandboxState"], parent_sandbox_state());
+        assert_eq!(state["sandboxSessionId"], "parent-session");
+    }
+
+    /// eve: "preserves the root sandbox identity through nested inheritance".
+    #[tokio::test]
+    async fn preserves_the_root_sandbox_identity_through_nested_inheritance() {
+        let graph = crate::test_support::inheriting_graph("subagents/linear").await;
+        let intermediate = HarnessSession {
+            session_id: "intermediate-child-session".into(),
+            ..session()
+        };
+        let mut build = Build::new();
+        build.graph = Some(&graph);
+        build.sandbox_session_id = Some("root-sandbox-session".into());
+        build.parent = parent(&intermediate, "turn-0", 0);
+        build.session = intermediate;
+        assert_eq!(
+            adapter_state(&build.run())["sandboxSessionId"],
+            "root-sandbox-session"
+        );
+    }
+
+    /// eve: "carries the parent session id before the inherited sandbox has been opened".
+    #[tokio::test]
+    async fn carries_the_parent_session_id_before_the_inherited_sandbox_has_been_opened() {
+        let graph = crate::test_support::inheriting_graph("subagents/linear").await;
+        let mut build = Build::new();
+        build.graph = Some(&graph);
+        let state = adapter_state(&build.run());
+        assert_eq!(state["sandboxSessionId"], "parent-session");
+        assert_eq!(state.get("parentSandboxState"), None);
+    }
 }

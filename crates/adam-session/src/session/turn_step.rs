@@ -67,6 +67,12 @@ pub struct TurnStepDependencies {
     /// `createExecutionNodeStep` and scripts the model call here. It runs inside the step's
     /// context scope, exactly where the real harness step would.
     pub harness_step: Option<HarnessStepRunner>,
+    /// Replaces the compiled bundle the step rehydrates from its serialized context. The
+    /// compiled-bundle cache is process-wide, so `turn-step.test.ts`'s per-test
+    /// `vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle)` becomes a per-step
+    /// override. Only compiled with the `test-seams` feature; never on in production.
+    #[cfg(feature = "test-seams")]
+    pub bundle_override: Option<adam_runtime::runtime_context_keys::CompiledBundle>,
 }
 
 /// A scripted stand-in for one harness model call; see [`TurnStepDependencies::harness_step`].
@@ -105,6 +111,8 @@ impl TurnStepDependencies {
             session_writable,
             step_runner: None,
             harness_step: None,
+            #[cfg(feature = "test-seams")]
+            bundle_override: None,
         }
     }
 }
@@ -128,6 +136,10 @@ pub async fn run_session_step(
 
     let durable_session = read_durable_session(&input.session_state)?;
     let mut container = deserialize_context(input.serialized_context.clone()).await?;
+    #[cfg(feature = "test-seams")]
+    if let Some(bundle) = &deps.bundle_override {
+        container.set(&BUNDLE_KEY, bundle.clone());
+    }
     let adapter = container
         .get(&CHANNEL_KEY)
         .cloned()
@@ -397,11 +409,13 @@ pub async fn run_session_step(
 
     // A task wake carries its cohort's `[Task state]` as delivery context and selects the
     // pending/settled delivery policy (`resolveTaskDeliveryContext`).
+    let mut task_root_turn_id: Option<String> = None;
     if let (Some(next), Some(task_delivery_id)) = (resolved.as_mut(), &background_task_delivery_id)
         && let Some(task_context) =
             resolve_task_delivery_context(initial_session.state.as_ref(), task_delivery_id)
                 .map_err(|error| SessionError::message(error.to_string()))?
     {
+        task_root_turn_id = Some(task_context.root_turn_id.clone());
         ctx.lock().set(
             &TURN_TASK_DELIVERY_KEY,
             match task_context.phase {
@@ -417,6 +431,18 @@ pub async fn run_session_step(
     // (`resolveInitiatingTaskContext`).
     {
         let mut guard = ctx.lock();
+        // `activityCohort.updateActivityRootForDelivery`: the cohort this turn reports under.
+        crate::activity_cohort::update_activity_root_for_delivery(
+            &mut guard,
+            &active_turn_id(&initial_emission_state),
+            if ignored_active_delivery {
+                None
+            } else {
+                raw_delivery.as_ref()
+            },
+            initial_session.state.as_ref(),
+            task_root_turn_id.as_deref(),
+        );
         if matches!(
             guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
             Some(TaskDeliveryPhase::None | TaskDeliveryPhase::Initiating)
@@ -543,6 +569,8 @@ pub async fn run_session_step(
                 let history_view = history_view.clone();
                 let completed_model_call = completed_model_call.clone();
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
+                let refresh_turn_agent = effective_agent.turn_agent.clone();
+                let refresh_threshold = effective_agent.threshold_percent;
                 async move {
                     let session = if batch.first_call {
                         resolve_effective_output_schema(
@@ -585,6 +613,16 @@ pub async fn run_session_step(
                             ],
                             move |session| {
                                 Box::pin(async move {
+                                    // eve's `refreshSessionFromTurnAgent({ session:
+                                    // lifecycleSession, turnAgent })`: a resumed session runs
+                                    // under the current deployment's system prompt, tools and
+                                    // compaction thresholds, not the ones it was created with.
+                                    let session = crate::session::refresh_session_from_turn_agent(
+                                        &session,
+                                        &refresh_turn_agent,
+                                        refresh_threshold,
+                                    )
+                                    .map_err(adam_channel::BoxError::from)?;
                                     match scripted_step {
                                         Some(scripted) => {
                                             scripted(HarnessStepCall {
