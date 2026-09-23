@@ -9,6 +9,7 @@ links = "gizmo-extension"
 
 [build-dependencies]
 adam-build.workspace = true
+adam-extension.workspace = true
 
 [dependencies]
 adam.workspace = true

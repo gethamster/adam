@@ -5214,6 +5214,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "regex",
@@ -5300,6 +5301,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "schemars 1.2.2",
@@ -6366,6 +6368,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "anyhow",
  "schemars 1.2.2",
  "serde",
@@ -10868,6 +10871,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-extension",
  "adam-macros",
  "anyhow",
  "schemars 1.2.2",
