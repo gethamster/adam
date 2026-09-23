@@ -40,6 +40,7 @@ pub mod message_queue;
 pub mod mock;
 pub mod model_catalog;
 pub mod model_picker;
+pub mod option_row;
 pub mod prompt_command_handler;
 pub mod prompt_commands;
 pub mod provider_picker;

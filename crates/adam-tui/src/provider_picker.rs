@@ -149,7 +149,7 @@ pub fn provider_options(request: &ProviderPickerRequest) -> Vec<SetupPanelOption
             let mut option = SetupPanelOption::new(provider.id.clone(), provider.name.clone());
             option.hint = Some(provider.env_var.clone());
             if provider.configured {
-                option.badge = Some("connected".to_string());
+                option.checked = true;
             }
             option
         })
@@ -171,10 +171,7 @@ mod tests {
             }],
             ..ProviderPickerRequest::default()
         };
-        assert_eq!(
-            provider_options(&request)[0].badge.as_deref(),
-            Some("connected")
-        );
+        assert!(provider_options(&request)[0].checked);
     }
 
     #[test]

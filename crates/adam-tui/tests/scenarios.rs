@@ -1691,10 +1691,12 @@ fn a_planner_batch_select_navigates_with_the_arrow_keys() {
             message: "Which channels should this agent use?".into(),
             options: planner_options(),
             navigation: Some(PlannerNavigation {
-                step: 2,
-                total: 3,
-                can_go_back: true,
-                can_go_forward: true,
+                active_step: 1,
+                first_navigable_step: None,
+                steps: ["Channels", "Integrations", "Review"]
+                    .into_iter()
+                    .map(adam_tui::setup_flow::PlannerStep::new)
+                    .collect(),
             }),
             ..SetupSelectRequestBase::default()
         },
@@ -1942,7 +1944,8 @@ fn a_rejected_provider_key_paints_invalid_with_the_message() {
         futures::future::poll_immediate(&mut pending).await;
     });
     screen.checkpoint("key rejected");
-    assert!(screen.contains("AI Gateway rejected this key."));
+    // eve's `keyHint` paints the refusal on the input line; the gateway's message is not shown.
+    assert!(screen.contains("⨯ API key is not valid"));
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 

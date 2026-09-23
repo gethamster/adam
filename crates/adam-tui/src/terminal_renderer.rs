@@ -529,6 +529,12 @@ struct RendererState {
     /// The active setup-flow question's rows (`self.prompter`'s pending
     /// select/text/acknowledge/picker/choice), painted by [`TerminalRenderer::pump_setup_input`].
     setup_panel: Option<Vec<Line<'static>>>,
+    /// The embedded setup flow's surface (the same handle as [`TerminalRenderer::prompter`]),
+    /// read on every paint for the flow panel's title, progress and status (eve's
+    /// `#setupFlow`).
+    flow: Option<Arc<crate::tui_prompter::TuiPrompter>>,
+    /// The open question's title (eve's `flow.questionTitle`).
+    setup_question_title: Option<String>,
     /// How many connections are parked on an OAuth callback (eve's
     /// `#connectionAuthPendingCount`).
     connection_auth_pending: usize,
@@ -732,6 +738,8 @@ impl TerminalRenderer {
             current_submitted_prompt: None,
             next_submitted_prompt_origin: None,
             setup_panel: None,
+            flow: None,
+            setup_question_title: None,
             connection_auth_pending: 0,
             status: STATUS_PROCESSING.to_string(),
             streaming: false,
@@ -772,12 +780,14 @@ impl TerminalRenderer {
             answer: None,
             answer_waker: None,
         }));
+        let prompter = Arc::new(crate::tui_prompter::TuiPrompter::default());
+        state.lock().flow = Some(prompter.clone());
         Self {
             subagents: Arc::new(RendererSubagents {
                 state: state.clone(),
                 mode: subagent_mode,
             }),
-            prompter: Arc::new(crate::tui_prompter::TuiPrompter::default()),
+            prompter,
             keys_ready: Arc::new(tokio::sync::Notify::new()),
             state,
         }
@@ -1094,8 +1104,10 @@ impl TerminalRenderer {
     }
 
     /// Paints (or clears) the active setup-flow question in the footer.
-    fn set_setup_panel(&self, lines: Option<Vec<Line<'static>>>) {
+    fn set_setup_panel(&self, panel: Option<(String, Vec<Line<'static>>)>) {
         let mut state = self.state.lock();
+        let (title, lines) = panel.unzip();
+        state.setup_question_title = title;
         state.setup_panel = lines;
         state.paint();
     }
@@ -1147,7 +1159,10 @@ impl TerminalRenderer {
             let theme = self.theme();
             let width = self.state.lock().width();
             match &current {
-                Some(pending) => self.set_setup_panel(Some(pending.render(&theme, width))),
+                Some(pending) => self.set_setup_panel(Some((
+                    pending.question_title(),
+                    pending.render(&theme, width),
+                ))),
                 None => self.set_setup_panel(None),
             }
             let key = if current.is_some()
@@ -1763,6 +1778,113 @@ impl RendererState {
         self.paint();
     }
 
+    /// eve's `#setupFlowIndicator`: the spinner frame, or the build-phase pulse.
+    fn setup_flow_indicator(
+        &self,
+        indicator: crate::setup_flow::SetupFlowIndicator,
+        status: Option<&crate::setup_flow::SetupFlowStatus>,
+    ) -> crate::setup_panel::FlowPanelIndicator {
+        use crate::setup_panel::{FlowPanelIndicator, IndicatorColor};
+        match indicator {
+            crate::setup_flow::SetupFlowIndicator::Spinner => FlowPanelIndicator {
+                glyph: self.theme.spinner_frame(self.spinner_index).to_string(),
+                color: IndicatorColor::Yellow,
+            },
+            crate::setup_flow::SetupFlowIndicator::Pulse => FlowPanelIndicator {
+                glyph: self.theme.glyph.square.to_string(),
+                color: if matches!(
+                    status,
+                    Some(crate::setup_flow::SetupFlowStatus::ExternalAction { .. })
+                ) {
+                    IndicatorColor::Yellow
+                } else {
+                    IndicatorColor::Green
+                },
+            },
+        }
+    }
+
+    /// eve's `#footerRows` flow branch: the whole setup flow panel — title, recent progress, and
+    /// the open question, live status, output preview or idle pulse — while a flow runs.
+    fn setup_flow_rows(&self, width: usize) -> Option<Vec<Line<'static>>> {
+        use crate::setup_panel::{
+            FlowPanelContent, FlowPanelLine, FlowPanelState, FlowPanelStatus,
+        };
+        let flow = self.flow.as_ref();
+        let title = flow.and_then(|flow| flow.title());
+        if title.is_none() && self.setup_panel.is_none() {
+            return None;
+        }
+        let (title, indicator_kind) = title.unwrap_or_default();
+        let status_source = flow.and_then(|flow| flow.status());
+        let indicator = self.setup_flow_indicator(indicator_kind, status_source.as_ref());
+        let status = status_source.map(|status| match status {
+            crate::setup_flow::SetupFlowStatus::Working(text) => FlowPanelStatus::Progress {
+                text,
+                indicator: indicator.clone(),
+            },
+            crate::setup_flow::SetupFlowStatus::ExternalAction { text, emphasis } => {
+                FlowPanelStatus::ExternalAction {
+                    text,
+                    emphasis,
+                    indicator: indicator.clone(),
+                }
+            }
+        });
+        let preview = flow.map(|flow| flow.output()).and_then(|output| {
+            output
+                .iter()
+                .rev()
+                .flat_map(|chunk| chunk.lines().rev())
+                .map(|line| crate::terminal_text::strip_ansi(line).trim().to_string())
+                .find(|line| !line.is_empty())
+        });
+        let content = match (&self.setup_panel, status, preview) {
+            (Some(rows), status, _) => FlowPanelContent::Question {
+                title: self.setup_question_title.clone(),
+                rows: rows.clone(),
+                status,
+            },
+            (None, Some(status), preview) => FlowPanelContent::Status { status, preview },
+            (None, None, Some(text)) => FlowPanelContent::Preview { text, indicator },
+            (None, None, None) => FlowPanelContent::Idle { indicator },
+        };
+        let lines = match flow.and_then(|flow| flow.content()) {
+            Some(summary) => std::iter::once(FlowPanelLine {
+                text: summary.headline,
+                tone: crate::setup_flow::LineTone::Success,
+                evidence: false,
+            })
+            .chain(summary.facts.into_iter().map(|fact| FlowPanelLine {
+                text: format!("{}: {}", fact.label, fact.value),
+                tone: crate::setup_flow::LineTone::Info,
+                evidence: false,
+            }))
+            .collect(),
+            None => flow
+                .map(|flow| flow.lines())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(text, tone)| FlowPanelLine {
+                    text: crate::terminal_text::strip_ansi(&text),
+                    tone,
+                    evidence: false,
+                })
+                .collect(),
+        };
+        let state = FlowPanelState {
+            title,
+            navigation: flow.and_then(|flow| flow.navigation()),
+            lines,
+            content,
+        };
+        Some(crate::setup_panel::render_flow_panel(
+            &state,
+            &self.theme,
+            width,
+        ))
+    }
+
     /// eve's `#footerRows`: everything pinned below the transcript.
     fn footer_rows(&self, width: usize) -> Vec<Line<'static>> {
         let mut rows: Vec<Line<'static>> = vec![Line::default()];
@@ -1770,10 +1892,10 @@ impl RendererState {
         // A live setup flow (`/login`, `/add`, `/deploy`, `/model`, the onboarding wizard) owns
         // the footer exactly like the HITL question overlay below — both suspend the idle prompt,
         // and eve never shows them at once, so whichever is open takes the same slot.
-        if let Some(panel) = &self.setup_panel {
-            rows.extend(panel.iter().cloned());
-            rows.push(Line::default());
-            self.push_status_line(&mut rows, width);
+        if let Some(flow_rows) = self.setup_flow_rows(width) {
+            // No status line under an open flow panel: the flow is mutating the very state the
+            // line shows (link, pending deploy, model), so mid-flow values are guaranteed stale.
+            rows.extend(flow_rows);
             return rows;
         }
 

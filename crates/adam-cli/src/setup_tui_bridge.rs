@@ -225,15 +225,33 @@ impl TuiPrompter {
     }
 }
 
-fn convert_prompt_option(option: &PromptOption) -> SetupPanelOption {
-    let mut converted = SetupPanelOption::new(option.value.clone(), option.label.clone());
-    if let Some(hint) = &option.hint {
-        converted = converted.with_hint(hint.clone());
+fn convert_accent(
+    accent: adam_setup::prompter::OptionAccent,
+) -> adam_tui::setup_panel::OptionAccent {
+    match accent {
+        adam_setup::prompter::OptionAccent::Warning => adam_tui::setup_panel::OptionAccent::Warning,
     }
-    converted.disabled = option.disabled;
-    converted.checked = option.checked;
-    converted.group = false;
-    converted
+}
+
+fn convert_prompt_option(option: &PromptOption) -> SetupPanelOption {
+    SetupPanelOption {
+        value: option.value.clone(),
+        label: option.label.clone(),
+        keywords: option.keywords.clone(),
+        trailing_action: option.trailing_action,
+        hint: option.hint.clone(),
+        focus_hint: option.focus_hint.clone(),
+        description: option.description.clone(),
+        accent: option.accent.map(convert_accent),
+        disabled: option.disabled,
+        disabled_reason: option.disabled_reason.clone(),
+        disabled_reason_tone: option.disabled_reason_tone.map(convert_accent),
+        completed: option.completed,
+        locked: option.locked,
+        locked_reason: option.locked_reason.clone(),
+        featured: option.featured,
+        checked: option.checked,
+    }
 }
 
 fn convert_notice(notice: &SelectNotice) -> FlowSelectNotice {
@@ -248,16 +266,20 @@ fn convert_notice(notice: &SelectNotice) -> FlowSelectNotice {
     }
 }
 
-/// Folds the prompter's richer per-step rail (labels, counts) into `setup_flow`'s simpler
-/// step/total/can-go grammar — the TUI panel this renders into shows only the coarser shape.
+/// Maps the prompter's planner rail onto `setup_flow`'s identical shape (eve shares one type).
 fn convert_navigation(navigation: &PrompterPlannerNavigation) -> FlowPlannerNavigation {
-    let total = navigation.steps.len().max(navigation.active_step + 1);
-    let first_navigable = navigation.first_navigable_step.unwrap_or(0);
     FlowPlannerNavigation {
-        step: navigation.active_step + 1,
-        total,
-        can_go_back: navigation.active_step > first_navigable,
-        can_go_forward: navigation.active_step + 1 < total,
+        active_step: navigation.active_step,
+        first_navigable_step: navigation.first_navigable_step,
+        steps: navigation
+            .steps
+            .iter()
+            .map(|step| adam_tui::setup_flow::PlannerStep {
+                label: step.label.clone(),
+                count: step.count,
+                complete: step.complete,
+            })
+            .collect(),
     }
 }
 
@@ -392,7 +414,9 @@ impl Prompter for TuiPrompter {
             .iter()
             .map(convert_prompt_option)
             .collect();
-        let hint = (opts.format_hint)(&opts.editable_value);
+        // The panel splices the live value in at the marker (eve calls `formatHint(value)` per paint).
+        let hint =
+            (opts.format_hint)(&adam_tui::setup_flow_pump::EDITABLE_VALUE_MARKER.to_string());
         let editable = SetupEditableField {
             value: opts.editable_value.clone(),
             default_value: opts.editable_default.clone(),

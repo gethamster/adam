@@ -69,17 +69,38 @@ pub enum LineTone {
     Error,
 }
 
-/// Progress owned by an enclosing setup journey, independent of its active question.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One step of a batch planner's progress rail (eve's `PlannerNavigation["steps"][number]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlannerStep {
+    /// The step's label.
+    pub label: String,
+    /// A count shown beside the label.
+    pub count: Option<usize>,
+    /// Whether the step is complete.
+    pub complete: bool,
+}
+
+impl PlannerStep {
+    /// A plain step.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Progress owned by an enclosing setup journey, independent of its active question (eve's
+/// `PlannerNavigation`, whose only `kind` is `planner`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlannerNavigation {
-    /// The 1-based index of the current step.
-    pub step: usize,
-    /// How many steps the journey has.
-    pub total: usize,
-    /// Whether the user may go back.
-    pub can_go_back: bool,
-    /// Whether the user may skip forward.
-    pub can_go_forward: bool,
+    /// The 0-based active step.
+    pub active_step: usize,
+    /// Earliest step reachable with Left Arrow; defaults to the first step.
+    pub first_navigable_step: Option<usize>,
+    /// The steps.
+    pub steps: Vec<PlannerStep>,
 }
 
 /// Fields shared by every select request.

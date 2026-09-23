@@ -4,17 +4,18 @@ expression: screen.transcript_snapshot()
 ---
 === key cleared, picker still open ===
 
-? Which provider should this agent use?
-  OpenAI  OPENAI_API_KEY
-? API key
+   Which provider should this agent use?
 
-  ↵ validate · esc to cancel
+    › OpenAI
+      ⎿ type your key  ↵ validate
 
+   type your key · ↑/↓ move · enter to select · esc to cancel
 
 === final ===
 
-? Which provider should this agent use?
-  OpenAI  OPENAI_API_KEY
-? API key
+   Which provider should this agent use?
 
-  ↵ validate · esc to cancel
+    › OpenAI
+      ⎿ type your key  ↵ validate
+
+   type your key · ↑/↓ move · enter to select · esc to cancel

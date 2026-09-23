@@ -22,61 +22,8 @@ use crate::stream_format::{TerminalKey, TextFraming};
 // Port of eve's `setup/cli/select-state.ts` (a dependency of this file, not itself assigned here)
 // ---------------------------------------------------------------------------------------------
 
-/// A selectable row (the fields of eve's `PromptOption<string>` that `select-state.ts` reads).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SelectionOption {
-    /// The value returned when the row is chosen.
-    pub value: String,
-    /// The row's label.
-    pub label: String,
-    /// Supporting copy, also searched by a filter query.
-    pub hint: Option<String>,
-    /// Short inline annotation, also searched by a filter query.
-    pub focus_hint: Option<String>,
-    /// Additional searchable text that is never rendered.
-    pub keywords: Vec<String>,
-    /// Completion action kept after searchable results instead of being filtered.
-    pub trailing_action: bool,
-    /// Whether the row can be chosen at all.
-    pub disabled: bool,
-    /// A mandatory row that is always selected and cannot be toggled off; the cursor skips it.
-    pub locked: bool,
-    /// Completed work: cursor-addressable but cannot be selected or toggled.
-    pub completed: bool,
-}
-
-impl SelectionOption {
-    /// A plain selectable row.
-    #[must_use]
-    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
-        Self {
-            value: value.into(),
-            label: label.into(),
-            ..Self::default()
-        }
-    }
-
-    /// Marks the row completed: cursor-addressable, but not selectable or toggleable.
-    #[must_use]
-    pub fn completed(mut self) -> Self {
-        self.completed = true;
-        self
-    }
-
-    /// Marks the row locked: mandatory, always selected, skipped by the cursor.
-    #[must_use]
-    pub fn locked(mut self) -> Self {
-        self.locked = true;
-        self
-    }
-
-    /// Marks the row unselectable.
-    #[must_use]
-    pub fn disabled(mut self) -> Self {
-        self.disabled = true;
-        self
-    }
-}
+/// A selectable row: eve's `PromptOption<string>`, shared with the panel painter.
+pub type SelectionOption = crate::setup_panel::SetupPanelOption;
 
 /// The live cursor/filter/selection state of a select interaction (eve's `SelectState`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

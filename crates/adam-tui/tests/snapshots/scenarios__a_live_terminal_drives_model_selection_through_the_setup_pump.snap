@@ -6,14 +6,16 @@ expression: screen.transcript_snapshot()
 
 │ /model
 
-? Select model
-› openai/gpt-5  Current model
-  GPT-5.6 Luna Fast  OpenAI
-  Claude Opus 4.8  Anthropic
-  GPT-5.5  OpenAI
-  Gemini 3.5  Google
+   Select model
 
+    type to filter
+    › openai/gpt-5       Current model ↵
+      GPT-5.6 Luna Fast  OpenAI
+      Claude Opus 4.8    Anthropic
+      GPT-5.5            OpenAI
+      Gemini 3.5         Google
 
+   ↑/↓ move · Enter apply · Esc cancel
 
 === model selected ===
 

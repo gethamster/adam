@@ -651,10 +651,9 @@ mod tests {
         );
 
         let navigation = PlannerNavigation {
-            step: 1,
-            total: 3,
-            can_go_back: false,
-            can_go_forward: true,
+            active_step: 0,
+            first_navigable_step: None,
+            steps: vec![crate::setup_flow::PlannerStep::new("Channels")],
         };
         prompter.set_navigation(Some(navigation.clone()));
         assert_eq!(prompter.navigation(), Some(navigation));
