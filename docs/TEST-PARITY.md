@@ -1174,7 +1174,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `eve/test/dev-send-message.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `eve/test/discover-diagnostics.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/discover-filesystem.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
-| `eve/test/discover-manifest.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
+| `eve/test/discover-manifest.test.ts` | 7 | `adam-discover/tests/discover_manifest.rs` | 7 | ported | this branch: all 7 cases ported by name; the empty manifest also carries adam's first-class `instrumentation` array |
 | `eve/test/eve-run-stream-channel.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `eve/test/file-tool-compaction.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `eve/test/glob-tool.test.ts` | 20 | `adam-tools/src/tools/glob.rs`, `adam-tools/tests/glob_tool.rs` | 20 | ported | this branch: 20/20 on the shared fake sandbox |
