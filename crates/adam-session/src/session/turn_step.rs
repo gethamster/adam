@@ -68,12 +68,23 @@ pub struct TurnStepDependencies {
 /// A scripted stand-in for one harness model call; see [`TurnStepDependencies::harness_step`].
 pub type HarnessStepRunner = Arc<
     dyn Fn(
-            HarnessSession,
-            Option<StepInput>,
-        ) -> futures::future::BoxFuture<'static, Result<StepResult, adam_channel::BoxError>>
+            HarnessStepCall,
+        )
+            -> futures::future::BoxFuture<'static, Result<StepResult, adam_channel::BoxError>>
         + Send
         + Sync,
 >;
+
+/// What the real harness node step would have been built with and called on (eve's mocked
+/// `createExecutionNodeStep(input)(session, stepInput)`).
+pub struct HarnessStepCall {
+    pub session: HarnessSession,
+    pub input: Option<StepInput>,
+    /// The session event sink's handler (`input.handleEvent`).
+    pub handle_event: adam_harness::types::HandleEventFn,
+    /// The prepared model-facing history (`input.historyView`).
+    pub history_view: adam_harness::history_view::PreparedHistoryView,
+}
 
 /// A scripted stand-in for [`run_session_step`]; see [`TurnStepDependencies::step_runner`].
 pub type TurnStepRunner = Arc<
@@ -326,6 +337,10 @@ pub async fn run_session_step(
                 *sink.adapter_ctx.state.lock() = state;
             }
         } else if let Some(raw_delivery) = &raw_delivery {
+            guard.set(
+                &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+                adam_tasks::TaskDeliveryPhase::None,
+            );
             let has_message = raw_delivery
                 .payloads
                 .iter()
@@ -368,6 +383,54 @@ pub async fn run_session_step(
         let mut next = resolved.unwrap_or_default();
         next.runtime_action_results = Some(runtime_results.results.clone());
         resolved = Some(next);
+    }
+
+    // A task-owned delivery carries its cohort's `[Task state]` context and reporting phase
+    // (`resolveTaskDeliveryContext`); a turn that launched still-running tasks reports them as
+    // an initiating acknowledgement (`resolveInitiatingTaskContext`).
+    if let Some(next) = resolved.as_mut()
+        && let Some(task_delivery_id) = delivery
+            .as_ref()
+            .and_then(adam_tasks::delivery_context::background_task_delivery_id)
+        && let Some(task_context) = adam_tasks::delivery_context::resolve_task_delivery_context(
+            durable_session.state.as_ref(),
+            task_delivery_id,
+        )
+        .map_err(|error| SessionError::message(error.to_string()))?
+    {
+        ctx.lock().set(
+            &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+            match task_context.phase {
+                adam_tasks::delivery_context::CohortPhase::Pending => {
+                    adam_tasks::TaskDeliveryPhase::Pending
+                }
+                adam_tasks::delivery_context::CohortPhase::Settled => {
+                    adam_tasks::TaskDeliveryPhase::Settled
+                }
+            },
+        );
+        next.context
+            .get_or_insert_with(Vec::new)
+            .push(task_context.context);
+    }
+    let task_delivery_phase = ctx
+        .lock()
+        .get(&adam_context::keys::TURN_TASK_DELIVERY_KEY)
+        .copied();
+    if matches!(
+        task_delivery_phase,
+        Some(adam_tasks::TaskDeliveryPhase::None | adam_tasks::TaskDeliveryPhase::Initiating)
+    ) && adam_tasks::delivery_context::resolve_initiating_task_context(
+        durable_session.state.as_ref(),
+        &active_turn_id(&initial_emission_state),
+    )
+    .map_err(|error| SessionError::message(error.to_string()))?
+    .is_some()
+    {
+        ctx.lock().set(
+            &adam_context::keys::TURN_TASK_DELIVERY_KEY,
+            adam_tasks::TaskDeliveryPhase::Initiating,
+        );
     }
 
     // A delivery the adapter fully consumed while the session is parked never starts a turn.
@@ -456,6 +519,7 @@ pub async fn run_session_step(
     let harness = Arc::new(harness);
     let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
     let emit = sink.handle_event.clone();
+    let history_view = history.initial().clone();
     // The checkpoint of the last model call that committed inside the batch: cancellation
     // commits it rather than discarding the work it already did.
     let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
@@ -478,6 +542,7 @@ pub async fn run_session_step(
                 let resolved_for_batch = resolved_for_batch.clone();
                 let completed_auths = completed_auths.clone();
                 let emit = emit.clone();
+                let history_view = history_view.clone();
                 let completed_model_call = completed_model_call.clone();
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
                 async move {
@@ -502,6 +567,8 @@ pub async fn run_session_step(
                     let step_input = batch.step_input;
                     let harness_for_step = harness.clone();
                     let scripted_step = deps.harness_step.clone();
+                    let scripted_emit = emit.clone();
+                    let scripted_history = history_view.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
                         adam_runtime::lifecycles::run_step::run_harness_step(
@@ -521,7 +588,15 @@ pub async fn run_session_step(
                             move |session| {
                                 Box::pin(async move {
                                     match scripted_step {
-                                        Some(scripted) => scripted(session, step_input).await,
+                                        Some(scripted) => {
+                                            scripted(HarnessStepCall {
+                                                session,
+                                                input: step_input,
+                                                handle_event: scripted_emit,
+                                                history_view: scripted_history,
+                                            })
+                                            .await
+                                        }
                                         None => harness_for_step
                                             .run_step(session, step_input)
                                             .await
