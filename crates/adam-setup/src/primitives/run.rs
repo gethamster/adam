@@ -190,11 +190,28 @@ pub async fn spawn_package_manager(
                 }
             }
         }
-        (collector, line_buffer)
     };
-    let (collector, mut line_buffer) = pump.await;
+    // The output is drained while the exit is awaited, so a cancellation
+    // reaches the child even while it (or a grandchild) holds its pipes open
+    // (eve passes the signal to `spawn`).
+    let exit = {
+        tokio::pin!(pump);
+        let wait = wait_with_abort(&mut child, &options.signal);
+        tokio::pin!(wait);
+        let mut drained = false;
+        let exit = loop {
+            tokio::select! {
+                () = &mut pump, if !drained => drained = true,
+                exit = &mut wait => break exit,
+            }
+        };
+        if !drained && matches!(exit, Ok(AbortableExit::Exited(_))) {
+            pump.await;
+        }
+        exit
+    };
 
-    let termination = match wait_with_abort(&mut child, &options.signal).await {
+    let termination = match exit {
         Ok(AbortableExit::Exited(status)) => match status.code() {
             Some(code) => PackageManagerProcessTermination::Exit { code },
             None => PackageManagerProcessTermination::Signal {
@@ -453,11 +470,329 @@ mod tests {
         assert!(!package_manager_install_succeeded(&probe_failed));
     }
 
+    /// eve: "maps %s to its local-binary invocation" (the one cargo row).
     #[test]
     fn dev_arguments_run_the_local_binary() {
         assert_eq!(
             adam_dev_arguments(PackageManagerKind::Cargo),
             vec!["run".to_string(), "--".to_string(), "dev".to_string()]
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Ports of eve `setup/primitives/run-pnpm.test.ts`: a shell script stands
+    // in for cargo through the `CARGO` invocation seam.
+    // -----------------------------------------------------------------------
+
+    use crate::primitives::process_output::ProcessOutputLine;
+
+    /// A fake cargo that logs each invocation's argv, then runs `body`.
+    #[cfg(unix)]
+    struct FakeCargo {
+        _dir: tempfile::TempDir,
+        script: std::path::PathBuf,
+        log: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl FakeCargo {
+        fn new(body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().expect("tempdir");
+            let script = dir.path().join("cargo");
+            let log = dir.path().join("argv.log");
+            std::fs::write(
+                &script,
+                format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()),
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            Self {
+                _dir: dir,
+                script,
+                log,
+            }
+        }
+
+        fn env(&self) -> Option<Arc<dyn Env>> {
+            Some(Arc::new(
+                crate::env::MapEnv::new().with("CARGO", self.script.display().to_string()),
+            ))
+        }
+
+        fn invocations(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
+    type Lines = Arc<Mutex<Vec<(ProcessOutputStream, String)>>>;
+
+    fn recording_handler() -> (ProcessOutputHandler, Lines) {
+        let lines: Lines = Arc::default();
+        let sink = Arc::clone(&lines);
+        let handler: ProcessOutputHandler = Arc::new(move |line: &ProcessOutputLine| {
+            sink.lock()
+                .expect("lock")
+                .push((line.stream, line.text.clone()));
+        });
+        (handler, lines)
+    }
+
+    /// An agent directory under a cargo workspace root.
+    fn workspace_member() -> (tempfile::TempDir, std::path::PathBuf) {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n",
+        )
+        .expect("workspace");
+        let project = root.path().join("agent");
+        std::fs::create_dir_all(&project).expect("project");
+        (root, project)
+    }
+
+    fn metadata_claiming(project: &Path, claimed: bool) -> String {
+        let manifest = project.join("Cargo.toml").display().to_string();
+        let members = if claimed { "[\"agent 0.1.0\"]" } else { "[]" };
+        format!(
+            "if [ \"$1\" = metadata ]; then printf '%s' '{{\"workspace_members\":{members},\"packages\":[{{\"id\":\"agent 0.1.0\",\"manifest_path\":\"{manifest}\"}}]}}'; fi"
+        )
+    }
+
+    /// eve: "does not retry other pnpm install failures".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn does_not_retry_other_install_failures() {
+        let cargo = FakeCargo::new("echo 'error: registry unavailable' >&2\nexit 1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handler, lines) = recording_handler();
+        let result = run_cargo_install(
+            dir.path(),
+            &RunInstallOptions {
+                run: RunPackageManagerOptions {
+                    on_output: Some(handler),
+                    env: cargo.env(),
+                    ..RunPackageManagerOptions::default()
+                },
+                install: PackageManagerInstallOptions {
+                    auto_approve: true,
+                    ..PackageManagerInstallOptions::default()
+                },
+            },
+        )
+        .await;
+        assert!(!package_manager_install_succeeded(&result));
+        assert_eq!(cargo.invocations(), vec!["fetch"]);
+        assert!(lines.lock().expect("lock").contains(&(
+            ProcessOutputStream::Stderr,
+            "error: registry unavailable".to_string()
+        )));
+    }
+
+    /// eve: "installs a claimed workspace member with native workspace semantics".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn installs_a_claimed_workspace_member_with_native_workspace_semantics() {
+        let (_root, project) = workspace_member();
+        let cargo = FakeCargo::new(&metadata_claiming(&project, true));
+        let result = run_cargo_install(
+            &project,
+            &RunInstallOptions {
+                run: RunPackageManagerOptions {
+                    env: cargo.env(),
+                    non_interactive: true,
+                    ..RunPackageManagerOptions::default()
+                },
+                ..RunInstallOptions::default()
+            },
+        )
+        .await;
+        assert!(package_manager_install_succeeded(&result), "{result:?}");
+        assert_eq!(
+            cargo.invocations(),
+            vec!["metadata --no-deps --format-version 1", "fetch"]
+        );
+    }
+
+    /// eve: "installs standalone immediately when the ancestor workspace does
+    /// not claim the project" (adam detaches the crate in its own manifest, so
+    /// the install arguments are unchanged).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn installs_standalone_immediately_when_the_ancestor_workspace_does_not_claim_the_project()
+     {
+        let (_root, project) = workspace_member();
+        let cargo = FakeCargo::new(&metadata_claiming(&project, false));
+        let result = run_cargo_install(
+            &project,
+            &RunInstallOptions {
+                run: RunPackageManagerOptions {
+                    env: cargo.env(),
+                    non_interactive: true,
+                    ..RunPackageManagerOptions::default()
+                },
+                ..RunInstallOptions::default()
+            },
+        )
+        .await;
+        assert!(package_manager_install_succeeded(&result), "{result:?}");
+        assert_eq!(
+            cargo.invocations(),
+            vec!["metadata --no-deps --format-version 1", "fetch"]
+        );
+    }
+
+    /// eve: "streams install output when setup supplies an output handler".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_install_output_when_setup_supplies_an_output_handler() {
+        let cargo =
+            FakeCargo::new("echo '    Updating crates.io index'\necho 'warning: deprecated' >&2");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handler, lines) = recording_handler();
+        let result = run_cargo_install(
+            dir.path(),
+            &RunInstallOptions {
+                run: RunPackageManagerOptions {
+                    on_output: Some(handler),
+                    env: cargo.env(),
+                    ..RunPackageManagerOptions::default()
+                },
+                ..RunInstallOptions::default()
+            },
+        )
+        .await;
+        assert!(package_manager_install_succeeded(&result));
+        let mut lines = lines.lock().expect("lock").clone();
+        lines.sort_by_key(|(stream, _)| stream.as_str());
+        assert_eq!(
+            lines,
+            vec![
+                (
+                    ProcessOutputStream::Stderr,
+                    "warning: deprecated".to_string()
+                ),
+                (
+                    ProcessOutputStream::Stdout,
+                    "    Updating crates.io index".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// eve: "replays stdout when the ancestor workspace probe fails".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replays_stdout_when_the_ancestor_workspace_probe_fails() {
+        let (_root, project) = workspace_member();
+        let cargo = FakeCargo::new("echo 'workspace parse failed'\nexit 1");
+        let (handler, lines) = recording_handler();
+        let result = run_cargo_install(
+            &project,
+            &RunInstallOptions {
+                run: RunPackageManagerOptions {
+                    on_output: Some(handler),
+                    env: cargo.env(),
+                    ..RunPackageManagerOptions::default()
+                },
+                ..RunInstallOptions::default()
+            },
+        )
+        .await;
+        let PackageManagerInstallResult::WorkspaceProbeFailed(probe) = &result else {
+            panic!("expected a failed probe, got {result:?}");
+        };
+        assert_eq!(probe.stdout, "workspace parse failed\n");
+        assert_eq!(
+            *lines.lock().expect("lock"),
+            vec![(
+                ProcessOutputStream::Stdout,
+                "workspace parse failed".to_string()
+            )]
+        );
+        assert_eq!(
+            cargo.invocations().len(),
+            1,
+            "no install after a failed probe"
+        );
+    }
+
+    /// eve: "inherits output when no parent renderer is supplied".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inherits_output_when_no_parent_renderer_is_supplied() {
+        let cargo = FakeCargo::new("echo inherited");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let result = spawn_cargo(
+            dir.path(),
+            &["run".to_string(), "--".to_string(), "dev".to_string()],
+            &RunPackageManagerOptions {
+                capture_stdout: true,
+                env: cargo.env(),
+                ..RunPackageManagerOptions::default()
+            },
+        )
+        .await;
+        assert!(result_succeeded(&result));
+        // Inherited, so none of it reached this process's pipes.
+        assert_eq!(result.stdout, "");
+        assert_eq!(cargo.invocations(), vec!["run -- dev"]);
+    }
+
+    /// eve: "pipes output when stdin is non-interactive without a parent renderer".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipes_output_when_stdin_is_non_interactive_without_a_parent_renderer() {
+        // `cat` returns only because stdin is closed; its echo proves stdout is piped.
+        let cargo = FakeCargo::new("cat\necho piped");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let result = spawn_cargo(
+            dir.path(),
+            &["fetch".to_string()],
+            &RunPackageManagerOptions {
+                capture_stdout: true,
+                non_interactive: true,
+                env: cargo.env(),
+                ..RunPackageManagerOptions::default()
+            },
+        )
+        .await;
+        assert!(result_succeeded(&result));
+        assert_eq!(result.stdout, "piped\n");
+    }
+
+    /// eve: "passes cancellation to the child and settles as unsuccessful".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn passes_cancellation_to_the_child_and_settles_as_unsuccessful() {
+        // The grandchild keeps the pipes open after the child is terminated.
+        let cargo = FakeCargo::new("sleep 30 &\nwait");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (signal, aborter) = Signal::new();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            aborter.abort();
+        });
+        let result = spawn_cargo(
+            dir.path(),
+            &["fetch".to_string()],
+            &RunPackageManagerOptions {
+                non_interactive: true,
+                signal,
+                env: cargo.env(),
+                ..RunPackageManagerOptions::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            result.termination,
+            PackageManagerProcessTermination::Aborted { reason: None }
+        );
+        assert!(!result_succeeded(&result));
     }
 }
