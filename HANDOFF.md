@@ -51,7 +51,7 @@ PRs #1–#92 are all merged. Grouped by area (PR numbers in parentheses):
 | Multi-agent workspaces | `adam-build` links `agents/<name>/agent`; `--agent` on every agent-scoped command (#69). `adam dev` SIGTERM/SIGHUP teardown, workspace watch set, member module-path error (#73). `serve --workspace` mounts every member under `/eve/<name>` behind a landing page; `adam build/start/deploy` at a workspace root (#86). |
 | Registry / extensions | 79 of eve's 106 registry items (45 connections, 13 tools, 8 instrumentation, telegram/twilio), with setups run through the installed `adam` binary (#68). Embedded registry (#60). Extension mount config at runtime (#11). Extension fixtures build a missing `dist/` (#13, #72). |
 | Distribution | Git-tag scaffold dependencies, `ADAM_LOCAL_PATH`, BuildKit token secret, embedded registry, `release.yml` (#60). See "Distribution setup". |
-| CI / infra | Split CI jobs, disk freeing, build economy (#4, #33). Known-failures list with XFAIL/XPASS reporting, now empty (#80). Flaky-test fixes (#91). `cargo xtask parity-summary --check` in the lint job (this PR). |
+| CI / infra | Split CI jobs, disk freeing, build economy (#4, #33). Known-failures list with XFAIL/XPASS reporting, now empty (#80). Flaky-test fixes (#91). `cargo xtask parity-summary --check` in the lint job (#95). |
 
 In flight (open PRs): #93 (setup tests: provider, chatgpt-auth, connector, file-memory, slackbot, run-pnpm,
 run-vercel) and #94 (glob/read-file/attachments/json/web-fetch/normalize-sandbox/session-routes/workspace/CLI-telemetry
