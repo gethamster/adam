@@ -6,13 +6,15 @@ expression: screen.transcript_snapshot()
 
 │ /model
 
-? Select model
-› openai/gpt-5  Current model
-  Claude Opus 4.8  Anthropic
-  Grok 5  xAI
-  GLM 4.6  Z.AI
+   Select model
 
+    type to filter
+    › openai/gpt-5     Current model ↵
+      Claude Opus 4.8  Anthropic
+      Grok 5           xAI
+      GLM 4.6          Z.AI
 
+   ↑/↓ move · Enter apply · Esc cancel
 
 === model switched ===
 

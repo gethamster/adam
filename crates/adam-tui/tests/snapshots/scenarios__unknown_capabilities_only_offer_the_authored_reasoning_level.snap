@@ -4,13 +4,22 @@ expression: screen.transcript_snapshot()
 ---
 === reasoning page with unknown capabilities ===
 
-? Select reasoning
-  Provider default  Use the model's default reasoning
-› High  More thinking for harder tasks
+   Select reasoning
 
+   acme/legacy
+
+      Provider default · Use the model's default reasoning
+    › High             · More thinking for harder tasks
+
+   ↑/↓ move · Enter apply · Esc/← back
 
 === final ===
 
-? Select reasoning
-  Provider default  Use the model's default reasoning
-› High  More thinking for harder tasks
+   Select reasoning
+
+   acme/legacy
+
+      Provider default · Use the model's default reasoning
+    › High             · More thinking for harder tasks
+
+   ↑/↓ move · Enter apply · Esc/← back

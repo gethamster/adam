@@ -133,7 +133,8 @@ fn loglevel_switches_apply_retroactively() {
     );
     renderer.begin_prompt(None);
 
-    renderer.render_sandbox_log(VISIBLE_STDOUT);
+    // eve's `renderSandboxLog` keeps only `eve: …` sandbox lifecycle lines.
+    renderer.render_sandbox_log(&format!("eve: sandbox {VISIBLE_STDOUT}"));
     renderer.push_block(Block {
         kind: BlockKind::Log,
         title: Some("stderr".into()),
@@ -155,7 +156,7 @@ fn loglevel_switches_apply_retroactively() {
     assert!(!screen.contains(VISIBLE_STDERR));
 
     // Captured while hidden: buffered, never rendered.
-    renderer.render_sandbox_log(HIDDEN_STDOUT);
+    renderer.render_sandbox_log(&format!("eve: sandbox {HIDDEN_STDOUT}"));
     assert!(
         !screen.contains(HIDDEN_STDOUT),
         "logs captured while hidden should not render:\n{}",
@@ -192,7 +193,7 @@ fn each_log_mode_filters_its_own_sources() {
         },
     );
     renderer.begin_prompt(None);
-    renderer.render_sandbox_log("SANDBOX_MARK: template \"root\" ready");
+    renderer.render_sandbox_log("eve: SANDBOX_MARK: sandbox template \"root\" ready");
     renderer.push_block(Block {
         kind: BlockKind::Log,
         title: Some("stderr".into()),
@@ -1691,10 +1692,12 @@ fn a_planner_batch_select_navigates_with_the_arrow_keys() {
             message: "Which channels should this agent use?".into(),
             options: planner_options(),
             navigation: Some(PlannerNavigation {
-                step: 2,
-                total: 3,
-                can_go_back: true,
-                can_go_forward: true,
+                active_step: 1,
+                first_navigable_step: None,
+                steps: ["Channels", "Integrations", "Review"]
+                    .into_iter()
+                    .map(adam_tui::setup_flow::PlannerStep::new)
+                    .collect(),
             }),
             ..SetupSelectRequestBase::default()
         },
@@ -1942,7 +1945,8 @@ fn a_rejected_provider_key_paints_invalid_with_the_message() {
         futures::future::poll_immediate(&mut pending).await;
     });
     screen.checkpoint("key rejected");
-    assert!(screen.contains("AI Gateway rejected this key."));
+    // eve's `keyHint` paints the refusal on the input line; the gateway's message is not shown.
+    assert!(screen.contains("⨯ API key is not valid"));
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 

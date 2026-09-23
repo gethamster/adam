@@ -252,6 +252,7 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 with_exclusive_terminal: context.with_exclusive_terminal.clone(),
                 model_flow: self.options.model_flow.clone(),
                 model_catalog: self.options.model_catalog.clone(),
+                flows: crate::setup_commands::TuiSetupFlows::default(),
             };
             // `/add <item>` confirms and installs that address; bare `/add` opens the planner.
             if command.name == PromptCommandExtensionName::Add && !command.argument.is_empty() {

@@ -4,19 +4,18 @@ expression: screen.transcript_snapshot()
 ---
 === key check in flight ===
 
-? Which provider should this agent use?
-  OpenAI  OPENAI_API_KEY
-? API key
-  •••••••
-  ▪ validating
-  esc to clear
+   Which provider should this agent use?
 
+    › OpenAI
+      ⎿ •••••••  ▪ validating
+
+   esc to clear
 
 === final ===
 
-? Which provider should this agent use?
-  OpenAI  OPENAI_API_KEY
-? API key
-  •••••••
-  ▪ validating
-  esc to clear
+   Which provider should this agent use?
+
+    › OpenAI
+      ⎿ •••••••  ▪ validating
+
+   esc to clear

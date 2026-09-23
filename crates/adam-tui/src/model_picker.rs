@@ -336,7 +336,7 @@ pub fn model_options(request: &ModelSettingsRequest) -> Vec<SetupPanelOption> {
             let mut option = SetupPanelOption::new(model.id.clone(), model.name.clone());
             option.hint = Some(model.provider.clone());
             if request.current_model.as_deref() == Some(model.id.as_str()) {
-                option.badge = Some("current".to_string());
+                option.checked = true;
             }
             option
         })
@@ -418,8 +418,8 @@ mod tests {
             ..ModelSettingsRequest::default()
         };
         let options = model_options(&request);
-        assert_eq!(options[0].badge, None);
-        assert_eq!(options[1].badge.as_deref(), Some("current"));
+        assert!(!options[0].checked);
+        assert!(options[1].checked);
     }
 
     #[test]
