@@ -5,15 +5,5 @@
 #
 # Format: <e2e/fixtures dir> <eval id>   (`cargo-test` = the fixture's own `cargo test -p <agent>`,
 # `evals-report` = the evals process printed no JSON report).
-
-# HANDOFF.md item 4: queued-request-identity (count-based mock index drift),
-# unified-http-session-operations and reset-channel-session (non-mock assertions); cancel-subagent
-# (scripted subagent call never made, mock falls back to "Mock response").
-agent-cancellation cancellation/cancel-subagent
-agent-cancellation cancellation/queued-request-identity
-agent-cancellation cancellation/reset-channel-session
-agent-cancellation cancellation/unified-http-session-operations
-
-# HANDOFF.md triage list: agent-model catalog-cache (MODEL_SELECTION_FAILED: the mock gateway
-# catalog provides no context-window metadata for eve-mock/agent-model-catalog).
-agent-model dynamic-model/catalog-cache
+#
+# Empty: every sqlite/mock fixture eval passes (or self-skips) as of 2026-09-23.
