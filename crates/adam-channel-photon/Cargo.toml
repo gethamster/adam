@@ -28,3 +28,6 @@ adam-channel = { workspace = true, features = ["testing"] }
 pretty_assertions.workspace = true
 http = "1"
 url = "2"
+hmac = "0.12"
+sha2.workspace = true
+hex.workspace = true
