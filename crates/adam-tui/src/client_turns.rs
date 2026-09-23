@@ -879,7 +879,10 @@ impl ClientTurnSource {
         self.state.lock().turn = turn_state.clone();
         let abort_signal = CancelSignal::new();
         let steering: Arc<Mutex<Option<SteeringStream>>> = Arc::default();
-        let dispatched: Arc<Mutex<Option<ClientSession>>> = Arc::default();
+        // eve's `sourceSession`: a cancel requested before the send is accepted still reaches
+        // the session the turn is being sent into.
+        let dispatched: Arc<Mutex<Option<ClientSession>>> =
+            Arc::new(Mutex::new(self.state.lock().session.clone()));
 
         let events: AgentTUIEventStream = {
             let sessions = self.sessions.clone();
@@ -1061,11 +1064,13 @@ fn spawn_cancellation(
         }
         state.cancel_in_flight = true;
     }
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+    if tokio::runtime::Handle::try_current().is_err() {
         turn_state.lock().cancel_in_flight = false;
         return;
-    };
-    runtime.spawn(async move {
+    }
+    // eve's `void this.#requestTurnCancellation(...)`: the first attempt goes out before the
+    // caller's next await, i.e. before the stream reads another event.
+    crate::run_loop::spawn_eager(async move {
         for _ in 0..TURN_CANCEL_ATTEMPTS {
             let (turn_id, settled) = {
                 let state = turn_state.lock();

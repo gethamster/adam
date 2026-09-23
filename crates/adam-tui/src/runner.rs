@@ -1365,4 +1365,7 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) mod harness;
+
+#[cfg(test)]
 mod eve_tests;

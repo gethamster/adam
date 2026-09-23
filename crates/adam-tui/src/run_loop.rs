@@ -183,7 +183,7 @@ impl Drop for AbortOnDrop {
 /// synchronously and only its awaited remainder is deferred. Spawning outright would defer the
 /// whole body behind the caller's next await instead, so a mocked, already-settled inspection
 /// would land after work eve runs it before.
-fn spawn_eager(future: impl std::future::Future<Output = ()> + Send + 'static) {
+pub(crate) fn spawn_eager(future: impl std::future::Future<Output = ()> + Send + 'static) {
     let mut future = Box::pin(future);
     let waker = futures::task::noop_waker();
     let mut context = std::task::Context::from_waker(&waker);

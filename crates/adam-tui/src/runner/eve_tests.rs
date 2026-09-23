@@ -3,6 +3,8 @@
 
 use serde_json::json;
 
+mod session;
+
 use crate::client_turns::registry_handoff_address;
 use crate::prompt_commands::{PromptCommand, PromptCommandExtensionName, parse_prompt_command};
 
