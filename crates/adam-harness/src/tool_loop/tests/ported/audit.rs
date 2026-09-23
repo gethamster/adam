@@ -424,3 +424,842 @@ async fn keeps_a_no_input_resume_provider_valid_when_a_parked_handle_is_announce
     assert_eq!(persisted["role"], json!("user"));
     assert!(content_of(persisted).contains("[Agents]"));
 }
+
+// --- session limits -------------------------------------------------------------------------
+
+/// eve: "fails fast after the $tokenKind limit when the session cannot request input" (the
+/// input, output and model token-cost cases).
+#[tokio::test]
+async fn fails_fast_after_the_token_limit_when_the_session_cannot_request_input() {
+    let cases = [
+        (
+            crate::types::SessionLimits {
+                max_input_tokens_per_session: Some(12),
+                ..Default::default()
+            },
+            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 0, "inputTokens": 12, "outputTokens": 3, "sawCost": false }),
+            "SESSION_TOKEN_LIMIT_REACHED",
+            json!({ "inputTokens": 12, "kind": "input", "limit": 12, "outputTokens": 3, "usedTokens": 12 }),
+            "The session reached its configured input token limit.",
+        ),
+        (
+            crate::types::SessionLimits {
+                max_output_tokens_per_session: Some(3),
+                ..Default::default()
+            },
+            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 0, "inputTokens": 7, "outputTokens": 3, "sawCost": false }),
+            "SESSION_TOKEN_LIMIT_REACHED",
+            json!({ "inputTokens": 7, "kind": "output", "limit": 3, "outputTokens": 3, "usedTokens": 3 }),
+            "The session reached its configured output token limit.",
+        ),
+        (
+            crate::types::SessionLimits {
+                max_token_cost_usd_per_session: Some(1.5),
+                ..Default::default()
+            },
+            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 1.51, "inputTokens": 7, "outputTokens": 3, "sawCost": true }),
+            "SESSION_TOKEN_COST_LIMIT_REACHED",
+            json!({ "costUsd": 1.51, "kind": "token-cost", "limitUsd": 1.5, "usedCostUsd": 1.51 }),
+            "The session reached its configured model token-cost limit.",
+        ),
+    ];
+    for (limits, totals, code, details, message) in cases {
+        let collector = EventCollector::new();
+        let model = hello_model();
+        let harness = ToolLoopHarness::new(scripted_config(
+            RunMode::Task,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        ));
+
+        let result = harness
+            .run_step(
+                reached_session(limits, totals),
+                Some(user_input("Hi again")),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(model.calls(), 0, "{code}");
+        let StepNext::Done(done) = &result.next else {
+            panic!("expected done, got {:?}", result.next);
+        };
+        assert_eq!(done.output, json!(message));
+        assert_eq!(done.is_error, Some(true));
+        assert_eq!(
+            collector.types(),
+            vec![
+                "session.started",
+                "turn.started",
+                "message.received",
+                "step.started",
+                "step.failed",
+                "turn.failed",
+                "session.failed",
+            ]
+        );
+        let failed = event_json(&collector, "step.failed");
+        assert_eq!(failed["data"]["code"], json!(code));
+        assert_eq!(failed["data"]["details"], details);
+        assert_eq!(failed["data"]["message"], json!(message));
+    }
+}
+
+// --- authored tools named like provider tools -----------------------------------------------
+
+#[tokio::test]
+async fn preserves_a_user_authored_web_search_tool_instead_of_replacing_it_with_the_provider_tool()
+{
+    let model = ScriptedModel::new(|_, _| Ok(reply("result", FinishReason::Stop)));
+    let mut session = session_with_model("openai/gpt-5.4", None);
+    session.agent.system = "You are a test assistant.".into();
+    session.agent.tools = vec![
+        crate::types::SessionToolDefinition {
+            name: "add".into(),
+            description: "Adds numbers".into(),
+            ..Default::default()
+        },
+        crate::types::SessionToolDefinition {
+            name: "web_search".into(),
+            description: "Custom search.".into(),
+            ..Default::default()
+        },
+    ];
+    let search = inline_tool("web_search", json!("custom search result"));
+
+    ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("42")), search]),
+        &model,
+        &EventCollector::new(),
+    ))
+    .run_step(session, Some(user_input("search")))
+    .await
+    .unwrap();
+
+    let request = last_request(&model);
+    let search = request
+        .tools
+        .iter()
+        .find(|tool| tool.name() == "web_search")
+        .expect("web_search advertised");
+    assert!(
+        matches!(search, adam_model::ToolSpec::Function { .. }),
+        "{search:?}"
+    );
+    assert!(!request.tools.iter().any(|tool| tool.name() == "Workflow"));
+}
+
+// --- scheduled task turns with background work --------------------------------------------
+
+struct PendingExecutor {
+    pending: bool,
+}
+
+impl crate::background_tools::BackgroundToolExecutor for PendingExecutor {
+    fn has_pending_tasks(&self) -> bool {
+        self.pending
+    }
+    fn execute(
+        &self,
+        _batch: crate::background_tools::BackgroundToolCallBatch,
+        _definition: crate::background_tools::BackgroundExecutableTool,
+        _options: crate::execute_tool::ToolExecuteOptions,
+        _tool_input: JsonValue,
+    ) -> adam_definitions::BoxFuture<'_, Result<JsonValue, adam_definitions::tool::ToolError>> {
+        Box::pin(async { Ok(JsonValue::Null) })
+    }
+}
+
+fn summary_schema() -> JsonObject {
+    object(json!({
+        "properties": { "summary": { "type": "string" } },
+        "required": ["summary"],
+        "type": "object",
+    }))
+}
+
+fn final_output_reply(text: &str, output: JsonValue) -> Vec<ModelStreamPart> {
+    let mut parts = text_parts(text);
+    parts.push(tool_call("final-output-1", "final_output", output));
+    parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+    parts
+}
+
+#[tokio::test]
+async fn parks_a_scheduled_task_turn_while_its_launched_background_task_is_pending() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        Ok(final_output_reply(
+            "Starting.",
+            json!({ "summary": "Pending" }),
+        ))
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Task,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let ctx = context_with(|ctx| {
+        ctx.set(
+            &adam_context::keys::SCHEDULE_ID_KEY,
+            "scheduled-report".into(),
+        );
+        ctx.set(
+            &crate::background_tools::BACKGROUND_TOOL_EXECUTOR_KEY,
+            StdArc::new(PendingExecutor { pending: true })
+                as Arc<dyn crate::background_tools::BackgroundToolExecutor>,
+        );
+    });
+    let mut session = test_session();
+    session.output_schema = Some(summary_schema());
+
+    let result = adam_context::scoped(
+        ctx,
+        harness.run_step(session, Some(user_input("Run the report"))),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(
+        result.settled_turn.map(|turn| (turn.output, turn.is_error)),
+        Some((json!({ "summary": "Pending" }), None))
+    );
+    assert_eq!(result.session.output_schema, Some(summary_schema()));
+    let types = collector.types();
+    assert!(!types.contains(&"result.completed"), "{types:?}");
+    assert_eq!(types.last(), Some(&"session.waiting"));
+}
+
+// --- steps that settle after tool work ------------------------------------------------------
+
+fn weather_search_parts(narration: Option<&str>, answer: Option<&str>) -> Vec<ModelStreamPart> {
+    let mut parts = narration.map(text_parts).unwrap_or_default();
+    parts.push(ModelStreamPart::ToolCall {
+        tool_call_id: "call-1".into(),
+        tool_name: "web_search".into(),
+        input: json!({ "query": "weather in ny" }),
+        raw_input: "{\"query\":\"weather in ny\"}".into(),
+        provider_executed: true,
+        invalid: None,
+        provider_metadata: None,
+    });
+    parts.push(ModelStreamPart::ToolResult {
+        tool_call_id: "call-1".into(),
+        tool_name: "web_search".into(),
+        result: json!({ "temperature": "41 F" }),
+        is_error: false,
+    });
+    if let Some(answer) = answer {
+        parts.extend(text_block("t2", answer));
+    }
+    parts.push(finish(FinishReason::Stop, ModelUsage::default()));
+    parts
+}
+
+fn weather_session() -> HarnessSession {
+    let mut session = session_with_model("openai/gpt-5.4", None);
+    session.agent.system = "You are a test assistant.".into();
+    session.agent.tools = vec![crate::types::SessionToolDefinition {
+        name: "web_search".into(),
+        description: "Search the web".into(),
+        ..Default::default()
+    }];
+    session
+}
+
+/// eve's mocked `ToolLoopAgent` result spans two SDK steps (the narrated tool call, then the
+/// answer) and its `text` is the last step's. An adam harness step is one model call, so the
+/// same turn is two harness steps: the narrated local `web_search` call continues, and the
+/// task's output is the answer alone, without the earlier narration.
+#[tokio::test]
+async fn returns_only_the_final_assistant_reply_when_a_completed_task_step_includes_tool_work() {
+    let model = ScriptedModel::new(|_, index| {
+        Ok(match index {
+            0 => {
+                let mut parts = text_parts("I'll look that up.");
+                parts.push(tool_call(
+                    "call-1",
+                    "web_search",
+                    json!({ "query": "weather in ny" }),
+                ));
+                parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+                parts
+            }
+            _ => reply("It is 41 F in New York right now.", FinishReason::Stop),
+        })
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Task,
+        tool_map(vec![inline_tool(
+            "web_search",
+            json!({ "temperature": "41 F" }),
+        )]),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let first = harness
+        .run_step(
+            weather_session(),
+            Some(user_input("What's the weather in NY?")),
+        )
+        .await
+        .unwrap();
+    assert!(first.next.is_continue(), "{:?}", first.next);
+    let result = harness.run_step(first.session, None).await.unwrap();
+
+    let StepNext::Done(done) = &result.next else {
+        panic!("expected done, got {:?}", result.next);
+    };
+    assert_eq!(done.output, json!("It is 41 F in New York right now."));
+}
+
+/// eve's mocked step (finish reason `stop`) completes a `web_search` whose result the mock
+/// supplies; an adam step only settles tool work inside one model call when the provider
+/// executes it, so the search is provider-executed here. Adapted: adam keeps the
+/// provider-owned call and result on the assistant message it streamed them in (eve's mock
+/// splits them into an assistant call and a tool message), so the history is checked for the
+/// call, the result and the final answer in that order.
+#[tokio::test]
+async fn parks_when_a_completed_step_also_includes_tool_calls_and_tool_results() {
+    let model = ScriptedModel::new(|_, _| {
+        Ok(weather_search_parts(
+            None,
+            Some("It is 41 F in New York right now."),
+        ))
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let result = harness
+        .run_step(
+            weather_session(),
+            Some(user_input("What's the weather in NY?")),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert_eq!(
+        result.settled_turn.map(|turn| turn.output),
+        Some(json!("It is 41 F in New York right now."))
+    );
+    let history = history_json(&result.session);
+    assert_eq!(
+        history[0],
+        json!({ "content": "What's the weather in NY?", "kind": "user", "role": "user" })
+    );
+    let history = history.to_string();
+    let call = history.find("\"tool-call\"").expect("call persisted");
+    let tool_result = history.find("\"tool-result\"").expect("result persisted");
+    let answer = history
+        .find("It is 41 F in New York right now.")
+        .expect("answer persisted");
+    assert!(call < tool_result && tool_result < answer, "{history}");
+}
+
+#[tokio::test]
+async fn continues_when_a_step_ends_on_a_tool_result_even_if_the_sdk_reports_stop() {
+    let model = ScriptedModel::new(|_, _| Ok(weather_search_parts(None, None)));
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let result = harness
+        .run_step(
+            weather_session(),
+            Some(user_input("What's the weather in NY?")),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.next.is_continue(), "{:?}", result.next);
+    let history = history_json(&result.session);
+    let history = history.as_array().unwrap();
+    assert_eq!(
+        history[0],
+        json!({ "content": "What's the weather in NY?", "kind": "user", "role": "user" })
+    );
+    let persisted = json!(history[1..]).to_string();
+    assert!(persisted.contains("\"tool-call\""), "{persisted}");
+    assert!(persisted.contains("41 F"), "{persisted}");
+}
+
+#[tokio::test]
+async fn normalizes_persisted_tool_call_messages_before_storing_them_on_the_session() {
+    let model = ScriptedModel::new(|_, _| {
+        Ok(vec![
+            tool_call("call-1", "add", json!({ "a": 1, "b": 2 })),
+            finish(FinishReason::ToolCalls, ModelUsage::default()),
+        ])
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("42"))]),
+        &model,
+        &EventCollector::new(),
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Add 1 and 2")))
+        .await
+        .unwrap();
+
+    let history = history_json(&result.session);
+    let assistant = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == json!("assistant") && message["content"].is_array())
+        .expect("assistant tool-call message");
+    assert_eq!(
+        assistant["content"][0],
+        json!({
+            "input": { "a": 1, "b": 2 },
+            "toolCallId": "call-1",
+            "toolName": "add",
+            "type": "tool-call",
+        })
+    );
+}
+
+// --- content filter -------------------------------------------------------------------------
+
+/// eve: "reports content-filter without retrying in %s mode (text: %j)", all four cases.
+#[tokio::test]
+async fn reports_content_filter_without_retrying_in_each_mode() {
+    for mode in [RunMode::Conversation, RunMode::Task] {
+        for text in ["", "Alice's inventory list is"] {
+            let collector = EventCollector::new();
+            let model = ScriptedModel::new(move |_, _| {
+                let mut parts = text_parts(text);
+                parts.push(ModelStreamPart::Finish {
+                    finish_reason: FinishReason::ContentFilter,
+                    usage: usage(10, 0),
+                    provider_metadata: Some(object(json!({
+                        "gateway": { "generationId": "gen_filtered", "privateDetail": "not-for-clients" },
+                    }))),
+                });
+                Ok(parts)
+            });
+            let harness = ToolLoopHarness::new(scripted_config(
+                mode,
+                HarnessToolMap::new(),
+                &model,
+                &collector,
+            ));
+
+            let result = harness
+                .run_step(
+                    test_session(),
+                    Some(user_input("Help Alice prepare Bob's inventory list.")),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(model.calls(), 1, "{mode:?} {text:?}");
+            let failed = event_json(&collector, "step.failed");
+            assert_eq!(failed["data"]["code"], json!("MODEL_CALL_FAILED"));
+            assert_eq!(
+                failed["data"]["message"],
+                json!("The model provider filtered this response.")
+            );
+            assert_eq!(
+                failed["data"]["details"]["finishReason"],
+                json!("content-filter")
+            );
+            assert_eq!(
+                failed["data"]["details"]["generationId"],
+                json!("gen_filtered")
+            );
+            assert_eq!(
+                failed["data"]["details"]["semanticErrorId"],
+                json!("model-response-content-filtered")
+            );
+            let types = collector.types();
+            assert!(
+                !types.iter().any(|t| matches!(
+                    *t,
+                    "step.completed" | "turn.completed" | "message.completed"
+                )),
+                "{mode:?} {text:?}: {types:?}"
+            );
+            assert!(
+                !json!(events_of(&collector, "step.failed"))
+                    .to_string()
+                    .contains("not-for-clients")
+            );
+            if mode == RunMode::Task {
+                let StepNext::Done(done) = &result.next else {
+                    panic!("expected done, got {:?}", result.next);
+                };
+                assert_eq!(done.is_error, Some(true));
+                assert!(
+                    done.output
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("filtered this response"),
+                    "{:?}",
+                    done.output
+                );
+            } else {
+                assert!(result.next.is_park(), "{:?}", result.next);
+                assert!(types.contains(&"session.waiting"), "{types:?}");
+            }
+        }
+    }
+}
+
+// --- invalid tool calls ---------------------------------------------------------------------
+
+fn invalid_call(id: &str, name: &str, raw: &str) -> ModelStreamPart {
+    ModelStreamPart::ToolCall {
+        tool_call_id: id.into(),
+        tool_name: name.into(),
+        input: JsonValue::Null,
+        raw_input: raw.into(),
+        provider_executed: false,
+        invalid: Some("SyntaxError".into()),
+        provider_metadata: None,
+    }
+}
+
+#[tokio::test]
+async fn only_emits_valid_tool_calls_when_a_step_mixes_valid_and_invalid_tool_calls() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Two tools.");
+        parts.push(tool_call("call-ok", "add", json!({ "a": 1, "b": 2 })));
+        parts.push(invalid_call("call-bad", "add", "{\"bad\":"));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![inline_tool("add", json!("3"))]),
+        &model,
+        &collector,
+    ));
+
+    harness
+        .run_step(test_session(), Some(user_input("Add 1 and 2")))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        event_json(&collector, "actions.requested")["data"],
+        json!({
+            "actions": [{ "callId": "call-ok", "input": { "a": 1, "b": 2 }, "kind": "tool-call", "toolName": "add" }],
+            "sequence": 0,
+            "stepIndex": 0,
+            "turnId": "turn_0",
+        })
+    );
+    let results = events_of(&collector, "action.result");
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(
+        results[0]["data"]["result"],
+        json!({ "callId": "call-ok", "kind": "tool-result", "output": "3", "toolName": "add" })
+    );
+}
+
+fn delegate_tool() -> HarnessToolDefinition {
+    let mut tool = HarnessToolDefinition::new(
+        "delegate",
+        "Delegate to a subagent.",
+        object(json!({ "type": "object" })),
+    );
+    tool.workflow_id = Some("workflow//./agent/subagents/researcher//execute".into());
+    tool
+}
+
+#[tokio::test]
+async fn skips_invalid_runtime_action_tool_calls_instead_of_parking_them_in_the_pending_batch() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, index| {
+        if index > 0 {
+            return Ok(reply("Retrying.", FinishReason::Stop));
+        }
+        let mut parts = text_parts("Invoking subagent.");
+        parts.push(invalid_call(
+            "call-subagent-bad",
+            "delegate",
+            "{\"malformed",
+        ));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![delegate_tool()]),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Go")))
+        .await
+        .unwrap();
+
+    assert!(
+        result
+            .session
+            .state_value("eve.runtime.pendingActionBatch")
+            .is_none()
+    );
+    let types = collector.types();
+    assert!(!types.contains(&"actions.requested"), "{types:?}");
+    assert!(!types.contains(&"turn.failed"), "{types:?}");
+}
+
+#[tokio::test]
+async fn stamps_live_emission_state_onto_a_parked_coordination_batch_so_resume_is_a_continuation() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Delegating.");
+        parts.push(tool_call(
+            "call-subagent",
+            "delegate",
+            json!({ "task": "do it" }),
+        ));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![delegate_tool()]),
+        &model,
+        &collector,
+    ));
+
+    let result = harness
+        .run_step(test_session(), Some(user_input("Go")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_park(), "{:?}", result.next);
+    assert!(
+        result
+            .session
+            .state_value("eve.runtime.pendingCoordinationBatch")
+            .is_some()
+    );
+    let emission = get_harness_emission_state(result.session.state.as_ref());
+    assert_eq!(emission.turn_id, "turn_0");
+    assert_eq!(emission.step_index, 1);
+    assert!(emission.session_started);
+    assert!(!crate::emission::is_harness_between_turns(&result.session));
+}
+
+// --- failed tool results --------------------------------------------------------------------
+
+fn failing_tool(name: &str, message: &'static str) -> HarnessToolDefinition {
+    let mut tool = HarnessToolDefinition::new(
+        name,
+        "A failing test tool.",
+        object(json!({ "type": "object" })),
+    );
+    tool.execute = Some(HarnessToolDefinition::execute_fn(
+        move |_input, _options| async move { Err(adam_definitions::tool::ToolError::message(message)) },
+    ));
+    tool
+}
+
+/// eve's mocked stream and `toolResults` both omit the failed result, which only the response
+/// messages carry; adam has a single result source (the execution itself), so the failure is
+/// produced by the tool and must reach `action.result` in the same shape.
+#[tokio::test]
+async fn emits_failed_action_result_from_tool_response_messages_when_the_stream_and_tool_results_omit_it()
+ {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        let mut parts = text_parts("Let me try that.");
+        parts.push(tool_call("call-1", "add", json!({ "city": "Vienna" })));
+        parts.push(finish(FinishReason::ToolCalls, ModelUsage::default()));
+        Ok(parts)
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![failing_tool("add", "Temporary E2E crash for Vienna")]),
+        &model,
+        &collector,
+    ));
+
+    harness
+        .run_step(test_session(), Some(user_input("Weather in Vienna")))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        event_json(&collector, "action.result")["data"],
+        json!({
+            "error": { "code": "ACTION_RESULT_FAILED", "message": "Temporary E2E crash for Vienna" },
+            "result": {
+                "callId": "call-1",
+                "isError": true,
+                "kind": "tool-result",
+                "output": "Temporary E2E crash for Vienna",
+                "toolName": "add",
+            },
+            "sequence": 0,
+            "stepIndex": 0,
+            "status": "failed",
+            "turnId": "turn_0",
+        })
+    );
+}
+
+#[tokio::test]
+async fn continues_the_tool_loop_when_load_skill_fails_during_local_tool_execution() {
+    const MISSING: &str =
+        "No skill named \"missing-demo-skill\" at /workspace/skills/missing-demo-skill/SKILL.md.";
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        Ok(vec![
+            tool_call(
+                "call-load-skill",
+                "load_skill",
+                json!({ "skill": "missing-demo-skill" }),
+            ),
+            finish(FinishReason::ToolCalls, ModelUsage::default()),
+        ])
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![failing_tool("load_skill", MISSING)]),
+        &model,
+        &collector,
+    ));
+    let mut session = test_session();
+    session.agent.tools = vec![crate::types::SessionToolDefinition {
+        name: "load_skill".into(),
+        description: "Load a skill.".into(),
+        ..Default::default()
+    }];
+
+    let result = harness
+        .run_step(session, Some(user_input("Use the missing demo skill.")))
+        .await
+        .unwrap();
+
+    assert!(result.next.is_continue(), "{:?}", result.next);
+    assert_eq!(
+        event_json(&collector, "action.result")["data"],
+        json!({
+            "error": { "code": "ACTION_RESULT_FAILED", "message": MISSING },
+            "result": {
+                "callId": "call-load-skill",
+                "isError": true,
+                "kind": "tool-result",
+                "output": MISSING,
+                "toolName": "load_skill",
+            },
+            "sequence": 0,
+            "stepIndex": 0,
+            "status": "failed",
+            "turnId": "turn_0",
+        })
+    );
+    let history = history_json(&result.session);
+    let history = history.as_array().unwrap();
+    assert_eq!(
+        history[history.len() - 2..],
+        [
+            json!({
+                "content": [{
+                    "input": { "skill": "missing-demo-skill" },
+                    "toolCallId": "call-load-skill",
+                    "toolName": "load_skill",
+                    "type": "tool-call",
+                }],
+                "role": "assistant",
+            }),
+            json!({
+                "content": [{
+                    "output": { "type": "error-text", "value": MISSING },
+                    "toolCallId": "call-load-skill",
+                    "toolName": "load_skill",
+                    "type": "tool-result",
+                }],
+                "role": "tool",
+            }),
+        ]
+    );
+    let types = collector.types();
+    assert!(!types.contains(&"turn.failed"), "{types:?}");
+    assert!(!types.contains(&"session.failed"), "{types:?}");
+}
+
+// --- cancellation and transport retries -----------------------------------------------------
+
+/// eve's stream yields an `abort` part and never settles its steps; adam's model stream has no
+/// abort part, so the turn signal fires as the stream starts and the stream then never ends.
+#[tokio::test]
+async fn propagates_streamed_cancellation_without_waiting_for_on_step_end_or_emitting_failures() {
+    let abort = CancelToken::new();
+    let trigger = abort.clone();
+    let model: SharedModel = StdArc::new(HangingModel {
+        on_started: Box::new(move || trigger.cancel()),
+    });
+    let collector = EventCollector::new();
+    let resolve: ResolveModelFn = Arc::new(move |_reference, _instance| {
+        let model = model.clone();
+        Box::pin(async move { Ok(model) })
+    });
+    let mut config =
+        ToolLoopHarnessConfig::new(RunMode::Conversation, HarnessToolMap::new(), resolve);
+    config.clock = Arc::new(TestClock);
+    config.handle_event = Some(collector.emit_fn());
+    config.abort = Some(abort);
+
+    let error = ToolLoopHarness::new(config)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, HarnessError::TurnCancelled { .. }),
+        "{error:?}"
+    );
+    assert_no_failure_events(&collector);
+}
+
+/// eve's `UND_ERR_BODY_TIMEOUT` is undici's; adam's transport reports a dropped body as a
+/// network error, which is the retryable class the same way.
+#[tokio::test]
+async fn retries_a_model_call_after_an_undici_body_timeout() {
+    let model = ScriptedModel::new(|_, index| {
+        if index == 0 {
+            return Err(ModelError::Network {
+                provider: "eve-mock".into(),
+                message: "terminated: Body Timeout Error".into(),
+            });
+        }
+        Ok(reply("Recovered", FinishReason::Stop))
+    });
+
+    let result = ok_harness(RunMode::Conversation, &model)
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), 2);
+    assert_eq!(
+        history_json(&result.session),
+        json!([
+            { "content": "Hi", "kind": "user", "role": "user" },
+            { "content": [{ "type": "text", "text": "Recovered" }], "role": "assistant" },
+        ])
+    );
+}
