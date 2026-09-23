@@ -83,10 +83,12 @@ fn session_with_observed_task(
         call_id: "task-1".to_string(),
         tool_name: "export".to_string(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: "turn-1".to_string(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             hook_token: "task-token".to_string(),
             run_id: "task-run".to_string(),
         },
@@ -267,10 +269,12 @@ mod terminal_task_views {
             call_id: "task-1".to_string(),
             tool_name: "research".to_string(),
             origin: WorkflowToolRunOrigin {
+                extra: Default::default(),
                 turn_id: "turn-1".to_string(),
                 step_index: 0,
             },
             address: WorkflowToolRunAddress {
+                extra: Default::default(),
                 hook_token: "task-token".to_string(),
                 run_id: "task-run".to_string(),
             },
@@ -664,6 +668,7 @@ mod terminal_task_views {
         adam_session::tasks::child::install_task_activity_submitter(submitter.clone());
 
         let work = ActivityWorkIdentityV1 {
+            extra: Default::default(),
             call_id: Some("task-1".into()),
             id: "work:task-1".into(),
             kind: ActivityWorkKind::Task,

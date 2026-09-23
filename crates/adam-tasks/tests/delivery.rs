@@ -173,10 +173,12 @@ fn task_entry(
         call_id: task_id.into(),
         tool_name: metadata().name,
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: created_by_turn_id.into(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             run_id: format!("run-{task_id}"),
             hook_token: format!("inbox-{task_id}"),
         },

@@ -12,10 +12,12 @@ fn record() -> WorkflowToolRun {
         call_id: "call_1".into(),
         tool_name: "deploy".into(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: "turn-1".into(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             run_id: "wrun_1".into(),
             hook_token: "eve:workflow-tool-run:abc".into(),
         },
@@ -170,10 +172,12 @@ fn background(task_id: &str, turn_id: &str) -> BackgroundWorkflowToolRun {
         call_id: format!("call-{task_id}"),
         tool_name: "worker".into(),
         origin: WorkflowToolRunOrigin {
+            extra: Default::default(),
             turn_id: turn_id.into(),
             step_index: 0,
         },
         address: WorkflowToolRunAddress {
+            extra: Default::default(),
             run_id: format!("run-{task_id}"),
             hook_token: format!("inbox-{task_id}"),
         },
@@ -312,4 +316,44 @@ fn round_trips_runs_through_json_with_additive_fields() {
     let back: WorkflowToolRun = serde_json::from_value(value).unwrap();
     assert_eq!(back, WorkflowToolRun::Background(run));
     assert!(serde_json::from_value::<WorkflowToolRun>(json!({"callId": "c", "toolName": "t", "lifetime": "turn", "origin": {"turnId": "x", "stepIndex": -1}, "address": {"runId": "r", "hookToken": "h"}})).is_err());
+}
+
+/// eve keeps additive origin/address fields verbatim; a replayed registration keeps the recorded
+/// origin and overlays the new address onto the recorded one (`{ ...previous.address, ...entry.address }`).
+#[test]
+fn keeps_additive_origin_and_address_fields_through_parse_and_replay() {
+    let raw = json!({
+        "callId": "call_1",
+        "toolName": "deploy",
+        "lifetime": "turn",
+        "origin": { "turnId": "turn-1", "stepIndex": 0, "futureOrigin": true },
+        "address": { "runId": "wrun_1", "hookToken": "tok", "futureAddress": { "v": 2 } },
+    });
+    let run: WorkflowToolRun = serde_json::from_value(raw.clone()).expect("parses");
+    assert_eq!(run.origin().extra["futureOrigin"], json!(true));
+    assert_eq!(run.address().extra["futureAddress"], json!({ "v": 2 }));
+    assert_eq!(serde_json::to_value(&run).unwrap(), raw);
+
+    let state = register_workflow_tool_run(None, run).unwrap().unwrap();
+    let replayed: WorkflowToolRun = serde_json::from_value(json!({
+        "callId": "call_1",
+        "toolName": "deploy",
+        "lifetime": "turn",
+        "origin": { "turnId": "turn-1", "stepIndex": 3 },
+        "address": { "runId": "wrun_2", "hookToken": "tok2" },
+    }))
+    .unwrap();
+    let state = register_workflow_tool_run(Some(&state), replayed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state["eve.workflowTool"]["runs"][0],
+        json!({
+            "callId": "call_1",
+            "toolName": "deploy",
+            "lifetime": "turn",
+            "origin": { "turnId": "turn-1", "stepIndex": 0, "futureOrigin": true },
+            "address": { "runId": "wrun_2", "hookToken": "tok2", "futureAddress": { "v": 2 } },
+        })
+    );
 }

@@ -30,7 +30,7 @@ use crate::durable_session_store::read_durable_session;
 use crate::effective_agent_config::resolve_effective_agent_runtime;
 use crate::effective_output_schema::resolve_effective_output_schema;
 use crate::error::{SessionError, SessionResult};
-use crate::eve_workflow_attributes::derive_session_title;
+use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_from_text};
 use crate::history_view::ExecutionHistoryView;
 use crate::model_call_batching::run_model_call_batch;
 use crate::node_step::{
@@ -173,10 +173,14 @@ pub async fn run_session_step(
                 .iter()
                 .find_map(|payload| payload.message.clone())
         });
-        let title = raw_delivery
+        // eve: `deriveSessionTitle(rawDelivery?.title ?? message)`.
+        let title = match raw_delivery
             .as_ref()
-            .and_then(|delivery| delivery.title.clone())
-            .or_else(|| message.as_ref().and_then(derive_session_title));
+            .and_then(|delivery| delivery.title.as_deref())
+        {
+            Some(title) => derive_session_title_from_text(title),
+            None => message.as_ref().and_then(derive_session_title),
+        };
         if let Some(title) = title {
             container.set(&SESSION_TITLE_KEY, title);
         }

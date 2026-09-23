@@ -235,6 +235,7 @@ mod tests {
                 version: ActivityVersion1,
             },
             work_identity: Some(ActivityWorkIdentityV1 {
+                extra: Default::default(),
                 call_id: None,
                 id: "work:task".into(),
                 kind: ActivityWorkKind::Task,

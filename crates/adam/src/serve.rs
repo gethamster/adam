@@ -422,6 +422,38 @@ pub fn install_model_resolver() {
     ));
 }
 
+/// Prewarms every node's sandbox template in the background (eve's boot-time
+/// `prewarmAppSandboxes` / `prewarmBuiltAppSandboxes`). Serving does not wait on it: a session
+/// that reaches a node before its template is ready prewarms that template on first use under
+/// the same cross-process lock, so the build is shared rather than repeated. A failure here
+/// (no backend, daemon down) is logged and left to that first-use path to report.
+pub fn spawn_sandbox_prewarm(source: RuntimeCompiledArtifactsSource, app_root: String) {
+    use adam_definitions::sandbox::SandboxBackendSource;
+    use adam_runtime::sandbox_prewarm::{PrewarmAppSandboxesInput, prewarm_app_sandboxes};
+    let resolve_backend: adam_runtime::sandbox_prewarm::ResolveSandboxBackendFn =
+        Arc::new(|source: Option<&SandboxBackendSource>| match source {
+            Some(SandboxBackendSource::Value(backend)) => Some(backend.clone()),
+            Some(SandboxBackendSource::Factory(factory)) => Some(factory()),
+            None => adam_session::default_sandbox_backend(),
+        });
+    tokio::spawn(async move {
+        let result = prewarm_app_sandboxes(PrewarmAppSandboxesInput {
+            app_root,
+            compiled_artifacts_source: source,
+            resolve_backend,
+            log: Some(Arc::new(|message: &str| tracing::info!("{message}"))),
+            clock: Arc::new(adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock),
+        })
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(
+                %error,
+                "sandbox template prewarm failed; templates will build on first use"
+            );
+        }
+    });
+}
+
 /// Selects the sandbox backend for this process, installs it as the process-wide default
 /// [`adam_session::install_default_sandbox_backend`] resolves through (mirroring how
 /// [`install_model_resolver`] installs the model resolver), and reports its name for the startup
@@ -533,6 +565,7 @@ pub async fn build_deployment(
     // adapters registered so far, and the subagent adapter `install_subagents` registers must be
     // in it for a parent to start a local child.
     install_workflow_tool_registrations(&source).await?;
+    spawn_sandbox_prewarm(source.clone(), app_root.clone());
     let oauth = crate::connections::open_oauth_store(&app_root).await?;
     let connection_routing =
         crate::connections::connection_framework_routing(engine.clone(), oauth.pending.clone());

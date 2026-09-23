@@ -36,6 +36,10 @@
     { "whenUserMessageIncludes": "RESET-INITIAL-OK", "text": "RESET-INITIAL-OK" },
     { "whenUserMessageIncludes": "RESET-REPLACEMENT-OK", "text": "RESET-REPLACEMENT-OK" },
 
+    { "whenUserMessageIncludes": "Alice is preparing the 2026 report.",
+      "delayMs": 30000, "text": "Original 2026 report" },
+    { "whenUserMessageIncludes": "Alice corrected the report year to 2025.", "text": "Corrected 2025 report" },
+
     { "whenUserMessageIncludes": "complete work before answering",
       "toolCalls": [{ "name": "complete-work", "input": {} }] },
     { "whenUserMessageIncludes": "CHANNEL-STEERING-REPLACEMENT-OK", "text": "CHANNEL-STEERING-REPLACEMENT-OK" },

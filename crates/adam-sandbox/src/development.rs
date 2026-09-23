@@ -32,7 +32,9 @@ pub fn with_development_sandbox_tags(
     tags: Option<SandboxBackendTags>,
     env: &dyn SandboxEnv,
 ) -> Option<SandboxBackendTags> {
-    let run_id = development_sandbox_run_id(env)?;
+    let Some(run_id) = development_sandbox_run_id(env) else {
+        return tags;
+    };
     let mut tags: BTreeMap<String, String> = tags.unwrap_or_default();
     tags.insert(DEVELOPMENT_SANDBOX_RUN_ID_TAG.to_string(), run_id);
     Some(tags)
@@ -72,6 +74,12 @@ mod tests {
     fn tags_untouched_outside_dev_run() {
         let env = MapSandboxEnv(Default::default());
         assert_eq!(with_development_sandbox_tags(None, &env), None);
+        let existing = BTreeMap::from([("agent".to_string(), "root".to_string())]);
+        assert_eq!(
+            with_development_sandbox_tags(Some(existing.clone()), &env),
+            Some(existing),
+            "authored tags survive outside a dev run"
+        );
     }
 
     #[test]

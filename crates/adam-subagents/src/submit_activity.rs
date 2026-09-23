@@ -109,6 +109,7 @@ mod tests {
             event_id: "root:session:turn:started".into(),
             started_at: "now".into(),
             work: ActivityWorkIdentityV1 {
+                extra: Default::default(),
                 call_id: None,
                 id: "root:session:turn".into(),
                 kind: ActivityWorkKind::RootTurn,

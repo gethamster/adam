@@ -29,6 +29,9 @@ pub type SessionStateMap = JsonObject;
 pub struct WorkflowToolRunOrigin {
     pub turn_id: String,
     pub step_index: u64,
+    /// Additive origin fields (`futureOrigin`, ...) eve's registry keeps verbatim.
+    #[serde(flatten)]
+    pub extra: JsonObject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,9 @@ pub struct WorkflowToolRunOrigin {
 pub struct WorkflowToolRunAddress {
     pub run_id: String,
     pub hook_token: String,
+    /// Additive address fields (`futureAddress`, ...) eve's registry keeps verbatim.
+    #[serde(flatten)]
+    pub extra: JsonObject,
 }
 
 /// Auth and dynamic subagent selections captured when a task was dispatched.
@@ -228,11 +234,13 @@ impl WorkflowToolRun {
         let origin = WorkflowToolRunOrigin {
             turn_id: non_empty_string(origin.get("turnId"))?,
             step_index: safe_non_negative_integer(origin.get("stepIndex"))?,
+            extra: extra_keys(origin, &["turnId", "stepIndex"]),
         };
         let address = object.get("address")?.as_object()?;
         let address = WorkflowToolRunAddress {
             run_id: non_empty_string(address.get("runId"))?,
             hook_token: non_empty_string(address.get("hookToken"))?,
+            extra: extra_keys(address, &["runId", "hookToken"]),
         };
         let known = [
             "callId", "toolName", "lifetime", "origin", "address", "task",
@@ -361,8 +369,9 @@ fn is_task_agent_dispatch_context(value: &JsonValue) -> bool {
             auth.as_object().is_some_and(|auth| {
                 auth.keys()
                     .all(|key| key == "current" || key == "initiator")
-                    && is_session_auth_context(auth.get("current").unwrap_or(&JsonValue::Null))
-                    && is_session_auth_context(auth.get("initiator").unwrap_or(&JsonValue::Null))
+                    // eve's `isSessionAuthContext(undefined)` is false: both keys are required.
+                    && auth.get("current").is_some_and(is_session_auth_context)
+                    && auth.get("initiator").is_some_and(is_session_auth_context)
             })
         })
         && object
@@ -675,6 +684,15 @@ fn merge_objects(previous: &JsonObject, next: &JsonObject) -> JsonObject {
     merged
 }
 
+/// The keys of `object` outside `known`, kept verbatim.
+fn extra_keys(object: &JsonObject, known: &[&str]) -> JsonObject {
+    object
+        .iter()
+        .filter(|(key, _)| !known.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
 fn merge_json<T: Serialize + serde::de::DeserializeOwned>(previous: &T, next: &T) -> T {
     let previous = serde_json::to_value(previous).expect("serializes");
     let next = serde_json::to_value(next).expect("serializes");
@@ -758,7 +776,7 @@ pub fn register_workflow_tool_run(
                         call_id: next.call_id.clone(),
                         tool_name: next.tool_name.clone(),
                         origin: previous.origin.clone(),
-                        address: next.address.clone(),
+                        address: merge_json(&previous.address, &next.address),
                         extra: merge_objects(&previous.extra, &next.extra),
                     })
                 }
@@ -767,7 +785,7 @@ pub fn register_workflow_tool_run(
                         call_id: next.call_id.clone(),
                         tool_name: next.tool_name.clone(),
                         origin: previous.origin.clone(),
-                        address: next.address.clone(),
+                        address: merge_json(&previous.address, &next.address),
                         task: next.task.clone(),
                         extra: merge_objects(&previous.extra, &next.extra),
                     })

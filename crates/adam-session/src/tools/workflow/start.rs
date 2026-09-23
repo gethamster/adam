@@ -107,10 +107,15 @@ pub async fn start_workflow_task(
             call_id: input.task.call_id.clone(),
             tool_name: input.task.tool_name.clone(),
             origin: WorkflowToolRunOrigin {
+                extra: Default::default(),
                 turn_id: input.event.turn_id.clone(),
                 step_index: input.event.step_index,
             },
-            address: WorkflowToolRunAddress { run_id, hook_token },
+            address: WorkflowToolRunAddress {
+                extra: Default::default(),
+                run_id,
+                hook_token,
+            },
             extra: Default::default(),
         }
         .into(),
