@@ -240,6 +240,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 cargo run -p xtask -- check-deps      # import-direction guard
+cargo run -p xtask -- parity-summary --check   # docs/TEST-PARITY.md summary matches its rows (drop --check to regenerate)
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test -p docs-snippets           # compile-checks every Rust sample in docs/
 cargo run -p xtask -- e2e             # builds every e2e/fixtures/* agent and runs its evals
